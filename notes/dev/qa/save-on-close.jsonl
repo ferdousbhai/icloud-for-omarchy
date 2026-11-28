@@ -8,6 +8,9 @@
 {"do":"key","keys":"Right"}
 {"do":"key","keys":"Down"}
 {"do":"key","keys":"Down"}
+# The tree opens the note the arrows reach once the app is idle, and Enter goes on to the editor only from a note that
+# is open: so the note is waited for, as a person would see it before pressing Enter.
+{"do":"wait","role":"text-box","name":"Note","text":"Trip ideas\nKyoto in spring for the cherry blossoms.\n"}
 {"do":"key","keys":"Return"}
 {"do":"wait","role":"text-box","name":"Note","focused":true,"text":"# Trip ideas\nKyoto in spring for the cherry blossoms.\n"}
 

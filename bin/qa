@@ -15,6 +15,8 @@
 # command that cannot answer within omui's five seconds: a script <name>.after beside it then checks what the app
 # left (bash, with QA_ROOT the run's scratch root, its home/, config/, data/... and QA_FAKE_LOG the fake's output). A script's `shot`s are written under
 # target/qa/<app>/, the app's working directory.
+# Several apps (or scripts) named, or none, run side by side (one for every two processors), each in a run of its own
+# on a display of its own; what each printed follows in the order they were named.
 #   QA_TIMEOUT=120   seconds before one script's run is stopped
 #   QA_VERBOSE=1     the commands and answers, and the app's output, of a script that passed too
 #
@@ -32,6 +34,7 @@ root=""
 broadway_pid=""
 fake_pid=""
 app_pid=""
+runs=()
 stop() { # stop PID...: only the processes this script started
   local pid
   for pid in "$@"; do
@@ -44,7 +47,7 @@ stop() { # stop PID...: only the processes this script started
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
-  stop "$app_pid" "$fake_pid" "$broadway_pid"
+  stop "${runs[@]}" "$app_pid" "$fake_pid" "$broadway_pid"
   [[ -z $root || $root != /tmp/icloud-qa.* ]] || rm -rf -- "$root"
   exit "$status"
 }
@@ -104,9 +107,9 @@ run() {
   root=$(mktemp -d /tmp/icloud-qa.XXXXXX)
   mkdir -p "$root"/{home,config,state,data,cache,runtime}
   chmod 700 "$root/runtime"
-  # A display number and input port of this run's own; broadwayd listens on 127.0.0.1 alone, where the app sends
-  # the script's key presses as broadway's web page would.
-  display=$(( 100 + ($$ + RANDOM) % 800 ))
+  # A display number and input port of this run's own (QA_DISPLAY: the one the run that started this one gave it);
+  # broadwayd listens on 127.0.0.1 alone, where the app sends the script's key presses as broadway's web page would.
+  display=${QA_DISPLAY:-$(( 100 + ($$ + RANDOM) % 800 ))}
   port=$(( 8080 + display ))
   XDG_RUNTIME_DIR=$root/runtime gtk4-broadwayd --address 127.0.0.1 --port "$port" ":$display" \
     > "$root/broadwayd.log" 2>&1 &
@@ -156,6 +159,26 @@ run() {
 }
 
 failed=0
+# More than one: a run of this script for each, side by side. They share nothing but the display numbers, which are
+# handed out here, one apart: two picked by chance could be the same, and one app's key presses reach the other's.
+# A run is an app and its display, so as many at once as there are pairs of processors: a window kept waiting for
+# one answers late, and a script's next key then finds it not ready.
+if (( ${#apps[@]} > 1 )); then
+  root=$(mktemp -d /tmp/icloud-qa.XXXXXX)
+  first=$(( 100 + ($$ + RANDOM) % 800 ))
+  beside=$(( $(nproc) / 2 ))
+  (( beside )) || beside=1
+  for i in "${!apps[@]}"; do
+    while (( $(jobs -rp | wc -l) >= beside )); do wait -n || true; done
+    QA_DISPLAY=$(( first + i )) "$repo/bin/qa" "${apps[i]}" > "$root/$i" 2>&1 &
+    runs+=($!)
+  done
+  for i in "${!apps[@]}"; do
+    if wait "${runs[i]}"; then cat "$root/$i"; else failed=1; cat "$root/$i" >&2; fi
+  done
+  runs=()
+  exit "$failed"
+fi
 for app in "${apps[@]}"; do
   # An app's scripts, or one script named by its path (notes/dev/qa/lists.jsonl).
   scripts=("$repo/$app"/dev/qa/*.jsonl)
