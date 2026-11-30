@@ -16,9 +16,12 @@ Cargo workspace (`Cargo.toml`):
   D-Bus. Published separately to crates.io when needed and consumed by sibling repos
   (cloud-calendar pins it by git `rev`), so keep its API stable.
 - `sessiond/` — `icloud-sessiond`: the daemon (`daemon.rs`), Apple auth (`apple.rs`), keyring
-  (`secrets.rs`), cookies, the WebKitGTK sign-in window (`src/bin/signin.rs`, the default
-  feature, its chrome themed by omui; `tests/links.rs` keeps GTK out of the daemon binary), D-Bus
-  activation files in `data/`.
+  (`secrets.rs`), cookies, the sign-in window (`src/bin/signin.rs`, the `icloud-session-signin` command, over
+  `src/signin/`: the system's Chromium in a private window of its own, started by `browser.rs` and spoken to over
+  the DevTools protocol on a pipe, never a port; `scripts.rs` is what runs in Apple's pages; no toolkit and no web
+  engine is linked, which `tests/links.rs` holds both binaries to; `tests/signin.rs` drives a real Chromium that
+  draws no window against a stand-in for Apple on loopback, and passes without one), D-Bus activation files in
+  `data/`.
 - `notes-sync/` — `icloud-notes-sync`, the Notes sync engine (Rust port of icloud-md): CloudKit
   (`cloudkit/`), Markdown (`md/`), vault (`vault/`), commands (`cmd/`). Recorded scenarios and
   golden corpora live in `tests/`; regenerate with `ICLOUD_NOTES_SYNC_REGEN=1 cargo test -p
@@ -113,9 +116,9 @@ cargo fmt --all               # max_width = 120 (rustfmt.toml)
 bin/build-packages "$(uname -m)" # native Arch packages; no Docker
 ```
 
-Build deps: rust, sqlite, gtk4, libshumate (findmy), webkitgtk-6.0 (sign-in window;
-without it `bin/check` tests sessiond with `--no-default-features`); Notes' window tests run
-gtk4's `gtk4-broadwayd`. GitHub's Ubuntu runners use `bin/arch-run` with `arch-install-scripts` to build
+Build deps: rust, sqlite, gtk4, libshumate (findmy). Run deps beside them: chromium (the sign-in window; its
+tests in `sessiond/tests/signin.rs` need it too, and say so and pass where it is missing, as in CI and the
+package build). Notes' window tests run gtk4's `gtk4-broadwayd`. GitHub's Ubuntu runners use `bin/arch-run` with `arch-install-scripts` to build
 in a disposable native Arch chroot; local package builds run directly as a regular
 Arch user. Release installer checks also use fresh chroots, never the host.
 CI: every push runs `.github/workflows/check.yml`, which is `bin/check --all` in an Arch container (as a regular
@@ -141,6 +144,13 @@ runner itself, where user namespaces work. On a release, `.github/workflows/pack
   a TTY. New commands must follow this and be added to docs/CLI.md and the skill.
 - No app signs in by itself: everything goes through icloud-sessiond. Tests never touch the real
   account; use the fakes.
+- The sign-in window holds the whole web session while it is open. Keep what `sessiond/src/signin/browser.rs`
+  lists at its top: a private (incognito) window, so no file holds the session; a mode-700 profile under
+  `$XDG_RUNTIME_DIR`, removed; the DevTools protocol on a pipe, and a browser that listens on a TCP port refused
+  (the owner's `chromium-flags.conf` may name one, so it is not read); the password and the cookies on stdin and
+  the pipe only, never an argument, a file or a line of the log. Never run `icloud-session-signin` in a test or to
+  try something: it opens Apple's real page in a window on the desktop. `icloud_sessiond::signin::run` takes the
+  stand-in's `Site` and `Display::Hidden`.
 - One suite version in `[workspace.package]` of `Cargo.toml` is inherited by every Rust crate
   and package. `bin/release <version>` tests, tags `v<version>`, dispatches native CI and signs
   locally; published-install verification runs only in CI. Do not release unless asked.
@@ -148,6 +158,6 @@ runner itself, where user namespaces work. On a release, `.github/workflows/pack
   crates.io publication is a separate explicit `cargo publish --locked -p icloud-session`.
 - The installer pins `add_signed_repo` in `tests/add_signed_repo.sha256`; update the hash
   deliberately when changing the function. Ghost has removed its old copy.
-- The Notes, Photos, Find My and Reminders windows and the sign-in window hold omui's Strata-derived
+- The Notes, Photos, Find My and Reminders windows hold omui's Strata-derived
   code and Lucide icons: a change of the omui `rev` keeps `NOTICE` (installed by the PKGBUILD) true.
 - `/target`, `/dist` and makepkg dirs are gitignored build output.

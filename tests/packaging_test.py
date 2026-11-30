@@ -183,8 +183,7 @@ class Packaging(unittest.TestCase):
         self.assertEqual(ceiling[0], "2.39")
         gtk = set(ceiling[1:])
         # The package that brings each library a binary may link; glibc and libgcc_s are every package's.
-        owner = {"libsqlite3.so.0": "sqlite", "libshumate-1.0.so.1": "libshumate", "libwebkitgtk-6.0.so.4": "webkitgtk-6.0",
-                 "libjavascriptcoregtk-6.0.so.1": "webkitgtk-6.0", "libsoup-3.0.so.0": "webkitgtk-6.0"}
+        owner = {"libsqlite3.so.0": "sqlite", "libshumate-1.0.so.1": "libshumate"}
         for package in PACKAGES:
             with self.subTest(package=package):
                 body = recipe.split(f"package_{package}() {{", 1)[1].split("\n}", 1)[0]
@@ -206,9 +205,12 @@ class Packaging(unittest.TestCase):
             self.assertIn("_package_gtk_app", body)
             # The Lucide icons omui compiles into the window are ISC (NOTICE).
             self.assertIn("license=('MIT' 'ISC')", body)
-        # The sign-in window is omui's too.
+        # The sign-in window is Chromium, with nothing of omui's in its command: the package is MIT alone, and
+        # depends on the browser, not on a web engine to link.
         session = recipe.split("package_icloud-session() {", 1)[1].split("\n}", 1)[0]
-        self.assertIn("license=('MIT' 'ISC')", session)
+        self.assertNotIn("license=", session)
+        self.assertIn("'chromium'", session)
+        self.assertNotRegex(session, r"webkit|gst-plugins|_gtk_links")
 
     def test_an_app_is_installed_under_its_one_name(self):
         # Omarchy's one name: the command, the desktop entry and the icon are the package's name; the window's

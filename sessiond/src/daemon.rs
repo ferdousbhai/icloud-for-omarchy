@@ -1913,8 +1913,8 @@ impl Daemon {
     /// The cookies a sign-in window starts with (`--cookies`), as its first
     /// line of stdin: the device trust from the keyring, so Apple can skip
     /// 2FA, and the account's jar, so a window opened while signed in (Find
-    /// My's, say) is signed in already. Its WebKit profile is in memory
-    /// only, so nothing else carries over from one window to the next.
+    /// My's, say) is signed in already. Its browser keeps the session in
+    /// memory only, so nothing else carries over from one window to the next.
     fn window_cookies(&self) -> Zeroizing<String> {
         // A removal still owed, or a change cut off that the keyring kept
         // from being settled: what the keyring holds may be a signed-out

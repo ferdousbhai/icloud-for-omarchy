@@ -12,3 +12,4 @@ pub mod files;
 mod leave;
 mod old_profile;
 pub mod secrets;
+pub mod signin;

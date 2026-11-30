@@ -170,7 +170,7 @@ and written there. The command covers what a tray icon would.
 ### What cannot be a command
 
 - **Signing in.** Apple's sign-in page (password, two-factor code, "Trust
-  this browser") runs in icloud-session's WebKit window, and a person types
+  this browser") runs in icloud-session's window (Chromium), and a person types
   into it. `icloud-session sign-in` opens it and waits; nothing signs in
   headlessly. A sign-in with "Keep me signed in" lasts about 30 days.
 - **Find My's password page**, the same way, unless the password was stored

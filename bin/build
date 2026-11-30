@@ -3,8 +3,8 @@
 #
 # Usage: bin/build [package...]   e.g. bin/build icloud-photos icloud-notes
 #
-# They need rust and, for the apps' windows, gtk4, libshumate
-# (icloud-findmy) and webkitgtk-6.0 (icloud-session's sign-in window).
+# They need rust and, for the apps' windows, gtk4 and libshumate
+# (icloud-findmy).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
