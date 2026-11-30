@@ -98,7 +98,7 @@ Cargo workspace (`Cargo.toml`):
   `_glibc_ceiling`: one build is installed on every Omarchy ring, where the libraries are older than the builder's, so
   a new library is named only if its soname is the same on all of them (never OpenSSL, Qt or libadwaita) and the
   package's `depends` bring it. `install.sh` — the signed-repo one-liner installer.
-- `bin/` — `build`, `check`, `qa` (the windows' QA scripts, headless), `check-shared-support` (vendored copies shared with sibling repos; this repo holds the canonical checker and its test, `tests/test_shared_support.py`; see `SHARED_SUPPORT.md`), `build-packages <arch>` (native Arch build), `arch-run` (disposable CI/verification chroot), `collect-packages`,
+- `bin/` — `build`, `check` (with `check-changed`, its `.rules` and `.cases`, and `test-check-changed`: what `--changed` runs), `qa` (the windows' QA scripts, headless), `check-shared-support` (vendored copies shared with sibling repos; this repo holds the canonical checker and its test, `tests/test_shared_support.py`; see `SHARED_SUPPORT.md`), `build-packages <arch>` (native Arch build), `arch-run` (disposable CI/verification chroot), `collect-packages`,
   `make-installers`, `release`, `verify-release`, `dev-install`/`dev-uninstall` (puts a release
   sessiond in `~/.local/bin` with a user D-Bus activation file).
 - `tests/` — installer tests (`install_test.sh`, stubbed pacman in a user namespace),
@@ -107,9 +107,9 @@ Cargo workspace (`Cargo.toml`):
 ## Commands
 
 ```sh
-bin/check                      # what changed since origin/main: clippy + tests of those crates and their dependents, Notes' black-box suite, the windows' QA scripts, and the installer/packaging tests it touches (the pre-push hook)
-bin/check --all                # everything routine: rustfmt, clippy -D warnings, all Rust tests, Notes' black-box suite, the QA scripts, installer + packaging tests (CI runs it on every push; a release's package build runs the same but the QA scripts)
-bin/check --deep               # --all plus the random-exploration suites (#[ignore = "deep: ..."]): bug hunting after big changes, not every push
+bin/check                      # everything routine, as `bin/check --all`: rustfmt, clippy -D warnings, all Rust tests, Notes' black-box suite, the QA scripts, installer + packaging tests (a release's package build runs the same but the QA scripts)
+bin/check --changed [BASE]     # only the groups of checks the files changed since BASE can affect (default: since origin/main), by bin/check-changed.rules; says which first, `--list` says it and runs nothing; in doubt, or with CHECK_ALL=1, everything (the pre-push hook, and CI on a push to main)
+bin/check --deep               # everything plus the random-exploration suites (#[ignore = "deep: ..."]): bug hunting after big changes, not every push
 bin/build [icloud-photos ...] # release binaries into target/release/
 cargo test -p icloud-findmy   # one crate
 cargo fmt --all               # max_width = 120 (rustfmt.toml)
@@ -121,9 +121,15 @@ tests in `sessiond/tests/signin.rs` need it too, and say so and pass where it is
 package build). Notes' window tests run gtk4's `gtk4-broadwayd`. GitHub's Ubuntu runners use `bin/arch-run` with `arch-install-scripts` to build
 in a disposable native Arch chroot; local package builds run directly as a regular
 Arch user. Release installer checks also use fresh chroots, never the host.
-CI: every push runs `.github/workflows/check.yml`, which is `bin/check --all` in an Arch container (as a regular
+CI: every push runs `.github/workflows/check.yml`, which is `bin/check` in an Arch container (as a regular
 user, with `CI` set, so Notes' black-box suite cannot be skipped) plus the installer and packaging tests on the
-runner itself, where user namespaces work. On a release, `.github/workflows/packages.yml` runs fmt, the installer
+runner itself, where user namespaces work. A push to main is checked with `--changed` against the commit main was at
+(when that commit's own run passed), and the run's summary names what it skipped; a tag, another branch, a run started
+by hand and main every night are checked in full, and `bin/release` publishes only once the tag's own full run has
+passed. `--changed` goes by one table, `bin/check-changed.rules` (path patterns to groups of checks; a path with no
+line runs everything): a new crate, a file one crate reads from another's folder, or a script a test runs needs its
+line there and an example in `bin/check-changed.cases`. `bin/check-changed` and `bin/test-check-changed` are the
+sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds the table to `cargo metadata`. On a release, `.github/workflows/packages.yml` runs fmt, the installer
 (which syntax-checks the scripts) and packaging tests, then native x86_64/aarch64 package builds.
 
 ## Conventions and gotchas

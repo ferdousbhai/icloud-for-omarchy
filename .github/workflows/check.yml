@@ -1,23 +1,34 @@
 name: Check
-# Every push runs what bin/check --all runs on a developer's machine: the backends' and command lines' tests, Notes'
-# black-box suite on the binary built here, and the windows driven through their QA scripts on a headless display,
-# where any GLib warning fails the run. Packages are built by packages.yml, on a release.
+# What bin/check runs on a developer's machine: the backends' and command lines' tests, Notes' black-box suite on the
+# binary built here, and the windows driven through their QA scripts on a headless display, where any GLib warning
+# fails the run. Packages are built by packages.yml, on a release.
+#
+# A push to main runs `bin/check --changed` against the commit main was at before it: only the groups of checks the
+# push can affect (bin/check-changed.rules), which the run's summary names with those it skipped, and everything when
+# that commit is not to be had or its own run did not pass. Everything (`bin/check --all`) runs for a tag (bin/release
+# takes no other run for a release), a pull request, another branch, a run started by hand, and main every night.
 on:
   push:
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '29 3 * * *'
 permissions:
   contents: read
+  actions: read # whether the run for the commit before a push passed
 # A pull request from a branch of this repository is the commit its push already checks, so its jobs are skipped
 # (the `if` on each job) and only a fork's pull request runs them. Each ref keeps its newest run: the group stays per
-# ref, so the skipped run of a pull request cannot cancel its push's.
+# ref, so the skipped run of a pull request cannot cancel its push's. The nightly run is in a group of its own: a
+# push must not cancel it, nor it a push's run.
 concurrency:
-  group: check-${{ github.ref }}
+  group: check-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
   cancel-in-progress: true
 jobs:
   # The installers run against a stubbed pacman in a user namespace, which a container does not hand out: there
   # tests/install_test.sh skips its runs, so they are made here, on the runner itself, as packages.yml makes them.
+  # Whatever the push changed: they take seconds.
   scripts:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -27,7 +38,7 @@ jobs:
           tests/install_test.sh
           python3 tests/packaging_test.py
   check:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     # A cold build and every test take about a quarter of an hour; each step has its own limit below, so a hang
     # fails in the step it is in, with its log.
@@ -43,32 +54,99 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed rust git dbus gtk4 libshumate \
             sqlite python nodejs util-linux procps-ng ttf-dejavu
+      # With its history, so that the commit main was at before a push is there to compare with.
       - uses: actions/checkout@v4
-      - name: Cache Cargo downloads
-        uses: actions/cache@v4
+        with:
+          fetch-depth: 0
+      # Cargo's downloads and the compiled dependencies: a stale cache only costs time. The newest of the caches each
+      # run used to save under a key of its own restores until this key has one.
+      - name: Restore Cargo's downloads and the compiled crates
+        uses: actions/cache/restore@v4
+        id: cache
         with:
           path: |
             dist/cargo-check/registry/index
             dist/cargo-check/registry/cache
             dist/cargo-check/git/db
-          key: check-cargo-downloads-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            check-cargo-downloads-
-      # Compiled dependencies, as in packages.yml: a stale cache only costs time, each run saves under its own key,
-      # and the newest restores.
-      - name: Cache compiled crates
-        uses: actions/cache@v4
-        with:
-          path: target
-          key: check-cargo-target-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+            target
+          key: check-cargo-target-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             check-cargo-target-${{ hashFiles('Cargo.lock') }}-
             check-cargo-target-
+      # Only a push to main is checked by what it changed, and only on top of a commit whose own run passed: one that
+      # failed or was cancelled (a newer push cancels it) has proven nothing about what it brought, so the next push
+      # is checked in full. The commit is given to bin/check, which runs everything if it is not in the clone or not
+      # an ancestor.
+      - name: What to check
+        id: scope
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          arguments="--all"
+          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == "refs/heads/${{ github.event.repository.default_branch }}" ]]; then
+            runs="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs"
+            if [[ $BEFORE =~ ^[0-9a-f]{40}$ && ! $BEFORE =~ ^0+$ ]] \
+              && curl --fail --silent --show-error --location --retry 2 -H "Authorization: Bearer $GH_TOKEN" \
+                -H 'Accept: application/vnd.github+json' "$runs?head_sha=$BEFORE&status=success&per_page=1" \
+                | python3 -c 'import json, sys; sys.exit(0 if json.load(sys.stdin)["total_count"] > 0 else 1)'; then
+              arguments="--changed $BEFORE"
+            else
+              echo "No run of this workflow passed for ${BEFORE:-the commit before}: everything is checked."
+            fi
+          fi
+          echo "arguments=$arguments" >> "$GITHUB_OUTPUT"
+          echo "bin/check $arguments"
       # As a regular user, as the packages' check() runs: root passes the permission checks some tests rely on.
       # CI is named to the tests, so Notes' black-box suite cannot be left out: bin/check builds its binary first.
-      - name: Run bin/check --all
+      # A cache is saved when Cargo.lock is new. What an older cache holds of this workspace's own crates, which is
+      # most of it, is cleaned away first, or it would be saved again beside what this run builds of them: a
+      # checkout's files are newer than any cache, so they are compiled every run whatever it holds.
+      - name: Run bin/check
         timeout-minutes: 30
+        shell: bash
+        env:
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
           useradd -m builder
           chown -R builder:builder .
-          runuser -u builder -- env CI=true HOME=/home/builder CARGO_HOME="$PWD/dist/cargo-check" bin/check --all
+          as_builder=(runuser -u builder -- env CI=true HOME=/home/builder CARGO_HOME="$PWD/dist/cargo-check")
+          if [[ $CACHE_HIT != true ]]; then
+            "${as_builder[@]}" cargo metadata --no-deps --format-version 1 --locked \
+              | python3 -c 'import json, sys; print(*(p["name"] for p in json.load(sys.stdin)["packages"]), sep="\n")' \
+              | sed 's/^/-p\n/' | "${as_builder[@]}" xargs cargo clean --locked \
+              || echo "note: the older cache was not cleaned; it only costs room"
+          fi
+          set -o pipefail
+          "${as_builder[@]}" bin/check ${{ steps.scope.outputs.arguments }} 2>&1 | tee /tmp/check.log
+      # A group that was skipped has not passed: the summary says what ran and what did not.
+      - name: Say what was checked
+        id: said
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo '### bin/check ${{ steps.scope.outputs.arguments }}'
+            echo '```'
+            if grep -q '^==> what this change affects' /tmp/check.log 2>/dev/null; then
+              sed -n '/^==> what this change affects/,/^selected: /p' /tmp/check.log
+            else
+              echo 'everything: a full run'
+            fi
+            tail -n 1 /tmp/check.log 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          [[ $(tail -n 1 /tmp/check.log 2>/dev/null) != 'All checks passed.' ]] || echo "everything=true" >> "$GITHUB_OUTPUT"
+      # Saved by a run that built everything alone: one that skipped crates would save a cache without them, for
+      # every later run to find and build them anew. And not for a tag, whose cache no other run may read.
+      - name: Save Cargo's downloads and the compiled crates
+        uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true' && steps.said.outputs.everything == 'true' && github.ref_type != 'tag'
+        with:
+          path: |
+            dist/cargo-check/registry/index
+            dist/cargo-check/registry/cache
+            dist/cargo-check/git/db
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}

@@ -1,0 +1,166 @@
+# shellcheck shell=bash
+# Sourced by bin/check for `bin/check --changed [BASE]`: which groups of checks the files that differ between BASE and
+# the working tree can affect. Nothing in this file is this repository's own: its rules are the table in
+# bin/check-changed.rules, and the Cloud apps share this file as it is.
+#
+# Whatever it cannot tell runs everything, and says why: no base, a base that is no ancestor of HEAD in this clone, git
+# failing, a changed path no rule covers, nothing changed though HEAD is not the base, a table it cannot read, a
+# decision that does not name every group. It never answers "nothing" for want of knowing.
+#
+#   changed_select <rules> [base]   prints the decision and sets CHANGED_RUN: `everything`, or the groups to run
+#   changed_rules <rules>           reads the table into CHANGED_GROUPS, CHANGED_PATTERNS and CHANGED_TARGETS
+#   changed_decide                  the decision for the changed paths on its input, one a line (after changed_rules)
+#
+# The decision is one line a group, `run <group>: <why>` or `skip <group>: <why>`, or first `everything: <why>`.
+
+CHANGED_RUN=everything
+CHANGED_GROUPS=() CHANGED_PATTERNS=() CHANGED_TARGETS=()
+
+# The table: `groups: <group>...` once, then `<pattern> <group>...` a line, `#` to the end of a line a comment. A
+# pattern is matched against the whole path as bash matches one, so `*` crosses `/`. Says what is wrong and fails.
+changed_rules() {
+  local file=$1 line pattern target
+  local -a targets
+  CHANGED_GROUPS=() CHANGED_PATTERNS=() CHANGED_TARGETS=()
+  [[ -f $file && -r $file ]] || { echo "$file cannot be read"; return 1; }
+  while IFS= read -r line || [[ -n $line ]]; do
+    read -r pattern line <<< "${line%%#*}" || true
+    read -ra targets <<< "$line" || true
+    [[ -n $pattern ]] || continue
+    if [[ $pattern == groups: ]]; then
+      CHANGED_GROUPS=("${targets[@]}")
+      continue
+    fi
+    ((${#targets[@]})) || { echo "$file: $pattern names no group"; return 1; }
+    for target in "${targets[@]}"; do
+      [[ $target == everything || $target == nothing || " ${CHANGED_GROUPS[*]} " == *" $target "* ]] \
+        || { echo "$file: $pattern names $target, which is no group"; return 1; }
+    done
+    CHANGED_PATTERNS+=("$pattern")
+    CHANGED_TARGETS+=("${targets[*]}")
+  done < "$file"
+  ((${#CHANGED_GROUPS[@]})) || { echo "$file names no groups"; return 1; }
+}
+
+# Every rule a path matches counts, not the first alone; a path none matches means everything.
+changed_decide() {
+  local path index target group matched everything="" patterns
+  local -A first=() more=()
+  while IFS= read -r path; do
+    [[ -n $path ]] || continue
+    matched=0
+    for index in "${!CHANGED_PATTERNS[@]}"; do
+      # shellcheck disable=SC2053 # the right side is a pattern
+      [[ $path == ${CHANGED_PATTERNS[index]} ]] || continue
+      matched=1
+      for target in ${CHANGED_TARGETS[index]}; do
+        case $target in
+          nothing) ;;
+          everything) [[ -n $everything ]] || everything="$path changed" ;;
+          *)
+            if [[ -z ${first[$target]:-} ]]; then
+              first[$target]=$path more[$target]=0
+            elif [[ ${first[$target]} != "$path" ]]; then
+              more[$target]=$((more[$target] + 1))
+            fi
+            ;;
+        esac
+      done
+    done
+    ((matched)) || [[ -n $everything ]] || everything="no rule in the table covers $path"
+  done
+  if [[ -n $everything ]]; then
+    echo "everything: $everything"
+    return 0
+  fi
+  for group in "${CHANGED_GROUPS[@]}"; do
+    if [[ -n ${first[$group]:-} ]]; then
+      if ((more[$group])); then
+        echo "run $group: ${first[$group]} and ${more[$group]} more changed"
+      else
+        echo "run $group: ${first[$group]} changed"
+      fi
+    else
+      patterns=""
+      for index in "${!CHANGED_PATTERNS[@]}"; do
+        [[ " ${CHANGED_TARGETS[index]} " != *" $group "* ]] || patterns+="${patterns:+, }${CHANGED_PATTERNS[index]}"
+      done
+      echo "skip $group: no change in ${patterns:-anything}"
+    fi
+  done
+}
+
+# The decision for what differs between the base and the working tree, committed or not. With no base given, the base
+# is where HEAD left the remote's default branch.
+_changed_since() {
+  local base=$1 head sha ref="" candidate paths group
+  if [[ ${CHECK_ALL:-} == 1 ]]; then
+    echo "everything: CHECK_ALL=1"
+    return 0
+  fi
+  head=$(git rev-parse --verify --quiet 'HEAD^{commit}') || { echo "everything: git finds no commit here"; return 0; }
+  if [[ -z $base ]]; then
+    for candidate in "$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null)" origin/main origin/master; do
+      if [[ -n $candidate ]] && git rev-parse --verify --quiet "$candidate^{commit}" >/dev/null; then
+        ref=$candidate
+        break
+      fi
+    done
+    [[ -n $ref ]] || { echo "everything: no origin/HEAD, origin/main or origin/master here to compare with"; return 0; }
+    sha=$(git merge-base "$head" "$ref" 2>/dev/null) && [[ -n $sha ]] \
+      || { echo "everything: HEAD and $ref share no commit in this clone"; return 0; }
+  else
+    sha=$(git rev-parse --verify --quiet --end-of-options "$base^{commit}" 2>/dev/null) && [[ -n $sha ]] \
+      || { echo "everything: the base $base is no commit in this clone"; return 0; }
+    git merge-base --is-ancestor "$sha" "$head" 2>/dev/null \
+      || { echo "everything: the base $base is no ancestor of HEAD in this clone"; return 0; }
+  fi
+  # A renamed file is its old path and its new one. A path git has to quote (a newline in it) matches no rule.
+  paths=$(git -c core.quotePath=false diff --name-only --no-renames "$sha" -- 2>/dev/null \
+    && git -c core.quotePath=false ls-files --others --exclude-standard 2>/dev/null) \
+    || { echo "everything: git could not say what differs from ${sha:0:7}"; return 0; }
+  if [[ -z $paths ]]; then
+    [[ $head == "$sha" ]] || { echo "everything: nothing differs from ${sha:0:7}, though HEAD is not it"; return 0; }
+    for group in "${CHANGED_GROUPS[@]}"; do
+      echo "skip $group: nothing differs from ${sha:0:7}"
+    done
+    return 0
+  fi
+  echo "since ${sha:0:7}: $(wc -l <<< "$paths") changed"
+  changed_decide <<< "$paths"
+}
+
+# Prints the decision and sets CHANGED_RUN. A decision that is not whole (a group it does not name, or names twice) is
+# everything too, so nothing that goes wrong above can pass for "skip".
+changed_select() {
+  local rules=$1 base=${2:-} decision why group line count run=""
+  CHANGED_RUN=everything
+  if ! why=$(changed_rules "$rules"); then
+    echo "everything: $why"
+    return 0
+  fi
+  changed_rules "$rules" >/dev/null || return 0
+  decision=$(_changed_since "$base") || decision=""
+  if [[ $decision != *everything:* ]]; then
+    for group in "${CHANGED_GROUPS[@]}"; do
+      count=0
+      while IFS= read -r line; do
+        case $line in
+          "run $group: "*) count=$((count + 1)) run+=" $group" ;;
+          "skip $group: "*) count=$((count + 1)) ;;
+        esac
+      done <<< "$decision"
+      ((count == 1)) || decision="everything: the selector did not decide for $group"$'\n'"$decision"
+    done
+  fi
+  if [[ $decision == *everything:* ]]; then
+    grep -m1 '^everything: ' <<< "$decision" || echo "everything: the selector failed"
+    for group in "${CHANGED_GROUPS[@]}"; do
+      echo "run $group: everything"
+    done
+    return 0
+  fi
+  printf '%s\n' "$decision"
+  CHANGED_RUN=${run# }
+  [[ -n $CHANGED_RUN ]] || CHANGED_RUN=nothing
+}

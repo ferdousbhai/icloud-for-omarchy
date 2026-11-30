@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
-# The checks a change must pass, run on this machine. .githooks/pre-push runs it before a push
+# The checks a change must pass, run on this machine. .githooks/pre-push runs it before a push, with --changed
 # (NO_CHECK=1 skips it); enable the hook once per clone with `git config core.hooksPath .githooks`.
 #
-#   bin/check          what this change touches: the files changed since origin/main (commits and
-#                      the working tree) pick the crates to lint and test (plus the crates that depend
-#                      on them), Notes' black-box suite, the installer tests and the packaging tests.
-#   bin/check --all    everything routine (.github/workflows/check.yml runs it on every push, and the packages'
-#                      check() runs the same Rust tests on a release).
-#   bin/check --deep   --all plus the random-exploration suites (model-based and property tests),
-#                      marked #[ignore = "deep: ..."]: for hunting bugs after a big change, not for
-#                      every push. Raise their case counts with each suite's *_CASES variable.
+#   bin/check                    everything routine, as `bin/check --all` (the name it had when no argument meant
+#                                what changed): a tag's run of .github/workflows/check.yml, the nightly one and so
+#                                a release are checked so, and the packages' check() runs the same Rust tests.
+#   bin/check --changed [BASE]   only the groups of checks that the files differing between BASE and the working
+#                                tree can affect, by the table in bin/check-changed.rules; it first says which and
+#                                why, and `--list` says it and runs nothing. BASE defaults to where HEAD left the
+#                                remote's default branch. In any doubt it runs everything, as CHECK_ALL=1 makes it.
+#                                The hook and a push to main in CI run it so.
+#   bin/check --deep             everything plus the random-exploration suites (model-based and property tests),
+#                                marked #[ignore = "deep: ..."]: for hunting bugs after a big change, not for
+#                                every push. Raise their case counts with each suite's *_CASES variable.
 #
-# Always: the shared-support check (bin/check-shared-support) and its test, rustfmt, and the windows' QA scripts
-# (bin/qa). Then, as chosen:
-# clippy and the Rust tests, Notes' black-box suite (notes/tests/blackbox/), install.sh's shared add_signed_repo
+# Always: the shared-support check (bin/check-shared-support) and its test, the tests of what --changed runs, and
+# rustfmt. Then, as chosen: clippy and the Rust tests of the crates (all of them in a full run), Notes' black-box
+# suite (notes/tests/blackbox/) with them, the windows' QA scripts (bin/qa), install.sh's shared add_signed_repo
 # hash and the installers against stubbed pacman (tests/install_test.sh), and the packaging and release
 # tests (tests/packaging_test.py). The notes-sync recorded scenarios and golden corpora run with that
 # crate's tests (see notes-sync/tests/differential/README.md).
@@ -21,127 +24,134 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
-all=0 deep=0
-case ${1:-} in
---all) all=1 ;;
---deep) all=1 deep=1 ;;
-'') ;;
-*) echo "usage: bin/check [--all|--deep]" >&2; exit 2 ;;
-esac
+step() { printf '\n==> %s\n' "$*"; }
+
+usage() { echo "usage: bin/check [--all|--deep|--changed [--list] [BASE]]" >&2; exit 2; }
+all=0 deep=0 changed=0 list=0 base=""
+for argument in "$@"; do
+  case $argument in
+    --all) all=1 ;;
+    --deep) deep=1 ;;
+    --changed) changed=1 ;;
+    --list) list=1 ;;
+    -*) usage ;;
+    *) [[ -z $base ]] || usage; base=$argument ;;
+  esac
+done
+((changed)) || [[ $list == 0 && -z $base ]] || usage
+((changed == 0 || all + deep == 0)) || usage
+
+# Whether a group of checks runs: all do, unless --changed found that the change cannot affect one. A selector that
+# cannot be read, or fails, leaves all of them running.
+CHANGED_RUN=everything CHANGED_GROUPS=()
+selected() { [[ $CHANGED_RUN == everything || " $CHANGED_RUN " == *" $1 "* || " ${CHANGED_GROUPS[*]} " != *" $1 "* ]]; }
+if ((changed)); then
+  step "what this change affects (bin/check-changed.rules)"
+  # shellcheck source=bin/check-changed
+  if source bin/check-changed 2>/dev/null; then
+    changed_select bin/check-changed.rules "$base" || { CHANGED_RUN=everything; echo "everything: the selector failed"; }
+  else
+    CHANGED_RUN=everything
+    echo "everything: bin/check-changed cannot be read"
+  fi
+  # What the checks below go by, said from it, so that the decision above cannot say one thing and the run do another.
+  echo "selected: $CHANGED_RUN"
+  ((list == 0)) || exit 0
+fi
+skipped=()
 
 # Validate vendored support before the more expensive product checks.
+step "shared support"
 python3 bin/check-shared-support
 python3 tests/test_shared_support.py
 
+# The table --changed goes by: its examples, what it does in doubt, and that it follows the crates as Cargo links them.
+step "what --changed runs (bin/test-check-changed, tests/check_changed_test.py)"
+bin/test-check-changed
+python3 tests/check_changed_test.py
+
+step "rustfmt (fix with: cargo fmt --all)"
 cargo fmt --all -- --check
 
-# What changed: commits since origin/main, plus the working tree. Without origin/main, everything.
-changed=()
-if ((!all)); then
-  if base=$(git merge-base HEAD origin/main 2>/dev/null); then
-    mapfile -t changed < <({
-      git diff --name-only "$base" HEAD
-      git status --porcelain --untracked-files=all | cut -c4- | sed 's/.* -> //'
-    } | sort -u)
-  else
-    all=1
-  fi
-fi
-touched() { # touched REGEX: did a changed path match?
-  ((all)) && return 0
-  printf '%s\n' "${changed[@]}" | grep -qE "$1"
-}
-
-# Rust: a changed crate, and every crate that depends on it; workspace files mean all of them.
-crates=()
-if touched '^(Cargo\.(toml|lock)|rustfmt\.toml|\.cargo/)'; then
-  all_rust=1
-else
-  all_rust=0
-  # The metadata and the changed paths go to one small script.
-  mapfile -t crates < <(python3 - "${changed[@]}" <<'PY'
-import json, os, subprocess, sys
-meta = json.loads(subprocess.check_output(
-    ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"]))
-root = meta["workspace_root"]
-dirs = {p["name"]: os.path.relpath(os.path.dirname(p["manifest_path"]), root) for p in meta["packages"]}
-deps = {p["name"]: {d["name"] for d in p["dependencies"] if d.get("path")} for p in meta["packages"]}
-# The skill is embedded in the daemon's `icloud-session skill`.
-extra = {"docs/skills/": "icloud-sessiond"}
-hit = set()
-for path in sys.argv[1:]:
-    # The deepest crate directory holding the path (app/ui before app).
-    owner = max((n for n, d in dirs.items() if path.startswith(d + "/")), key=lambda n: len(dirs[n]), default=None)
-    if owner:
-        hit.add(owner)
-    hit |= {crate for prefix, crate in extra.items() if path.startswith(prefix)}
-grew = True
-while grew:
-    more = {n for n, ds in deps.items() if ds & hit} - hit
-    hit |= more
-    grew = bool(more)
-for name in sorted(hit):
-    print(name)
-PY
-  )
-fi
-
+# Rust: every crate in a full run, as ever. Under --changed, the crates the table names for what changed: a crate's
+# own group, and with it those of the crates that depend on it (tests/check_changed_test.py holds the table to
+# `cargo metadata`). icloud-session and icloud-app have no group: every crate links them, so a change to either is
+# a full run.
 pkgs=()
-if ((all || all_rust)); then
+if [[ $CHANGED_RUN == everything ]]; then
   pkgs=(--workspace)
-  echo "Rust: every crate" >&2
-elif ((${#crates[@]})); then
-  for c in "${crates[@]}"; do pkgs+=(-p "$c"); done
-  echo "Rust: ${crates[*]}" >&2
 else
-  echo "Rust: nothing changed, skipped" >&2
+  if selected sessiond; then pkgs+=(-p icloud-sessiond); else skipped+=(sessiond); fi
+  if selected notes-sync; then pkgs+=(-p icloud-notes-sync); else skipped+=(notes-sync); fi
+  if selected notes; then pkgs+=(-p icloud-notes); else skipped+=(notes); fi
+  if selected app-ui; then pkgs+=(-p icloud-app-ui); else skipped+=(app-ui); fi
+  if selected photos; then pkgs+=(-p icloud-photos); else skipped+=(photos); fi
+  if selected findmy; then pkgs+=(-p icloud-findmy); else skipped+=(findmy); fi
+  if selected drive; then pkgs+=(-p icloud-drive); else skipped+=(drive); fi
+  if selected reminders; then pkgs+=(-p icloud-reminders); else skipped+=(reminders); fi
 fi
 
 # Notes' black-box suite (notes/tests/blackbox/) is one of icloud-notes' tests, and fails without a binary to drive:
 # whenever that crate is tested, the binary and the real engine behind the stub one are built first and named.
-notes_bin="$(realpath -m "${CARGO_TARGET_DIR:-target}")/debug/icloud-notes"
-blackbox_ran=0
-if [[ ${pkgs[0]:-} == --workspace || " ${crates[*]} " == *" icloud-notes "* ]]; then
+if selected notes; then
+  step "Notes' binary and its engine, for the black-box suite"
   cargo build --locked -p icloud-notes -p icloud-notes-sync --bins
-  export ICLOUD_NOTES_BIN=$notes_bin
-  blackbox_ran=1
+  ICLOUD_NOTES_BIN="$(realpath -m "${CARGO_TARGET_DIR:-target}")/debug/icloud-notes"
+  export ICLOUD_NOTES_BIN
 fi
 
 if ((${#pkgs[@]})); then
+  step "clippy (${pkgs[*]})"
   cargo clippy --locked "${pkgs[@]}" --all-targets -- -D warnings
   # The sign-in window's own tests (sessiond/tests/signin.rs) drive a Chromium that draws no window, and say so
   # and pass where there is none.
+  step "cargo test (${pkgs[*]})"
   cargo test --locked "${pkgs[@]}"
-  ((deep)) && cargo test --locked "${pkgs[@]}" -- --ignored --skip catalog_timings_on_50k_assets # a benchmark, not a test
+  if ((deep)); then
+    step "the random-exploration suites"
+    cargo test --locked "${pkgs[@]}" -- --ignored --skip catalog_timings_on_50k_assets # a benchmark, not a test
+  fi
 fi
 
-# The suite drives the icloud-notes binary as a separate process, with the real engine behind the stub one, so a
-# change to the engine alone runs it too (the binary links session/ and app/, whose changes test icloud-notes, above).
-if ((blackbox_ran)); then
-  :
-elif touched '^(notes|notes-sync|session|app)/'; then
-  cargo build --locked -p icloud-notes -p icloud-notes-sync --bins
-  ICLOUD_NOTES_BIN=$notes_bin cargo test --locked -p icloud-notes --test blackbox
+# The windows driven through their QA scripts (bin/qa): built with omui's scripted QA, which the release builds and
+# the PKGBUILD's check() leave out. After the black-box suite, whose binary is built without it. Notes' window runs
+# on the real engine behind the stub one, so its build is of both.
+apps=() build=() features=()
+if selected qa-notes; then
+  apps+=(notes) build+=(-p icloud-notes -p icloud-notes-sync) features+=(icloud-notes/qa)
 else
-  echo "Notes black-box suite: unchanged, skipped" >&2
+  skipped+=(qa-notes)
+fi
+if selected qa-photos; then apps+=(photos) build+=(-p icloud-photos) features+=(icloud-photos/qa); else skipped+=(qa-photos); fi
+if selected qa-findmy; then apps+=(findmy) build+=(-p icloud-findmy) features+=(icloud-findmy/qa); else skipped+=(qa-findmy); fi
+if selected qa-reminders; then
+  apps+=(reminders) build+=(-p icloud-reminders) features+=(icloud-reminders/qa)
+else
+  skipped+=(qa-reminders)
+fi
+if ((${#apps[@]})); then
+  step "the windows' QA scripts (bin/qa ${apps[*]})"
+  cargo build --locked "${build[@]}" --bins --examples --features "$(IFS=,; echo "${features[*]}")"
+  bin/qa "${apps[@]}"
 fi
 
-# The windows driven through their QA scripts (bin/qa), on every check: built with omui's scripted QA, which the
-# release builds and the PKGBUILD's check() leave out. After the black-box suite, whose binary is built without it.
-cargo build --locked -p icloud-notes -p icloud-notes-sync -p icloud-photos -p icloud-findmy -p icloud-reminders \
-  --bins --examples --features icloud-notes/qa,icloud-photos/qa,icloud-findmy/qa,icloud-reminders/qa
-bin/qa
-
-if touched '^(install[^/]*\.sh|tests/install_test\.sh|tests/add_signed_repo\.sha256|bin/make-installers)$'; then
+if selected installer; then
+  step "the installers (tests/install_test.sh)"
   tests/install_test.sh
 else
-  echo "Installer: unchanged, skipped" >&2
+  skipped+=(installer)
 fi
 
-if touched '^(packaging/|bin/|tests/packaging_test\.py|\.github/|Cargo\.toml$|[^/]*/data/)'; then
+if selected packaging; then
+  step "packaging and release (tests/packaging_test.py)"
   python3 tests/packaging_test.py
 else
-  echo "Packaging: unchanged, skipped" >&2
+  skipped+=(packaging)
 fi
 
-printf '\nAll checks passed.\n'
+if ((${#skipped[@]})); then
+  # Not the full run's line: what was skipped has not passed.
+  printf '\nThe checks this change affects passed. Not run: %s (bin/check runs everything).\n' "${skipped[*]}"
+else
+  printf '\nAll checks passed.\n'
+fi

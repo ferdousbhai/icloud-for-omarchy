@@ -247,13 +247,27 @@ class Packaging(unittest.TestCase):
         session = (ROOT / "sessiond/data/icloud-session.desktop").read_text().splitlines()
         self.assertIn("StartupWMClass=icloud-session", session)
 
-    def test_every_push_runs_the_full_check_in_arch_with_what_the_recipe_builds_with(self):
+    def test_every_push_runs_the_check_in_arch_with_what_the_recipe_builds_with(self):
         workflow = (ROOT / ".github/workflows/check.yml").read_text()
         triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-        self.assertIn("  push:", triggers)
+        # No filter on the push: a tag's push starts the full run bin/release waits for.
+        self.assertIn("  push:\n  pull_request:", triggers)
+        # And main is checked in full every night, or when asked.
+        self.assertIn("  schedule:", triggers)
+        self.assertIn("  workflow_dispatch:", triggers)
         self.assertIn("container: archlinux:", workflow)
         # CI named to the tests, so Notes' black-box suite cannot be skipped, and as a regular user.
-        self.assertRegex(workflow, r"runuser -u builder -- env CI=true .*bin/check --all")
+        self.assertIn('as_builder=(runuser -u builder -- env CI=true ', workflow)
+        self.assertIn('"${as_builder[@]}" bin/check ${{ steps.scope.outputs.arguments }}', workflow)
+        # Everything, unless the push is to the default branch: nothing else may be given --changed.
+        scope = workflow.split("- name: What to check", 1)[1].split("- name:", 1)[0]
+        self.assertEqual(re.findall(r'arguments=("[^"]*")', scope), ['"--all"', '"--changed $BEFORE"'])
+        narrowed = scope.split('arguments="--changed $BEFORE"', 1)[0]
+        self.assertIn('if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == "refs/heads/${{ github.event.repository.default_branch }}" ]]; then', narrowed)
+        self.assertIn("status=success", narrowed)
+        self.assertEqual(workflow.count("--changed $BEFORE"), 1)
+        # A run that skipped crates saves no cache, nor does a tag's.
+        self.assertIn("if: steps.cache.outputs.cache-hit != 'true' && steps.said.outputs.everything == 'true' && github.ref_type != 'tag'", workflow)
         install = re.search(r"pacman -Syu --noconfirm --needed ([^\n]*(?:\\\n[^\n]*)*)", workflow).group(1)
         installed = set(install.replace("\\", " ").split())
         makedepends = subprocess.check_output(
@@ -277,7 +291,7 @@ class Packaging(unittest.TestCase):
     def release_fixture(self):
         root = self.suite_checkout()
         self.copy_scripts(root, "release", "collect-packages", "make-installers")
-        (root / "bin/check").write_text("#!/bin/bash\nexit 0\n")
+        (root / "bin/check").write_text('#!/bin/bash\necho "bin/check $*" >>"$LOG"\n')
         (root / "bin/check").chmod(0o755)
         (root / "install.sh").write_text("#!/bin/bash\nSIGNING_KEY_FINGERPRINT=test-key\nDEFAULT_PACKAGES=(icloud-notes)\n")
         subprocess.run(["git", "add", "."], cwd=root, check=True)
@@ -298,8 +312,8 @@ class Packaging(unittest.TestCase):
         self.stub("gh", r'''
             echo "gh $*" >>"$LOG"
             case "$1 $2" in
-                "run list") echo 42 ;;
-                "run watch") exit "${CI_EXIT:-0}" ;;
+                "run list") if [[ " $* " == *" --workflow check.yml "* ]]; then echo 41; else echo 42; fi ;;
+                "run watch") if [[ $3 == 41 ]]; then exit "${CHECK_EXIT:-0}"; else exit "${CI_EXIT:-0}"; fi ;;
                 "run view") echo true ;;
                 "run download")
                     while [[ $1 != --dir ]]; do shift; done
@@ -340,6 +354,12 @@ for arch in ("x86_64", "aarch64"):
         log = Path(self.env["LOG"]).read_text()
         self.assertIn("git push -q origin v1.2.3", log)
         self.assertIn("gh workflow run packages.yml", log)
+        # Before the version changes, what is not on main yet; before signing, the tag's own full run of Check.
+        self.assertLess(log.index("bin/check --changed\n"), log.index("cargo update"))
+        commit = subprocess.check_output(["/usr/bin/git", "rev-parse", "v1.2.3^{commit}"], cwd=root, text=True).strip()
+        self.assertIn(f"gh run list --repo ferdousbhai/icloud-for-omarchy --workflow check.yml --event push --branch v1.2.3 --commit {commit} ", log)
+        self.assertLess(log.index("gh run watch 41 "), log.index("--detach-sign"))
+        self.assertRegex(log, r'gh run view 41 .*\.headBranch == "v1\.2\.3" and \.event == "push" .*\.conclusion == "success" and \.workflowName == "Check"')
         self.assertEqual(log.count("--detach-sign"), 2 * len(PACKAGES))
         self.assertIn("gh release create v1.2.3", log)
         self.assertNotIn("verify-release", log)
@@ -369,6 +389,20 @@ for arch in ("x86_64", "aarch64"):
         self.assertEqual(tags, "")
         self.assertEqual(subprocess.check_output(["/usr/bin/git", "rev-parse", "HEAD"], cwd=root, text=True), before)
         self.assertEqual(subprocess.check_output(["/usr/bin/git", "status", "--porcelain"], cwd=root, text=True), "")
+
+    def test_release_withdraws_its_tag_and_commit_when_the_tag_s_full_check_fails(self):
+        root = self.release_fixture()
+        before = subprocess.check_output(["/usr/bin/git", "rev-parse", "HEAD"], cwd=root, text=True)
+        result = subprocess.run([str(root / "bin/release"), "1.2.3"], env=dict(self.env, CHECK_EXIT="1"), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("The full check of v1.2.3 failed", result.stderr)
+        self.assertIn("Withdrawing v1.2.3", result.stderr)
+        log = Path(self.env["LOG"]).read_text()
+        self.assertIn("git push -q origin :refs/tags/v1.2.3", log)
+        self.assertNotIn("--detach-sign", log)
+        self.assertNotIn("gh release create", log)
+        self.assertEqual(subprocess.check_output(["/usr/bin/git", "tag", "-l", "v1.2.3"], cwd=root, text=True), "")
+        self.assertEqual(subprocess.check_output(["/usr/bin/git", "rev-parse", "HEAD"], cwd=root, text=True), before)
 
     def test_native_build_shares_target_and_preserves_provenance(self):
         log = self.work / "build.log"

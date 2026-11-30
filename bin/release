@@ -16,9 +16,10 @@ gpg --batch --list-secret-keys "$fingerprint" >/dev/null
 export GPGKEY=$fingerprint
 
 # Only what is not on origin/main yet: every push already passed bin/check for what it changed, and
-# the native CI below tests everything on both architectures before anything is signed. (Before the
-# version bump, which touches Cargo.toml and would make it every crate.)
-bin/check
+# before anything is signed the native CI below tests the crates on both architectures and the tag's
+# own run of Check runs everything. (Before the version bump, which touches Cargo.toml and would
+# make it everything.)
+bin/check --changed
 sed -i "s/^version = .*/version = \"$version\"/" Cargo.toml
 cargo update --workspace --offline
 git commit -q -a -m "Release $tag"
@@ -44,6 +45,22 @@ for attempt in {1..60}; do
 done
 [[ -n $run_id ]] || withdraw "Native CI did not start"
 gh run watch "$run_id" --repo "$gh_repo" --exit-status || withdraw "Native CI failed (inspect run $run_id)"
+# A push to main may have been checked only by what it changed (bin/check --changed). The tag's own
+# run of Check (.github/workflows/check.yml) is always everything, so that is the run a release
+# needs, on the release's commit: the push of the tag above started it.
+check_id=''
+for attempt in {1..60}; do
+  check_id=$(gh run list --repo "$gh_repo" --workflow check.yml --event push \
+    --branch "$tag" --commit "$source_commit" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+  [[ -z $check_id ]] || break
+  sleep 10
+done
+[[ -n $check_id ]] || withdraw "The full check of $tag did not start"
+gh run watch "$check_id" --repo "$gh_repo" --exit-status || withdraw "The full check of $tag failed (inspect run $check_id)"
+check_valid=$(gh run view "$check_id" --repo "$gh_repo" \
+  --json headSha,headBranch,event,status,conclusion,workflowName \
+  --jq ".headSha == \"$source_commit\" and .headBranch == \"$tag\" and .event == \"push\" and .status == \"completed\" and .conclusion == \"success\" and .workflowName == \"Check\"")
+[[ $check_valid == true ]] || { echo "The full check must be a successful Check run for the tag $tag on the exact release commit; not signing." >&2; exit 1; }
 # Revalidate the completed run, not just its search result or filename.
 run_valid=$(gh run view "$run_id" --repo "$gh_repo" \
   --json headSha,headBranch,event,status,conclusion \

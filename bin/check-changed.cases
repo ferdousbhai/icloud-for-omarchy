@@ -1,0 +1,114 @@
+# Examples for bin/check-changed.rules, which bin/test-check-changed holds it to: changed paths, `=>`, and what
+# runs for them: groups (in the order the rules name them), `nothing`, or `everything`. Every line of the rules needs
+# a path here that it matches.
+
+# The crates every other links.
+session/src/output.rs                                   => everything
+session/README.md                                       => everything
+app/Cargo.toml                                          => everything
+app/src/store.rs                                        => everything
+# A new file beside app's manifest has no line of its own.
+app/README.md                                           => everything
+
+# What the four windows share.
+app/ui/src/banner.rs                                    => notes app-ui photos findmy reminders qa-notes qa-photos qa-findmy qa-reminders
+app/ui/src/i18n/en.json                                 => notes app-ui photos findmy reminders qa-notes qa-photos qa-findmy qa-reminders
+app/ui/Cargo.toml                                       => notes app-ui photos findmy reminders qa-notes qa-photos qa-findmy qa-reminders packaging
+
+# A crate nothing links: its own tests, and its window's QA where it has one.
+sessiond/src/daemon.rs                                  => sessiond
+sessiond/tests/signin.rs                                => sessiond
+sessiond/src/agent_skill.rs                             => sessiond
+notes/src/backend.rs                                    => notes qa-notes
+notes/src/bin/app/main.rs                               => notes qa-notes
+notes/tests/blackbox/sync.rs                            => notes qa-notes
+notes/tests/stubs/icloud-notes-sync                     => notes qa-notes
+notes/dev/qa/enter.jsonl                                => notes qa-notes
+photos/src/ui/window.rs                                 => photos qa-photos
+photos/README.md                                        => photos qa-photos
+photos/examples/fake_cloudkit.rs                        => photos qa-photos
+photos/dev/qa/close.after                               => photos qa-photos
+photos/src/recall_client.rs                             => photos qa-photos
+findmy/src/bin/app/devices.rs                           => findmy qa-findmy
+findmy/tests/fixtures/devices.json                      => findmy qa-findmy
+drive/src/plan.rs                                       => drive
+drive/tests/sync.rs                                     => drive
+reminders/src/folder.rs                                 => reminders qa-reminders
+reminders/dev/qa/lists.jsonl                            => reminders qa-reminders
+# Two apps in one change.
+notes/src/sync.rs photos/src/app.rs                     => notes photos qa-notes qa-photos
+drive/src/engine.rs sessiond/src/apple.rs AGENTS.md     => sessiond drive
+
+# What Cargo does not know of: the engine Notes runs, the skill compiled into the daemon, the QA's runner, and what
+# the packaging and installer tests read.
+notes-sync/src/cmd/push.rs                              => notes-sync notes qa-notes
+notes-sync/tests/differential/cassettes/tiny-clone.json => notes-sync notes qa-notes
+docs/skills/icloud/SKILL.md                             => sessiond
+bin/qa                                                  => qa-notes qa-photos qa-findmy qa-reminders
+drive/Cargo.toml                                        => drive packaging
+notes-sync/Cargo.toml                                   => notes-sync notes qa-notes packaging
+session/Cargo.toml                                      => everything
+photos/data/icloud-photos.desktop                       => photos qa-photos packaging
+sessiond/data/icloud-session.desktop                    => sessiond packaging
+drive/data/icloud-drive.service                         => drive packaging
+packaging/PKGBUILD                                      => installer packaging
+install.sh                                              => installer packaging
+
+# The tests of the installers, the recipe and the release, and the scripts they run.
+tests/install_test.sh                                   => installer
+tests/add_signed_repo.sha256                            => installer
+tests/packaging_test.py                                 => packaging
+bin/make-installers                                     => installer packaging
+bin/arch-run                                            => installer packaging
+bin/build-packages                                      => installer packaging
+bin/collect-packages                                    => installer packaging
+bin/release                                             => installer packaging
+bin/verify-release                                      => installer packaging
+bin/build                                               => installer
+bin/dev-install                                         => installer
+bin/dev-uninstall                                       => installer
+
+# What the build and the check are made of.
+Cargo.toml                                              => everything
+Cargo.lock                                              => everything
+rustfmt.toml                                            => everything
+bin/check                                               => everything
+bin/check-changed                                       => everything
+bin/check-changed.rules                                 => everything
+bin/check-changed.cases                                 => everything
+bin/test-check-changed                                  => everything
+tests/check_changed_test.py                             => everything
+.githooks/pre-push                                      => everything
+.github/workflows/check.yml                             => everything
+.github/workflows/packages.yml                          => everything
+.github/workflows/verify-release.yml                    => everything
+# One such file among others still runs everything.
+notes/src/backend.rs Cargo.lock                         => everything
+
+# Prose, pictures, and what always runs.
+AGENTS.md                                               => nothing
+CLAUDE.md                                               => nothing
+README.md                                               => nothing
+SHARED_SUPPORT.md                                       => nothing
+LICENSE                                                 => nothing
+NOTICE                                                  => nothing
+docs/CLI.md                                             => nothing
+docs/screenshots/tour.webp                              => nothing
+.agents/skills/faster-ci/SKILL.md                       => nothing
+.claude/skills/faster-ci                                => nothing
+.gitignore                                              => nothing
+.git-blame-ignore-revs                                  => nothing
+.github/FUNDING.yml                                     => nothing
+shared-support.json                                     => nothing
+bin/check-shared-support                                => nothing
+tests/test_shared_support.py                            => nothing
+AGENTS.md docs/CLI.md README.md                         => nothing
+
+# A path no rule covers: a new folder, a new script, a new test.
+web/index.html                                          => everything
+contacts/src/lib.rs                                     => everything
+bin/new-script                                          => everything
+tests/new_test.py                                       => everything
+.cargo/config.toml                                      => everything
+rust-toolchain.toml                                     => everything
+AGENTS.md scripts/thing.sh                              => everything

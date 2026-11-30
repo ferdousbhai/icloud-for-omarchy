@@ -1,0 +1,170 @@
+#!/bin/bash
+# The test of `bin/check --changed`, which bin/check runs every time. Nothing in this file is this repository's own:
+# the Cloud apps share it as it is, with bin/check-changed.
+#
+# First the table: each line of bin/check-changed.cases decides as it says, every rule in bin/check-changed.rules has
+# a case, and bin/check asks for the groups the table names and no other. Then bin/check itself, on a made-up
+# repository with rules of its own, where it must run everything: no base, a base this clone lacks or that HEAD does
+# not descend from, nothing changed since a base HEAD has left, no git, a table or a selector it cannot read.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+# From a hook in a linked worktree git is told which repository it is in; the made-up one must not be this one.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars 2>/dev/null) CHECK_ALL
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+
+source bin/check-changed
+failed=0 count=0
+fail() { echo "bin/test-check-changed: $*" >&2; failed=1; }
+
+# A decision as the cases write one: `everything`, `nothing`, or the groups that run.
+outcome() {
+  local verb group run=""
+  if grep -q '^everything: ' <<< "$1"; then
+    echo everything
+    return
+  fi
+  while read -r verb group _; do
+    [[ $verb != run ]] || run+="${run:+ }${group%:}"
+  done <<< "$1"
+  echo "${run:-nothing}"
+}
+
+changed_rules bin/check-changed.rules || { fail "bin/check-changed.rules cannot be read"; exit 1; }
+seen=()
+while IFS= read -r line || [[ -n $line ]]; do
+  line=${line%%#*}
+  [[ $line == *'=>'* ]] || { [[ -z ${line// /} ]] || fail "bin/check-changed.cases: no => in: $line"; continue; }
+  read -ra paths <<< "${line%%=>*}"
+  read -ra wanted <<< "${line#*=>}"
+  got=$(outcome "$(printf '%s\n' "${paths[@]}" | changed_decide)")
+  [[ $got == "${wanted[*]}" ]] || fail "${paths[*]}: expected ${wanted[*]}, decided $got"
+  seen+=("${paths[@]}")
+  count=$((count + 1))
+done < bin/check-changed.cases
+
+for pattern in "${CHANGED_PATTERNS[@]}"; do
+  covered=0
+  for path in "${seen[@]}"; do
+    # shellcheck disable=SC2053 # the right side is a pattern
+    [[ $path == $pattern ]] && covered=1 && break
+  done
+  ((covered)) || fail "bin/check-changed.cases has no path for the rule $pattern"
+done
+
+# A group bin/check never asks for would be decided and never run; one it asks for that the table lacks, never skipped.
+asked=$(grep -oE '\bselected [a-z][a-z0-9_-]*' bin/check | sed 's/^selected //' | sort -u | tr '\n' ' ')
+named=$(printf '%s\n' "${CHANGED_GROUPS[@]}" | sort -u | tr '\n' ' ')
+[[ $asked == "$named" ]] || fail "bin/check asks for the groups: $asked; bin/check-changed.rules names: $named"
+
+# bin/check on a made-up repository: a/ is group one, b/ group two, lock everything, doc.md nothing.
+work=$(mktemp -d)
+trap 'rm -rf "${work:?}"' EXIT
+repo=$work/repo
+commit() { git -C "$repo" add -A && git -C "$repo" -c user.name=Test -c user.email=test@example.com commit -qm "$1"; }
+mkdir -p "$repo/bin" "$repo/a" "$repo/b"
+git init -q -b main "$repo"
+cp bin/check bin/check-changed "$repo/bin/"
+printf '%s\n' 'groups: one two' 'a/* one' 'b/* two' 'lock everything' 'doc.md nothing' 'bin/* everything' \
+  > "$repo/bin/check-changed.rules"
+touch "$repo/a/x" "$repo/b/x" "$repo/lock" "$repo/doc.md"
+commit base
+base=$(git -C "$repo" rev-parse HEAD)
+
+# expect <outcome> <what> [VARIABLE=value...] [-- argument...]: `bin/check --changed --list` there decides so.
+expect() {
+  local expected=$1 what=$2 output got
+  shift 2
+  local -a environment=()
+  while (($#)) && [[ $1 != -- ]]; do environment+=("$1"); shift; done
+  (($# == 0)) || shift
+  count=$((count + 1))
+  output=$(cd "$repo" && env "${environment[@]}" bin/check --changed --list "$@" 2>&1) \
+    || { fail "$what: bin/check --changed --list failed: $output"; return 0; }
+  got=$(outcome "$output")
+  [[ $got == "$expected" ]] || fail "$what: expected $expected, decided $got: $output"
+  # What bin/check then goes by is what was decided.
+  grep -qxF "selected: $expected" <<< "$output" || fail "$what: expected $expected to be selected: $output"
+  # --list runs nothing: the decision is all it prints.
+  [[ $(grep -c '^==> ' <<< "$output") == 1 ]] || fail "$what: --list ran a check: $output"
+}
+
+expect nothing "nothing changed since the base HEAD is at" -- "$base"
+expect everything "CHECK_ALL=1" CHECK_ALL=1 -- "$base"
+expect everything "no base, and no remote to take one from"
+expect everything "a base that is no commit" -- 1234567890123456789012345678901234567890
+expect everything "a base that is no name" -- origin/gone
+
+echo edit >> "$repo/a/x"
+expect one "a change not committed" -- "$base"
+git -C "$repo" add a/x
+echo edit >> "$repo/doc.md"
+expect one "a change staged, beside one that runs nothing" -- "$base"
+touch "$repo/b/new"
+expect "one two" "a new file git does not track yet" -- "$base"
+touch "$repo/new"
+expect everything "a new file no rule covers" -- "$base"
+rm "$repo/new"
+commit second
+expect "one two" "changes committed since the base" -- "$base"
+second=$(git -C "$repo" rev-parse HEAD)
+expect nothing "nothing changed since the second commit" -- "$second"
+
+git -C "$repo" update-ref refs/remotes/origin/main "$base"
+expect "one two" "no base given: where HEAD left origin/main"
+git -C "$repo" update-ref refs/remotes/origin/trunk "$second"
+git -C "$repo" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
+expect nothing "no base given: origin/HEAD before origin/main"
+git -C "$repo" symbolic-ref -d refs/remotes/origin/HEAD
+
+git -C "$repo" rm -q b/x
+expect two "a file removed" -- "$second"
+git -C "$repo" mv a/x c
+expect everything "a file moved to where no rule covers" -- "$second"
+git -C "$repo" reset -q --hard "$second"
+
+echo edit >> "$repo/lock"
+commit third
+git -C "$repo" checkout -q "$second" -- lock
+commit "third, undone"
+expect everything "nothing differs from the base, which HEAD has left" -- "$second"
+
+git -C "$repo" checkout -q -b side "$base"
+echo edit >> "$repo/doc.md"
+commit side
+expect everything "a base HEAD does not descend from" -- "$second"
+expect nothing "a change that runs nothing" -- "$base"
+
+git clone -q --depth 1 "file://$repo" "$work/shallow"
+repo=$work/shallow expect everything "a base a shallow clone lacks" -- "$base"
+
+mv "$repo/bin/check-changed.rules" "$work/rules"
+expect everything "no table of rules" -- "$base"
+printf '%s\n' 'groups: one two' 'a/* three' > "$repo/bin/check-changed.rules"
+expect everything "a rule that names no group of the table's" -- "$base"
+printf '%s\n' 'a/* one' > "$repo/bin/check-changed.rules"
+expect everything "a table that names no groups" -- "$base"
+printf '%s\n' 'groups: one two' 'a/* one' 'b/*' > "$repo/bin/check-changed.rules"
+expect everything "a rule with no group" -- "$base"
+cp "$work/rules" "$repo/bin/check-changed.rules"
+mv "$repo/bin/check-changed" "$work/selector"
+expect everything "no selector" -- "$base"
+printf '%s\n' 'changed_select() { echo "run one: so it says"; CHANGED_RUN=one; }' 'CHANGED_RUN=one' 'if' > "$repo/bin/check-changed"
+expect everything "a selector bash cannot read to its end" -- "$base"
+echo 'changed_select() { echo "skip one: so it says"; CHANGED_RUN=nothing; false; }' > "$repo/bin/check-changed"
+expect everything "a selector that fails" -- "$base"
+cp "$work/selector" "$repo/bin/check-changed"
+
+mkdir -p "$work/plain/bin"
+cp "$repo"/bin/* "$work/plain/bin/"
+repo=$work/plain expect everything "no git repository" GIT_CEILING_DIRECTORIES="$work"
+
+for arguments in --list "$base" "--changed --nonsense" "--changed $base $base"; do
+  # shellcheck disable=SC2086 # the arguments, apart
+  if (cd "$repo" && bin/check $arguments) >/dev/null 2>&1; then
+    fail "bin/check $arguments was accepted"
+  fi
+done
+
+((failed == 0)) || exit 1
+echo "ok - bin/check --changed: $count decisions as expected; in doubt it runs everything"

@@ -257,7 +257,8 @@ file (`bin/dev-uninstall` undoes it).
 
 ```bash
 bin/build                       # every package; or name some: bin/build icloud-photos
-bin/check                        # rustfmt, clippy, the Rust tests and Notes' black-box suite, the installer checks
+bin/check                       # rustfmt, clippy, the Rust tests and Notes' black-box suite, the windows' QA scripts, the installer checks
+bin/check --changed             # only what the files changed since origin/main can affect (the pre-push hook runs it so)
 tests/install_test.sh           # the installers alone: stubbed pacman, scratch /etc in a user namespace
 cargo test -p icloud-findmy     # one crate
 ```
@@ -284,8 +285,9 @@ older per-app tags remain historical. Development packages add
 `.r<count>.<commit>` to the suite version. `bin/release` refuses a version
 that is not newer than the current one, so installations always upgrade.
 
-`bin/release` updates that one version and the lockfile, runs `bin/check`,
-commits and tags, then dispatches native x86_64 and ARM CI at that commit.
+`bin/release` updates that one version and the lockfile, runs `bin/check --changed`,
+commits and tags, then dispatches native x86_64 and ARM CI at that commit, and
+waits for the tag's own full run of the Check workflow as well.
 One split `packaging/PKGBUILD` builds and tests the workspace once and emits
 all seven independently installable packages. Before signing,
 `bin/collect-packages` checks the complete package set, source commit,

@@ -1,0 +1,88 @@
+# What `bin/check --changed` runs for a changed path: this repository's rules, read by bin/check-changed (whose
+# header has the form). Every rule a path matches counts; a path no rule matches runs everything, so a new folder is
+# checked in full until it has a line here. bin/check-changed.cases has an example for each line, and
+# bin/test-check-changed fails a line that has none.
+#
+# What bin/check runs whatever changed is not here: the shared support and its test, rustfmt and the tests of these
+# rules, a few seconds together.
+#
+#   sessiond notes-sync notes app-ui photos findmy drive reminders
+#                 clippy and cargo test of that one crate (notes: with its black-box suite, on the binary and the
+#                 real engine built for it)
+#   qa-notes qa-photos qa-findmy qa-reminders
+#                 that app's window built with feature `qa` and driven through its dev/qa scripts (bin/qa)
+#   installer     tests/install_test.sh: the scripts' syntax, the installers on a stubbed pacman
+#   packaging     tests/packaging_test.py: the recipe, the release and build scripts, the workflow
+
+groups: sessiond notes-sync notes app-ui photos findmy drive reminders qa-notes qa-photos qa-findmy qa-reminders installer packaging
+
+# A crate, and the crates Cargo links it into: tests/check_changed_test.py holds these lines to `cargo metadata`, so
+# a dependency added between two crates fails the check until its line here follows. A new crate has no line, and
+# runs everything until it has. An app's folder holds what its QA runs on too: its dev/qa scripts and the fake Apple
+# server in examples/.
+session/*                                 everything  # icloud-session: every crate links it
+app/Cargo.toml                            everything  # icloud-app: every crate but icloud-session links it
+app/src/*                                 everything
+app/ui/*                                  app-ui notes photos findmy reminders qa-notes qa-photos qa-findmy qa-reminders  # icloud-app-ui: the four windows
+sessiond/*                                sessiond
+notes-sync/*                              notes-sync
+notes/*                                   notes qa-notes
+photos/*                                  photos qa-photos
+findmy/*                                  findmy qa-findmy
+drive/*                                   drive
+reminders/*                               reminders qa-reminders
+
+# What Cargo does not know of.
+notes-sync/*                              notes qa-notes  # Notes runs the engine as a separate process: its black-box suite drives the real one and reads tests/differential/cassettes, and the QA's stub engine hands on to it
+docs/skills/*                             sessiond    # sessiond/src/cli.rs compiles SKILL.md into `icloud-session skill`
+bin/qa                                    qa-notes qa-photos qa-findmy qa-reminders  # the runner of every app's scripts, with Notes' seeded vault in it
+*/Cargo.toml                              packaging   # the packaging test reads every crate's version
+*/data/*                                  packaging   # the packaging test reads the desktop entries and icons the recipe installs
+packaging/*                               packaging installer  # bin/make-installers takes the apps from the recipe; the installer test parses it
+install.sh                                installer packaging  # the packaging test runs it on a stubbed pacman, and holds its apps to the recipe's
+
+# The installers', the recipe's and the release's own tests, and the scripts they run or parse (bash -n is the
+# installer test's).
+tests/install_test.sh                     installer
+tests/add_signed_repo.sha256              installer
+tests/packaging_test.py                   packaging
+bin/make-installers                       installer packaging
+bin/arch-run                              installer packaging
+bin/build-packages                        installer packaging
+bin/collect-packages                      installer packaging
+bin/release                               installer packaging
+bin/verify-release                        installer packaging
+bin/build                                 installer
+bin/dev-install                           installer
+bin/dev-uninstall                         installer
+
+# What the build and the check themselves are made of.
+Cargo.toml                                everything
+Cargo.lock                                everything
+rustfmt.toml                              everything
+bin/check                                 everything
+bin/check-changed*                        everything
+bin/test-check-changed                    everything
+tests/check_changed_test.py               everything
+.githooks/*                               everything
+.github/workflows/*                       everything
+
+# Checked by what always runs, or by nothing bin/check has: prose, pictures, the shared support's record and its
+# checker (bin/check-shared-support, tests/test_shared_support.py), and agent skills kept for working here
+# (.agents/skills, with Claude Code's links to them in .claude/skills), which nothing builds, ships or tests: the
+# skill the command installs is docs/skills/, above.
+AGENTS.md                                 nothing
+CLAUDE.md                                 nothing
+README.md                                 nothing
+SHARED_SUPPORT.md                         nothing
+LICENSE                                   nothing
+NOTICE                                    nothing
+docs/*                                    nothing
+.agents/*                                 nothing
+.claude/*                                 nothing
+.gitignore                                nothing
+.git-blame-ignore-revs                    nothing
+.github/FUNDING.yml                       nothing
+shared-support.json                       nothing
+bin/check-shared-support                  nothing
+tests/test_shared_support.py              nothing
