@@ -20,6 +20,26 @@ GROUPS = {
         'cloud-mail/crates/cloudmail-gtk/src/recall_client.rs',
         'cloud-calendar/crates/cloud-calendar-gtk/src/recall_client.rs',
     ],
+    # What `bin/check --changed` runs: the selector and its test. Each repository's rules are its own
+    # (bin/check-changed.rules and .cases), and Omacloud has a selector of another design.
+    'check-changed': [
+        'icloud-for-omarchy/bin/check-changed',
+        'cloud-mail/bin/check-changed',
+        'cloud-calendar/bin/check-changed',
+        'cloud-contacts/bin/check-changed',
+    ],
+    'test-check-changed': [
+        'icloud-for-omarchy/bin/test-check-changed',
+        'cloud-mail/bin/test-check-changed',
+        'cloud-calendar/bin/test-check-changed',
+        'cloud-contacts/bin/test-check-changed',
+    ],
+    # The push hook. Cloud Mail's also releases a pushed version tag and Omacloud's is its own, so neither is here.
+    'pre-push': [
+        'icloud-for-omarchy/.githooks/pre-push',
+        'cloud-calendar/.githooks/pre-push',
+        'cloud-contacts/.githooks/pre-push',
+    ],
 }
 MANIFEST = 'shared-support.json'
 REPOS = sorted({member.split('/')[0] for members in GROUPS.values() for member in members})

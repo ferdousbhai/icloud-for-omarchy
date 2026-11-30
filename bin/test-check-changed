@@ -1,6 +1,6 @@
 #!/bin/bash
 # The test of `bin/check --changed`, which bin/check runs every time. Nothing in this file is this repository's own:
-# the Cloud apps share it as it is, with bin/check-changed.
+# every repository that has it has it as it is here, with bin/check-changed.
 #
 # First the table: each line of bin/check-changed.cases decides as it says, every rule in bin/check-changed.rules has
 # a case, and bin/check asks for the groups the table names and no other. Then bin/check itself, on a made-up

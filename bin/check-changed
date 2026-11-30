@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Sourced by bin/check for `bin/check --changed [BASE]`: which groups of checks the files that differ between BASE and
 # the working tree can affect. Nothing in this file is this repository's own: its rules are the table in
-# bin/check-changed.rules, and the Cloud apps share this file as it is.
+# bin/check-changed.rules, and every repository that has this file has it as it is here.
 #
 # Whatever it cannot tell runs everything, and says why: no base, a base that is no ancestor of HEAD in this clone, git
 # failing, a changed path no rule covers, nothing changed though HEAD is not the base, a table it cannot read, a
