@@ -5,14 +5,14 @@
 {"do":"shot","path":"tree.png"}
 
 # The arrows from the start: Down to a folder, Right unfolds it, Down to a note, which opens as the arrows rest on
-# it, and Return goes on to its text (on a note not open yet, Return opens it and stays in the tree, as a click does).
+# it, and Return goes on to its text.
 {"do":"key","keys":"Down"}
 {"do":"key","keys":"Right"}
 {"do":"wait","role":"list-item","name":"Trip ideas","visible":true}
 {"do":"key","keys":"Down"}
 {"do":"key","keys":"Down"}
-# The tree opens the note the arrows reach once the app is idle, and Enter goes on to the editor only from a note that
-# is open: so the note is waited for, as a person would see it before pressing Enter.
+# The note opens by the arrows alone, the keyboard still in the tree (enter.jsonl presses Return without waiting for
+# that).
 {"do":"wait","role":"text-box","name":"Note","focused":false,"text":"Trip ideas\nKyoto in spring for the cherry blossoms.\n"}
 {"do":"key","keys":"Return"}
 {"do":"wait","role":"text-box","name":"Note","focused":true,"text":"# Trip ideas\nKyoto in spring for the cherry blossoms.\n"}

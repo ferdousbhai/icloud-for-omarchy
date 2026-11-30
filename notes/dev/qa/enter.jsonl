@@ -1,0 +1,21 @@
+# Notes on a scratch vault and the stub engine: Return in the tree. Right after the arrows it goes on to the text of
+# the note they reached, though the window opens that note only once it is idle, which it may not have been yet:
+# nothing is waited for between the keys, which is the test.
+{"do":"wait","role":"list-item","name":"Notes","visible":true}
+{"do":"wait","role":"label","name":"Ready.","visible":true}
+{"do":"key","keys":"Down"}
+{"do":"key","keys":"Right"}
+{"do":"wait","role":"list-item","name":"Trip ideas","visible":true}
+{"do":"key","keys":"Down"}
+{"do":"key","keys":"Down"}
+{"do":"key","keys":"Return"}
+{"do":"wait","role":"text-box","name":"Note","focused":true,"text":"# Trip ideas\nKyoto in spring for the cherry blossoms.\n"}
+
+# Return on a note the arrows did not bring the keyboard to opens it and stays in the tree, as a click does; Return
+# again goes on to its text.
+{"do":"focus","role":"list-item","name":"Groceries"}
+{"do":"key","keys":"Return"}
+{"do":"wait","role":"text-box","name":"Note","focused":false,"text":"Groceries\nmilk, eggs, sourdough from the bakery\n\nWeekend\n- [ ] oat milk\n- [x] coffee\n"}
+{"do":"key","keys":"Return"}
+{"do":"wait","role":"text-box","name":"Note","focused":true,"text":"# Groceries\nmilk, eggs, sourdough from the bakery\n\nWeekend\n- [ ] oat milk\n- [x] coffee\n"}
+{"do":"quit"}

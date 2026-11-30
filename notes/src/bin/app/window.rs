@@ -121,6 +121,10 @@ pub struct Ui {
     tree_summary: gtk::Label,
     /// The tree's open folders ("" is All Notes).
     pub expanded: RefCell<Vec<String>>,
+    /// Set from an arrow key in the tree until the window is next idle and
+    /// opens the note the arrows reached: that note, once the list has moved
+    /// the keyboard to it (none for a folder).
+    reached: RefCell<Option<Option<Item>>>,
     pub editor: Editor,
     pub conflicts: Conflicts,
     pub strip: Strip,
@@ -405,6 +409,7 @@ impl Window {
                 folder_title,
                 list_summary,
                 expanded: RefCell::new(saved.expanded),
+                reached: RefCell::default(),
                 editor,
                 conflicts,
                 strip,
@@ -1118,7 +1123,10 @@ impl Ui {
     /// Enter in the tree. A folder of the list goes on to its notes; one of
     /// the tree opens and unfolds, or folds when it was open and selected
     /// already. A note opens and goes on to the editor (in the tree, a click
-    /// on a note that is not open yet only opens it).
+    /// on a note that is not open yet only opens it). The note the tree's
+    /// arrows have just reached counts as open, though it opens only when the
+    /// window is next idle: Enter goes on to the editor however soon after
+    /// the arrows it comes.
     fn activate(self: &Rc<Self>, item: &Item) {
         match item {
             Item::Folder(folder) if self.narrow.get() => {
@@ -1133,10 +1141,11 @@ impl Ui {
             Item::Note { folder, file } => {
                 let path = icloud_notes_path(folder, file);
                 let open = self.backend.borrow().current_path() == path;
+                let reached = self.reached.take().flatten().as_ref() == Some(item);
                 if !open && !self.open_note(folder, file) {
                     return;
                 }
-                if open || !self.narrow.get() {
+                if open || reached || !self.narrow.get() {
                     self.to_editor();
                 }
             }
@@ -1203,10 +1212,12 @@ impl Ui {
                 Key::Up | Key::Down | Key::Home | Key::End | Key::Page_Up | Key::Page_Down
             ) {
                 // The list moves the keyboard, then the note it lands on opens.
+                ui.reached.replace(Some(None));
                 let weak = ui.weak();
                 let list = list.clone();
                 glib::idle_add_local_once(move || {
                     if let Some(ui) = weak.upgrade() {
+                        ui.reached.take();
                         ui.open_focused_note(&list);
                     }
                 });
@@ -1251,6 +1262,18 @@ impl Ui {
                 }
                 _ => false,
             }
+        });
+        // Which note the arrows reached is known once the list has moved the
+        // keyboard: Enter that comes before the window is idle goes by it.
+        let weak = self.weak();
+        self.lists.tree.connect_local("move-cursor", true, move |values| {
+            let ui = weak.upgrade()?;
+            let row = values.first()?.get::<gtk::ListBox>().ok()?.focus_child();
+            let item = row.and_downcast::<gtk::ListBoxRow>().as_ref().and_then(lists::item_of);
+            if let Some(reached) = ui.reached.borrow_mut().as_mut() {
+                *reached = item.filter(|item| matches!(item, Item::Note { .. }));
+            }
+            None
         });
         // Escape in the editor walks back out to the list (one pane at a
         // time, the split itself goes back to the sidebar).
