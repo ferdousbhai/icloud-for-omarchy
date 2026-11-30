@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Where a GitHub Actions workflow's time goes, from its recent runs.
+
+  ci-times [--repo OWNER/NAME] [--workflow FILE] [--branch NAME] [--runs N] [--all]
+
+For each job of the last N finished runs (default 8, successful ones unless --all):
+how long it waited for a runner, how long it ran, and each step's median and
+slowest time. Needs the `gh` CLI, signed in. Reads only.
+
+A step's time is to the second and is the most a fix to it could save, not a saving.
+"""
+import argparse, json, statistics, subprocess, sys
+from collections import defaultdict
+from datetime import datetime
+
+
+def gh(*args):
+    out = subprocess.run(["gh", *args], capture_output=True, text=True)
+    if out.returncode:
+        sys.exit(out.stderr.strip() or "gh failed")
+    return json.loads(out.stdout)
+
+
+def at(text):
+    return datetime.fromisoformat(text.replace("Z", "+00:00")) if text else None
+
+
+def seconds(start, end):
+    return (at(end) - at(start)).total_seconds() if start and end else None
+
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+p.add_argument("--repo")
+p.add_argument("--workflow")
+p.add_argument("--branch")
+p.add_argument("--runs", type=int, default=8)
+p.add_argument("--all", action="store_true", help="failed and cancelled runs too")
+a = p.parse_args()
+
+repo = a.repo or gh("repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
+listing = ["run", "list", "--repo", repo, "--limit", str(a.runs),
+           "--json", "databaseId,workflowName,conclusion,createdAt,headBranch,event"]
+if a.workflow:
+    listing += ["--workflow", a.workflow]
+if a.branch:
+    listing += ["--branch", a.branch]
+listing += ["--status", "completed"] if a.all else ["--status", "success"]
+runs = gh(*listing)
+if not runs:
+    sys.exit("no finished runs match")
+
+# (workflow, job) -> lists
+waited, ran, steps, order = defaultdict(list), defaultdict(list), defaultdict(lambda: defaultdict(list)), {}
+whole = defaultdict(list)
+for run in runs:
+    jobs = gh("api", f"repos/{repo}/actions/runs/{run['databaseId']}/jobs?per_page=100")["jobs"]
+    ends = [at(j["completed_at"]) for j in jobs if j.get("completed_at")]
+    if ends:
+        whole[run["workflowName"]].append((max(ends) - at(run["createdAt"])).total_seconds())
+    for job in jobs:
+        if job.get("conclusion") == "skipped":
+            continue
+        key = (run["workflowName"], job["name"])
+        # A job is runnable when it is created; one behind `needs` is created when those finish.
+        w, r = seconds(job.get("created_at"), job.get("started_at")), seconds(job.get("started_at"), job.get("completed_at"))
+        if w is not None:
+            waited[key].append(w)
+        if r is not None:
+            ran[key].append(r)
+        for step in job.get("steps") or []:
+            s = seconds(step.get("started_at"), step.get("completed_at"))
+            if s is not None and step.get("conclusion") != "skipped":
+                steps[key][step["name"]].append(s)
+                order.setdefault(key, {}).setdefault(step["name"], step["number"])
+
+med = lambda xs: statistics.median(xs) if xs else 0
+print(f"{repo}: {len(runs)} runs" + ("" if a.all else " (successful)"))
+for name, times in whole.items():
+    print(f"\n# {name}: from push to done, median {med(times):.0f} s, slowest {max(times):.0f} s (n={len(times)})")
+    for key in sorted((k for k in ran if k[0] == name), key=lambda k: -med(ran[k])):
+        print(f"\n  {key[1]}: ran {med(ran[key]):.0f} s (slowest {max(ran[key]):.0f}), "
+              f"waited for a runner {med(waited[key]):.0f} s (longest {max(waited[key] or [0]):.0f}), n={len(ran[key])}")
+        for step in sorted(steps[key], key=lambda s: order[key][s]):
+            t = steps[key][step]
+            if med(t) >= 2 or max(t) >= 10:
+                print(f"    {med(t):6.0f} s  (slowest {max(t):4.0f}, n={len(t)})  {step}")

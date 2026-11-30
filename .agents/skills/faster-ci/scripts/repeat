@@ -1,0 +1,52 @@
+#!/bin/bash
+# Run a command many times and count how often it fails, as a busy or small machine would run it.
+#
+#   repeat [-n TIMES] [-c CORES] [-l] [-x] -- COMMAND...
+#
+#   -n TIMES   how many runs (default 20)
+#   -c CORES   keep the command to this many processors (taskset), as a CI runner has: 4 on GitHub's Linux runners
+#   -l         keep every processor busy meanwhile, so that anything racing on time loses now and then
+#   -x         stop at the first failure (to catch one, when the count doesn't matter)
+#
+# A failed run's output is kept in $REPEAT_LOGS (default: a new folder under ${TMPDIR:-/tmp}), named by its number.
+# Exit status: 0 if every run passed, 1 otherwise. Judged by the command's exit status alone.
+set -uo pipefail
+times=20 cores="" load=0 first=0
+while getopts "n:c:lx" opt; do
+  case $opt in
+    n) times=$OPTARG ;; c) cores=$OPTARG ;; l) load=1 ;; x) first=1 ;;
+    *) sed -n '2,12p' "$0" >&2; exit 2 ;;
+  esac
+done
+shift $((OPTIND - 1))
+(($#)) || { sed -n '2,12p' "$0" >&2; exit 2; }
+
+logs=${REPEAT_LOGS:-$(mktemp -d "${TMPDIR:-/tmp}/repeat.XXXXXX")}
+mkdir -p "$logs"
+burners=()
+stop() { ((${#burners[@]})) && kill "${burners[@]}" 2>/dev/null; }
+trap stop EXIT
+if ((load)); then
+  for _ in $(seq "$(nproc)"); do
+    (while :; do :; done) &
+    burners+=($!)
+  done
+fi
+run=("$@")
+[[ -z $cores ]] || run=(taskset -c "0-$((cores - 1))" "$@")
+
+failed=0 slowest=0 total=0 done=0
+for i in $(seq "$times"); do
+  start=$(date +%s%N)
+  if "${run[@]}" >"$logs/$i.log" 2>&1; then rm -f "$logs/$i.log"; else failed=$((failed + 1)); echo "run $i: FAILED ($logs/$i.log)"; fi
+  took=$((($(date +%s%N) - start) / 1000000)) # milliseconds
+  total=$((total + took))
+  ((took > slowest)) && slowest=$took
+  done=$i
+  ((first && failed)) && break
+done
+mean=$((total / done))
+printf '%d of %d runs failed; mean %d.%d s, slowest %d.%d s%s%s\n' "$failed" "$done" \
+  $((mean / 1000)) $((mean % 1000 / 100)) $((slowest / 1000)) $((slowest % 1000 / 100)) \
+  "${cores:+; on $cores processors}" "$( ((load)) && echo '; machine kept busy')"
+((failed == 0))
