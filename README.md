@@ -257,8 +257,8 @@ file (`bin/dev-uninstall` undoes it).
 
 ```bash
 bin/build                       # every package; or name some: bin/build icloud-photos
-bin/check                       # rustfmt, clippy, the Rust tests and Notes' black-box suite, the windows' QA scripts, the installer checks
-bin/check --changed             # only what the files changed since origin/main can affect (the pre-push hook runs it so)
+bin/check                       # only what the files changed since origin/main can affect (the pre-push hook runs it so)
+bin/check --all                 # everything: rustfmt, clippy, the Rust tests and Notes' black-box suite, the windows' QA scripts, the installer checks
 tests/install_test.sh           # the installers alone: stubbed pacman, scratch /etc in a user namespace
 cargo test -p icloud-findmy     # one crate
 ```

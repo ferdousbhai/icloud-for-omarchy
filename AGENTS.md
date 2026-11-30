@@ -107,8 +107,9 @@ Cargo workspace (`Cargo.toml`):
 ## Commands
 
 ```sh
-bin/check                      # everything routine, as `bin/check --all`: rustfmt, clippy -D warnings, all Rust tests, Notes' black-box suite, the QA scripts, installer + packaging tests (a release's package build runs the same but the QA scripts)
+bin/check                      # as `bin/check --changed`: only what the files changed since origin/main can affect
 bin/check --changed [BASE]     # only the groups of checks the files changed since BASE can affect (default: since origin/main), by bin/check-changed.rules; says which first, `--list` says it and runs nothing; in doubt, or with CHECK_ALL=1, everything (the pre-push hook, and CI on a push to main)
+bin/check --all                # everything routine: rustfmt, clippy -D warnings, all Rust tests, Notes' black-box suite, the QA scripts, installer + packaging tests (a release's package build runs the same but the QA scripts)
 bin/check --deep               # everything plus the random-exploration suites (#[ignore = "deep: ..."]): bug hunting after big changes, not every push
 bin/build [icloud-photos ...] # release binaries into target/release/
 cargo test -p icloud-findmy   # one crate

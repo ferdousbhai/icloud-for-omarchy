@@ -2,14 +2,15 @@
 # The checks a change must pass, run on this machine. .githooks/pre-push runs it before a push, with --changed
 # (NO_CHECK=1 skips it); enable the hook once per clone with `git config core.hooksPath .githooks`.
 #
-#   bin/check                    everything routine, as `bin/check --all` (the name it had when no argument meant
-#                                what changed): a tag's run of .github/workflows/check.yml, the nightly one and so
-#                                a release are checked so, and the packages' check() runs the same Rust tests.
+#   bin/check                    as `bin/check --changed`: only what the files changed since the remote's default
+#                                branch can affect. What a developer runs while working.
 #   bin/check --changed [BASE]   only the groups of checks that the files differing between BASE and the working
 #                                tree can affect, by the table in bin/check-changed.rules; it first says which and
 #                                why, and `--list` says it and runs nothing. BASE defaults to where HEAD left the
 #                                remote's default branch. In any doubt it runs everything, as CHECK_ALL=1 makes it.
 #                                The hook and a push to main in CI run it so.
+#   bin/check --all              everything routine: a tag's run of .github/workflows/check.yml, the nightly one and
+#                                so a release are checked so, and the packages' check() runs the same Rust tests.
 #   bin/check --deep             everything plus the random-exploration suites (model-based and property tests),
 #                                marked #[ignore = "deep: ..."]: for hunting bugs after a big change, not for
 #                                every push. Raise their case counts with each suite's *_CASES variable.
@@ -40,6 +41,8 @@ for argument in "$@"; do
 done
 ((changed)) || [[ $list == 0 && -z $base ]] || usage
 ((changed == 0 || all + deep == 0)) || usage
+# No argument is --changed: a plain run does not check what the change cannot reach.
+((all + deep + changed)) || changed=1
 
 # Whether a group of checks runs: all do, unless --changed found that the change cannot affect one. A selector that
 # cannot be read, or fails, leaves all of them running.
@@ -151,7 +154,7 @@ fi
 
 if ((${#skipped[@]})); then
   # Not the full run's line: what was skipped has not passed.
-  printf '\nThe checks this change affects passed. Not run: %s (bin/check runs everything).\n' "${skipped[*]}"
+  printf '\nThe checks this change affects passed. Not run: %s (bin/check --all runs everything).\n' "${skipped[*]}"
 else
   printf '\nAll checks passed.\n'
 fi
