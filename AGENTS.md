@@ -17,10 +17,10 @@ Cargo workspace (`Cargo.toml`):
   (cloud-calendar pins it by git `rev`), so keep its API stable.
 - `sessiond/` — `icloud-sessiond`: the daemon (`daemon.rs`), Apple auth (`apple.rs`), keyring
   (`secrets.rs`), cookies, the sign-in window (`src/bin/signin.rs`, the `icloud-session-signin` command, over
-  `src/signin/`: the system's Chromium in a private window of its own, started by `browser.rs` and spoken to over
+  `src/signin/`: the system's Chromium-family browser (`browser::FAMILY`, the first installed: Chromium, Chrome, Brave, Brave Origin, Edge) in a private window of its own, started by `browser.rs` and spoken to over
   the DevTools protocol on a pipe, never a port; `scripts.rs` is what runs in Apple's pages; no toolkit and no web
-  engine is linked, which `tests/links.rs` holds both binaries to; `tests/signin.rs` drives a real Chromium that
-  draws no window against a stand-in for Apple on loopback, and passes without one), D-Bus activation files in
+  engine is linked, which `tests/links.rs` holds both binaries to; `tests/signin.rs` drives that browser, which
+  draws no window, against a stand-in for Apple on loopback, names it on stderr, and passes without one), D-Bus activation files in
   `data/`.
 - `notes-sync/` — `icloud-notes-sync`, the Notes sync engine (Rust port of icloud-md): CloudKit
   (`cloudkit/`), Markdown (`md/`), vault (`vault/`), commands (`cmd/`). Recorded scenarios and
@@ -116,9 +116,10 @@ cargo fmt --all               # max_width = 120 (rustfmt.toml)
 bin/build-packages "$(uname -m)" # native Arch packages; no Docker
 ```
 
-Build deps: rust, sqlite, gtk4, libshumate (findmy). Run deps beside them: chromium (the sign-in window; its
-tests in `sessiond/tests/signin.rs` need it too, and say so and pass where it is missing, as in CI and the
-package build). Notes' window tests run gtk4's `gtk4-broadwayd`. GitHub's Ubuntu runners use `bin/arch-run` with `arch-install-scripts` to build
+Build deps: rust, sqlite, gtk4, libshumate (findmy). Run deps beside them: a Chromium-family browser, whichever the
+owner has (the sign-in window; an optional dependency of the package, never a required one, which would install a
+browser the owner removed; its tests in `sessiond/tests/signin.rs` drive the same one, and say so and pass where
+there is none, as in CI and the package build). Notes' window tests run gtk4's `gtk4-broadwayd`. GitHub's Ubuntu runners use `bin/arch-run` with `arch-install-scripts` to build
 in a disposable native Arch chroot; local package builds run directly as a regular
 Arch user. Release installer checks also use fresh chroots, never the host.
 CI: every push runs `.github/workflows/check.yml`, which is `bin/check` in an Arch container (as a regular
@@ -153,7 +154,7 @@ sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds th
 - The sign-in window holds the whole web session while it is open. Keep what `sessiond/src/signin/browser.rs`
   lists at its top: a private (incognito) window, so no file holds the session; a mode-700 profile under
   `$XDG_RUNTIME_DIR`, removed; the DevTools protocol on a pipe, and a browser that listens on a TCP port refused
-  (the owner's `chromium-flags.conf` may name one, so it is not read); the password and the cookies on stdin and
+  (the owner's flags file, `chromium-flags.conf` or the other browsers' own, may name one, so it is not read); the password and the cookies on stdin and
   the pipe only, never an argument, a file or a line of the log. Never run `icloud-session-signin` in a test or to
   try something: it opens Apple's real page in a window on the desktop. `icloud_sessiond::signin::run` takes the
   stand-in's `Site` and `Display::Hidden`.

@@ -1,16 +1,20 @@
-//! Chromium for the sign-in window: started with a profile of its own and
-//! spoken to over the DevTools protocol on a pair of pipes only this process
-//! holds (`--remote-debugging-pipe`), never a port.
+//! The browser for the sign-in window, one of the Chromium family the owner
+//! has ([`FAMILY`]): started with a profile of its own and spoken to over the
+//! DevTools protocol on a pair of pipes only this process holds
+//! (`--remote-debugging-pipe`), never a port.
 //!
 //! - The window is a private (incognito) one, so the browser keeps the web
 //!   session in memory and writes none of it into the profile. The profile
 //!   is a mode-700 directory under `$XDG_RUNTIME_DIR` holding one setting
 //!   (below), removed when the window ends; one a killed window left is
 //!   removed by the next.
-//! - The owner's `chromium-flags.conf` is not read (the launcher finds it
-//!   through `$XDG_CONFIG_HOME`, which is the private directory's here): it
-//!   may name extensions to load and a debugging port. A debugging port
-//!   given before our arguments is taken back by an empty one, and
+//! - The owner's flags file is not read (`chromium-flags.conf`,
+//!   `chrome-flags.conf`, `brave-flags.conf`, `brave-origin-flags.conf`,
+//!   `microsoft-edge-stable-flags.conf`: each launcher finds its own through
+//!   `$XDG_CONFIG_HOME`, which is the private directory's here), nor the
+//!   variables the launchers take flags from ([`LAUNCHER_FLAGS`]): they may
+//!   name extensions to load and a debugging port. A debugging port given
+//!   before our arguments is taken back by an empty one, and
 //!   [`Browser::refuse_listening`] refuses a browser that listens anyway.
 //! - Apple's sign-in form is a frame of another site (idmsa.apple.com in
 //!   www.icloud.com), whose cookies a private window refuses: the profile's
@@ -19,6 +23,7 @@
 //!   window.
 
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -33,6 +38,54 @@ const CALL: Duration = Duration::from_secs(15);
 /// The private directories' name, followed by the window's process id.
 const DIR_PREFIX: &str = "icloud-session-signin-";
 
+/// The browsers the window can be, as the commands Omarchy installs them under (`omarchy install browser`), in
+/// the order they are looked for: Chromium, Omarchy's own, then Chrome, Brave, Brave Origin and Edge. All are
+/// Chromium with a launcher in front that puts the flags of its own file before ours.
+pub const FAMILY: [&str; 5] = [
+    "chromium",
+    "google-chrome-stable",
+    "brave",
+    "brave-origin",
+    "microsoft-edge-stable",
+];
+
+/// The variables those launchers take flags from besides their file (Chromium's, Chrome's, Edge's, and the
+/// arrays Brave's builds its arguments in).
+const LAUNCHER_FLAGS: [&str; 5] = [
+    "CHROMIUM_USER_FLAGS",
+    "CHROME_USER_FLAGS",
+    "EDGE_USER_FLAGS",
+    "FLAG_LIST",
+    "CONF_LIST",
+];
+
+/// The browser to start: `named` (`$ICLOUD_SESSION_BROWSER`, a command or a path), or the first of [`FAMILY`] on
+/// `$PATH`.
+pub fn find(named: Option<&Path>) -> Result<PathBuf, String> {
+    find_on(&std::env::var_os("PATH").unwrap_or_default(), named)
+}
+
+fn find_on(path: &OsStr, named: Option<&Path>) -> Result<PathBuf, String> {
+    match named {
+        Some(program) => find_program(path, program).ok_or_else(|| {
+            format!(
+                "{} (ICLOUD_SESSION_BROWSER) is not installed; the sign-in window needs a Chromium-family browser",
+                program.display()
+            )
+        }),
+        None => FAMILY
+            .iter()
+            .find_map(|name| find_program(path, Path::new(name)))
+            .ok_or_else(|| {
+                format!(
+                    "the sign-in window needs a Chromium-family browser and found none of {}: install one (omarchy \
+                     install browser chromium) or name one in ICLOUD_SESSION_BROWSER",
+                    FAMILY.join(", ")
+                )
+            }),
+    }
+}
+
 /// Where the window is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Display {
@@ -45,8 +98,8 @@ pub enum Display {
 
 /// What a browser is started with.
 pub struct Launch<'a> {
-    /// `chromium`, or the path of one.
-    pub program: &'a Path,
+    /// The browser named (`$ICLOUD_SESSION_BROWSER`); `None` is the first of [`FAMILY`] found ([`find`]).
+    pub program: Option<&'a Path>,
     /// The directory the private one is made in (`$XDG_RUNTIME_DIR`).
     pub runtime: &'a Path,
     pub display: Display,
@@ -80,12 +133,12 @@ pub struct Browser {
     dir: PathBuf,
 }
 
-/// The program on `$PATH`, as the shell would find it.
-fn find_program(program: &Path) -> Option<PathBuf> {
+/// The program on `path` (`$PATH`), as the shell would find it.
+fn find_program(path: &OsStr, program: &Path) -> Option<PathBuf> {
     if program.components().count() > 1 {
         return program.is_file().then(|| program.to_path_buf());
     }
-    std::env::split_paths(&std::env::var_os("PATH")?)
+    std::env::split_paths(path)
         .map(|dir| dir.join(program))
         .find(|p| p.is_file())
 }
@@ -156,12 +209,7 @@ fn private_dir(runtime: &Path, first_parties: &[String]) -> std::io::Result<Path
 impl Browser {
     /// Starts the browser with one window on a blank page.
     pub fn launch(launch: &Launch) -> Result<Browser, String> {
-        let program = find_program(launch.program).ok_or_else(|| {
-            format!(
-                "{} is not installed; the sign-in window is Chromium (sudo pacman -S chromium)",
-                launch.program.display()
-            )
-        })?;
+        let program = find(launch.program)?;
         let dir = private_dir(launch.runtime, launch.first_parties).map_err(|e| {
             format!(
                 "making the sign-in window's profile in {}: {e}",
@@ -179,6 +227,8 @@ impl Browser {
                 // No port, whatever a launcher added before these arguments.
                 "--remote-debugging-port=",
                 "--incognito",
+                // Edge's name for the same; the others do not know it.
+                "--inprivate",
                 "--no-first-run",
                 "--no-default-browser-check",
                 // The profile lives minutes, in memory (the runtime directory): no components fetched into it.
@@ -196,8 +246,11 @@ impl Browser {
         }
         command
             .arg("--app=about:blank")
-            .env("XDG_CONFIG_HOME", dir.join("config"))
-            .env_remove("CHROMIUM_USER_FLAGS")
+            .env("XDG_CONFIG_HOME", dir.join("config"));
+        for name in LAUNCHER_FLAGS {
+            command.env_remove(name);
+        }
+        command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(if launch.verbose {
@@ -386,6 +439,39 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
+    fn the_first_of_the_family_installed_is_the_browser() {
+        let bin = tempfile::tempdir().unwrap();
+        let install = |name: &str| std::fs::write(bin.path().join(name), "").unwrap();
+        let found = || find_on(bin.path().as_os_str(), None);
+        let error = found().unwrap_err();
+        assert!(
+            error.contains("chromium, google-chrome-stable, brave, brave-origin, microsoft-edge-stable")
+                && error.contains("omarchy install browser chromium")
+                && error.contains("ICLOUD_SESSION_BROWSER"),
+            "{error}"
+        );
+        // Not of the family, whatever else is a browser.
+        install("firefox");
+        assert!(found().is_err());
+        install("microsoft-edge-stable");
+        install("google-chrome-stable");
+        assert_eq!(found().unwrap(), bin.path().join("google-chrome-stable"));
+        install("chromium");
+        assert_eq!(found().unwrap(), bin.path().join("chromium"));
+        // The one named is the one used, as a command or a path, and no other when it is missing.
+        let named = |name: &str| find_on(bin.path().as_os_str(), Some(Path::new(name)));
+        assert_eq!(
+            named("microsoft-edge-stable").unwrap(),
+            bin.path().join("microsoft-edge-stable")
+        );
+        assert!(
+            named("vivaldi")
+                .unwrap_err()
+                .contains("vivaldi (ICLOUD_SESSION_BROWSER) is not installed")
+        );
+    }
+
+    #[test]
     fn the_private_directory_is_this_user_s_alone_and_allows_the_frames_cookies() {
         let runtime = tempfile::tempdir().unwrap();
         let dir = private_dir(runtime.path(), &["icloud.com".into(), "apple.com".into()]).unwrap();
@@ -444,7 +530,7 @@ mod tests {
     fn a_missing_browser_is_said_so() {
         let runtime = tempfile::tempdir().unwrap();
         let launch = Launch {
-            program: Path::new("/nonexistent/chromium"),
+            program: Some(Path::new("/nonexistent/chromium")),
             runtime: runtime.path(),
             display: Display::Hidden,
             first_parties: &[],
@@ -454,7 +540,10 @@ mod tests {
             verbose: false,
         };
         let error = Browser::launch(&launch).err().unwrap();
-        assert!(error.contains("is not installed"), "{error}");
+        assert!(
+            error.starts_with("/nonexistent/chromium (ICLOUD_SESSION_BROWSER) is not installed"),
+            "{error}"
+        );
         assert_eq!(
             std::fs::read_dir(runtime.path()).unwrap().count(),
             0,

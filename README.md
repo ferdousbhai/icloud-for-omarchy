@@ -59,8 +59,8 @@ field has the keyboard.
 Each app has one name, Omarchy's way: `icloud-photos`, `icloud-notes`,
 `icloud-findmy` and `icloud-reminders` are the command, the package, the
 desktop entry, the icon, and the window's Wayland app id (Hyprland's
-`class`); `<name> open` opens the window. The sign-in window is Chromium's
-(an app window, as Omarchy's web apps are), so its app id is Chromium's
+`class`); `<name> open` opens the window. The sign-in window is the browser's
+(an app window, as Omarchy's web apps are), so its app id is the browser's
 own, not `icloud-session`. After upgrading from an earlier version: a Hyprland window rule
 that matched the old class (`com.ferdousbhai.IcloudPhotos` and the like)
 needs the short name instead, and a launcher that pinned or ranked the old desktop
@@ -250,7 +250,7 @@ the move. icloud-notes' release tags `v0.1.0`...`v0.3.8` are here as
 ## Development
 
 Needs `rust`, `sqlite`, `gtk4` and `libshumate` (findmy); the sign-in
-window is the system's `chromium`. The apps talk to the icloud-session
+window is the system's Chromium-family browser (Chromium, Chrome, Brave, Brave Origin or Edge, the first found). The apps talk to the icloud-session
 daemon over D-Bus; for development without the package, `bin/dev-install`
 puts a release build of it in `~/.local/bin` with a user D-Bus activation
 file (`bin/dev-uninstall` undoes it).

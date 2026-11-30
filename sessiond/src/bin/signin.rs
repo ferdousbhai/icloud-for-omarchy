@@ -1,4 +1,4 @@
-//! `icloud-session-signin`: Apple's own sign-in page in a Chromium window
+//! `icloud-session-signin`: Apple's own sign-in page in a Chromium-family browser's window
 //! of its own (`icloud_sessiond::signin`). When the page has signed in,
 //! prints one JSON object to stdout and exits 0; closing the window, or any
 //! other failure, exits 1, and a failure prints nothing on stdout (Omarchy's
@@ -36,10 +36,12 @@
 //!   and puts them in the jar before the page loads.
 //!
 //! Environment:
-//! - `ICLOUD_SESSION_BROWSER`: the browser, `chromium` on `$PATH` when
-//!   unset. Its launcher's `chromium-flags.conf` is not read.
+//! - `ICLOUD_SESSION_BROWSER`: the browser, a command or a path; unset, the
+//!   first of `chromium`, `google-chrome-stable`, `brave`, `brave-origin`
+//!   and `microsoft-edge-stable` on `$PATH`. Its launcher's flags file
+//!   (`chromium-flags.conf`, `chrome-flags.conf`, ...) is not read.
 //! - `ICLOUD_SESSION_SIGNIN_UA`: `safari` for a macOS Safari user agent,
-//!   any other value is used verbatim; unset keeps Chromium's own.
+//!   any other value is used verbatim; unset keeps the browser's own.
 //! - `ICLOUD_SESSION_SIGNIN_TRACE`: set (not `0`) to log each frame's form
 //!   fields (never values) and the page's requests to stderr, with the
 //!   browser's own messages.

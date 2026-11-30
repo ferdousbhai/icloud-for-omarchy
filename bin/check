@@ -103,8 +103,8 @@ fi
 if ((${#pkgs[@]})); then
   step "clippy (${pkgs[*]})"
   cargo clippy --locked "${pkgs[@]}" --all-targets -- -D warnings
-  # The sign-in window's own tests (sessiond/tests/signin.rs) drive a Chromium that draws no window, and say so
-  # and pass where there is none.
+  # The sign-in window's own tests (sessiond/tests/signin.rs) drive the Chromium-family browser found (Chromium, Chrome,
+  # Brave, Edge), which draws no window, and say which; where there is none they say so and pass.
   step "cargo test (${pkgs[*]})"
   cargo test --locked "${pkgs[@]}"
   if ((deep)); then

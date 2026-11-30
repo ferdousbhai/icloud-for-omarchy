@@ -1,5 +1,5 @@
 //! The sign-in window against a stand-in for Apple on loopback, in a real
-//! Chromium that draws no window (`Display::Hidden`, as `--autofill` starts).
+//! browser that draws no window (`Display::Hidden`, as `--autofill` starts).
 //! Nothing here reaches Apple, the keyring or the desktop.
 //!
 //! The stand-in has Apple's shape: a landing page (`www.icloud.localhost`)
@@ -7,9 +7,10 @@
 //! a `/validate` on a third host, Find My on a fourth, and a host that is
 //! not Apple's at all. Chromium resolves `*.localhost` to loopback itself.
 //!
-//! These tests need Chromium (`chromium` on `$PATH`, or
-//! `$ICLOUD_SESSION_BROWSER`) and say so and pass without it: CI and the
-//! package build do not install one.
+//! These tests drive the browser the window itself would start
+//! (`browser::find`: `$ICLOUD_SESSION_BROWSER`, or the first of the Chromium
+//! family on `$PATH`) and name it on stderr, past the harness's capture; with
+//! none they say so there and pass: CI and the package build install none.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use icloud_sessiond::cookies::{Cookie, FIND_MY, HSA_TRUST, TOKEN};
-use icloud_sessiond::signin::browser::Display;
+use icloud_sessiond::signin::browser::{self, Display};
 use icloud_sessiond::signin::{Options, Outcome, Site, run};
 use serde_json::{Value, json};
 use tiny_http::{Header, Method, Response, Server};
@@ -316,28 +317,29 @@ fn stand_in(script: Script, runtime: &Path, extra_port: Option<u16>) -> StandIn 
     StandIn { port, seen }
 }
 
-/// The browser the tests drive, or `None` (said once per test) when there is none.
-fn chromium() -> Option<PathBuf> {
-    let program = std::env::var_os("ICLOUD_SESSION_BROWSER")
+/// The browser the tests drive, found as the window finds its own, or `None` when there is none. Which it is,
+/// or that the tests drive nothing, is said once, on the process's own stderr: the harness shows a passing
+/// test's `eprintln!` to nobody.
+fn family_browser() -> Option<PathBuf> {
+    use std::io::Write;
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let named = std::env::var_os("ICLOUD_SESSION_BROWSER")
         .filter(|p| !p.is_empty())
-        .map_or_else(|| PathBuf::from("chromium"), PathBuf::from);
-    let found = if program.components().count() > 1 {
-        program.is_file()
-    } else {
-        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| d.join(&program).is_file())
-    };
-    if !found {
-        eprintln!(
-            "{} not found: skipping the sign-in window's browser test",
-            program.display()
-        );
-    }
-    found.then_some(program)
+        .map(PathBuf::from);
+    let found = browser::find(named.as_deref());
+    SAID.call_once(|| {
+        let line = match &found {
+            Ok(program) => format!("the sign-in window's tests drive {}\n", program.display()),
+            Err(e) => format!("the sign-in window's tests drive no browser and pass: {e}\n"),
+        };
+        let _ = std::io::stderr().write_all(line.as_bytes());
+    });
+    found.ok()
 }
 
 /// A launcher in front of the browser, as a distribution's is: it records its arguments and the
 /// configuration directory it was given, and adds `before` and `after` to the browser's arguments.
-/// `drop` names one argument it leaves out.
+/// `drop` is a `case` pattern of the arguments it leaves out.
 fn launcher(dir: &Path, browser: &Path, before: &str, after: &str, drop: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("launcher");
@@ -348,12 +350,16 @@ printf '%s\n' "$XDG_CONFIG_HOME" > '{dir}/config-home'
 echo $$ > '{dir}/pid'
 for a in "$@"; do
   shift
-  [ "$a" = '{drop}' ] || set -- "$@" "$a"
+  case "$a" in
+    {drop}) ;;
+    *) set -- "$@" "$a" ;;
+  esac
 done
 exec '{browser}' {before} "$@" {after}
 "#,
         dir = dir.display(),
         browser = browser.display(),
+        drop = if drop.is_empty() { "''" } else { drop },
     );
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -370,7 +376,7 @@ struct Bench {
 
 impl Bench {
     fn new() -> Option<Bench> {
-        let browser = chromium()?;
+        let browser = family_browser()?;
         Some(Bench {
             dir: tempfile::tempdir().unwrap(),
             runtime: tempfile::tempdir().unwrap(),
@@ -398,7 +404,7 @@ impl Bench {
             find,
             jar,
             credentials: credentials.map(|(id, pw)| (id.to_owned(), pw.to_owned())),
-            browser,
+            browser: Some(browser),
             runtime: self.runtime.path().to_path_buf(),
             display: Display::Hidden,
             unseen: Duration::from_secs(8),
@@ -658,8 +664,9 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// A launcher's own flags come before the window's (Arch's and Omarchy's read them from
-/// `chromium-flags.conf`): a debugging port among them is taken back, so the session is on no port.
+/// A launcher's own flags come before the window's (each browser's reads them from a file of its own:
+/// `chromium-flags.conf`, `chrome-flags.conf`): a debugging port among them is taken back, so the session is on
+/// no port.
 #[test]
 fn a_debugging_port_the_launcher_adds_is_taken_back() {
     let Some(bench) = Bench::new() else { return };
@@ -705,7 +712,7 @@ fn a_window_that_is_not_private_is_refused() {
         ..Script::default()
     };
     let apple = stand_in(script, bench.runtime.path(), None);
-    let through = launcher(bench.dir.path(), &bench.browser, "", "", "--incognito");
+    let through = launcher(bench.dir.path(), &bench.browser, "", "", "--incognito|--inprivate");
     match run(&apple.site(), &bench.options_through(through, false, vec![], None)) {
         Outcome::Failed(e) => assert!(e.contains("did not open a private window"), "{e}"),
         other => panic!("{other:?}"),
@@ -730,7 +737,7 @@ fn window_to_be_killed() {
         find: false,
         jar: vec![],
         credentials: None,
-        browser: launcher(&dir, &chromium().unwrap(), "", "", ""),
+        browser: Some(launcher(&dir, &family_browser().unwrap(), "", "", "")),
         runtime,
         display: Display::Hidden,
         unseen: Duration::ZERO,
@@ -749,13 +756,39 @@ fn window_to_be_killed() {
 
 /// The daemon ends a window by killing it (a SignOut): the browser ends with it, since only the
 /// window held its pipes, and the profile it could not remove is removed by the next window.
+///
+/// That window's process is one of its own, so it is also the one given an owner's flags, in every file and
+/// variable a launcher of the family reads: the browser's own launcher, which runs here, passes none of them on.
 #[test]
 fn a_killed_window_takes_its_browser_with_it() {
     let Some(bench) = Bench::new() else { return };
+    const OWNER_S: &str = "--icloud-session-test-owner-s-flag";
+    let config = bench.dir.path().join("owner-s-config");
+    std::fs::create_dir(&config).unwrap();
+    for file in [
+        "chromium-flags.conf",
+        "chrome-flags.conf",
+        "brave-flags.conf",
+        "brave-origin-flags.conf",
+        "microsoft-edge-stable-flags.conf",
+    ] {
+        std::fs::write(config.join(file), format!("{OWNER_S}\n")).unwrap();
+    }
     let mut window = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "window_to_be_killed", "--ignored", "--nocapture"])
         .env("SIGNIN_TEST_DIR", bench.dir.path())
         .env("SIGNIN_TEST_RUNTIME", bench.runtime.path())
+        .env("XDG_CONFIG_HOME", &config)
+        .envs(
+            [
+                "CHROMIUM_USER_FLAGS",
+                "CHROME_USER_FLAGS",
+                "EDGE_USER_FLAGS",
+                "FLAG_LIST",
+                "CONF_LIST",
+            ]
+            .map(|name| (name, OWNER_S)),
+        )
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -772,8 +805,15 @@ fn a_killed_window_takes_its_browser_with_it() {
     });
     let browser: u32 = bench.recorded("pid").trim().parse().unwrap();
     assert!(Path::new(&format!("/proc/{browser}")).exists());
+    let command = std::fs::read(format!("/proc/{browser}/cmdline")).unwrap_or_default();
     window.kill().unwrap();
     window.wait().unwrap();
+    // The browser's command, as it shows it (one line, its switches written its own way), has the window's
+    // arguments and not the owner's.
+    let command = String::from_utf8_lossy(&command);
+    assert!(command.contains("--remote-debugging-pipe"), "{command}");
+    assert!(!command.contains(OWNER_S), "{command}");
+    assert!(!bench.recorded("args").contains(OWNER_S));
     wait("the browser outlived its window", &|| {
         !Path::new(&format!("/proc/{browser}")).exists()
     });

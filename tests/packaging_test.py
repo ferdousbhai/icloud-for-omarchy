@@ -205,11 +205,17 @@ class Packaging(unittest.TestCase):
             self.assertIn("_package_gtk_app", body)
             # The Lucide icons omui compiles into the window are ISC (NOTICE).
             self.assertIn("license=('MIT' 'ISC')", body)
-        # The sign-in window is Chromium, with nothing of omui's in its command: the package is MIT alone, and
-        # depends on the browser, not on a web engine to link.
+        # The sign-in window is the owner's Chromium-family browser, with nothing of omui's in its command: the
+        # package is MIT alone, links no web engine, and requires no one browser (that would install Chromium
+        # again where the owner took Chrome): each the window can be is an optional dependency.
         session = recipe.split("package_icloud-session() {", 1)[1].split("\n}", 1)[0]
         self.assertNotIn("license=", session)
-        self.assertIn("'chromium'", session)
+        depends = re.search(r"\bdepends=\(([^)]*)\)", session).group(1)
+        self.assertNotRegex(depends, r"chrom|brave|edge")
+        self.assertIn("'xdg-utils'", depends)
+        optional = re.search(r"optdepends=\(([^)]*)\)", session).group(1)
+        for browser in ["chromium", "google-chrome", "brave-bin", "brave-origin-bin", "microsoft-edge-stable-bin"]:
+            self.assertIn(f"'{browser}: ", optional)
         self.assertNotRegex(session, r"webkit|gst-plugins|_gtk_links")
 
     def test_an_app_is_installed_under_its_one_name(self):

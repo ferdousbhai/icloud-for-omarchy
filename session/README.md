@@ -8,12 +8,13 @@ Photos use it instead of signing in themselves.
 |---|---|---|
 | `icloud-session` (`session/`) | – | client library the apps link |
 | `icloud-sessiond` (`sessiond/`) | `icloud-sessiond` | D-Bus user service, the only owner of the session |
-| | `icloud-session-signin` | the sign-in window the daemon runs: Apple's page in the system's Chromium |
+| | `icloud-session-signin` | the sign-in window the daemon runs: Apple's page in the Chromium-family browser the system has |
 | | `icloud-session` | CLI for scripts and debugging: the same executable as `icloud-sessiond`, run by this name (a symlink) |
 
 Requirements: an Apple ID with Advanced Data Protection off and "Access
-iCloud Data on the Web" on. Runtime: `chromium` (the sign-in window), a
-D-Bus session bus. No systemd unit, no Python, no Node, and no toolkit or
+iCloud Data on the Web" on. Runtime: a Chromium-family browser (the sign-in
+window: Chromium, Chrome, Brave, Brave Origin or Edge, see
+[The sign-in window](#the-sign-in-window)), a D-Bus session bus. No systemd unit, no Python, no Node, and no toolkit or
 web engine linked.
 
 ## Design
@@ -29,7 +30,7 @@ winding down, in the middle of a change (see [Files](#files)).
 
 - **Sign-in.** `SignIn()` runs `icloud-session-signin`, a window showing
   `https://www.icloud.com/`: Apple's own page, so every 2FA flavour and
-  "Trust this browser" work. The window is the system's Chromium, started
+  "Trust this browser" work. The window is the system's browser, started
   for this alone (see [The sign-in window](#the-sign-in-window)): a private
   window, so the session is in memory only; the
   device trust any window leaves (icloud.com's `X-APPLE-WEBAUTH-HSA-TRUST`, the
@@ -306,7 +307,7 @@ Exit codes, the table every iCloud tool shares ([docs/CLI.md](../docs/CLI.md)):
 | `$XDG_STATE_HOME/icloud-session/sign-out-reason` (0600) | daemon | `SignOutReason` as text, written at a sign-out, removed by a sign-in; absent before anyone ever signed in. |
 | Secret Service (keyring), default collection | daemon | The device trust: one item labelled `iCloud device trust (icloud-session): <apple id>`, attributes `application=icloud-session`, `kind=trust`, its secret JSON `{dsid, cookies}`: the account it is the trust of, and the cookies "Trust this browser" left (`X-APPLE-WEBAUTH-HSA-TRUST`, idmsa.apple.com's `DES…`), handed to the next sign-in window. A window's own trust replaces it; a sign-in whose window captured none keeps it only if it is the same account's (another Apple ID's goes: it would not help, and costs a 2FA prompt at most). A bare cookie list from an older daemon is the trust of the account signed in when it is read, and named when kept. Kept when Apple ends the session or a password is forgotten; removed by `SignOut()`. |
 | `$XDG_DATA_HOME/icloud-session/webkit/`, `$XDG_CACHE_HOME/icloud-session/webkit/` | sign-in windows up to v0.9.4 | their WebKit profile, the web session in plaintext (`cookies.sqlite`). The window keeps none now; the daemon deletes both at start. |
-| `$XDG_RUNTIME_DIR/icloud-session-signin-<pid>-<n>/` (0700) | sign-in window, while it is open | Chromium's profile for this one window (`profile/`) and an empty configuration directory (`config/`). The window is a private one, so no cookie, password or page is written here: the profile holds Chromium's own bookkeeping and one setting, which lets Apple's sign-in frame keep its cookies. Removed when the window ends; one a killed window left is removed by the next window (and by the end of the login session, with the rest of the runtime directory). |
+| `$XDG_RUNTIME_DIR/icloud-session-signin-<pid>-<n>/` (0700) | sign-in window, while it is open | The browser's profile for this one window (`profile/`) and an empty configuration directory (`config/`). The window is a private one, so no cookie, password or page is written here: the profile holds the browser's own bookkeeping and one setting, which lets Apple's sign-in frame keep its cookies. Removed when the window ends; one a killed window left is removed by the next window (and by the end of the login session, with the rest of the runtime directory). |
 
 `$XDG_STATE_HOME` defaults to `~/.local/state`, `$XDG_DATA_HOME` to
 `~/.local/share`, `$XDG_CACHE_HOME` to `~/.cache`. Every daemon
@@ -459,9 +460,9 @@ never yields and `watch_forever` returns at once.
 |---|---|---|
 | `ICLOUD_SESSION_MOCK`, `ICLOUD_SESSION_MOCK_URL` | client library | off, `http://127.0.0.1:8765` |
 | `ICLOUD_SESSION_SIGNIN_BIN` | daemon | `icloud-session-signin` beside `icloud-sessiond`, else on `PATH` |
-| `ICLOUD_SESSION_SIGNIN_TRACE` | sign-in window | off; `1` reports the page's form fields, buttons and requests (never values) on stderr, with Chromium's own messages |
-| `ICLOUD_SESSION_SIGNIN_UA` | sign-in window | Chromium's own user agent; `safari` for a macOS Safari one, anything else verbatim |
-| `ICLOUD_SESSION_BROWSER` | sign-in window | `chromium` on `PATH`; a path names another Chromium |
+| `ICLOUD_SESSION_SIGNIN_TRACE` | sign-in window | off; `1` reports the page's form fields, buttons and requests (never values) on stderr, with the browser's own messages |
+| `ICLOUD_SESSION_SIGNIN_UA` | sign-in window | the browser's own user agent; `safari` for a macOS Safari one, anything else verbatim |
+| `ICLOUD_SESSION_BROWSER` | sign-in window | the first of `chromium`, `google-chrome-stable`, `brave`, `brave-origin`, `microsoft-edge-stable` on `PATH`; a command or a path names another browser of the Chromium family |
 | `ICLOUD_SESSION_SETUP_URL` | daemon (tests) | `https://setup.icloud.com` |
 | `ICLOUD_SESSION_TEST_SECRET_FILE` | daemon (tests only) | unset: the Secret Service. Set: a JSON file stands in for the keyring |
 | `ICLOUD_SESSIOND_IDLE_SECS`, `ICLOUD_SESSIOND_VALIDATE_SECS`, `ICLOUD_SESSIOND_HANDOUT_SECS`, `ICLOUD_SESSIOND_RETRY_SECS` | daemon (tests) | 300, 600, 21600, 60 |
@@ -469,27 +470,40 @@ never yields and `watch_forever` returns at once.
 
 ## The sign-in window
 
-`icloud-session-signin` shows Apple's page in the system's Chromium and
-watches it over the DevTools protocol (`sessiond/src/signin/`). Up to
-v0.13.0 it was a WebKitGTK window of its own; Chromium is part of Omarchy,
-WebKitGTK was installed for this alone.
+`icloud-session-signin` shows Apple's page in a Chromium-family browser the
+system has and watches it over the DevTools protocol
+(`sessiond/src/signin/`). Up to v0.13.0 it was a WebKitGTK window of its
+own; a browser of this family is part of nearly every Omarchy, WebKitGTK
+was installed for this alone.
+
+Which browser: `$ICLOUD_SESSION_BROWSER` when set, else the first of these
+on `PATH`, the ones `omarchy install browser` offers of the family, Omarchy's
+own first: `chromium`, `google-chrome-stable`, `brave`, `brave-origin`,
+`microsoft-edge-stable`. It is not the default browser: that may be Firefox,
+and any of these does. With none, the sign-in fails saying so and what to
+install (`omarchy install browser chromium`); the package names them as
+optional dependencies and requires none, so it never installs a browser the
+owner removed.
 
 What it is held to, since the browser has the whole web session while it
 is open:
 
 - **A browser of its own.** Its profile is a new mode-700 directory under
-  `$XDG_RUNTIME_DIR` (see [Files](#files)), never the owner's Chromium
-  profile, and its window is a private (incognito) one: Chromium keeps a
+  `$XDG_RUNTIME_DIR` (see [Files](#files)), never the owner's own
+  profile, and its window is a private (incognito) one: the browser keeps a
   private window's cookies in memory and writes none of them. A browser
   that opens an ordinary window instead is not signed in with.
 - **No port.** The DevTools protocol runs on a pair of pipes only the
-  window's process holds (`--remote-debugging-pipe`). The owner's
-  `chromium-flags.conf` is not read (Omarchy's names extensions to load and
-  a debugging port, which would hand the session to anything on the
-  computer that connects): the launcher is given an empty configuration
-  directory, a debugging port named before the window's own arguments is
-  taken back, and a browser that listens on a TCP port all the same is not
-  signed in with.
+  window's process holds (`--remote-debugging-pipe`). The owner's flags
+  file is not read (`chromium-flags.conf`, `chrome-flags.conf`,
+  `brave-flags.conf`, `brave-origin-flags.conf`,
+  `microsoft-edge-stable-flags.conf` in `$XDG_CONFIG_HOME`; Omarchy's names
+  extensions to load, and an owner's may name a debugging port, which would
+  hand the session to anything on the computer that connects): each
+  browser's launcher is given an empty configuration directory and none of
+  the variables it takes flags from, a debugging port named before the
+  window's own arguments is taken back, and a browser that listens on a TCP
+  port all the same is not signed in with.
 - **Nothing secret in an argument, a file or the log.** The cookies and the
   password reach the window on stdin and the browser on the pipe. The
   scripts that fill Apple's form run in a world of their own, which the
@@ -509,16 +523,24 @@ How it differs from the WebKit window, by design:
   two browsers (see [Automatic Find My sign-in](#automatic-find-my-sign-in)).
 - Chromium keeps no cookie for more than 400 days: a device trust with a
   later expiry comes back from a window with that one.
-- The window is a Chromium app window, as Omarchy's web apps are: no title
-  bar of ours, no Ctrl+W/Ctrl+Q list, Chromium's own keys. Its app id
-  (Hyprland's `class`) is Chromium's, not `icloud-session`.
+- The window is the browser's app window, as Omarchy's web apps are: no title
+  bar of ours, no Ctrl+W/Ctrl+Q list, the browser's own keys. Its app id
+  (Hyprland's `class`) is the browser's, not `icloud-session`.
+
+What differs between the browsers, as far as is known: Chrome's launcher
+makes an empty `mimeapps.list` in `$XDG_DATA_HOME` when there is none (as it
+does whenever Chrome starts; nothing of the session is in it). Edge calls a
+private window InPrivate, so the window is asked for under both names.
 
 ### Not yet tried: a real Apple sign-in
 
-**No real Apple sign-in has gone through the Chromium window yet. It is the
-owner's to try before a release.** The tests drive a real Chromium that
-draws no window against a stand-in for Apple on loopback
-(`sessiond/tests/signin.rs`): a landing page whose sign-in form is a frame
+**No real Apple sign-in has gone through the browser's window yet. It is the
+owner's to try before a release.** The tests drive the real browser, which
+draws no window, against a stand-in for Apple on loopback
+(`sessiond/tests/signin.rs`; they were written against Chromium and pass with
+Google Chrome 158, and have never run with Brave, Brave Origin or Edge, whose
+launchers were read but not run: with one of those, a window that is not
+private or listens on a port is still refused, and nothing else is known): a landing page whose sign-in form is a frame
 of another site, a `/validate`, Find My. They prove the mechanism (what is
 captured, when the sign-in counts as done, the cookies handed in, autofill,
 a refused password, what is refused or never written). They cannot prove:
@@ -600,8 +622,9 @@ cargo test -p icloud-session -p icloud-sessiond                          # sign-
 cargo clippy -p icloud-session -p icloud-sessiond --all-targets -- -D warnings
 ```
 
-The sign-in window's tests (`sessiond/tests/signin.rs`) need `chromium`,
-which draws no window for them, and say so and pass without it. Never run
+The sign-in window's tests (`sessiond/tests/signin.rs`) drive the browser
+the window itself would start, which draws no window for them, and name it
+on stderr; with none installed they say so and pass. Never run
 `icloud-session-signin` itself as a test: it opens Apple's real page on the
 desktop. The daemon tests run
 `icloud-sessiond` through D-Bus activation on a private `dbus-daemon`, with

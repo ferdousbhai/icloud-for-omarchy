@@ -136,10 +136,17 @@ _package_gtk_app() {
 
 package_icloud-session() {
   pkgdesc='D-Bus service, sign-in window and CLI that own one iCloud web sign-in for all apps'
-  # chromium: the sign-in window is the system's, run by icloud-session-signin (Omarchy's browser; a program,
-  # not a library either binary links). It brings xdg-utils, which opens a link off Apple's pages in the default
-  # browser.
-  depends=('chromium' 'sqlite' 'gcc-libs' 'glibc' 'org.freedesktop.secrets')
+  # The sign-in window is a Chromium-family browser the system has, run by icloud-session-signin (a program,
+  # not a library either binary links). Omarchy leaves the browser to its owner and the family's packages
+  # provide no name in common, so none is required: requiring chromium would install it again for an owner
+  # who took Chrome and removed it. With none, the sign-in says which to install. xdg-utils opens a link off
+  # Apple's pages in the default browser.
+  depends=('sqlite' 'gcc-libs' 'glibc' 'org.freedesktop.secrets' 'xdg-utils')
+  optdepends=('chromium: the sign-in window, in any one of these five'
+              'google-chrome: the sign-in window'
+              'brave-bin: the sign-in window'
+              'brave-origin-bin: the sign-in window'
+              'microsoft-edge-stable-bin: the sign-in window')
   cd "$srcdir/icloud-for-omarchy"
   local bin
   for bin in icloud-sessiond icloud-session-signin; do
@@ -151,12 +158,12 @@ package_icloud-session() {
   # first call and it exits when idle.
   install -Dm644 sessiond/data/io.github.ferdousbhai.ICloudSession.service \
     "$pkgdir/usr/share/dbus-1/services/io.github.ferdousbhai.ICloudSession.service"
-  # The sign-in window's name and icon in bars and docks, under the class it asks Chromium for; the D-Bus name
+  # The sign-in window's name and icon in bars and docks, under the class it asks the browser for; the D-Bus name
   # above is what the apps address, and stays.
   install -Dm644 sessiond/data/icloud-session.desktop "$pkgdir/usr/share/applications/icloud-session.desktop"
   install -Dm644 session/README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   _install_licenses
-  # The daemon keeps its cookies in SQLite; the sign-in window is Chromium, which neither binary links.
+  # The daemon keeps its cookies in SQLite; the sign-in window is the system's browser, which neither binary links.
   _check_links libsqlite3.so.0
 }
 

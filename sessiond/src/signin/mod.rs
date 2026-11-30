@@ -182,8 +182,8 @@ pub struct Options {
     pub jar: Vec<Cookie>,
     /// The Apple ID and the password to fill in (`--autofill`).
     pub credentials: Option<(String, String)>,
-    /// `chromium`, or `$ICLOUD_SESSION_BROWSER`.
-    pub browser: PathBuf,
+    /// `$ICLOUD_SESSION_BROWSER`; `None` is the first of [`browser::FAMILY`] installed.
+    pub browser: Option<PathBuf>,
     /// Where the private profile is made: `$XDG_RUNTIME_DIR`.
     pub runtime: PathBuf,
     /// Where the window is shown ([`Display::Window`]; the tests show none).
@@ -196,7 +196,7 @@ pub struct Options {
 }
 
 impl Options {
-    /// The command's: a window on the desktop, the system's Chromium, the
+    /// The command's: a window on the desktop, the system's browser, the
     /// environment's settings.
     pub fn from_env(find: bool, (jar, credentials): Input) -> Options {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
@@ -206,7 +206,7 @@ impl Options {
             credentials,
             browser: std::env::var_os("ICLOUD_SESSION_BROWSER")
                 .filter(|p| !p.is_empty())
-                .map_or_else(|| PathBuf::from("chromium"), PathBuf::from),
+                .map(PathBuf::from),
             runtime: std::env::var_os("XDG_RUNTIME_DIR")
                 .filter(|p| !p.is_empty())
                 .map_or_else(std::env::temp_dir, PathBuf::from),
@@ -390,7 +390,7 @@ fn phase(
 ) -> Phase {
     let first_parties = [site.icloud.clone(), site.apple.clone()];
     let launch = Launch {
-        program: &opts.browser,
+        program: opts.browser.as_deref(),
         runtime: &opts.runtime,
         display,
         first_parties: &first_parties,
