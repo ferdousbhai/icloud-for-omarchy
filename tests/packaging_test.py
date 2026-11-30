@@ -125,28 +125,89 @@ class Packaging(unittest.TestCase):
             depends = next(line for line in body.splitlines() if line.strip().startswith("depends="))
             self.assertIn('"icloud-session>=$pkgver"', depends, package)
 
-    def test_a_binary_linking_what_its_package_does_not_depend_on_is_refused(self):
-        # No app ships libadwaita; the release binaries of the apps' windows
-        # are checked when packaged. /usr/bin/ls stands in for a binary that links libc.
-        refuse = ["bash", "-c", 'source packaging/PKGBUILD; pkgdir=/; _refuse_link "$@"', "_"]
-        linked = subprocess.run(refuse + ["usr/bin/ls", "libc"], cwd=ROOT, capture_output=True, text=True)
-        self.assertEqual(linked.returncode, 1)
-        self.assertIn("links libc", linked.stderr)
-        clean = subprocess.run(refuse + ["usr/bin/ls", "libadwaita-1"], cwd=ROOT)
-        self.assertEqual(clean.returncode, 0)
-        missing = subprocess.run(refuse + ["usr/bin/no-such-binary", "libadwaita-1"], cwd=ROOT, capture_output=True)
-        self.assertEqual(missing.returncode, 1)
+    def check_links(self, pkgdir, *libraries, ceiling=None):
+        script = 'source packaging/PKGBUILD; pkgname=icloud-test; _glibc_ceiling=${CEILING:-$_glibc_ceiling}; _check_links "$@"'
+        return subprocess.run(["bash", "-c", script, "_", *libraries], cwd=ROOT, capture_output=True, text=True,
+                              env=dict(os.environ, pkgdir=str(pkgdir), CEILING=ceiling or ""))
+
+    def test_a_binary_that_would_not_load_on_an_older_ring_is_refused(self):
+        # The packages are built once, against the newest libraries, and installed where they are older: a
+        # binary may link only what its package names, and need no glibc above the ceiling.
+        main = self.work / "main.c"
+        main.write_text("int main(void) { return 0; }\n")
+        empty = self.work / "empty.c"
+        empty.write_text("")
+
+        def package(name, *sonames):
+            # A package holding a script and one binary linking libc and the libraries named.
+            pkg = self.work / name
+            (pkg / "usr/bin").mkdir(parents=True)
+            (pkg / "usr/share").mkdir()
+            (pkg / "usr/share/script").write_text("#!/bin/sh\n")
+            for soname in sonames:
+                subprocess.run(["cc", "-shared", "-o", self.work / soname, f"-Wl,-soname,{soname}", empty], check=True)
+            subprocess.run(["cc", "-o", pkg / "usr/bin/tool", main, "-Wl,--no-as-needed", f"-L{self.work}",
+                            *(f"-l:{soname}" for soname in sonames)], check=True)
+            return pkg
+
+        plain = package("plain")
+        self.assertEqual(self.check_links(plain).returncode, 0)
+        for soname in ["libssl.so.3", "libcrypto.so.3", "libQt6Core.so.6", "libadwaita-1.so.0"]:
+            with self.subTest(soname=soname):
+                pkg = package(soname.split(".")[0], soname)
+                # No app's own list lets it through either.
+                refused = self.check_links(pkg, "libsqlite3.so.0", "libgtk-4.so.1")
+                self.assertEqual(refused.returncode, 1)
+                self.assertIn(f"usr/bin/tool links {soname}, which icloud-test may not link", refused.stderr)
+        # A library is allowed to the package that names it, and to no other.
+        named = package("named", "libshumate-1.0.so.1")
+        self.assertEqual(self.check_links(named, "libshumate-1.0.so.1").returncode, 0)
+        self.assertEqual(self.check_links(named, "libshumate-1.0.so").returncode, 1)
+        self.assertEqual(self.check_links(named).returncode, 1)
+        # glibc: every binary needs some version of it, so a ceiling below that refuses it.
+        above = self.check_links(plain, ceiling="2.1")
+        self.assertEqual(above.returncode, 1)
+        self.assertRegex(above.stderr, r"usr/bin/tool needs glibc [0-9.]+, above the 2\.1 a package may need")
+        # A package with nothing to read has not been checked.
+        (self.work / "empty").mkdir()
+        for pkg in [self.work / "empty", self.work / "no-such-package"]:
+            nothing = self.check_links(pkg)
+            self.assertEqual(nothing.returncode, 1)
+            self.assertIn("no binary", nothing.stderr)
+
+    def test_every_package_has_its_links_checked_against_what_it_depends_on(self):
         recipe = (ROOT / "packaging/PKGBUILD").read_text()
+        ceiling = subprocess.check_output(
+            ["bash", "-c", 'source packaging/PKGBUILD; echo "$_glibc_ceiling ${_gtk_links[*]}"'], cwd=ROOT, text=True,
+        ).split()
+        self.assertEqual(ceiling[0], "2.39")
+        gtk = set(ceiling[1:])
+        # The package that brings each library a binary may link; glibc and libgcc_s are every package's.
+        owner = {"libsqlite3.so.0": "sqlite", "libshumate-1.0.so.1": "libshumate", "libwebkitgtk-6.0.so.4": "webkitgtk-6.0",
+                 "libjavascriptcoregtk-6.0.so.1": "webkitgtk-6.0", "libsoup-3.0.so.0": "webkitgtk-6.0"}
+        for package in PACKAGES:
+            with self.subTest(package=package):
+                body = recipe.split(f"package_{package}() {{", 1)[1].split("\n}", 1)[0]
+                # The last thing a package does, so that it reads every file.
+                last = body.rstrip().splitlines()[-1].split()
+                self.assertEqual(last[0], "_check_links", package)
+                depends = re.search(r"^  depends=\((.*)\)$", body, re.M).group(1)
+                for library in last[1:]:
+                    if library == '"${_gtk_links[@]}"':
+                        self.assertIn("'gtk4'", depends)
+                    else:
+                        self.assertIn(f"'{owner[library]}'", depends, library)
+                        self.assertNotIn(library, gtk)
+        for library in gtk | set(owner):
+            self.assertNotRegex(library, r"ssl|crypto|Qt|adwaita")
         for app in ["photos", "findmy", "reminders", "notes"]:
             body = recipe.split(f"package_icloud-{app}() {{", 1)[1].split("\n}", 1)[0]
-            self.assertIn(f"_refuse_link usr/lib/icloud-{app}/icloud-{app}-app libadwaita-1", body)
             # The one-name layout, and with it the old /usr/bin/icloud-<app>-app for existing key bindings.
             self.assertIn("_package_gtk_app", body)
             # The Lucide icons omui compiles into the window are ISC (NOTICE).
             self.assertIn("license=('MIT' 'ISC')", body)
         # The sign-in window is omui's too.
         session = recipe.split("package_icloud-session() {", 1)[1].split("\n}", 1)[0]
-        self.assertIn("_refuse_link usr/bin/icloud-session-signin libadwaita-1", session)
         self.assertIn("license=('MIT' 'ISC')", session)
 
     def test_an_app_is_installed_under_its_one_name(self):
@@ -439,7 +500,7 @@ for arch in ("x86_64", "aarch64"):
                           fi
                         }
                         ln() { :; }
-                        readelf() { :; }
+                        _check_links() { :; }
                         "package_$pkgname"
                         ''', "test", str(ROOT / "packaging/PKGBUILD"),
                         str(ROOT / "packaging"), str(source), target, pkg,

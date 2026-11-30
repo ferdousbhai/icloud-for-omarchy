@@ -65,7 +65,7 @@ Cargo workspace (`Cargo.toml`):
   (`src/bin/app/`; Photos keeps its UI in `src/ui/` + `app.rs`): plain GTK 4 with omui's look,
   Omarchy theme, icons and widgets (a git dependency pinned by `rev` in the workspace
   `Cargo.toml`), which must not load libadwaita (their `tests/cli.rs` check, and the PKGBUILD's
-  `_refuse_link` for the release binaries). Each app's `dev/preview.sh` takes pictures of its
+  `_check_links` for the release binaries). Each app's `dev/preview.sh` takes pictures of its
   window on the fake, in a nested compositor, and its `dev/qa/*.jsonl` drive the window headless
   through omui's scripted QA (feature `qa`, which release builds leave off), run by `bin/qa`,
   which says what they cannot reach. Each has a fake Apple server
@@ -90,7 +90,11 @@ Cargo workspace (`Cargo.toml`):
   systemd user service in `data/`, off until `icloud-drive start`. `tests/sync.rs` runs the engine
   against an in-memory Drive that mirrors what was measured of the real one; read the notes at the
   top of `remote.rs` before changing how changes are detected.
-- `packaging/PKGBUILD` — one split recipe for all six packages, built and tested together. `install.sh` — the signed-repo one-liner installer.
+- `packaging/PKGBUILD` — one split recipe for all six packages, built and tested together. Each package ends with
+  `_check_links`, which refuses a binary linking a library the package does not name there, or needing a glibc above
+  `_glibc_ceiling`: one build is installed on every Omarchy ring, where the libraries are older than the builder's, so
+  a new library is named only if its soname is the same on all of them (never OpenSSL, Qt or libadwaita) and the
+  package's `depends` bring it. `install.sh` — the signed-repo one-liner installer.
 - `bin/` — `build`, `check`, `qa` (the windows' QA scripts, headless), `check-shared-support` (vendored copies shared with sibling repos; this repo holds the canonical checker and its test, `tests/test_shared_support.py`; see `SHARED_SUPPORT.md`), `build-packages <arch>` (native Arch build), `arch-run` (disposable CI/verification chroot), `collect-packages`,
   `make-installers`, `release`, `verify-release`, `dev-install`/`dev-uninstall` (puts a release
   sessiond in `~/.local/bin` with a user D-Bus activation file).
