@@ -722,7 +722,7 @@ for arch in ("x86_64", "aarch64"):
         (root / "packaging").mkdir()
         (root / "packaging/PKGBUILD").write_text((ROOT / "packaging/PKGBUILD").read_text())
         (root / "Cargo.toml").write_text((ROOT / "Cargo.toml").read_text())
-        (root / "install.sh").write_text('#!/bin/bash\nDEFAULT_PACKAGES=(icloud-notes)\necho "$ICLOUD_RELEASES" >>"$LOG"\n')
+        (root / "install.sh").write_text('#!/bin/bash\nDEFAULT_PACKAGES=(icloud-notes)\necho "$ICLOUD_RELEASES" >>"$LOG"\necho "ran $0" >>"$LOG"\n')
         subprocess.run([str(root / "bin/make-installers"), str(root / "assets")], check=True, capture_output=True)
         self.stub("curl", 'echo "$*" >>"$LOG"; name=${2##*/}; cp "$FIXTURE/assets/$name" "$4"')
         (root / "assets/install.sh").write_text((root / "install.sh").read_text())
@@ -744,6 +744,8 @@ for arch in ("x86_64", "aarch64"):
         self.assertNotIn("ran install-everything.sh", log)
         self.assertIn("https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v1.2.3/install-notes.sh", log)
         self.assertNotIn("/latest/", log)
+        # What is run is the checkout's install.sh, once; the downloads are only compared with it.
+        self.assertEqual([line for line in log.splitlines() if line.startswith("ran ")], ["ran install.sh"])
         self.assertEqual(result.stdout.count("Verified:"), len(PACKAGES))
         for pkg in PACKAGES:
             self.assertIn(f"Verified: {pkg} 1.2.3", result.stdout)
@@ -755,6 +757,7 @@ for arch in ("x86_64", "aarch64"):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("Verified:", result.stdout.decode())
         self.assertNotIn("\nhttps://", Path(self.env["LOG"]).read_text())
+        self.assertNotIn("ran ", Path(self.env["LOG"]).read_text())
 
     def test_changed_published_install_everything_prevents_installation(self):
         root = self.verification_fixture()

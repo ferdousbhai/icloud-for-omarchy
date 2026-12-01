@@ -15,10 +15,12 @@ bin/make-installers "$work/expected"
 # install-everything.sh is compared and not run: it would install the other projects' apps too.
 for expected in install.sh install-everything.sh "$work/expected/"*.sh; do
   name=$(basename "$expected")
-  curl -fsSL "$download/$name" -o "$work/$name"
-  cmp "$expected" "$work/$name"
+  curl -fsSL "$download/$name" -o "$work/published-$name"
+  cmp "$expected" "$work/published-$name"
 done
-ICLOUD_RELEASES="$download" bash "$work/install.sh"
+# Every published installer is this checkout's, byte for byte, or nothing runs. What runs is then the copy here: no
+# downloaded file is executed.
+ICLOUD_RELEASES="$download" bash install.sh
 for app in "${pkgname[@]}"; do
   [[ $(pacman -Q "$app") == "$app ${tag#v}-$pkgrel" ]]
   echo "Verified: $app ${tag#v} on $(uname -m)"
