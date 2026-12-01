@@ -294,14 +294,18 @@ class Packaging(unittest.TestCase):
             self.assertEqual(package["version"], {"workspace": True})
             self.assertEqual(versions[package["name"]], expected)
 
-    def release_fixture(self, pages_install_from="1.2.3"):
+    def release_fixture(self, pages_install_from="1.2.3", everything_from=None):
         root = self.suite_checkout()
-        # The pages' install command names the release whose install.sh it checks.
-        (root / "README.md").write_text(f"curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v{pages_install_from}/install.sh\n")
+        # The pages' install commands name the release whose install.sh, or install-everything.sh, they check.
+        download = "curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download"
+        (root / "README.md").write_text(
+            f"{download}/v{pages_install_from}/install.sh\n{download}/v{everything_from or pages_install_from}/install-everything.sh\n"
+        )
         self.copy_scripts(root, "release", "collect-packages", "make-installers")
         (root / "bin/check").write_text('#!/bin/bash\necho "bin/check $*" >>"$LOG"\n')
         (root / "bin/check").chmod(0o755)
         (root / "install.sh").write_text("#!/bin/bash\nSIGNING_KEY_FINGERPRINT=test-key\nDEFAULT_PACKAGES=(icloud-notes)\n")
+        (root / "install-everything.sh").write_text("#!/bin/bash\n# every app\n")
         subprocess.run(["git", "add", "."], cwd=root, check=True)
         subprocess.run(["git", "commit", "-qm", "Release scripts"], cwd=root, check=True)
         self.stub("git", 'if [[ $1 == push ]]; then echo "git $*" >>"$LOG"; else exec /usr/bin/git "$@"; fi')
@@ -382,6 +386,9 @@ for arch in ("x86_64", "aarch64"):
         self.assertRegex(log, r'gh run view 41 .*\.headBranch == "v1\.2\.3" and \.event == "push" .*\.conclusion == "success" and \.workflowName == "Check"')
         self.assertEqual(log.count("--detach-sign"), 2 * len(PACKAGES))
         self.assertIn("gh release create v1.2.3", log)
+        # Both installers the pages pin are release files, as this commit has them.
+        for installer in ("install.sh", "install-everything.sh"):
+            self.assertEqual((root / "dist/release" / installer).read_bytes(), (root / installer).read_bytes())
         self.assertNotIn("verify-release", log)
         self.assertNotIn("cargo publish", log)
         self.assertTrue((root / "dist/cargo-aarch64/keep").exists())
@@ -405,6 +412,17 @@ for arch in ("x86_64", "aarch64"):
         result = subprocess.run([str(root / "bin/release"), "1.2.3"], env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("gh release create v1.2.3", Path(self.env["LOG"]).read_text())
+
+    def test_release_refuses_pages_that_take_install_everything_from_another_release(self):
+        # The pages name this release for install.sh, and v1.2.2 for an install-everything.sh that has changed since.
+        root = self.release_fixture(everything_from="1.2.2")
+        subprocess.run(["/usr/bin/git", "tag", "v1.2.2"], cwd=root, check=True)
+        (root / "install-everything.sh").write_text("#!/bin/bash\n# every app, re-pinned\n")
+        subprocess.run(["/usr/bin/git", "commit", "-qam", "Re-pin"], cwd=root, check=True)
+        result = subprocess.run([str(root / "bin/release"), "1.2.3"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("The pages install from v1.2.2, whose install-everything.sh is not this release's", result.stderr)
+        self.assertFalse(Path(self.env["LOG"]).exists())
 
     def test_release_refuses_pages_with_no_checked_install_command(self):
         root = self.release_fixture()
@@ -706,6 +724,9 @@ for arch in ("x86_64", "aarch64"):
         subprocess.run([str(root / "bin/make-installers"), str(root / "assets")], check=True, capture_output=True)
         self.stub("curl", 'echo "$*" >>"$LOG"; name=${2##*/}; cp "$FIXTURE/assets/$name" "$4"')
         (root / "assets/install.sh").write_text((root / "install.sh").read_text())
+        # Published too, and compared, but never run: it would install the other projects' apps.
+        (root / "install-everything.sh").write_text('#!/bin/bash\necho "ran install-everything.sh" >>"$LOG"\n')
+        (root / "assets/install-everything.sh").write_text((root / "install-everything.sh").read_text())
         self.stub("pacman", 'echo "$2 1.2.3-1"')
         self.env.update(LOG=str(self.work / "verify.log"), ICLOUD_ARCH_ROOT="1", FIXTURE=str(root))
         return root
@@ -715,8 +736,10 @@ for arch in ("x86_64", "aarch64"):
         result = subprocess.run([str(root / "bin/verify-release"), "v1.2.3"], env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         log = Path(self.env["LOG"]).read_text()
-        # install.sh and one installer per app (every package but icloud-session).
-        self.assertEqual(log.count("-fsSL"), len(PACKAGES))
+        # install.sh, install-everything.sh and one installer per app (every package but icloud-session).
+        self.assertEqual(log.count("-fsSL"), len(PACKAGES) + 1)
+        self.assertIn("/releases/download/v1.2.3/install-everything.sh", log)
+        self.assertNotIn("ran install-everything.sh", log)
         self.assertIn("https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v1.2.3/install-notes.sh", log)
         self.assertNotIn("/latest/", log)
         self.assertEqual(result.stdout.count("Verified:"), len(PACKAGES))
@@ -730,6 +753,13 @@ for arch in ("x86_64", "aarch64"):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("Verified:", result.stdout.decode())
         self.assertNotIn("\nhttps://", Path(self.env["LOG"]).read_text())
+
+    def test_changed_published_install_everything_prevents_installation(self):
+        root = self.verification_fixture()
+        (root / "assets/install-everything.sh").write_text("changed installer")
+        result = subprocess.run([str(root / "bin/verify-release"), "v1.2.3"], env=self.env, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("Verified:", result.stdout.decode())
 
     def test_suite_mismatch_on_both_architectures_rejected(self):
         self.populate()

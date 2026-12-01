@@ -12,7 +12,8 @@ download=$url/releases/download/$tag
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 bin/make-installers "$work/expected"
-for expected in install.sh "$work/expected/"*.sh; do
+# install-everything.sh is compared and not run: it would install the other projects' apps too.
+for expected in install.sh install-everything.sh "$work/expected/"*.sh; do
   name=$(basename "$expected")
   curl -fsSL "$download/$name" -o "$work/$name"
   cmp "$expected" "$work/$name"

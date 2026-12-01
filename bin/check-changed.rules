@@ -48,6 +48,7 @@ bin/qa                                    qa-notes qa-photos qa-findmy qa-remind
 */data/*                                  packaging   # the packaging test reads the desktop entries and icons the recipe installs
 packaging/*                               packaging installer  # bin/make-installers takes the apps from the recipe; the installer test parses it
 install.sh                                installer packaging  # the packaging test runs it on a stubbed pacman, and holds its apps to the recipe's
+install-everything.sh                     installer   # the installer test runs it on stand-ins, and holds its own line to install.sh and the pages to its SHA-256
 
 # The installers', the recipe's and the release's own tests, and the scripts they run or parse (bash -n is the
 # installer test's).

@@ -60,6 +60,7 @@ sessiond/data/icloud-session.desktop                    => sessiond packaging
 drive/data/icloud-drive.service                         => drive packaging
 packaging/PKGBUILD                                      => installer packaging
 install.sh                                              => installer packaging
+install-everything.sh                                   => installer
 
 # The tests of the installers, the recipe and the release, and the scripts they run.
 tests/install_test.sh                                   => installer

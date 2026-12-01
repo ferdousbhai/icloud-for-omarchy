@@ -5,11 +5,15 @@
 # copies: nothing on this machine changes. Covers the default package
 # lists, named packages, an unknown name, re-running, a key whose pin is
 # not its one primary, hook writes under sudo, a truncated download, the
-# migration from the old [icloud-notes] repository. First, outside the
-# namespace, checks the syntax of every shell script and the
-# add_signed_repo hash of install.sh and every generated installer, and
-# that the pages' install command checks install.sh before running it; only
-# the installer runs are skipped where unprivileged namespaces are off.
+# migration from the old [icloud-notes] repository, and
+# install-everything.sh handing over to this tree's install.sh. First,
+# outside the namespace, checks the syntax of every shell script and the
+# add_signed_repo hash of install.sh and every generated installer, that
+# the pages' install commands check install.sh and install-everything.sh
+# before running them, and install-everything.sh on stand-ins for the
+# installers it downloads (which change nothing, so they need no
+# namespace); only the installer runs are skipped where unprivileged
+# namespaces are off.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root="$PWD"
@@ -26,7 +30,7 @@ not() { ! "$@"; }
 
 if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
   # One file per call: `bash -n a b` parses only a and passes b to it as $1.
-  for f in install.sh packaging/PKGBUILD bin/build bin/build-packages bin/arch-run bin/check bin/collect-packages bin/dev-install bin/dev-uninstall bin/make-installers bin/release bin/verify-release .githooks/pre-push; do
+  for f in install.sh install-everything.sh packaging/PKGBUILD bin/build bin/build-packages bin/arch-run bin/check bin/collect-packages bin/dev-install bin/dev-uninstall bin/make-installers bin/release bin/verify-release .githooks/pre-push; do
     bash -n "$f"
   done
   # Generated installers must preserve the reviewed repository setup.
@@ -39,28 +43,34 @@ if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
     echo "add_signed_repo drifted from its pinned hash: review the change and update tests/add_signed_repo.sha256" >&2
     exit 1
   fi
-  # The install command on every page runs the installer only after checking it: one release's
-  # install.sh by its version, then the SHA-256 it must have, which is this tree's install.sh
-  # (bin/release refuses pages that name a release whose install.sh is another). No page pipes a
-  # download into a shell or downloads an installer any other way. So a change to install.sh
-  # needs the pages moved to the version that will carry it.
+  # The install commands on every page run an installer only after checking it: one release's
+  # install.sh (or install-everything.sh) by its version, then the SHA-256 it must have, which is
+  # this tree's file (bin/release refuses pages that name a release whose file is another). No page
+  # pipes a download into a shell or downloads an installer any other way. So a change to either
+  # script needs the pages moved to the version that will carry it.
   sha=$(sha256sum install.sh | cut -d' ' -f1)
-  download='^curl -fsSLO https://github\.com/ferdousbhai/icloud-for-omarchy/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/install\.sh$'
+  everything_sha=$(sha256sum install-everything.sh | cut -d' ' -f1)
+  release='^curl -fsSLO https://github\.com/ferdousbhai/icloud-for-omarchy/releases/download/v[0-9]+\.[0-9]+\.[0-9]+'
+  download="$release/install\\.sh\$"
+  download_everything="$release/install-everything\\.sh\$"
   pipes_into_a_shell() { grep -nE '\|[[:space:]]*(sudo[[:space:]]+)?(ba|z)?sh([^[:alnum:]_-]|$)' "$1"; }
-  unchecked_download() { grep -E 'curl.*install[a-z-]*\.sh' "$1" | grep -vE "$download"; }
+  unchecked_download() { grep -E 'curl.*install[a-z-]*\.sh' "$1" | grep -vE "$download|$download_everything"; }
   # Every download line is followed at once by the check of this tree's file, which alone runs it.
-  every_download_is_checked() {
-    download=$download check="echo \"$sha  install.sh\" | sha256sum -c && sudo bash install.sh" awk '
+  every_download_is_checked() { # <page> <download line> <file> <its SHA-256>
+    download=$2 check="echo \"$4  $3\" | sha256sum -c && sudo bash $3" awk '
       wanted { if ($0 != ENVIRON["check"] && index($0, ENVIRON["check"] " ") != 1) bad = 1; wanted = 0 }
       $0 ~ ENVIRON["download"] { wanted = 1 }
       END { exit bad || wanted }' "$1"
   }
-  versions=''
+  named_in() { grep -E "$2" "$1" | sed 's|.*/download/v||; s|/install[a-z-]*\.sh$||' || true; }
+  versions='' everything_versions=''
   for page in README.md ./*/README.md docs/*.md docs/skills/*/SKILL.md; do
     check "$page pipes no download into a shell" not pipes_into_a_shell "$page"
-    check "$page downloads no installer but a release's install.sh" not unchecked_download "$page"
-    check "$page checks install.sh against this tree's SHA-256 before running it" every_download_is_checked "$page"
-    versions+=$(grep -E "$download" "$page" | sed 's|.*/download/v||; s|/install\.sh$||' || true)$'\n'
+    check "$page downloads no installer but a release's install.sh or install-everything.sh" not unchecked_download "$page"
+    check "$page checks install.sh against this tree's SHA-256 before running it" every_download_is_checked "$page" "$download" install.sh "$sha"
+    check "$page checks install-everything.sh against this tree's SHA-256 before running it" every_download_is_checked "$page" "$download_everything" install-everything.sh "$everything_sha"
+    versions+=$(named_in "$page" "$download")$'\n'
+    everything_versions+=$(named_in "$page" "$download_everything")$'\n'
   done
   # Nor does anything a command prints: the Rust sources (a full run; a crate's change alone does not run this).
   check "no Rust source pipes a download into a shell" not grep -rnE --include='*.rs' --exclude-dir=target --exclude-dir=dist --exclude-dir=.git \
@@ -68,9 +78,183 @@ if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
   for page in README.md docs/skills/icloud/SKILL.md; do
     check "$page has the checked install command" grep -qE "$download" "$page"
   done
+  check "README.md has the checked command for install-everything.sh" grep -qE "$download_everything" README.md
   check "every page installs from the same release" [ "$(sort -u <<<"$versions" | grep -c .)" = 1 ]
+  check "every page takes install-everything.sh from the same release" [ "$(sort -u <<<"$everything_versions" | grep -c .)" = 1 ]
   if ((fail)); then
-    echo "an install command is not: download a release's install.sh, check its SHA-256 ($sha), then run it" >&2
+    echo "an install command is not: download a release's install.sh ($sha) or install-everything.sh ($everything_sha), check that SHA-256, then run it" >&2
+    exit 1
+  fi
+
+  # install-everything.sh runs other installers as root, so each is one release's install.sh, held to
+  # a SHA-256 written in the script. Its own line is this tree's install.sh, from the release the
+  # pages give.
+  products() { sed -n '/^# --- products ---$/,/^# --- end products ---$/p' "$1" | sed '1d;$d'; }
+  listed=()
+  declare -A from pinned
+  product() { listed+=("$1"); from[$1]=$5 pinned[$1]=$6; }
+  eval "$(products install-everything.sh)"
+  check "install-everything.sh lists the five products" [ "${listed[*]}" = "cloudmail cloud-calendar cloud-contacts icloud recall" ]
+  for id in "${listed[@]}"; do
+    check "install-everything.sh takes $id's installer from one release, never the latest" \
+      grep -qxE 'https://github\.com/ferdousbhai/[a-z0-9-]+/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/install\.sh' <<<"${from[$id]}"
+    check "install-everything.sh pins a SHA-256 for $id's installer" grep -qxE '[0-9a-f]{64}' <<<"${pinned[$id]}"
+  done
+  check "its icloud line is this tree's install.sh" [ "${pinned[icloud]}" = "$sha" ]
+  check "its icloud line is the release the pages install from" \
+    [ "${from[icloud]}" = "https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v$(sort -u <<<"$versions" | grep .)/install.sh" ]
+  check "install-everything.sh downloads in one place" [ "$(grep -v '^ *#' install-everything.sh | grep -c 'curl')" = 1 ]
+  check "install-everything.sh runs a script in one place" [ "$(grep -v '^ *#' install-everything.sh | grep -cE '(^|[[:space:];|&(])(bash|sh|source|eval) ')" = 1 ]
+  check "install-everything.sh pipes no download into a shell" not pipes_into_a_shell install-everything.sh
+
+  # The same script on a table of stand-ins: each "installer" says it ran and leaves its command on
+  # PATH, and curl hands out whatever $served holds. Nothing here touches the system.
+  e="$work/everything"
+  served="$e/served"
+  mkdir -p "$e/bin" "$e/cli" "$served"
+  export EVERYTHING_LOG="$e/log" EVERYTHING_CLI="$e/cli" EVERYTHING_SERVED="$served"
+  cat >"$e/bin/curl" <<'STUB'
+#!/bin/sh
+# curl -fsSL <address> -o <file>
+echo "curl $2" >>"$EVERYTHING_LOG"
+id=${2#https://stand-in.invalid/}
+cp "$EVERYTHING_SERVED/${id%/install.sh}.sh" "$4" 2>/dev/null || exit 22
+STUB
+  printf '#!/bin/sh\nexit 0\n' >"$e/bin/pacman"
+  # Every command a stand-in leaves behind says how it was called. icloud-session is signed in once
+  # `sign-in` ran.
+  cat >"$e/command" <<'STUB'
+#!/bin/sh
+echo "$(basename "$0") $*" >>"$EVERYTHING_LOG"
+case "$(basename "$0") $1" in
+  'icloud-session sign-in') touch "$EVERYTHING_CLI/.signed-in" ;;
+  'icloud-session status') [ -e "$EVERYTHING_CLI/.signed-in" ] && echo '{"signed_in": true}' || echo '{"signed_in": false}' ;;
+esac
+STUB
+  chmod 755 "$e/bin/"* "$e/command"
+  serve() { # the stand-in installers, as first published
+    local id
+    for id in cloudmail cloud-calendar cloud-contacts icloud recall; do
+      cat >"$served/$id.sh" <<STUB
+#!/bin/bash
+[ -t 0 ] && input=terminal || input=none
+echo "ran $id CLOUDMAIL_NO_INIT=\${CLOUDMAIL_NO_INIT:-} input=\$input" >>"\$EVERYTHING_LOG"
+[[ \${STAND_IN_LEAVES_NOTHING:-} == $id ]] || cp "$e/command" "\$EVERYTHING_CLI/$([[ $id == icloud ]] && echo icloud-session || echo "stand-in-$id")"
+STUB
+    done
+  }
+  # install-everything.sh with the stand-ins as its products, pinned to what serve wrote.
+  stand_in_copy() {
+    local id
+    serve
+    {
+      sed '/^# --- products ---$/q' install-everything.sh
+      for id in cloudmail cloud-calendar cloud-contacts icloud recall; do
+        printf 'product %s %q %q %s %s %q %q %q %q\n' "$id" "Stand-in $id" "what $id is for" \
+          "$([[ $id == icloud ]] && echo icloud-session || echo "stand-in-$id")" "https://stand-in.invalid/$id/install.sh" \
+          "$([[ $id == "${UNPINNED:-}" ]] || sha256sum <"$served/$id.sh" | cut -d' ' -f1)" \
+          "$([[ $id == icloud || $id == recall ]] || echo "stand-in-$id account add icloud")" \
+          "$([[ $id != cloudmail ]] || echo 'More mail: stand-in-cloudmail init')" \
+          "$([[ $id != recall ]] || echo 'Add the stand-in extra?')"
+      done
+      sed -n '/^# --- end products ---$/,$p' install-everything.sh
+    } >"$e/install-everything.sh"
+    rm -rf "$EVERYTHING_LOG" "$e/cli" "$e/tmp"
+    mkdir "$e/cli" "$e/tmp"
+  }
+  # Run it with no terminal: its status in $status, everything it said in $e/out.
+  everything() {
+    status=0
+    TMPDIR="$e/tmp" PATH="$e/cli:$e/bin:$PATH" bash "$e/install-everything.sh" "$@" </dev/null >"$e/out" 2>&1 || status=$?
+  }
+  ran() { grep -o '^ran [a-z-]*' "$EVERYTHING_LOG" 2>/dev/null | cut -d' ' -f2 | tr '\n' ' ' | sed 's/ $//'; }
+
+  stand_in_copy
+  everything
+  check "everything: without a terminal it installs every app, and no optional extra" [ "$(ran)" = "cloudmail cloud-calendar cloud-contacts icloud" ]
+  check "everything: it succeeds" [ "$status" = 0 ]
+  check "everything: without a terminal nothing is asked" not grep -q 'Add the stand-in extra' "$e/out"
+  check "everything: without a terminal nobody is signed in" not grep -q '^icloud-session sign-in' "$EVERYTHING_LOG"
+  check "everything: without a terminal no app is linked" not grep -q 'account add icloud' "$EVERYTHING_LOG"
+  check "everything: the sign in is left as a command" grep -qx '  icloud-session sign-in' "$e/out"
+  check "everything: each app's link is left as a command" [ "$(grep -c '^  stand-in-.* account add icloud$' "$e/out")" = 3 ]
+  check "everything: an installer gets no input and holds back its first setup" [ "$(grep -c '^ran .* CLOUDMAIL_NO_INIT=1 input=none$' "$EVERYTHING_LOG")" = 4 ]
+  check "everything: an installed app's hint is said" grep -qx '  More mail: stand-in-cloudmail init' "$e/out"
+  check "everything: every download is one pinned address" [ "$(grep -c '^curl https://stand-in.invalid/[a-z-]*/install.sh$' "$EVERYTHING_LOG")" = "$(grep -c '^curl' "$EVERYTHING_LOG")" ]
+
+  # Another file at a pinned address is not run: that app stops there, and says so; the rest go on.
+  stand_in_copy
+  echo 'echo "changed since it was pinned"' >>"$served/cloud-calendar.sh"
+  everything
+  check "a wrong hash: that installer is not run" [ "$(ran)" = "cloudmail cloud-contacts icloud" ]
+  check "a wrong hash: it says which file and why" grep -qxF 'https://stand-in.invalid/cloud-calendar/install.sh is not the file expected (its SHA-256 differs); not running it.' "$e/out"
+  check "a wrong hash: it names the app that did not install" grep -qx 'Did not install: Stand-in cloud-calendar' "$e/out"
+  check "a wrong hash: the app is not counted as installed" not grep -q '^Installed: .*cloud-calendar' "$e/out"
+  check "a wrong hash: its link is not offered" not grep -q 'stand-in-cloud-calendar account add icloud' "$e/out"
+  check "a wrong hash: the run fails" [ "$status" = 1 ]
+  check "a wrong hash: the download is not left behind" [ -z "$(ls -A "$e/tmp")" ]
+
+  # Fail closed: a product with no SHA-256 is not even downloaded.
+  UNPINNED=cloudmail stand_in_copy
+  everything
+  check "no pin: nothing is downloaded for that app" not grep -q '^curl https://stand-in.invalid/cloudmail/' "$EVERYTHING_LOG"
+  check "no pin: that installer is not run" [ "$(ran)" = "cloud-calendar cloud-contacts icloud" ]
+  check "no pin: the run fails" [ "$status" = 1 ]
+
+  stand_in_copy
+  rm "$served/cloud-contacts.sh"
+  everything
+  check "a failed download: that app did not install, the rest did" [ "$status $(ran)" = "1 cloudmail cloud-calendar icloud" ]
+  check "a failed download: it says so" grep -qxF 'Could not download https://stand-in.invalid/cloud-contacts/install.sh' "$e/out"
+
+  # Omarchy's package helper passes over a package it cannot find: an installer that ran is not enough.
+  stand_in_copy
+  STAND_IN_LEAVES_NOTHING=cloudmail everything
+  check "an installer that leaves no command: the app did not install" grep -qx 'Did not install: Stand-in cloudmail' "$e/out"
+
+  stand_in_copy
+  everything recall cloudmail
+  check "everything: named apps alone are installed" [ "$status $(ran)" = "0 recall cloudmail" ]
+  stand_in_copy
+  everything --all
+  check "everything: --all adds the optional extras" [ "$status $(ran)" = "0 cloudmail cloud-calendar cloud-contacts icloud recall" ]
+  stand_in_copy
+  everything icloud nope
+  check "everything: an unknown app exits 1 and installs nothing" [ "$status $(ran)" = "1 " ]
+  everything --nope
+  check "everything: an unknown option exits 1 and installs nothing" [ "$status $(ran)" = "1 " ]
+  check "everything: neither downloaded anything" [ ! -e "$EVERYTHING_LOG" ]
+
+  # A file cut short runs nothing.
+  stand_in_copy
+  sed -i '/^main "\$@"$/d' "$e/install-everything.sh"
+  everything
+  check "a truncated install-everything.sh runs nothing" [ ! -e "$EVERYTHING_LOG" ]
+
+  # At a terminal (a pseudo-terminal of `script`), as the desktop user: the extra is asked about, then
+  # one sign in, and each app is linked to it. Not as root, where the commands would be the desktop
+  # user's own and not the stand-ins. gum would ask in its own way, so PATH holds only what is needed.
+  if (( EUID != 0 )) && script=$(command -v script); then
+    stand_in_copy
+    mkdir -p "$e/tools"
+    for tool in bash sh mktemp sha256sum cut rm sed id grep head ls cp cat basename touch tr; do
+      ln -sf "$(command -v "$tool")" "$e/tools/$tool"
+    done
+    echo y | PATH="$e/cli:$e/bin:$e/tools" "$script" -qec "bash $e/install-everything.sh" /dev/null >"$e/out" 2>&1 || true
+    check "at a terminal: the optional extra is asked about" grep -q 'Add the stand-in extra? \[y/N\]' "$e/out"
+    check "at a terminal: a yes installs it" [ "$(ran)" = "cloudmail cloud-calendar cloud-contacts icloud recall" ]
+    check "at a terminal: one sign in" [ "$(grep -c '^icloud-session sign-in$' "$EVERYTHING_LOG")" = 1 ]
+    check "at a terminal: each app is linked to it" [ "$(grep -c '^stand-in-.* account add icloud$' "$EVERYTHING_LOG")" = 3 ]
+    check "at a terminal: it says the apps show the account" grep -q 'Stand-in cloud-calendar now shows your iCloud account.' "$e/out"
+    check "at a terminal: nothing is left to do" not grep -q 'Left to do' "$e/out"
+    stand_in_copy
+    echo n | PATH="$e/cli:$e/bin:$e/tools" "$script" -qec "bash $e/install-everything.sh --yes" /dev/null >"$e/out" 2>&1 || true
+    check "at a terminal: --yes asks nothing and leaves the extra out" [ "$(ran) $(grep -c 'Add the stand-in extra' "$e/out")" = "cloudmail cloud-calendar cloud-contacts icloud 0" ]
+  else
+    echo "note install_test: no pseudo-terminal to run install-everything.sh at (script), or running as root" >&2
+  fi
+  if ((fail)); then
+    echo "FAIL install_test: install-everything.sh" >&2
     exit 1
   fi
   if ! unshare -rm true 2>/dev/null; then
@@ -126,9 +310,14 @@ cat >"$work/bin/pacman-key" <<'STUB'
 #!/bin/sh
 exit 0
 STUB
+# A release's install.sh is the file $SERVED_INSTALLER names; anything else (the key) is empty.
 cat >"$work/bin/curl" <<'STUB'
 #!/bin/sh
-while [ $# -gt 0 ]; do [ "$1" = -o ] && : >"$2"; shift; done
+from=/dev/null
+for argument; do
+  case $argument in */icloud-for-omarchy/releases/download/v*/install.sh) from=$SERVED_INSTALLER ;; esac
+done
+while [ $# -gt 0 ]; do [ "$1" = -o ] && cat "$from" >"$2"; shift; done
 STUB
 # Keep existing x86 regression cases deterministic on native ARM hosts.
 cat >"$work/bin/uname" <<'STUB'
@@ -325,6 +514,23 @@ sed '/^ *echo "Installing /,$d' install.sh >"$work/truncated.sh"
 bash "$work/truncated.sh" >/dev/null 2>&1 || true
 check "a truncated installer changes nothing" [ ! -e /etc/pacman.d/icloud-for-omarchy.conf ]
 check "a truncated installer runs no pacman" [ ! -e "$PACMAN_LOG" ]
+
+# install-everything.sh as it is, handing over to this tree's install.sh: the file its own line pins.
+printf '#!/bin/sh\nexit 0\n' >"$work/bin/icloud-session"
+chmod 755 "$work/bin/icloud-session"
+setup
+status=0
+SERVED_INSTALLER="$root/install.sh" bash install-everything.sh icloud </dev/null >"$work/out" 2>&1 || status=$?
+check "install-everything.sh icloud runs this tree's install.sh" [ "$status $(installed)" = "0 icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders" ]
+check "and leaves the sign in as a command, with no terminal" grep -qx '  icloud-session sign-in' "$work/out"
+setup
+{ cat install.sh; echo 'echo changed'; } >"$work/changed.sh"
+status=0
+SERVED_INSTALLER="$work/changed.sh" bash install-everything.sh icloud </dev/null >"$work/out" 2>&1 || status=$?
+check "another install.sh at that address is not run" [ "$status" = 1 ]
+check "and changes nothing" [ ! -e /etc/pacman.d/icloud-for-omarchy.conf ]
+check "and runs no pacman" [ ! -e "$PACMAN_LOG" ]
+check "and says its SHA-256 differs" grep -q 'is not the file expected (its SHA-256 differs); not running it.' "$work/out"
 
 umount -q /etc/pacman.conf /etc/pacman.d /root 2>/dev/null || true
 if (( fail )); then

@@ -11,13 +11,15 @@ version=$1 tag=v$1
 [[ $(git branch --show-current) == main ]] || { echo 'Release from main.' >&2; exit 1; }
 ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "$tag already exists." >&2; exit 1; }
 gh_repo=${url#https://github.com/}
-# The pages' install command names a release and the SHA-256 its install.sh must have
-# (tests/install_test.sh holds that to this tree's file). The release they name is this one, or an
-# earlier one that published this same file.
-pinned=$(git grep -h '^curl -fsSLO https://github.com/.*/releases/download/v[0-9.]*/install\.sh$' -- '*.md' | sed 's|.*/download/v||; s|/install\.sh$||' | sort -u) || true
-for named in ${pinned:-none}; do
-  [[ $named == "$version" ]] || { [[ $named =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && git show "v$named:install.sh" 2>/dev/null | cmp -s - install.sh; } \
-    || { echo "The pages install from v$named, whose install.sh is not this release's. Point them at v$version (and its SHA-256), then release." >&2; exit 1; }
+# The pages' install commands name a release and the SHA-256 its install.sh, or its
+# install-everything.sh, must have (tests/install_test.sh holds that to this tree's files). The
+# release they name is this one, or an earlier one that published this same file.
+for installer in install.sh install-everything.sh; do
+  pinned=$(git grep -h "^curl -fsSLO https://github.com/.*/releases/download/v[0-9.]*/${installer//./\\.}\$" -- '*.md' | sed "s|.*/download/v||; s|/$installer\$||" | sort -u) || true
+  for named in ${pinned:-none}; do
+    [[ $named == "$version" ]] || { [[ $named =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && git show "v$named:$installer" 2>/dev/null | cmp -s - "$installer"; } \
+      || { echo "The pages install from v$named, whose $installer is not this release's. Point them at v$version (and its SHA-256), then release." >&2; exit 1; }
+  done
 done
 fingerprint=$(sed -n 's/^SIGNING_KEY_FINGERPRINT=//p' install.sh)
 gpg --batch --list-secret-keys "$fingerprint" >/dev/null
@@ -115,7 +117,7 @@ done
     done
     gpg --batch --armor --export "$fingerprint" >"$name-signing-key.asc"
   done
-  cp ../../install.sh install.sh
+  cp ../../install.sh ../../install-everything.sh .
 )
 bin/make-installers dist/release
 
