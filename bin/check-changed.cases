@@ -62,6 +62,14 @@ packaging/PKGBUILD                                      => installer packaging
 install.sh                                              => installer packaging
 install-everything.sh                                   => installer
 
+# The bar widget and its test.
+manifest.json                                           => plugin
+plugin/Widget.qml                                       => plugin
+plugin/i18n/en.json                                     => plugin
+tests/plugin_test.sh                                    => plugin
+tests/plugin/qs/Ui/Button.qml                           => plugin
+plugin/Card.qml reminders/src/bar.rs                    => reminders qa-reminders plugin
+
 # The tests of the installers, the recipe and the release, and the scripts they run.
 tests/install_test.sh                                   => installer
 tests/add_signed_repo.sha256                            => installer

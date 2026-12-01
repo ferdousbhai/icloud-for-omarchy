@@ -104,6 +104,14 @@ Cargo workspace (`Cargo.toml`):
 - `bin/` — `build`, `check` (with `check-changed`, its `.rules` and `.cases`, and `test-check-changed`: what `--changed` runs), `qa` (the windows' QA scripts, headless), `check-shared-support` (vendored copies shared with sibling repos; this repo holds the canonical checker and its test, `tests/test_shared_support.py`; see `SHARED_SUPPORT.md`), `build-packages <arch>` (native Arch build), `arch-run` (disposable CI/verification chroot), `collect-packages`,
   `make-installers`, `release`, `verify-release`, `dev-install`/`dev-uninstall` (puts a release
   sessiond in `~/.local/bin` with a user D-Bus activation file).
+- `manifest.json`, `plugin/` — the bar widget, an Omarchy shell plugin (Quickshell QML) installed from this
+  repository with `omarchy plugin add`, in no package: `Widget.qml` (what it reads and runs, at its top), `Card.qml`,
+  `open.sh`, `signin.sh`, `i18n/en.json`. It watches the two status files the background processes leave through
+  `icloud_app::bar` (`app/src/bar.rs`; written in `sessiond/src/daemon.rs` `announce` and `reminders/src/bar.rs`,
+  shapes in docs/CLI.md): keep those to counts, flags, times and a few short one-line strings. Everything it reads is
+  untrusted: plain text only, bounded, and never part of a command. `tests/plugin_test.sh` runs it with no display
+  on stand-ins (`tests/plugin/`) and made-up data, then on the Omarchy shell's own components where there is one;
+  `tests/plugin/preview.sh` draws a picture of it the same way.
 - `tests/` — installer tests (`install_test.sh`, stubbed pacman in a user namespace),
   `packaging_test.py`, and the pinned hash of `add_signed_repo`.
 

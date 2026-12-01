@@ -55,6 +55,47 @@ field has the keyboard.
 | Find My | [table](findmy/README.md#keyboard-shortcuts) | `Ctrl+R` refresh |
 | Reminders | [table](reminders/README.md#keyboard-shortcuts) | `Ctrl+N` new reminder, `Ctrl+R` sync |
 
+## Bar widget
+
+iCloud in Omarchy's bar, one widget for all the apps: a cloud that is lit in
+the bar's active colour when the Apple sign-in has to be made again (Apple
+ended it, or it ran out) or reminders are due today, with their count beside
+it; plain while all is well; dimmed where nobody has signed in yet.
+
+![The widget in the bar and its card: seven reminders due today](docs/screenshots/bar-widget.png)
+
+A click drops a card from the bar, as Omarchy's own widgets do. It says the
+same in one line, then how each thing stands: the sign-in, Reminders (how
+many are due today, the overdue ones among them, with the titles of the
+first five), iCloud Drive (in sync, syncing, off, offline, or a problem, and
+when it last synced) and Photos (when it last synced). Under that is a
+button for each app that is installed (Notes, Reminders, Photos, Find My,
+and the iCloud Drive folder), and "Sign in" when the sign-in needs it, which
+opens Apple's own sign-in window from a terminal. Only the apps you have
+installed appear.
+
+The card shows reminder titles and nothing else of yours: no note, photo,
+place or file name. It never asks for a password, changes nothing, and makes
+no network request of its own.
+
+```bash
+omarchy plugin add https://github.com/ferdousbhai/icloud-for-omarchy.git --enable   # add it to the bar
+omarchy plugin update ferdousbhai.icloud                                            # update it
+omarchy plugin remove ferdousbhai.icloud                                            # remove it
+```
+
+The widget only shows what the apps do: install at least one of the
+packages first, as [Install](#install) says. It reads two small files the
+apps leave in `$XDG_RUNTIME_DIR/icloud/` and watches them, with no timer:
+`session.json`, written by the sign-in daemon whenever the sign-in changes,
+and `reminders.json`, written by Reminders' timer each minute (both from
+the release after 0.14.0; with older packages the reminders are not counted).
+It runs `icloud-session --quiet status` once as it starts, and
+`icloud-drive --quiet status` and `icloud-photos --quiet status` each time
+the card opens; none of the three reaches the network. The files' shapes are
+in [docs/CLI.md](docs/CLI.md#status-files-for-the-bar-widget), and
+`tests/plugin_test.sh` runs the widget with no display on made-up data.
+
 ## Names
 
 Each app has one name, Omarchy's way: `icloud-photos`, `icloud-notes`,

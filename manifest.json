@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "ferdousbhai.icloud",
+  "name": "iCloud",
+  "version": "1.0.0",
+  "author": "Ferdous Bhai",
+  "license": "MIT",
+  "description": "iCloud in the bar, for the apps of iCloud for Omarchy: a cloud that lights up when the Apple sign-in has to be made again or reminders are due today, with their count. A click drops a card from the bar with how the sign-in, Reminders, iCloud Drive and Photos stand, the titles of up to five reminders due today, and a button that opens each app that is installed: Notes, Reminders, Photos, Find My, the iCloud Drive folder. It shows no note, photo, place or file name, and never asks for a password: Sign in opens Apple's own window. Needs at least one of the icloud-* packages.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {"barWidget": "plugin/Widget.qml"},
+  "barWidget": {
+    "displayName": "iCloud",
+    "description": "Lights up when the iCloud sign-in needs you or reminders are due today, and shows each app's state in a card.",
+    "category": "Network",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

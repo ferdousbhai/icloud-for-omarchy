@@ -18,8 +18,8 @@
 # Always: the shared-support check (bin/check-shared-support) and its test, the tests of what --changed runs, and
 # rustfmt. Then, as chosen: clippy and the Rust tests of the crates (all of them in a full run), Notes' black-box
 # suite (notes/tests/blackbox/) with them, the windows' QA scripts (bin/qa), install.sh's shared add_signed_repo
-# hash and the installers against stubbed pacman (tests/install_test.sh), and the packaging and release
-# tests (tests/packaging_test.py). The notes-sync recorded scenarios and golden corpora run with that
+# hash and the installers against stubbed pacman (tests/install_test.sh), the packaging and release
+# tests (tests/packaging_test.py), and the bar widget run with no display (tests/plugin_test.sh). The notes-sync recorded scenarios and golden corpora run with that
 # crate's tests (see notes-sync/tests/differential/README.md).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -150,6 +150,20 @@ if selected packaging; then
   python3 tests/packaging_test.py
 else
   skipped+=(packaging)
+fi
+
+# The bar widget (manifest.json, plugin/), in a Quickshell of its own on made-up status files. It needs quickshell,
+# which a machine that only builds the apps may lack: there it is said and left out, but never in CI.
+if selected plugin; then
+  step "the bar widget (tests/plugin_test.sh)"
+  if command -v qs >/dev/null || command -v quickshell >/dev/null || [[ -n ${CI:-} ]]; then
+    tests/plugin_test.sh
+  else
+    echo "not run: quickshell is not installed"
+    skipped+=(plugin)
+  fi
+else
+  skipped+=(plugin)
 fi
 
 if ((${#skipped[@]})); then

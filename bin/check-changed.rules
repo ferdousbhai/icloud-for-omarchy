@@ -13,8 +13,9 @@
 #                 that app's window built with feature `qa` and driven through its dev/qa scripts (bin/qa)
 #   installer     tests/install_test.sh: the scripts' syntax, the installers on a stubbed pacman
 #   packaging     tests/packaging_test.py: the recipe, the release and build scripts, the workflow
+#   plugin        tests/plugin_test.sh: the bar widget (manifest.json, plugin/) run with no display
 
-groups: sessiond notes-sync notes app-ui photos findmy drive reminders qa-notes qa-photos qa-findmy qa-reminders installer packaging
+groups: sessiond notes-sync notes app-ui photos findmy drive reminders qa-notes qa-photos qa-findmy qa-reminders installer packaging plugin
 
 # A crate, and the crates Cargo links it into: tests/check_changed_test.py holds these lines to `cargo metadata`, so
 # a dependency added between two crates fails the check until its line here follows. A new crate has no line, and
@@ -49,6 +50,13 @@ bin/qa                                    qa-notes qa-photos qa-findmy qa-remind
 packaging/*                               packaging installer  # bin/make-installers takes the apps from the recipe; the installer test parses it
 install.sh                                installer packaging  # the packaging test runs it on a stubbed pacman, and holds its apps to the recipe's
 install-everything.sh                     installer   # the installer test runs it on stand-ins, and holds its own line to install.sh and the pages to its SHA-256
+
+# The bar widget: the Omarchy shell plugin at the root, and its test with the stand-ins it runs on. The plugin is
+# installed from the repository, not from a package, so nothing else reads it.
+manifest.json                             plugin
+plugin/*                                  plugin
+tests/plugin_test.sh                      plugin
+tests/plugin/*                            plugin
 
 # The installers', the recipe's and the release's own tests, and the scripts they run or parse (bash -n is the
 # installer test's).
