@@ -1,7 +1,7 @@
 // iCloud in the bar: a cloud that is lit when the sign-in has to be made again or reminders are due today
 // (with their count beside it), plain while all is well, and dimmed where nothing is installed or nobody
 // has signed in. A click drops a card (Card.qml) that says the same in a line, then the reminders due today
-// and a row for each app that is installed, with what holds iCloud Drive or Photos up, if anything.
+// and a row for each app that is installed, with a dot for how its sync stands.
 //
 // Where it reads from, none of it over the network:
 //   - $XDG_RUNTIME_DIR/icloud/session.json, which icloud-sessiond writes whenever the sign-in changes, and
@@ -280,6 +280,10 @@ BarWidget {
   // Held up by the sign-in, which the card's first line tells of.
   readonly property bool driveWaits: drive.problem === "sign_in_required" || drive.problem === "session_rejected"
   readonly property bool driveWrong: drive.asked && (!drive.answered || (!drive.left && !driveWaits && drive.problem !== "" && drive.problem !== "offline" && drive.problem !== "network"))
+  readonly property string driveDot: !drive.asked ? ""
+    : driveWrong ? "red"
+    : drive.left || (!drive.on && !driveWaits && drive.problem === "") ? ""
+    : driveWords === "" ? "green" : "yellow"
   // Under it, while it is not syncing: when it last was in step.
   readonly property string driveNote: drive.asked && drive.answered && !drive.left && drive.synced > 0 && (drive.problem !== "" || !drive.on)
     ? strings.t("last synced").arg(ago(drive.synced)) : ""
@@ -319,18 +323,23 @@ BarWidget {
     return remindersKnown ? strings.t("summary.well") : strings.t("summary.in")
   }
 
-  // The card's rows, one for each app that is installed: { key, name, words, urgent, note }. The sign-in and
-  // the reminders due are the card's first line, so only iCloud Drive and Photos have words of their own, and those only while something is not as it should be.
+  // The card's rows, one for each app that is installed: { key, name, words, dot, note }. The dot is how its
+  // sync stands: green in step, yellow not yet (syncing, offline, waiting for the sign-in, never synced), red a
+  // problem, and none where nothing is known or nothing syncs (Notes and Find My are not asked; sync turned
+  // off, or left for Omacloud, is the owner's choice). The words are there only beside a yellow or a red one,
+  // or where there is no dot to say it.
   readonly property var apps: {
     var out = []
-    function row(key, words, urgent, note) {
-      if (root.has("icloud-" + key)) out.push({ key: key, name: strings.t("app." + key), words: words, urgent: urgent, note: note })
+    function row(key, words, dot, note) {
+      if (root.has("icloud-" + key)) out.push({ key: key, name: strings.t("app." + key), words: words, dot: dot, note: note })
     }
-    row("reminders", "", false, "")
-    row("drive", driveWords, driveWrong, driveNote)
-    row("photos", photosWords, photos.asked && !photos.answered, "")
-    row("notes", "", false, "")
-    row("findmy", "", false, "")
+    // Reminders' timer goes on writing its line while the sign-in is gone, with what it last had.
+    var waits = remindersKnown && (signIn === "again" || signIn === "out")
+    row("reminders", waits ? strings.t("drive.waiting") : "", !remindersKnown ? "" : waits ? "yellow" : "green", "")
+    row("drive", driveWords, driveDot, driveNote)
+    row("photos", photosWords, !photos.asked || photos.left ? "" : !photos.answered ? "red" : photos.synced > 0 ? "green" : "yellow", "")
+    row("notes", "", "", "")
+    row("findmy", "", "", "")
     return out
   }
   readonly property bool offersSignIn: has("icloud-session") && (signIn === "again" || signIn === "out")

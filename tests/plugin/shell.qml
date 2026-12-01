@@ -45,6 +45,7 @@ ShellRoot {
       if (!child.visible) continue
       if (child instanceof Text && child.text !== "" && !shell.glyphs(child.text))
         out.push(child.textFormat === Text.PlainText ? child.text : "RICH(" + child.text + ")")
+      if (typeof child.dot === "string" && child.dot !== "") out.push("(" + child.dot + ")")
       shell.texts(child, out)
     }
     return out

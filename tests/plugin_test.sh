@@ -338,29 +338,29 @@ shows 5 'well | iCloud: signed in'
 install icloud-reminders
 open_card
 shows 5 'due lit [2] | iCloud: 2 reminders due today'
-reads 5 'iCloud | 2 REMINDERS DUE TODAY | Call Dana | Water the plants | Reminders | Notes'
+reads 5 'iCloud | 2 REMINDERS DUE TODAY | Call Dana | Water the plants | Reminders | (green) | Notes'
 # A click on a title opens Reminders, and no title is part of what runs.
 ask 'click Water the plants'
 ran 5 "bash '$there/open.sh' reminders"
 # Nothing due reads as that, not as nothing known.
 say reminders '{"due":0,"titles":[]}'
 shows 5 'well | iCloud: no reminders due today'
-reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | Notes'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | Notes'
 say reminders '{"due":1,"titles":["Renew the passport"]}'
 shows 5 'due lit [1] | iCloud: 1 reminder due today'
 # More than the card names: the first five, and how many more.
 say reminders "$(jq -cn '{due: 12, titles: [range(1;9) | "Errand \(.)"]}')"
 shows 5 'due lit [12] | iCloud: 12 reminders due today'
-reads 5 'iCloud | 12 REMINDERS DUE TODAY | Errand 1 | Errand 2 | Errand 3 | Errand 4 | Errand 5 | and 7 more | Reminders | Notes'
+reads 5 'iCloud | 12 REMINDERS DUE TODAY | Errand 1 | Errand 2 | Errand 3 | Errand 4 | Errand 5 | and 7 more | Reminders | (green) | Notes'
 # A count alone, from a file that names none.
 say reminders '{"due":3}'
-reads 5 'iCloud | 3 REMINDERS DUE TODAY | Reminders | Notes'
+reads 5 'iCloud | 3 REMINDERS DUE TODAY | Reminders | (green) | Notes'
 # A title is anything that was typed: markup stays the text it is, a quote ends nothing, a long one is cut, one
 # of several lines is one line, and what is no title is passed over. Clicking one runs what any other does.
 long=$(printf 'x%.0s' $(seq 300))
 say reminders "$(jq -cn --arg long "$long" --arg quote "'; touch $work/pwned; '" \
   '{due: 4, titles: ["<b>Bold</b> <img src=\"file:///etc/passwd\">", null, 7, {name: "x"}, "", $quote, $long, "two\nlines"]}')"
-reads 5 "iCloud | 4 REMINDERS DUE TODAY | <b>Bold</b> <img src=\"file:///etc/passwd\"> | '; touch $work/pwned; ' | ${long:0:80} | two lines | Reminders | Notes"
+reads 5 "iCloud | 4 REMINDERS DUE TODAY | <b>Bold</b> <img src=\"file:///etc/passwd\"> | '; touch $work/pwned; ' | ${long:0:80} | two lines | Reminders | (green) | Notes"
 ask "click '; touch $work/pwned; '"
 ran 5 "bash '$there/open.sh' reminders"
 ask 'click <b>Bold</b> <img src="file:///etc/passwd">'
@@ -370,15 +370,15 @@ plain
 say reminders '{"due":"<b>9</b>","titles":["Call Dana"]}'
 shows 5 'well | iCloud: no reminders due today'
 say reminders '{"due":-4,"titles":"Call Dana"}'
-reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | Notes'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | Notes'
 say reminders '{"due":123456789012,"titles":["Call Dana"]}'
 shows 5 'due lit [9999] | iCloud: 9999 reminders due today'
-reads 5 'iCloud | 9999 REMINDERS DUE TODAY | Call Dana | and 9998 more | Reminders | Notes'
+reads 5 'iCloud | 9999 REMINDERS DUE TODAY | Call Dana | and 9998 more | Reminders | (green) | Notes'
 # The sign-in comes first, and the reminders still count.
 say reminders '{"due":2,"titles":["Call Dana","Water the plants"]}'
 say session '{"signed_in":false,"signing_in":false,"expires_at":0,"signed_out":true}'
 shows 5 'again lit [2] | iCloud: sign in again · 2 reminders'
-reads 5 'iCloud | SIGN IN AGAIN · 2 REMINDERS | Call Dana | Water the plants | Reminders | Notes | Sign in'
+reads 5 'iCloud | SIGN IN AGAIN · 2 REMINDERS | Call Dana | Water the plants | Reminders | (yellow) | waiting for sign-in | Notes | Sign in'
 say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$in_a_month,\"signed_out\":false}"
 shows 5 'due lit [2] | iCloud: 2 reminders due today'
 # A timer that stopped: its last line is two seconds from old, and nothing more is written. The reminders are
@@ -404,14 +404,14 @@ drive() { # sync last-sync-or-null problem-or-null
 photos() { # last-sync-unix-or-null
   jq -cn --argjson last "$1" '{signed_in: true, sign_in_error: null, assets: 1200, albums: 4, last_sync_unix: $last, library_dir: "/home/alex/Pictures/<b>iCloud</b>", left: null}'
 }
-head='iCloud | NO REMINDERS DUE TODAY | Reminders'
+head='iCloud | NO REMINDERS DUE TODAY | Reminders | (green)'
 tail='Notes | Find My'
 install icloud-drive icloud-photos icloud-findmy
 # The sync ran a moment ago: in step, which needs no word. Nor does when Photos, which syncs when it is opened, last did.
 answers icloud-drive "$(drive on "\"$(ago 10)\"" null)"
 answers icloud-photos "$(photos $(($(now) - 7300)))"
 open_card
-reads 5 "$head | iCloud Drive | Photos | $tail"
+reads 5 "$head | iCloud Drive | (green) | Photos | (green) | $tail"
 ask 'click iCloud Drive'
 ran 5 "bash '$there/open.sh' drive"
 ask 'click Photos'
@@ -422,30 +422,30 @@ ran 5 "bash '$there/open.sh' findmy"
 answers icloud-drive "$(drive on "\"$(ago 600)\"" null)"
 answers icloud-photos "$(photos null)"
 open_card
-reads 5 "$head | iCloud Drive | syncing | Photos | not synced yet | $tail"
+reads 5 "$head | iCloud Drive | (yellow) | syncing | Photos | (yellow) | not synced yet | $tail"
 answers icloud-drive "$(drive on null null)"
 answers icloud-photos "$(photos $(($(now) - 30)))"
 open_card
-reads 5 "$head | iCloud Drive | syncing | Photos | $tail"
+reads 5 "$head | iCloud Drive | (yellow) | syncing | Photos | (green) | $tail"
 # Off, with when it last was in step.
 answers icloud-drive "$(drive off "\"$(ago 11000)\"" null)"
 answers icloud-photos "$(photos $(($(now) - 3 * 86400 - 60)))"
 open_card
-reads 5 "$head | iCloud Drive | sync is off | last synced 3 hours ago | Photos | $tail"
+reads 5 "$head | iCloud Drive | sync is off | last synced 3 hours ago | Photos | (green) | $tail"
 answers icloud-drive "$(drive off null null)"
 answers icloud-photos "$(photos $(($(now) - 2705)))"
 open_card
-reads 5 "$head | iCloud Drive | sync is off | Photos | $tail"
+reads 5 "$head | iCloud Drive | sync is off | Photos | (green) | $tail"
 # What holds it up, in a word; the message, which may name a file, is never shown.
 answers icloud-drive "$(drive on "\"$(ago 3700)\"" '{"code":"sign_in_required","message":"sign in to iCloud required","hint":null}')"
 open_card
-reads 5 "$head | iCloud Drive | waiting for sign-in | last synced 1 hour ago | Photos | $tail"
+reads 5 "$head | iCloud Drive | (yellow) | waiting for sign-in | last synced 1 hour ago | Photos | (green) | $tail"
 answers icloud-drive "$(drive on "\"$(ago 200000)\"" '{"code":"offline","message":"no network","hint":null}')"
 open_card
-reads 5 "$head | iCloud Drive | offline | last synced 2 days ago | Photos | $tail"
+reads 5 "$head | iCloud Drive | (yellow) | offline | last synced 2 days ago | Photos | (green) | $tail"
 answers icloud-drive "$(drive on "\"$(ago 120)\"" '{"code":"too_many_deletions","message":"<b>Taxes</b> and 40 more would be deleted","hint":"<img src=x>"}')"
 open_card
-reads 5 "$head | iCloud Drive | a problem | last synced 2 minutes ago | Photos | $tail"
+reads 5 "$head | iCloud Drive | (red) | a problem | last synced 2 minutes ago | Photos | (green) | $tail"
 # Left iCloud for Omacloud on this computer.
 answers icloud-drive '{"sync":"off","left":{"at":"2026-10-01T00:00:00Z","folder":"/home/alex/iCloud Drive"},"folder":"/home/alex/iCloud Drive"}'
 answers icloud-photos "$(jq -c '.left = {at: 1, folder: "/home/alex/Pictures"}' <<<"$(photos null)")"
@@ -456,11 +456,11 @@ for answer in '' 'half a li' '"on"' "{\"sync\":\"on\",\"pad\":\"$(head -c 70000 
   answers icloud-drive "$answer"
   answers icloud-photos "$answer"
   open_card
-  reads 5 "$head | iCloud Drive | a problem | Photos | a problem | $tail"
+  reads 5 "$head | iCloud Drive | (red) | a problem | Photos | (red) | a problem | $tail"
   answers icloud-drive "$(drive on '"<b>yesterday</b>"' null)"
   answers icloud-photos "$(photos '"<b>yesterday</b>"')"
   open_card
-  reads 5 "$head | iCloud Drive | syncing | Photos | not synced yet | $tail"
+  reads 5 "$head | iCloud Drive | (yellow) | syncing | Photos | (yellow) | not synced yet | $tail"
 done
 plain
 
@@ -468,7 +468,7 @@ plain
 uninstall icloud-reminders icloud-photos icloud-notes
 answers icloud-drive "$(drive on "\"$(ago 10)\"" null)"
 open_card
-reads 5 'iCloud | SIGNED IN | iCloud Drive | Find My'
+reads 5 'iCloud | SIGNED IN | iCloud Drive | (green) | Find My'
 uninstall icloud-drive icloud-findmy icloud-session
 open_card
 shows 5 'none dim | iCloud: not installed'
@@ -529,12 +529,12 @@ if [ -d "$real/Ui" ] && [ -d "$real/Commons" ]; then
   shows 15 'again lit [7] | iCloud: sign in again · 7 reminders'
   sleep 0.5
   ask 'apps'
-  reads 8 'iCloud | SIGN IN AGAIN · 7 REMINDERS | Call Dana | <img src=x> | <b>Bold</b> | Water the plants | Renew the passport | and 2 more | Reminders | iCloud Drive | Photos | Notes | Find My | Sign in'
+  reads 8 'iCloud | SIGN IN AGAIN · 7 REMINDERS | Call Dana | <img src=x> | <b>Bold</b> | Water the plants | Renew the passport | and 2 more | Reminders | (yellow) | waiting for sign-in | iCloud Drive | (green) | Photos | (green) | Notes | Find My | Sign in'
   say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$in_a_month,\"signed_out\":false}"
   shows 8 'due lit [7] | iCloud: 7 reminders due today'
   say reminders '{"due":0,"titles":[]}'
   shows 8 'well | iCloud: no reminders due today'
-  reads 8 'iCloud | NO REMINDERS DUE TODAY | Reminders | iCloud Drive | Photos | Notes | Find My'
+  reads 8 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | iCloud Drive | (green) | Photos | (green) | Notes | Find My'
   plain
   if grep -E 'Failed to load|is not installed|unavailable|TypeError|ReferenceError|is not a type|Unable to assign|non-existent property' "$work/log"; then
     fail "the widget did not load cleanly on the Omarchy shell at $real"

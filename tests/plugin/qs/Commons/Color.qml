@@ -5,6 +5,7 @@ import QtQuick
 
 QtObject {
   readonly property color urgent: "#a55555"
+  readonly property color warning: "#c4a35a"
   readonly property var popups: ({
     text: "#cacccc"
   })

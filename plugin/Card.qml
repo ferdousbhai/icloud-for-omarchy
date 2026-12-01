@@ -1,7 +1,7 @@
 // What drops from the bar on a click on iCloud: a line that sums it up, the titles of the reminders due today,
-// then a row for each app that is installed; iCloud Drive's and Photos' say what is not as it should be, if anything. A click
-// on a row opens its app; a click on a title opens Reminders. Everything it shows it is handed by the widget
-// (Widget.qml), which also runs what a click asks for.
+// then a row for each app that is installed, with a dot for how its sync stands (green, yellow, red) and a word
+// beside a dot that is not green. A click on a row opens its app; a click on a title opens Reminders. Everything
+// it shows it is handed by the widget (Widget.qml), which also runs what a click asks for.
 //
 // It shows the titles of at most five reminders, which the owner chose to see here, and no other content: never
 // a note's text, a photo, a place or a file's name. Nothing in it completes a reminder or changes anything.
@@ -24,6 +24,8 @@ Column {
 
   readonly property color ink: Commons.Color.popups.text
   readonly property real faint: 0.6
+  // A row's dot. The theme has a yellow and a red, and no green.
+  readonly property var dots: ({ green: "#5aa573", yellow: Commons.Color.warning || "#c4a35a", red: Commons.Color.urgent })
   readonly property real reach: Style.space(8)
   // A row's height: closer than a menu's rows, for a card that is read more than it is clicked.
   readonly property real row: Style.font.body + Style.space(12)
@@ -143,14 +145,28 @@ Column {
             width: Math.min(implicitWidth, parent.width / 2)
             text: app.said.name
           }
-          Plain {
+          Rectangle {
+            id: mark
+            // What the test reads of it (tests/plugin/shell.qml).
+            readonly property string dot: app.said.dot
+            visible: dot !== ""
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, parent.width - name.width - Style.space(12))
+            width: Style.space(8)
+            height: width
+            radius: width / 2
+            color: card.dots[dot] || "transparent"
+          }
+          Plain {
+            readonly property real room: mark.visible ? mark.width + Style.space(8) : 0
+            anchors.right: parent.right
+            anchors.rightMargin: room
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, parent.width - name.width - room - Style.space(12))
             visible: text !== ""
             text: app.said.words
-            color: app.said.urgent ? Commons.Color.urgent : card.ink
-            opacity: app.said.urgent ? 1 : card.faint
+            color: app.said.dot === "red" ? Commons.Color.urgent : card.ink
+            opacity: app.said.dot === "red" ? 1 : card.faint
           }
           MouseArea {
             id: appMouse
