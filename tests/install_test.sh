@@ -12,7 +12,7 @@
 # the pages' install commands check install.sh and install-everything.sh
 # before running them, and install-everything.sh on stand-ins for the
 # installers it downloads (which change nothing, so they need no
-# namespace); only the installer runs are skipped where unprivileged
+# namespace); only the runs of install.sh itself are skipped where unprivileged
 # namespaces are off.
 set -euo pipefail
 cd "$(dirname "$0")/.."
