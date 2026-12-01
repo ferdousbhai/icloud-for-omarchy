@@ -84,6 +84,8 @@ omarchy plugin update ferdousbhai.icloud                                        
 omarchy plugin remove ferdousbhai.icloud                                            # remove it
 ```
 
+After an update the bar may keep running the previous version: the Omarchy shell (up to at least 4.6.0rc2) re-creates an updated plugin from code it loaded earlier ([omacom/omarchy#21053](https://github.com/omacom/omarchy/issues/21053)). If it looks or behaves unchanged, run `omarchy restart shell` once; turning the plugin off and on is not enough.
+
 The widget only shows what the apps do: install at least one of the
 packages first, as [Install](#install) says. It reads two small files the
 apps leave in `$XDG_RUNTIME_DIR/icloud/` and watches them, with no timer:
