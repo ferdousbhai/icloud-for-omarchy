@@ -20,15 +20,18 @@ Reminders opens with no prompt.
 
 ## Install
 
-On Omarchy (or any Arch Linux), one command trusts the package-signing
+On Omarchy (or any Arch Linux), the installer trusts the package-signing
 key, adds the signed `[icloud-for-omarchy]` repository, and installs the
 app:
 
 ```bash
-curl -fsSL https://github.com/ferdousbhai/icloud-for-omarchy/releases/latest/download/install-reminders.sh | sudo bash
+curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.14.0/install.sh
+echo "d8565a78a62dda37c4b5f8a49cc7909ba5858dc302bc4aaca69646f8ab691292  install.sh" | sha256sum -c && sudo bash install.sh icloud-reminders
 ```
 
-`install-reminders.sh` is [`install.sh`](../install.sh) set to install
+The second line runs the installer only if it is the file this page was
+written for (its SHA-256), so nothing unchecked runs as root. The installer
+is [`install.sh`](../install.sh), told to install
 just this app. Updates arrive
 with `omarchy update`. It also starts the notification timer (below) at
 once; otherwise it starts at your next login.

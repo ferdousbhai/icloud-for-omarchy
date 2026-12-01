@@ -294,8 +294,10 @@ class Packaging(unittest.TestCase):
             self.assertEqual(package["version"], {"workspace": True})
             self.assertEqual(versions[package["name"]], expected)
 
-    def release_fixture(self):
+    def release_fixture(self, pages_install_from="1.2.3"):
         root = self.suite_checkout()
+        # The pages' install command names the release whose install.sh it checks.
+        (root / "README.md").write_text(f"curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v{pages_install_from}/install.sh\n")
         self.copy_scripts(root, "release", "collect-packages", "make-installers")
         (root / "bin/check").write_text('#!/bin/bash\necho "bin/check $*" >>"$LOG"\n')
         (root / "bin/check").chmod(0o755)
@@ -384,6 +386,33 @@ for arch in ("x86_64", "aarch64"):
         self.assertNotIn("cargo publish", log)
         self.assertTrue((root / "dist/cargo-aarch64/keep").exists())
         self.assertEqual(tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]["version"], "1.2.3")
+
+    def test_release_refuses_pages_that_install_another_release_s_installer(self):
+        # v1.2.2 published another install.sh than the one this release would carry.
+        root = self.release_fixture(pages_install_from="1.2.2")
+        subprocess.run(["/usr/bin/git", "tag", "v1.2.2", "HEAD~2"], cwd=root, check=True)
+        before = subprocess.check_output(["/usr/bin/git", "rev-parse", "HEAD"], cwd=root, text=True)
+        result = subprocess.run([str(root / "bin/release"), "1.2.3"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("The pages install from v1.2.2, whose install.sh is not this release's", result.stderr)
+        self.assertEqual(subprocess.check_output(["/usr/bin/git", "rev-parse", "HEAD"], cwd=root, text=True), before)
+        self.assertEqual(subprocess.run(["/usr/bin/git", "rev-parse", "-q", "--verify", "refs/tags/v1.2.3"], cwd=root, capture_output=True).returncode, 1)
+        self.assertFalse(Path(self.env["LOG"]).exists())
+
+    def test_release_accepts_pages_that_install_an_earlier_release_with_this_installer(self):
+        root = self.release_fixture(pages_install_from="1.2.2")
+        subprocess.run(["/usr/bin/git", "tag", "v1.2.2"], cwd=root, check=True)
+        result = subprocess.run([str(root / "bin/release"), "1.2.3"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("gh release create v1.2.3", Path(self.env["LOG"]).read_text())
+
+    def test_release_refuses_pages_with_no_checked_install_command(self):
+        root = self.release_fixture()
+        (root / "README.md").write_text("curl -fsSL https://example.invalid/install.sh | sudo bash\n")
+        subprocess.run(["/usr/bin/git", "commit", "-qam", "Piped"], cwd=root, check=True)
+        result = subprocess.run([str(root / "bin/release"), "1.2.3"], env=self.env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("The pages install from vnone", result.stderr)
 
     def test_release_refuses_wrong_version_before_signing_or_publishing(self):
         root = self.release_fixture()

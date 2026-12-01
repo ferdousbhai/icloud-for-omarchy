@@ -63,17 +63,19 @@ over the account is not carried over: sign in once more.
 
 ## Install
 
-On Omarchy (or any Arch Linux), one command trusts the package-signing
+On Omarchy (or any Arch Linux), the installer trusts the package-signing
 key, adds the signed `[icloud-for-omarchy]` repository (all the iCloud
 apps and what they share), and installs the app:
 
 ```bash
-curl -fsSL https://ferdousbhai.com/icloud-notes/install.sh | sudo bash
+curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.14.0/install.sh
+echo "d8565a78a62dda37c4b5f8a49cc7909ba5858dc302bc4aaca69646f8ab691292  install.sh" | sha256sum -c && sudo bash install.sh icloud-notes
 ```
 
-Updates then arrive with `omarchy update`. The one-liner runs
-`install-notes.sh` from the latest release: [`install.sh`](../install.sh)
-at the root of this repository, set to install just this app. It also
+The second line runs the installer only if it is the file this page was
+written for (its SHA-256), so nothing unchecked runs as root. Updates then
+arrive with `omarchy update`. The installer is [`install.sh`](../install.sh)
+at the root of this repository, told to install just this app. It also
 installs an Omarchy `pre-refresh-pacman` hook so `omarchy refresh pacman`
 keeps the repository, and replaces the `[icloud-notes]` repository
 earlier releases used. See the root [README](../README.md#install) for

@@ -25,7 +25,7 @@ notes/tests/blackbox/sync.rs                            => notes qa-notes
 notes/tests/stubs/icloud-notes-sync                     => notes qa-notes
 notes/dev/qa/enter.jsonl                                => notes qa-notes
 photos/src/ui/window.rs                                 => photos qa-photos
-photos/README.md                                        => photos qa-photos
+photos/README.md                                        => photos qa-photos installer
 photos/examples/fake_cloudkit.rs                        => photos qa-photos
 photos/dev/qa/close.after                               => photos qa-photos
 photos/src/recall_client.rs                             => photos qa-photos
@@ -40,10 +40,17 @@ notes/src/sync.rs photos/src/app.rs                     => notes photos qa-notes
 drive/src/engine.rs sessiond/src/apple.rs AGENTS.md     => sessiond drive
 
 # What Cargo does not know of: the engine Notes runs, the skill compiled into the daemon, the QA's runner, and what
-# the packaging and installer tests read.
+# the packaging and installer tests read (the pages, for their install command).
 notes-sync/src/cmd/push.rs                              => notes-sync notes qa-notes
 notes-sync/tests/differential/cassettes/tiny-clone.json => notes-sync notes qa-notes
-docs/skills/icloud/SKILL.md                             => sessiond
+docs/skills/icloud/SKILL.md                             => sessiond installer
+README.md                                               => installer
+docs/CLI.md                                             => installer
+drive/README.md                                         => drive installer
+findmy/README.md                                        => findmy qa-findmy installer
+notes/README.md                                         => notes qa-notes installer
+notes-sync/README.md                                    => notes-sync notes qa-notes installer
+reminders/README.md                                     => reminders qa-reminders installer
 bin/qa                                                  => qa-notes qa-photos qa-findmy qa-reminders
 drive/Cargo.toml                                        => drive packaging
 notes-sync/Cargo.toml                                   => notes-sync notes qa-notes packaging
@@ -88,11 +95,9 @@ notes/src/backend.rs Cargo.lock                         => everything
 # Prose, pictures, and what always runs.
 AGENTS.md                                               => nothing
 CLAUDE.md                                               => nothing
-README.md                                               => nothing
 SHARED_SUPPORT.md                                       => nothing
 LICENSE                                                 => nothing
 NOTICE                                                  => nothing
-docs/CLI.md                                             => nothing
 docs/screenshots/tour.webp                              => nothing
 .agents/skills/faster-ci/SKILL.md                       => nothing
 .claude/skills/faster-ci                                => nothing
@@ -102,7 +107,7 @@ docs/screenshots/tour.webp                              => nothing
 shared-support.json                                     => nothing
 bin/check-shared-support                                => nothing
 tests/test_shared_support.py                            => nothing
-AGENTS.md docs/CLI.md README.md                         => nothing
+AGENTS.md SHARED_SUPPORT.md LICENSE                     => nothing
 
 # A path no rule covers: a new folder, a new script, a new test.
 web/index.html                                          => everything

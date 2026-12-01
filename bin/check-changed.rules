@@ -35,6 +35,14 @@ reminders/*                               reminders qa-reminders
 # What Cargo does not know of.
 notes-sync/*                              notes qa-notes  # Notes runs the engine as a separate process: its black-box suite drives the real one and reads tests/differential/cassettes, and the QA's stub engine hands on to it
 docs/skills/*                             sessiond    # sessiond/src/cli.rs compiles SKILL.md into `icloud-session skill`
+README.md                                 installer   # the installer test holds every page's install command to install.sh's SHA-256
+docs/*.md                                 installer
+drive/README.md                           installer
+findmy/README.md                          installer
+notes/README.md                           installer
+notes-sync/README.md                      installer
+photos/README.md                          installer
+reminders/README.md                       installer
 bin/qa                                    qa-notes qa-photos qa-findmy qa-reminders  # the runner of every app's scripts, with Notes' seeded vault in it
 */Cargo.toml                              packaging   # the packaging test reads every crate's version
 */data/*                                  packaging   # the packaging test reads the desktop entries and icons the recipe installs
@@ -73,7 +81,6 @@ tests/check_changed_test.py               everything
 # skill the command installs is docs/skills/, above.
 AGENTS.md                                 nothing
 CLAUDE.md                                 nothing
-README.md                                 nothing
 SHARED_SUPPORT.md                         nothing
 LICENSE                                   nothing
 NOTICE                                    nothing

@@ -166,6 +166,10 @@ sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds th
   crates.io publication is a separate explicit `cargo publish --locked -p icloud-session`.
 - The installer pins `add_signed_repo` in `tests/add_signed_repo.sha256`; update the hash
   deliberately when changing the function. Ghost has removed its old copy.
+- No page pipes a download into a shell. The install command in the READMEs and the skill downloads one release's
+  `install.sh`, checks its SHA-256, then runs it; `tests/install_test.sh` holds every page to this tree's `install.sh`.
+  A change to `install.sh` moves the pages to the version that will carry it and the new SHA-256, in the same
+  commit; `bin/release` refuses pages naming a release whose `install.sh` is another.
 - The Notes, Photos, Find My and Reminders windows hold omui's Strata-derived
   code and Lucide icons: a change of the omui `rev` keeps `NOTICE` (installed by the PKGBUILD) true.
 - `/target`, `/dist` and makepkg dirs are gitignored build output.

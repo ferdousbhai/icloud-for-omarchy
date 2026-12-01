@@ -589,7 +589,8 @@ The iCloud apps pull the package in as a dependency from the signed
 `[icloud-for-omarchy]` pacman repository. On its own:
 
 ```bash
-curl -fsSL https://github.com/ferdousbhai/icloud-for-omarchy/releases/latest/download/install.sh | sudo bash -s -- icloud-session
+curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.14.0/install.sh
+echo "d8565a78a62dda37c4b5f8a49cc7909ba5858dc302bc4aaca69646f8ab691292  install.sh" | sha256sum -c && sudo bash install.sh icloud-session
 ```
 
 or build from this checkout with `bin/build-packages "$(uname -m)"`, then

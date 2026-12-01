@@ -7,7 +7,8 @@
 # not its one primary, hook writes under sudo, a truncated download, the
 # migration from the old [icloud-notes] repository. First, outside the
 # namespace, checks the syntax of every shell script and the
-# add_signed_repo hash of install.sh and every generated installer; only
+# add_signed_repo hash of install.sh and every generated installer, and
+# that the pages' install command checks install.sh before running it; only
 # the installer runs are skipped where unprivileged namespaces are off.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -36,6 +37,39 @@ if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
   done
   if ((fail)); then
     echo "add_signed_repo drifted from its pinned hash: review the change and update tests/add_signed_repo.sha256" >&2
+    exit 1
+  fi
+  # The install command on every page runs the installer only after checking it: one release's
+  # install.sh by its version, then the SHA-256 it must have, which is this tree's install.sh
+  # (bin/release refuses pages that name a release whose install.sh is another). No page pipes a
+  # download into a shell or downloads an installer any other way. So a change to install.sh
+  # needs the pages moved to the version that will carry it.
+  sha=$(sha256sum install.sh | cut -d' ' -f1)
+  download='^curl -fsSLO https://github\.com/ferdousbhai/icloud-for-omarchy/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/install\.sh$'
+  # Omacloud's own installer, where a page says how to get Omacloud, is not ours to pin.
+  ours() { grep -v 'omacloud\.computer/install\.sh' "$1"; }
+  pipes_into_a_shell() { ours "$1" | grep -nE '\|[[:space:]]*(sudo[[:space:]]+)?(ba|z)?sh([^[:alnum:]_-]|$)'; }
+  unchecked_download() { ours "$1" | grep -E 'curl.*install[a-z-]*\.sh' | grep -vE "$download"; }
+  # Every download line is followed at once by the check of this tree's file, which alone runs it.
+  every_download_is_checked() {
+    download=$download check="echo \"$sha  install.sh\" | sha256sum -c && sudo bash install.sh" awk '
+      wanted { if ($0 != ENVIRON["check"] && index($0, ENVIRON["check"] " ") != 1) bad = 1; wanted = 0 }
+      $0 ~ ENVIRON["download"] { wanted = 1 }
+      END { exit bad || wanted }' "$1"
+  }
+  versions=''
+  for page in README.md ./*/README.md docs/*.md docs/skills/*/SKILL.md; do
+    check "$page pipes no download into a shell" not pipes_into_a_shell "$page"
+    check "$page downloads no installer but a release's install.sh" not unchecked_download "$page"
+    check "$page checks install.sh against this tree's SHA-256 before running it" every_download_is_checked "$page"
+    versions+=$(grep -E "$download" "$page" | sed 's|.*/download/v||; s|/install\.sh$||' || true)$'\n'
+  done
+  for page in README.md docs/skills/icloud/SKILL.md; do
+    check "$page has the checked install command" grep -qE "$download" "$page"
+  done
+  check "every page installs from the same release" [ "$(sort -u <<<"$versions" | grep -c .)" = 1 ]
+  if ((fail)); then
+    echo "an install command is not: download a release's install.sh, check its SHA-256 ($sha), then run it" >&2
     exit 1
   fi
   if ! unshare -rm true 2>/dev/null; then
