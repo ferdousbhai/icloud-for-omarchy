@@ -3,7 +3,8 @@
 # pacman, pacman-key, curl and gpg stubbed, inside a user and mount
 # namespace where /etc/pacman.conf, /etc/pacman.d and /root are scratch
 # copies: nothing on this machine changes. Covers the default package
-# lists, named packages, an unknown name, re-running, a key whose pin is
+# lists, named packages, an unknown name, re-running (which brings installed
+# apps up to date), the agent skill for the desktop user, a key whose pin is
 # not its one primary, hook writes under sudo, a truncated download, the
 # migration from the old [icloud-notes] repository, and
 # install-everything.sh handing over to this tree's install.sh. First,
@@ -21,6 +22,7 @@ root="$PWD"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 fail=0
+pipes_into_a_shell() { grep -nE '\|[[:space:]]*(sudo[[:space:]]+)?(ba|z)?sh([^[:alnum:]_-]|$)' "$1"; }
 check() { # check <description> <command...>
   local what=$1
   shift
@@ -53,7 +55,6 @@ if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
   release='^curl -fsSLO https://github\.com/ferdousbhai/icloud-for-omarchy/releases/download/v[0-9]+\.[0-9]+\.[0-9]+'
   download="$release/install\\.sh\$"
   download_everything="$release/install-everything\\.sh\$"
-  pipes_into_a_shell() { grep -nE '\|[[:space:]]*(sudo[[:space:]]+)?(ba|z)?sh([^[:alnum:]_-]|$)' "$1"; }
   unchecked_download() { grep -E 'curl.*install[a-z-]*\.sh' "$1" | grep -vE "$download|$download_everything"; }
   # Every download line is followed at once by the check of this tree's file, which alone runs it.
   every_download_is_checked() { # <page> <download line> <file> <its SHA-256>
@@ -81,6 +82,10 @@ if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
   check "README.md has the checked command for install-everything.sh" grep -qE "$download_everything" README.md
   check "every page installs from the same release" [ "$(sort -u <<<"$versions" | grep -c .)" = 1 ]
   check "every page takes install-everything.sh from the same release" [ "$(sort -u <<<"$everything_versions" | grep -c .)" = 1 ]
+  # Nor do the installers themselves, in a comment or in what they print.
+  for f in install.sh "$work"/dist/install-*.sh bin/make-installers; do
+    check "$(basename "$f") shows no download piped into a shell" not pipes_into_a_shell "$f"
+  done
   if ((fail)); then
     echo "an install command is not: download a release's install.sh ($sha) or install-everything.sh ($everything_sha), check that SHA-256, then run it" >&2
     exit 1
@@ -289,18 +294,20 @@ mkdir -p "$work/bin"
 cat >"$work/bin/pacman" <<'STUB'
 #!/bin/sh
 echo "pacman $*" >>"$PACMAN_LOG"
-# Installed and repository versions, when a case sets them.
+# An installed package, when a case sets one.
 case "$1" in
   -Q) [ -n "$PACMAN_HAVE" ] && echo "$2 $PACMAN_HAVE" || exit 1 ;;
-  -Si) [ -n "$PACMAN_NEW" ] && echo "Version         : $PACMAN_NEW" || exit 1 ;;
 esac
 exit 0
 STUB
-cat >"$work/bin/vercmp" <<'STUB'
+# The command the packages bring, asked for its skill: it says how it was called and in whose home (where
+# whoever runs it may write to the log), leaves the skill's folder in that home as the real one does, and
+# refuses when a case says so (a skill of that name it did not install).
+cat >"$work/bin/icloud-session" <<'STUB'
 #!/bin/sh
-if [ "$1" = "$2" ]; then echo 0
-elif [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; then echo -1
-else echo 1; fi
+echo "icloud-session $* HOME=$HOME" 2>/dev/null >>"$PACMAN_LOG" || true
+[ -z "$SKILL_REFUSED" ] || exit 1
+mkdir -p "$HOME/.agents/skills/icloud"
 STUB
 cat >"$work/bin/omarchy-pkg-add" <<'STUB'
 #!/bin/sh
@@ -329,6 +336,8 @@ printf 'pub:u:255:22:A89CA1A6A1E74251:1:::::scESC::::::23::0:\nfpr:::::::::%s:\n
 # gpg lists whatever $GPG_COLONS holds: by default the pinned primary key.
 printf '#!/bin/sh\ncat "$GPG_COLONS"\n' >"$work/bin/gpg"
 chmod 755 "$work/bin/"*
+# The home is the scratch /root: nothing here can reach the home of whoever runs the test.
+export HOME=/root
 export PATH="$work/bin:$PATH" PACMAN_LOG="$work/pacman.log" SUDO_USER=root GPG_COLONS="$work/key.colons"
 bin/make-installers "$work/dist" >/dev/null
 
@@ -358,19 +367,27 @@ check "the Include line is added" [ "$(count_include icloud-for-omarchy)" = 1 ]
 check "the Omarchy hook is installed" [ -x "$hooks/icloud-for-omarchy" ]
 check "Notes' background sync is mentioned" grep -q 'Background sync' "$work/out"
 check "Reminders' notifications are mentioned" grep -q 'Reminder notifications' "$work/out"
-bash install.sh >/dev/null 2>&1
+bash install.sh >"$work/out" 2>&1
 check "re-running keeps one Include line" [ "$(count_include icloud-for-omarchy)" = 1 ]
 check "on Omarchy it installs with omarchy-pkg-add" grep -q '^omarchy-pkg-add icloud-notes' "$PACMAN_LOG"
 check "on Omarchy it never runs pacman -Syu (Omarchy's update guard aborts it)" not grep -q '^pacman -Syu' "$PACMAN_LOG"
-check "nothing outdated, no update hint" not grep -q 'newer version is available' "$work/out"
+check "on Omarchy an app that was already installed is brought to the repository's version" [ "$(grep -A1 '^omarchy-pkg-add ' "$PACMAN_LOG" | tail -1)" = "pacman -S --needed --noconfirm icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders" ]
+check "each run installs the agent skill once, in the desktop user's home" [ "$(grep -c '^icloud-session ' "$PACMAN_LOG")/$(grep -cx 'icloud-session skill install HOME=/root' "$PACMAN_LOG")" = 2/2 ]
+check "the skill is in that home" [ -d /root/.agents/skills/icloud ]
+check "and it says so, with the way to take it out" grep -qx 'Coding agents have the icloud skill (take it out with: icloud-session skill remove)' "$work/out"
+check "nothing it prints pipes a download into a shell" not pipes_into_a_shell "$work/out"
 check "without icloud-contacts, nothing about Cloud Contacts" not grep -q 'Cloud Contacts' "$work/out"
 check "no installer for Contacts any more" [ ! -e "$work/dist/install-contacts.sh" ]
-PACMAN_HAVE=0.11.1-1 PACMAN_NEW=0.12.1-1 bash install.sh icloud-notes >"$work/out" 2>&1
-check "an installed older app is named with both versions" grep -q 'icloud-notes 0.11.1-1 -> 0.12.1-1' "$work/out"
-check "and the way to update it is given" grep -q "Run 'omarchy update'" "$work/out"
-PACMAN_HAVE=0.12.1-1 PACMAN_NEW=0.12.1-1 bash install.sh icloud-notes >"$work/out" 2>&1
-check "an up-to-date app gets no update hint" not grep -q 'newer version is available' "$work/out"
-check "with icloud-contacts installed, the way to Cloud Contacts is given" grep -qF 'Contacts moved to Cloud Contacts (iCloud and Google together): curl -fsSL https://ferdousbhai.com/cloud-contacts/install.sh | sudo bash' "$work/out"
+PACMAN_HAVE=0.11.1-1 bash install.sh icloud-notes >"$work/out" 2>&1
+check "named apps alone are brought up to date" [ "$(grep '^pacman -S ' "$PACMAN_LOG" | tail -1)" = "pacman -S --needed --noconfirm icloud-notes" ]
+check "with icloud-contacts installed, it points at Cloud Contacts' own install page" grep -qxF 'Contacts moved to Cloud Contacts (iCloud and Google together). To install it: https://github.com/ferdousbhai/cloud-contacts#install' "$work/out"
+check "and prints no command that downloads another project's installer" not grep -qE 'curl|\| *sudo' "$work/out"
+# A skill of that name icloud-session did not write is refused by it: said, and nothing stops.
+status=0
+SKILL_REFUSED=1 bash install.sh icloud-notes >"$work/out" 2>&1 || status=$?
+check "a refused skill does not fail the install" [ "$status $(installed)" = "0 icloud-notes" ]
+check "a refused skill is said, with the command that says why" grep -qx 'The agent skill was not installed. To see why: icloud-session skill install' "$work/out"
+check "a refused skill is not said to be installed" not grep -q 'Coding agents have' "$work/out"
 status=0
 bash install.sh icloud-contacts >/dev/null 2>&1 || status=$?
 check "icloud-contacts is no longer a package here" [ "$status" = 1 ]
@@ -392,18 +409,23 @@ check "refresh hook Include survives ARM source replacement" grep -qxF 'Include 
 # Plain Arch: no Omarchy commands anywhere on PATH, so one pacman -Syu transaction.
 setup
 mkdir -p "$work/plain"
-cp "$work/bin/pacman" "$work/bin/pacman-key" "$work/bin/curl" "$work/bin/gpg" "$work/bin/uname" "$work/plain/"
+cp "$work/bin/pacman" "$work/bin/pacman-key" "$work/bin/curl" "$work/bin/gpg" "$work/bin/uname" "$work/bin/icloud-session" "$work/plain/"
 for tool in bash sh sed grep mktemp mkdir rm tee id getent cut install chown chmod mv cat env dirname basename tr sort head tail awk cmp; do
   ln -sf "$(command -v "$tool")" "$work/plain/$tool"
 done
 PATH="$work/plain" bash install.sh >"$work/plain.out" 2>&1 || true
 check "without Omarchy it installs in one pacman -Syu" grep -qx 'pacman -Syu --needed --noconfirm icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders' "$PACMAN_LOG"
+check "without Omarchy that one transaction is the only install" not grep -q '^pacman -S ' "$PACMAN_LOG"
+check "without Omarchy the agent skill is installed too" grep -qx 'icloud-session skill install HOME=/root' "$PACMAN_LOG"
 
 # Reminders last: the checks after the loop read its output.
 for app in notes photos findmy drive reminders; do
   setup
   bash "$work/dist/install-$app.sh" >"$work/out" 2>&1
   check "install-$app.sh installs only icloud-$app" [ "$(installed)" = "icloud-$app" ]
+  check "install-$app.sh brings only icloud-$app up to date" [ "$(grep '^pacman -S ' "$PACMAN_LOG")" = "pacman -S --needed --noconfirm icloud-$app" ]
+  check "install-$app.sh installs the agent skill" grep -qx 'icloud-session skill install HOME=/root' "$PACMAN_LOG"
+  check "install-$app.sh prints nothing piped into a shell" not pipes_into_a_shell "$work/out"
 done
 check "install-reminders.sh does not start Notes' sync" not grep -q 'Background sync' "$work/out"
 check "install-reminders.sh starts its notifications" grep -q 'Reminder notifications' "$work/out"
@@ -485,6 +507,11 @@ for planted in file link; do
   check "under sudo ($planted) root makes the user's hook directory as the user" grep -qxF "runuser -u desk -- mkdir -p $desk_hooks" "$PACMAN_LOG"
   check "under sudo ($planted) root writes the user's hook as the user" grep -qF "runuser -u desk -- bash -c " "$PACMAN_LOG"
   check "under sudo ($planted) root removes the user's old hook as the user" grep -qxF "runuser -u desk -- rm -f $desk_hooks/icloud-notes" "$PACMAN_LOG"
+  check "under sudo ($planted) root installs the agent skill as the user" grep -qE "^runuser -u desk -- env HOME=$desk PATH=[^ ]* icloud-session skill install\$" "$PACMAN_LOG"
+  check "under sudo ($planted) the agent skill goes to the user's home, not root's" [ "$(ls -d /root/.agents/skills/icloud "$desk/.agents/skills/icloud" 2>/dev/null)" = "$desk/.agents/skills/icloud" ]
+  if [[ ${ICLOUD_INSTALL_TEST_UIDS:-} == 1 ]]; then
+    check "under sudo ($planted) the agent skill belongs to the user" [ "$(stat -c %u "$desk/.agents/skills/icloud")" = 4242 ]
+  fi
 done
 rm "$work/bin/runuser"
 umount /etc/passwd
@@ -507,8 +534,7 @@ check "migration: unrelated hooks are kept" [ -e "$hooks/unrelated" ]
 check "migration: says what it removed" grep -q 'Removing the old \[icloud-notes\] repository' "$work/out"
 check "migration: then installs" [ "$(installed)" = "icloud-notes" ]
 
-# A download cut short anywhere runs nothing: piped into bash, the script
-# ends wherever the connection dropped.
+# A file cut short anywhere runs nothing.
 setup
 sed '/^ *echo "Installing /,$d' install.sh >"$work/truncated.sh"
 bash "$work/truncated.sh" >/dev/null 2>&1 || true
@@ -516,8 +542,6 @@ check "a truncated installer changes nothing" [ ! -e /etc/pacman.d/icloud-for-om
 check "a truncated installer runs no pacman" [ ! -e "$PACMAN_LOG" ]
 
 # install-everything.sh as it is, handing over to this tree's install.sh: the file its own line pins.
-printf '#!/bin/sh\nexit 0\n' >"$work/bin/icloud-session"
-chmod 755 "$work/bin/icloud-session"
 setup
 status=0
 SERVED_INSTALLER="$root/install.sh" bash install-everything.sh icloud </dev/null >"$work/out" 2>&1 || status=$?

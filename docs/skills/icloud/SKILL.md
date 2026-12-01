@@ -19,8 +19,8 @@ Omarchy/Arch, install only the missing app (`icloud-notes`, `icloud-photos`,
 `icloud-session`):
 
 ```bash
-curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.14.0/install.sh
-echo "d8565a78a62dda37c4b5f8a49cc7909ba5858dc302bc4aaca69646f8ab691292  install.sh" | sha256sum -c && sudo bash install.sh icloud-photos
+curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh
+echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  install.sh" | sha256sum -c && sudo bash install.sh icloud-photos
 ```
 
 The second line runs the installer only if its SHA-256 is the one written

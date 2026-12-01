@@ -111,7 +111,8 @@ Cargo workspace (`Cargo.toml`):
   shapes in docs/CLI.md): keep those to counts, flags, times and a few short one-line strings. Everything it reads is
   untrusted: plain text only, bounded, and never part of a command. `tests/plugin_test.sh` runs it with no display
   on stand-ins (`tests/plugin/`) and made-up data, then on the Omarchy shell's own components where there is one;
-  `tests/plugin/preview.sh` draws a picture of it the same way.
+  `tests/plugin/preview.sh` draws a picture of it the same way; `preview.png` at the root is that picture, the one
+  the README shows and the plugin marketplace reads (a file, never a link; made-up data only).
 - `tests/` — installer tests (`install_test.sh`, stubbed pacman in a user namespace),
   `packaging_test.py`, and the pinned hash of `add_signed_repo`.
 
@@ -179,6 +180,8 @@ sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds th
   deliberately when changing the function. Ghost has removed its old copy.
 - No page pipes a download into a shell. The install command in the READMEs and the skill downloads one release's
   `install.sh`, checks its SHA-256, then runs it; `tests/install_test.sh` holds every page to this tree's `install.sh`.
+  Nor does an installer, in a comment or in what it prints (the same test); for another project it prints the
+  address of that project's install page, never a command or a version and hash of its installer.
   A change to `install.sh` moves the pages to the version that will carry it and the new SHA-256, in the same
   commit; `bin/release` refuses pages naming a release whose `install.sh` is another. `install-everything.sh` is
   held the same way, by its own version and SHA-256 in `README.md`.

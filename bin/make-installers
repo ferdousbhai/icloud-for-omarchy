@@ -3,7 +3,7 @@
 # install-photos.sh, install-findmy.sh, install-drive.sh and install-reminders.sh. Each is
 # install.sh with its
 # DEFAULT_PACKAGES line set to that one app, so a bare
-# `curl .../install-photos.sh | sudo bash` installs only Photos; install.sh
+# `sudo bash install-photos.sh` installs only Photos; install.sh
 # stays the one source. bin/release attaches them to every release.
 #
 # Usage: bin/make-installers <directory>

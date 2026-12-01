@@ -2,8 +2,11 @@
 # Install the iCloud apps for Omarchy (or any Arch Linux) from their signed
 # package repository, and keep them updating with the system:
 #
-#   curl -fsSL https://github.com/ferdousbhai/icloud-for-omarchy/releases/latest/download/install.sh | sudo bash
-#   curl -fsSL .../install.sh | sudo bash -s -- icloud-photos        # just one app
+#   sudo bash install.sh                  # every app
+#   sudo bash install.sh icloud-photos    # just one app
+#
+# The README gives the two lines that download a release's copy of this file
+# and run it only if its SHA-256 is the one written there.
 #
 # With no arguments it installs DEFAULT_PACKAGES below: every app
 # (icloud-notes, icloud-photos, icloud-findmy, icloud-drive, icloud-reminders).
@@ -19,7 +22,9 @@
 # the one [icloud-for-omarchy] repository that holds every package,
 # installs an Omarchy hook that restores it after `omarchy refresh pacman`
 # rewrites /etc/pacman.conf, removes the [icloud-notes] repository earlier
-# Notes releases used, and installs the packages.
+# Notes releases used, and installs the packages. It brings an app that was
+# already installed up to the repository's version, and installs the agent
+# skill for the desktop user (`icloud-session skill remove` takes it out).
 set -euo pipefail
 
 REPO=icloud-for-omarchy
@@ -181,10 +186,10 @@ start_timer() {
   fi
 }
 
-# Everything runs from main, called on the last line, so a download cut
-# short while piped into bash runs nothing at all.
+# Everything runs from main, called on the last line, so a file cut short
+# runs nothing at all.
 main() {
-  local pkg sudo='' wanted=("$@")
+  local pkg sudo='' wanted=("$@") user home
   (( EUID == 0 )) || sudo=sudo
   if ! command -v pacman >/dev/null; then
     echo "pacman not found: this installer is for Omarchy and other Arch Linux systems." >&2
@@ -221,22 +226,11 @@ main() {
     # through `omarchy update`), so install the way Omarchy installs its own
     # apps; the next `omarchy update` brings everything current.
     omarchy-pkg-add "${wanted[@]}"
-    # omarchy-pkg-add only installs what is missing: say when an installed app
-    # is older than the repository's, rather than let "Done." suggest it updated.
-    local have new outdated=()
-    for pkg in "${wanted[@]}"; do
-      have=$(pacman -Q "$pkg" 2>/dev/null | cut -d' ' -f2) || true
-      new=$(pacman -Si "$REPO/$pkg" 2>/dev/null | sed -n 's/^Version *: *//p' | head -1) || true
-      if [[ -n $have && -n $new && $(vercmp "$have" "$new") -lt 0 ]]; then
-        outdated+=("$pkg $have -> $new")
-      fi
-    done
-    if (( ${#outdated[@]} )); then
-      echo
-      echo "Already installed, and a newer version is available:"
-      printf '  %s\n' "${outdated[@]}"
-      echo "Run 'omarchy update' to update them (Omarchy updates packages only that way)."
-    fi
+    # omarchy-pkg-add only adds what is missing. An app that was already
+    # installed is brought to this repository's version, and icloud-session
+    # with it (each app needs one at least as new as itself); nothing is done
+    # where it is current.
+    $sudo pacman -S --needed --noconfirm "${wanted[@]}"
   else
     # Upgrade and install in one transaction. add_signed_repo has just synced
     # every repository's database, and installing from those without upgrading
@@ -250,6 +244,19 @@ main() {
   fi
   if [[ " ${wanted[*]} " == *" icloud-reminders "* ]]; then
     start_timer icloud-reminders-background.timer "Reminder notifications" "checked every minute"
+  fi
+
+  # The agent skill for these tools, which icloud-session carries, for the
+  # desktop user and as them: coding agents then know the commands. A skill
+  # of that name icloud-session did not install is left alone.
+  local as_user=() skill=''
+  user="${SUDO_USER:-${USER:-$(id -un)}}"
+  home="$(getent passwd "$user" | cut -d: -f6)" || home=''
+  if (( EUID == 0 )) && [[ -n $home && $(id -u "$user") != 0 ]]; then
+    as_user=(runuser -u "$user" --)
+  fi
+  if [[ -n $home ]] && "${as_user[@]}" env HOME="$home" PATH="$PATH:/usr/bin" icloud-session skill install >/dev/null 2>&1; then
+    skill=1
   fi
 
   echo
@@ -266,7 +273,12 @@ main() {
   # Contacts left this suite for Cloud Contacts, which shows iCloud and
   # Google together; the old package keeps working until then.
   if pacman -Q icloud-contacts >/dev/null 2>&1; then
-    echo 'Contacts moved to Cloud Contacts (iCloud and Google together): curl -fsSL https://ferdousbhai.com/cloud-contacts/install.sh | sudo bash'
+    echo 'Contacts moved to Cloud Contacts (iCloud and Google together). To install it: https://github.com/ferdousbhai/cloud-contacts#install'
+  fi
+  if [[ -n $skill ]]; then
+    echo 'Coding agents have the icloud skill (take it out with: icloud-session skill remove)'
+  else
+    echo 'The agent skill was not installed. To see why: icloud-session skill install'
   fi
   cat <<EOT
 If you have not signed in to iCloud yet, each app offers Apple's sign-in page

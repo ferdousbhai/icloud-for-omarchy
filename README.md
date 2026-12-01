@@ -24,8 +24,8 @@ one Apple sign-in, published as one signed pacman repository.
   its Markdown files), with JSON output for scripts and AI agents.
 
 ```bash
-curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.14.0/install.sh
-echo "d8565a78a62dda37c4b5f8a49cc7909ba5858dc302bc4aaca69646f8ab691292  install.sh" | sha256sum -c && sudo bash install.sh
+curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh
+echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  install.sh" | sha256sum -c && sudo bash install.sh
 ```
 
 | Directory | Package | What it is |
@@ -62,7 +62,7 @@ the bar's active colour when the Apple sign-in has to be made again (Apple
 ended it, or it ran out) or reminders are due today, with their count beside
 it; plain while all is well; dimmed where nobody has signed in yet.
 
-![The widget in the bar and its card: seven reminders due today](docs/screenshots/bar-widget.png)
+![The widget in the bar and its card: seven reminders due today](preview.png)
 
 A click drops a card from the bar, as Omarchy's own widgets do. It says the
 same in one line, then how each thing stands: the sign-in, Reminders (how
@@ -134,8 +134,9 @@ Notes, Photos, Find My, Reminders, iCloud Drive and the shared sign-in have scri
 output contract: text on a terminal, a JSON envelope when piped (`--quiet`
 for the bare result), JSON errors with stable codes on stderr, and exit 0 on success, 1 on any failure;
 see [docs/CLI.md](docs/CLI.md).
-`icloud-session skill install` installs the agent skill
-([docs/skills/icloud/SKILL.md](docs/skills/icloud/SKILL.md)) to `~/.agents/skills/icloud`, linked
+The installer installs the agent skill
+([docs/skills/icloud/SKILL.md](docs/skills/icloud/SKILL.md)), as `icloud-session skill install` does:
+to `~/.agents/skills/icloud`, linked
 into `~/.claude/skills` for Claude Code; `icloud-session skill remove` removes it, and a new
 release refreshes it.
 
@@ -172,8 +173,8 @@ opens in a window from `icloud-session sign-in`.
 ## Install
 
 ```bash
-curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.14.0/install.sh
-echo "d8565a78a62dda37c4b5f8a49cc7909ba5858dc302bc4aaca69646f8ab691292  install.sh" | sha256sum -c && sudo bash install.sh
+curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh
+echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  install.sh" | sha256sum -c && sudo bash install.sh
 ```
 
 The second line runs the installer only if it is the file this page was
@@ -183,8 +184,8 @@ installs Notes, Photos, Find My, Reminders and iCloud Drive (icloud-notes, iclou
 Coming from a Mac? One more script installs these together with Mail, Calendar and Contacts (the [Cloud apps](#calendar-mail-and-the-rest-of-icloud)), then signs you in to iCloud once for all of them:
 
 ```bash
-curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.0/install-everything.sh
-echo "b871c1bf21904cd410670a4ae68a7c6230293de4ca90a87141e91e25fd9ea8c5  install-everything.sh" | sha256sum -c && sudo bash install-everything.sh
+curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install-everything.sh
+echo "2cf944f0320d346edde539863d86c8d4ad5f8dbe8a719f6ee3b67e47187bcf5c  install-everything.sh" | sha256sum -c && sudo bash install-everything.sh
 ```
 
 [install-everything.sh](install-everything.sh) runs each app's own installer: one release's `install.sh`, downloaded and run only if it has the SHA-256 written in the script. A file that differs is not run, and that app is reported as not installed. To install only some, name them, from `icloud` (the apps above), `cloudmail`, `cloud-calendar`, `cloud-contacts` and `recall`: `sudo bash install-everything.sh icloud cloud-calendar`. At a terminal it asks one question: whether to add [Recall](https://github.com/ferdousbhai/recall-for-omarchy), which searches these apps and your files by meaning. Without a terminal it asks nothing, and prints the sign in commands to run as yourself. The apps' page is <https://ferdousbhai.com/icloud>.
@@ -196,8 +197,10 @@ on aarch64, with the matching `/etc/pacman.d/<repository>.conf`
 with an `Include` line in `/etc/pacman.conf`, installs an Omarchy
 `pre-refresh-pacman` hook that restores the repository after
 `omarchy refresh pacman`, and installs the packages (with `omarchy-pkg-add`
-on Omarchy, otherwise in one `pacman -Syu`).
-Re-running it is safe. Updates then arrive with `omarchy update`.
+on Omarchy, otherwise in one `pacman -Syu`). Last, it installs the
+[agent skill](#command-line-and-agents) for you, as you and in your home.
+Re-running it is safe, and brings apps that were already installed up to
+the repository's version. Updates then arrive with `omarchy update`.
 
 In the app launcher they are Notes, Photos, Find My and Reminders; searching "iCloud" finds them all. Photos saves originals straight into
 `~/Pictures/<year>/<month>/`; after updating from a version that used

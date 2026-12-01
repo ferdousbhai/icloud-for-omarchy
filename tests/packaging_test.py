@@ -687,6 +687,8 @@ for arch in ("x86_64", "aarch64"):
         self.stub("sudo", 'exec "$@"')
         self.stub("pacman", 'echo "$*" >>"$LOG"')
         self.stub("omarchy-pkg-add", 'echo "$*" >>"$LOG"')
+        # Asked for its agent skill at the end; the machine's own is never run.
+        self.stub("icloud-session", "exit 0")
         self.stub("pacman-key", "exit 0")
         self.stub("curl", 'while (($#)); do if [[ $1 == -o ]]; then touch "$2"; fi; shift; done')
         self.stub("gpg", "echo pub:u:255:22:A89CA1A6A1E74251:1:; echo fpr:::::::::52130299581DAD685226900CA89CA1A6A1E74251:")
