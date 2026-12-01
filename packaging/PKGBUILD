@@ -47,6 +47,10 @@ check() {
   # Notes' black-box suite (notes/tests/blackbox/) drives the icloud-notes
   # binary the workspace's tests built, its window on a Broadway display of
   # its own (gtk4-broadwayd).
+  # Notes keeps a vault's lock in the session's runtime folder, or beside the vault where there is none. A build
+  # chroot can name a runtime folder that is not in it, and then no lock can be made and the tests of a save
+  # waiting for a sync fail.
+  [[ -d ${XDG_RUNTIME_DIR:-} && -w $XDG_RUNTIME_DIR ]] || unset XDG_RUNTIME_DIR
   ICLOUD_NOTES_BIN="$CARGO_TARGET_DIR/debug/icloud-notes" cargo test --frozen --workspace
 }
 
