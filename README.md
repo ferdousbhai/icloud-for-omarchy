@@ -89,7 +89,7 @@ packages first, as [Install](#install) says. It reads two small files the
 apps leave in `$XDG_RUNTIME_DIR/icloud/` and watches them, with no timer:
 `session.json`, written by the sign-in daemon whenever the sign-in changes,
 and `reminders.json`, written by Reminders' timer each minute (both from
-the release after 0.14.0; with older packages the reminders are not counted).
+version 0.15.0 on; with older packages the reminders are not counted).
 It runs `icloud-session --quiet status` once as it starts, and
 `icloud-drive --quiet status` and `icloud-photos --quiet status` each time
 the card opens; none of the three reaches the network. The files' shapes are
