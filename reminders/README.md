@@ -320,9 +320,11 @@ protocol notes.
   computer's replica ID; a delete is an update to `Deleted = 1`. If the
   reminder changed on another device meanwhile (`CONFLICT`), it is
   fetched again and the change written once more over it.
-- **Due dates** (`src/due.rs`): `DueDate` is a wall-clock time stored as
-  if it were UTC (09:00 is `T09:00:00Z`); `TimeZone` names the zone it is
-  in, or it floats in the local one. New timed reminders are anchored to
+- **Due dates** (`src/due.rs`): with a `TimeZone`, `DueDate` is the
+  moment the reminder is due, in UTC (09:00 in New York in December is
+  `T14:00:00Z`), as records made on an iPhone show. Without one the time
+  floats: the wall clock stored as if it were UTC (09:00 is `T09:00:00Z`),
+  as is an all-day date's midnight. New timed reminders are anchored to
   this computer's zone.
 
 - **Lists** (`src/model.rs`): made, renamed and deleted from the folder's

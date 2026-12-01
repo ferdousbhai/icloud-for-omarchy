@@ -1,14 +1,22 @@
-//! Due dates. A reminder's `DueDate` is a wall-clock time stored in a
-//! CloudKit timestamp as though it were UTC: 09:00 is `…T09:00:00Z`
-//! whatever the zone. `TimeZone` (an IANA name), when present, anchors that
-//! wall clock; without it the time floats in the zone of whichever device
-//! shows it. `AllDay` makes it a date. (Psavvas/iCloud-Reminders-for-Windows
-//! `docs/protocol-findings.md`, from live-account probes.)
+//! Due dates. A reminder's `DueDate` is a CloudKit timestamp read one of
+//! two ways, as EventKit does:
+//!
+//! - with a `TimeZone` (an IANA name), it is the moment it is due, in UTC:
+//!   09:00 in New York in December is `…T14:00:00Z`, and an iPhone shows
+//!   that moment in its own zone;
+//! - without one, the time floats: the wall clock is stored as though it
+//!   were UTC (09:00 is `…T09:00:00Z`) and shown at 09:00 wherever it is.
+//!
+//! `AllDay` makes it a date, stored as the date's midnight in the floating
+//! encoding.
+//!
+//! The anchored reading is what a live account holds: reminders made on an
+//! iPhone in New York with "in 30 minutes" and an evening time are stored
+//! 4 hours (summer) or 5 hours (winter) after the wall clock they show, and
+//! ones written as wall clocks show that much earlier on the phone.
 //!
 //! UNVERIFIED AGAINST APPLE here: that an all-day `DueDate` is the date's
-//! midnight in that UTC encoding, and that a timed reminder written with
-//! the system's zone in `TimeZone` shows at the same instant on an iPhone
-//! in another zone.
+//! midnight in that UTC encoding.
 
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
@@ -20,10 +28,13 @@ pub const ALL_DAY_HOUR: i8 = 9;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Due {
-    /// `DueDate` as stored: the wall clock read as UTC, in ms.
-    pub wall_ms: i64,
+    /// `DueDate` as stored, in ms: the moment it is due when `time_zone`
+    /// names a zone, else the wall clock read as UTC. (Named `wall_ms` in
+    /// the cache, which holds the stored value whichever it is.)
+    #[serde(rename = "wall_ms")]
+    pub ms: i64,
     pub all_day: bool,
-    /// `TimeZone`: the zone the wall clock is in; `None` floats (local).
+    /// `TimeZone`: the zone it was set in; `None` floats (local).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_zone: Option<String>,
 }
@@ -32,31 +43,36 @@ impl Due {
     /// A due date as a record holds it. Refuses a time zone this machine's
     /// time zone database does not know and a date out of range, so every
     /// `Due` there is converts without failing.
-    pub fn read(wall_ms: i64, all_day: bool, time_zone: Option<String>) -> Result<Due, String> {
+    pub fn read(ms: i64, all_day: bool, time_zone: Option<String>) -> Result<Due, String> {
         if let Some(name) = &time_zone {
             TimeZone::get(name).map_err(|e| format!("unknown time zone \"{name}\": {e}"))?;
         }
-        let wall = Timestamp::from_millisecond(wall_ms)
-            .map_err(|e| format!("due date {wall_ms} out of range: {e}"))?
+        let wall = Timestamp::from_millisecond(ms)
+            .map_err(|e| format!("due date {ms} out of range: {e}"))?
             .to_zoned(TimeZone::UTC)
             .datetime();
         // Leaves room for any zone's offset at either end of jiff's range.
         if !(1..=9998).contains(&wall.year()) {
             return Err(format!("due date {wall} out of range"));
         }
-        Ok(Due {
-            wall_ms,
-            all_day,
-            time_zone,
-        })
+        Ok(Due { ms, all_day, time_zone })
     }
 
-    /// The stored wall clock.
+    /// The zone an anchored timed reminder was set in; `None` when it
+    /// floats or is all-day, whose `DueDate` is a wall clock.
+    fn anchor(&self) -> Option<TimeZone> {
+        let name = self.time_zone.as_ref().filter(|_| !self.all_day)?;
+        Some(TimeZone::get(name).expect("checked by Due::read"))
+    }
+
+    fn stored(&self) -> Timestamp {
+        Timestamp::from_millisecond(self.ms).expect("checked by Due::read")
+    }
+
+    /// The wall clock it was set at: in its `TimeZone` when anchored.
     pub fn wall(&self) -> DateTime {
-        Timestamp::from_millisecond(self.wall_ms)
-            .expect("checked by Due::read")
-            .to_zoned(TimeZone::UTC)
-            .datetime()
+        let zone = self.anchor().unwrap_or(TimeZone::UTC);
+        self.stored().to_zoned(zone).datetime()
     }
 
     pub fn date(&self) -> Date {
@@ -64,19 +80,18 @@ impl Due {
     }
 
     /// The moment it is due (an all-day one at [`ALL_DAY_HOUR`] local),
-    /// which is when it notifies. The wall clock is read in `TimeZone`, or
-    /// in `local` when it floats.
+    /// which is when it notifies: as stored when anchored, the wall clock
+    /// read in `local` when it floats.
     pub fn instant(&self, local: &TimeZone) -> Timestamp {
-        let at = if self.all_day {
-            self.date().at(ALL_DAY_HOUR, 0, 0, 0).to_zoned(local.clone())
+        if self.anchor().is_some() {
+            return self.stored();
+        }
+        let wall = if self.all_day {
+            self.date().at(ALL_DAY_HOUR, 0, 0, 0)
         } else {
-            let zone = match &self.time_zone {
-                Some(name) => TimeZone::get(name).expect("checked by Due::read"),
-                None => local.clone(),
-            };
-            self.wall().to_zoned(zone)
+            self.wall()
         };
-        at.expect("checked by Due::read").timestamp()
+        wall.to_zoned(local.clone()).expect("checked by Due::read").timestamp()
     }
 
     /// A date, or a date and time in `local` ("2026-10-10 09:00"): how the
@@ -89,11 +104,20 @@ impl Due {
         format!("{} {}", z.date(), z.time().strftime("%H:%M"))
     }
 
-    /// A timed reminder at `wall` in `zone` (anchored to it when it has an
-    /// IANA name). Held to the same range as [`Due::read`], so whatever is
-    /// written reads back.
+    /// A timed reminder at `wall` in `zone`: anchored to it, as the moment
+    /// that is, when it has an IANA name; floating otherwise. Held to the
+    /// same range as [`Due::read`], so whatever is written reads back.
     pub fn at(wall: DateTime, zone: &TimeZone) -> Result<Due, String> {
-        Due::read(wall_as_utc(wall)?, false, zone.iana_name().map(str::to_owned))
+        match zone.iana_name() {
+            Some(name) => {
+                let ms = wall
+                    .to_zoned(zone.clone())
+                    .map(|z| z.timestamp().as_millisecond())
+                    .map_err(|e| format!("due date {wall} out of range: {e}"))?;
+                Due::read(ms, false, Some(name.to_owned()))
+            }
+            None => Due::read(wall_as_utc(wall)?, false, None),
+        }
     }
 
     pub fn on(date: Date) -> Result<Due, String> {
@@ -205,29 +229,51 @@ mod tests {
     }
 
     #[test]
-    fn the_wall_clock_is_stored_as_utc() {
+    fn an_anchored_time_is_stored_as_the_moment_it_is_due() {
         let due = parse_when("2026-10-10 09:00", &now()).unwrap();
-        assert_eq!(due.wall_ms, 1_791_622_800_000); // 2026-10-10T09:00:00Z
+        assert_eq!(due.ms, 1_791_612_000_000); // 2026-10-10T06:00:00Z, 09:00 in Helsinki
         assert!(!due.all_day);
         assert_eq!(due.time_zone.as_deref(), Some("Europe/Helsinki"));
-        // ...and is due at 09:00 Helsinki, 06:00 UTC.
         assert_eq!(due.instant(&helsinki()).to_string(), "2026-10-10T06:00:00Z");
         assert_eq!(due.display(&helsinki()), "2026-10-10 09:00");
+        assert_eq!(due.wall().to_string(), "2026-10-10T09:00:00");
     }
 
     #[test]
-    fn an_anchored_time_is_shown_in_local_time() {
-        let due = Due {
-            wall_ms: 1_791_622_800_000,
+    fn a_reminder_made_on_an_iphone_reads_at_the_time_it_shows_there() {
+        // A live record: made in New York at 13:51 on 2026-07-26 with "in 30
+        // minutes" (EDT, UTC-4), its DueDate is 18:21 UTC.
+        let due = Due::read(1_785_090_060_000, false, Some("America/New_York".into())).unwrap();
+        let new_york = TimeZone::get("America/New_York").unwrap();
+        assert_eq!(due.display(&new_york), "2026-07-26 14:21");
+        assert_eq!(due.wall().to_string(), "2026-07-26T14:21:00");
+        // The same moment, wherever it is shown.
+        assert_eq!(due.display(&helsinki()), "2026-07-26 21:21");
+        // ...and written back as it was read.
+        assert_eq!(Due::at(due.wall(), &new_york), Ok(due));
+    }
+
+    #[test]
+    fn a_floating_time_is_the_wall_clock_wherever_it_is_shown() {
+        let floating = Due {
+            ms: 1_791_622_800_000, // 2026-10-10T09:00:00Z
             all_day: false,
-            time_zone: Some("America/New_York".into()),
+            time_zone: None,
         };
-        // 09:00 in New York (UTC-4) is 16:00 in Helsinki.
-        assert_eq!(due.display(&helsinki()), "2026-10-10 16:00");
-        // Floating: 09:00 wherever it is shown.
-        let floating = Due { time_zone: None, ..due };
         assert_eq!(floating.display(&helsinki()), "2026-10-10 09:00");
         assert_eq!(floating.display(&TimeZone::UTC), "2026-10-10 09:00");
+        assert_eq!(floating.instant(&helsinki()).to_string(), "2026-10-10T06:00:00Z");
+        // A zone with no IANA name to anchor to writes a floating time.
+        let fixed = TimeZone::fixed(jiff::tz::offset(3));
+        assert_eq!(Due::at(floating.wall(), &fixed), Ok(floating));
+    }
+
+    #[test]
+    fn the_cache_keeps_its_field_name() {
+        let due = Due::read(1_791_622_800_000, false, None).unwrap();
+        let json = serde_json::to_string(&due).unwrap();
+        assert_eq!(json, r#"{"wall_ms":1791622800000,"all_day":false}"#);
+        assert_eq!(serde_json::from_str::<Due>(&json).unwrap(), due);
     }
 
     #[test]
@@ -235,7 +281,7 @@ mod tests {
         let due = parse_when("2026-10-12", &now()).unwrap();
         assert!(due.all_day);
         assert_eq!(due.time_zone, None);
-        assert_eq!(due.wall_ms, 1_791_763_200_000); // 2026-10-12T00:00:00Z
+        assert_eq!(due.ms, 1_791_763_200_000); // 2026-10-12T00:00:00Z
         assert_eq!(due.display(&helsinki()), "2026-10-12");
         assert_eq!(due.instant(&helsinki()).to_string(), "2026-10-12T06:00:00Z");
     }

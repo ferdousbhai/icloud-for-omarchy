@@ -133,7 +133,7 @@ mod tests {
             completed: false,
             completed_ms: None,
             due: due_utc_wall.map(|w| Due {
-                wall_ms: ms(w),
+                ms: ms(w),
                 all_day: false,
                 time_zone: None,
             }),
@@ -254,7 +254,7 @@ mod tests {
         let (fire, state) = due_now(&first, &started, at("2026-10-09T10:00:00Z"), &utc);
         assert_eq!(fire.len(), 1);
         // Snoozed to 10:30, from 10:05.
-        r.due.as_mut().unwrap().wall_ms = at("2026-10-09T10:30:00Z").as_millisecond();
+        r.due.as_mut().unwrap().ms = at("2026-10-09T10:30:00Z").as_millisecond();
         r.modified_ms = Some(at("2026-10-09T10:05:00Z").as_millisecond());
         let c = cache(vec![r]);
         let (fire, state) = due_now(&c, &state, at("2026-10-09T10:20:00Z"), &utc);
