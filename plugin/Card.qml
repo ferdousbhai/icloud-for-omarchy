@@ -25,6 +25,8 @@ Column {
   readonly property color ink: Commons.Color.popups.text
   readonly property real faint: 0.6
   readonly property real reach: Style.space(8)
+  // A row's height: closer than a menu's rows, for a card that is read more than it is clicked.
+  readonly property real row: Style.font.body + Style.space(12)
 
   spacing: Style.space(12)
 
@@ -82,7 +84,7 @@ Column {
         required property string modelData
 
         width: card.width
-        height: Style.spacing.popupRowHeight
+        height: card.row
 
         Lit { on: titleMouse.containsMouse }
         Plain {
@@ -103,7 +105,7 @@ Column {
     Plain {
       visible: card.widget.more > 0
       width: parent.width
-      height: Style.spacing.popupRowHeight
+      height: card.row
       verticalAlignment: Text.AlignVCenter
       text: card.words.tn("card.more", card.widget.more).arg(Commons.I18n.formatNumber(card.widget.more))
       opacity: card.faint
@@ -126,13 +128,13 @@ Column {
         readonly property var said: modelData
 
         width: card.width
-        height: Style.spacing.popupRowHeight + (note.visible ? note.implicitHeight : 0)
+        height: card.row + (note.visible ? note.implicitHeight : 0)
 
         Lit { on: appMouse.containsMouse }
         Item {
           id: line
           width: parent.width
-          height: Style.spacing.popupRowHeight
+          height: card.row
 
           Plain {
             id: name
