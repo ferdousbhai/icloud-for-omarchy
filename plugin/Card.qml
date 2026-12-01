@@ -1,7 +1,7 @@
-// What drops from the bar on a click on iCloud: a line that sums it up, then how the sign-in, Reminders,
-// iCloud Drive and Photos stand, the titles of the reminders due today, and a button for each app that is
-// installed. Everything it shows it is handed by the widget (Widget.qml), which also runs what its buttons
-// ask for.
+// What drops from the bar on a click on iCloud: a line that sums it up, the titles of the reminders due today,
+// then a row for each app that is installed, with how iCloud Drive and Photos stand beside their names. A click
+// on a row opens its app; a click on a title opens Reminders. Everything it shows it is handed by the widget
+// (Widget.qml), which also runs what a click asks for.
 //
 // It shows the titles of at most five reminders, which the owner chose to see here, and no other content: never
 // a note's text, a photo, a place or a file's name. Nothing in it completes a reminder or changes anything.
@@ -18,12 +18,13 @@ import qs.Ui
 Column {
   id: card
 
-  // The widget: its rows, apps and words, and openApp, signInNow, howToInstall.
+  // The widget: its summary, titles and apps, and openApp, signInNow, howToInstall.
   required property var widget
   required property var words
 
   readonly property color ink: Commons.Color.popups.text
   readonly property real faint: 0.6
+  readonly property real reach: Style.space(8)
 
   spacing: Style.space(12)
 
@@ -52,93 +53,120 @@ Column {
     }
   }
 
+  // What lights under the pointer on a row that a click opens. It reaches a little past the row on both sides,
+  // so that the words stay in line with the title above them.
+  component Lit: Rectangle {
+    property bool on: false
+    anchors.fill: parent
+    anchors.leftMargin: -card.reach
+    anchors.rightMargin: -card.reach
+    radius: Style.cornerRadius
+    color: on ? Style.hoverFill : "transparent"
+  }
+
   PanelSeparator {
-    visible: card.widget.rows.length > 0
+    visible: card.widget.titles.length > 0
     foreground: card.ink
   }
 
+  // The reminders due today, by title. A click opens Reminders, where one is ticked off.
   Column {
     width: parent.width
-    spacing: Style.space(8)
-    visible: card.widget.rows.length > 0
+    visible: card.widget.titles.length > 0
 
     Repeater {
-      model: card.widget.rows
+      model: card.widget.titles
 
-      delegate: Column {
-        id: row
+      delegate: Item {
+        id: title
+        required property string modelData
+
+        width: card.width
+        height: Style.spacing.popupRowHeight
+
+        Lit { on: titleMouse.containsMouse }
+        Plain {
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          text: title.modelData
+        }
+        MouseArea {
+          id: titleMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: card.widget.openApp("reminders")
+        }
+      }
+    }
+    Plain {
+      visible: card.widget.more > 0
+      width: parent.width
+      height: Style.spacing.popupRowHeight
+      verticalAlignment: Text.AlignVCenter
+      text: card.words.tn("card.more", card.widget.more).arg(Commons.I18n.formatNumber(card.widget.more))
+      opacity: card.faint
+    }
+  }
+
+  PanelSeparator { foreground: card.ink }
+
+  // The apps that are installed: a click opens one.
+  Column {
+    width: parent.width
+    visible: card.widget.apps.length > 0
+
+    Repeater {
+      model: card.widget.apps
+
+      delegate: Item {
+        id: app
         required property var modelData
         readonly property var said: modelData
 
         width: card.width
-        spacing: Style.space(2)
+        height: Style.spacing.popupRowHeight + (note.visible ? note.implicitHeight : 0)
 
+        Lit { on: appMouse.containsMouse }
         Item {
+          id: line
           width: parent.width
-          implicitHeight: Math.max(name.implicitHeight, standing.implicitHeight)
+          height: Style.spacing.popupRowHeight
 
           Plain {
             id: name
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, parent.width / 2)
-            text: row.said.name
+            text: app.said.name
           }
           Plain {
-            id: standing
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             width: Math.min(implicitWidth, parent.width - name.width - Style.space(12))
-            text: row.said.words
-            color: row.said.urgent ? Commons.Color.urgent : card.ink
-            opacity: row.said.strong ? 1 : card.faint
+            visible: text !== ""
+            text: app.said.words
+            color: app.said.urgent ? Commons.Color.urgent : card.ink
+            opacity: app.said.urgent ? 1 : card.faint
+          }
+          MouseArea {
+            id: appMouse
+            anchors.fill: parent
+            anchors.bottomMargin: line.height - app.height
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: card.widget.openApp(app.said.key)
           }
         }
-
         Plain {
-          visible: row.said.note !== ""
+          id: note
+          visible: app.said.note !== ""
+          anchors.bottom: parent.bottom
           width: parent.width
+          bottomPadding: Style.space(6)
           horizontalAlignment: Text.AlignRight
-          text: row.said.note
-          font.pixelSize: Style.font.bodySmall
-          opacity: card.faint
-        }
-
-        // The reminders due today, by title. A click opens Reminders, where one is ticked off.
-        Repeater {
-          model: row.said.titles
-
-          delegate: Rectangle {
-            id: title
-            required property string modelData
-
-            width: row.width
-            height: Style.spacing.popupRowHeight
-            radius: Style.cornerRadius
-            color: titleMouse.containsMouse ? Style.hoverFill : "transparent"
-
-            Plain {
-              anchors.left: parent.left
-              anchors.right: parent.right
-              anchors.leftMargin: Style.spacing.controlPaddingX
-              anchors.rightMargin: Style.spacing.controlPaddingX
-              anchors.verticalCenter: parent.verticalCenter
-              text: title.modelData
-            }
-            MouseArea {
-              id: titleMouse
-              anchors.fill: parent
-              hoverEnabled: true
-              cursorShape: Qt.PointingHandCursor
-              onClicked: card.widget.openApp(row.said.key)
-            }
-          }
-        }
-        Plain {
-          visible: row.said.more > 0
-          width: parent.width
-          leftPadding: Style.spacing.controlPaddingX
-          text: card.words.tn("card.more", row.said.more).arg(Commons.I18n.formatNumber(row.said.more))
+          text: app.said.note
           font.pixelSize: Style.font.bodySmall
           opacity: card.faint
         }
@@ -155,11 +183,10 @@ Column {
     maximumLineCount: 3
   }
 
-  PanelSeparator { foreground: card.ink }
-
   Flow {
     width: parent.width
     spacing: Style.space(6)
+    visible: card.widget.offersSignIn || !card.widget.any
 
     Button {
       visible: card.widget.offersSignIn
@@ -167,18 +194,6 @@ Column {
       bordered: true
       foreground: card.ink
       onClicked: card.widget.signInNow()
-    }
-    Repeater {
-      model: card.widget.apps
-
-      delegate: Button {
-        id: app
-        required property var modelData
-        text: app.modelData.name
-        bordered: true
-        foreground: card.ink
-        onClicked: card.widget.openApp(app.modelData.key)
-      }
     }
     Button {
       visible: !card.widget.any

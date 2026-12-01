@@ -1,7 +1,7 @@
 // iCloud in the bar: a cloud that is lit when the sign-in has to be made again or reminders are due today
 // (with their count beside it), plain while all is well, and dimmed where nothing is installed or nobody
-// has signed in. A click drops a card (Card.qml) that says the same in a line, then how the sign-in,
-// Reminders, iCloud Drive and Photos stand, with a button for each app that is installed.
+// has signed in. A click drops a card (Card.qml) that says the same in a line, then the reminders due today
+// and a row for each app that is installed, with how iCloud Drive and Photos stand.
 //
 // Where it reads from, none of it over the network:
 //   - $XDG_RUNTIME_DIR/icloud/session.json, which icloud-sessiond writes whenever the sign-in changes, and
@@ -276,7 +276,7 @@ BarWidget {
     if (!drive.on) return strings.t("drive.off")
     return drive.synced > 0 && now - drive.synced < driveBehind ? strings.t("drive.in sync") : strings.t("drive.syncing")
   }
-  // Held up by the sign-in, which has a row of its own to say so.
+  // Held up by the sign-in, which the card's first line tells of.
   readonly property bool driveWaits: drive.problem === "sign_in_required" || drive.problem === "session_rejected"
   readonly property bool driveWrong: drive.asked && (!drive.answered || (!drive.left && !driveWaits && drive.problem !== "" && drive.problem !== "offline" && drive.problem !== "network"))
   // Under it, while it is not syncing: when it last was in step.
@@ -288,8 +288,6 @@ BarWidget {
     if (photos.left) return strings.t("left")
     return photos.synced > 0 ? strings.t("synced").arg(ago(photos.synced)) : strings.t("photos.never")
   }
-  readonly property string remindersWords: !remindersKnown ? ""
-    : due > 0 ? strings.tn("reminders.due", due).arg(Commons.I18n.formatNumber(due)) : strings.t("reminders.none")
 
   // ---- how it all stands ------------------------------------------------------------------------------------
 
@@ -318,27 +316,18 @@ BarWidget {
     return remindersKnown ? strings.t("summary.well") : strings.t("summary.in")
   }
 
-  // The card's rows: the sign-in, then each installed app that has something to say.
-  // { key, name, words, urgent, strong, note, titles, more }
-  readonly property var rows: {
-    var out = []
-    if (has("icloud-session"))
-      out.push({ key: "session", name: strings.t("row.session"), words: strings.t("session." + signIn), urgent: signIn === "again", strong: signIn === "again", note: "", titles: [], more: 0 })
-    // Reminders with no line from its timer has nothing to say, and is a button only.
-    if (remindersKnown)
-      out.push({ key: "reminders", name: strings.t("app.reminders"), words: remindersWords, urgent: false, strong: due > 0, note: "", titles: titles, more: more })
-    if (has("icloud-drive"))
-      out.push({ key: "drive", name: strings.t("app.drive"), words: driveWords, urgent: driveWrong, strong: driveWrong, note: driveNote, titles: [], more: 0 })
-    if (has("icloud-photos"))
-      out.push({ key: "photos", name: strings.t("app.photos"), words: photosWords, urgent: photos.asked && !photos.answered, strong: photos.asked && !photos.answered, note: "", titles: [], more: 0 })
-    return out
-  }
-  // The card's buttons, one for each app that is installed: { key, name }.
+  // The card's rows, one for each app that is installed: { key, name, words, urgent, note }. The sign-in and
+  // the reminders due are the card's first line, so only iCloud Drive and Photos have words of their own.
   readonly property var apps: {
     var out = []
-    var all = [["reminders", "icloud-reminders"], ["drive", "icloud-drive"], ["photos", "icloud-photos"], ["notes", "icloud-notes"], ["findmy", "icloud-findmy"]]
-    for (let i = 0; i < all.length; i++)
-      if (has(all[i][1])) out.push({ key: all[i][0], name: strings.t("app." + all[i][0]) })
+    function row(key, words, urgent, note) {
+      if (root.has("icloud-" + key)) out.push({ key: key, name: strings.t("app." + key), words: words, urgent: urgent, note: note })
+    }
+    row("reminders", "", false, "")
+    row("drive", driveWords, driveWrong, driveNote)
+    row("photos", photosWords, photos.asked && !photos.answered, "")
+    row("notes", "", false, "")
+    row("findmy", "", false, "")
     return out
   }
   readonly property bool offersSignIn: has("icloud-session") && (signIn === "again" || signIn === "out")
@@ -355,7 +344,7 @@ BarWidget {
     return "'" + String(text).replace(/'/g, "'\\''") + "'"
   }
 
-  // What the card's buttons run. Nothing read from a file or a command is ever part of one: an app goes by
+  // What a click in the card runs. Nothing read from a file or a command is ever part of one: an app goes by
   // its own fixed word, checked here and again in open.sh.
   readonly property string here: decodeURIComponent(Qt.resolvedUrl(".").toString().replace(/^file:\/\//, "").replace(/\/+$/, ""))
   function run(command) {
@@ -407,10 +396,11 @@ BarWidget {
       anchors.fill: parent
       contentWidth: width
       contentHeight: card.implicitHeight
-      clip: true
       boundsBehavior: Flickable.StopAtBounds
       flickableDirection: Flickable.VerticalFlick
       interactive: contentHeight > height
+      // Only while it scrolls: a row lights a little past the card's own width.
+      clip: interactive
 
       Card {
         id: card

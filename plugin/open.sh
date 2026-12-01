@@ -1,6 +1,6 @@
 #!/bin/bash
-# What the iCloud card's buttons run to open an app: its window, brought forward if it is open already, or for
-# iCloud Drive, which has no window, its folder.
+# What a click on a row of the iCloud card runs to open an app: its window, brought forward if it is open
+# already, or for iCloud Drive, which has no window, its folder.
 #
 #   open.sh reminders|drive|photos|notes|findmy
 #
