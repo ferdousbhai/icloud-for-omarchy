@@ -37,8 +37,8 @@ use crate::store;
 /// (omacloud-core's `HELD_MARKER`; empty).
 pub const MARKER: &str = ".nosync";
 
-/// How to install Omacloud, as its site gives it.
-pub const OMACLOUD_INSTALL: &str = "curl -fsSL https://omacloud.computer/install.sh | sudo bash";
+/// Where Omacloud's site says how to install it.
+pub const OMACLOUD_SITE: &str = "https://omacloud.computer";
 
 /// The `omacloud` binary: `ICLOUD_OMACLOUD_BIN` for tests, else from PATH.
 fn omacloud_bin() -> PathBuf {
@@ -159,9 +159,7 @@ fn omacloud(args: &[&str]) -> Result<Value, CliError> {
                 EXIT_ERROR,
                 "leaving iCloud hands the folder to Omacloud, which isn't installed",
             )
-            .hint(format!(
-                "install it with `{OMACLOUD_INSTALL}`, then run `omacloud init`"
-            )));
+            .hint(format!("install it from {OMACLOUD_SITE}, then run `omacloud init`")));
         }
         Err(e) => {
             return Err(CliError::new(
@@ -327,7 +325,7 @@ mod tests {
         let e = omacloud_ready(Path::new("/h/Documents/Notes")).unwrap_err();
         unsafe { std::env::remove_var("ICLOUD_OMACLOUD_BIN") };
         assert_eq!(e.code, "omacloud_missing");
-        assert!(e.hint.unwrap().contains(OMACLOUD_INSTALL));
+        assert!(e.hint.unwrap().contains(OMACLOUD_SITE));
     }
 
     #[test]

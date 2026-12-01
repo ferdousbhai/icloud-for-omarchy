@@ -675,7 +675,7 @@ $ icloud-drive --quiet sync --dry-run
   it (hidden, so never sent to iCloud): Omacloud leaves a folder holding one
   alone, so the files are never synced twice.
 - `leave` hands the folder to Omacloud for good on this computer. First
-  Omacloud must be installed (`curl -fsSL https://omacloud.computer/install.sh | sudo bash`),
+  Omacloud must be installed (from <https://omacloud.computer>),
   set up (`omacloud init`) and syncing the folder (`omacloud folders add ~/iCloud Drive`),
   or `--to DIR` names a new or empty folder inside one Omacloud syncs, on the
   same disk, that the folder moves to. Then a last sync, the service turned

@@ -46,10 +46,8 @@ if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
   # needs the pages moved to the version that will carry it.
   sha=$(sha256sum install.sh | cut -d' ' -f1)
   download='^curl -fsSLO https://github\.com/ferdousbhai/icloud-for-omarchy/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/install\.sh$'
-  # Omacloud's own installer, where a page says how to get Omacloud, is not ours to pin.
-  ours() { grep -v 'omacloud\.computer/install\.sh' "$1"; }
-  pipes_into_a_shell() { ours "$1" | grep -nE '\|[[:space:]]*(sudo[[:space:]]+)?(ba|z)?sh([^[:alnum:]_-]|$)'; }
-  unchecked_download() { ours "$1" | grep -E 'curl.*install[a-z-]*\.sh' | grep -vE "$download"; }
+  pipes_into_a_shell() { grep -nE '\|[[:space:]]*(sudo[[:space:]]+)?(ba|z)?sh([^[:alnum:]_-]|$)' "$1"; }
+  unchecked_download() { grep -E 'curl.*install[a-z-]*\.sh' "$1" | grep -vE "$download"; }
   # Every download line is followed at once by the check of this tree's file, which alone runs it.
   every_download_is_checked() {
     download=$download check="echo \"$sha  install.sh\" | sha256sum -c && sudo bash install.sh" awk '
@@ -64,6 +62,9 @@ if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
     check "$page checks install.sh against this tree's SHA-256 before running it" every_download_is_checked "$page"
     versions+=$(grep -E "$download" "$page" | sed 's|.*/download/v||; s|/install\.sh$||' || true)$'\n'
   done
+  # Nor does anything a command prints: the Rust sources (a full run; a crate's change alone does not run this).
+  check "no Rust source pipes a download into a shell" not grep -rnE --include='*.rs' --exclude-dir=target --exclude-dir=dist --exclude-dir=.git \
+    '\|[[:space:]]*(sudo[[:space:]]+)?(ba|z)?sh([^[:alnum:]_-]|$)' .
   for page in README.md docs/skills/icloud/SKILL.md; do
     check "$page has the checked install command" grep -qE "$download" "$page"
   done

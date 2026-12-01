@@ -2409,10 +2409,7 @@ fn leave_refuses_until_omacloud_can_take_the_folder() {
     // not installed
     let (exit, e) = env.fails(&["leave", "--yes"]);
     assert_eq!((exit, e["code"].as_str().unwrap()), (1, "omacloud_missing"));
-    assert!(
-        e["hint"].as_str().unwrap().contains("omacloud.computer/install.sh"),
-        "{e}"
-    );
+    assert!(e["hint"].as_str().unwrap().contains("https://omacloud.computer"), "{e}");
     // installed, but ~/Documents is not synced here
     fake_omacloud(&env, &["Work"]);
     let (exit, e) = env.fails(&["leave", "--yes"]);

@@ -183,10 +183,9 @@ Optional: nothing offers it, no window has a button for it, and at a terminal it
 this computer: [Omacloud](https://omacloud.computer) carries the files
 to your other computers and nothing here talks to iCloud again. iCloud
 keeps its copy as it was. It needs Omacloud installed, set up and syncing
-`~/Documents`, and says the command for whichever step is missing:
+`~/Documents`, and says what to do for whichever step is missing:
 
 ```console
-$ curl -fsSL https://omacloud.computer/install.sh | sudo bash   # if needed
 $ omacloud init                                                # if needed
 $ omacloud folders add ~/Documents                             # if needed
 $ icloud-reminders leave

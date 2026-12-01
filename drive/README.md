@@ -52,7 +52,7 @@ Optional: nothing offers it, no window has a button for it, and at a terminal it
 `icloud-drive leave` hands the folder to [Omacloud](https://omacloud.computer),
 for good on this computer, so the files are kept once:
 
-1. Omacloud must be installed (`curl -fsSL https://omacloud.computer/install.sh | sudo bash`),
+1. Omacloud must be installed (from <https://omacloud.computer>),
    set up (`omacloud init`) and syncing the folder:
    `omacloud folders add ~/iCloud Drive`. Until `leave` finishes, Omacloud
    leaves the folder alone, since each sync of this app puts an empty
