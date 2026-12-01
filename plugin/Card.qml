@@ -1,5 +1,5 @@
 // What drops from the bar on a click on iCloud: a line that sums it up, the titles of the reminders due today,
-// then a row for each app that is installed, with how iCloud Drive and Photos stand beside their names. A click
+// then a row for each app that is installed; iCloud Drive's and Photos' say what is not as it should be, if anything. A click
 // on a row opens its app; a click on a title opens Reminders. Everything it shows it is handed by the widget
 // (Widget.qml), which also runs what a click asks for.
 //

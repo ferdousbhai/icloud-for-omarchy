@@ -69,9 +69,9 @@ line says the same: the sign-in when it needs you, and how many reminders
 are due today (the overdue ones among them). Under it are the titles of the
 first five, then a row for each app that is installed (Reminders, iCloud
 Drive, Photos, Notes, Find My): a click opens the app, or for iCloud Drive
-its folder. iCloud Drive's row says how it stands (in sync, syncing, off,
-offline, or a problem, and when it last synced) and Photos' when it last
-synced. "Sign in" appears when the sign-in needs it, and opens Apple's own
+its folder. A row says something only while its app is not as it should
+be: iCloud Drive's when it is syncing, off, offline or has a problem (with
+when it last synced), Photos' when it has never synced. "Sign in" appears when the sign-in needs it, and opens Apple's own
 sign-in window from a terminal.
 
 The card shows reminder titles and nothing else of yours: no note, photo,

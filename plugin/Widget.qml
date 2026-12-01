@@ -1,7 +1,7 @@
 // iCloud in the bar: a cloud that is lit when the sign-in has to be made again or reminders are due today
 // (with their count beside it), plain while all is well, and dimmed where nothing is installed or nobody
 // has signed in. A click drops a card (Card.qml) that says the same in a line, then the reminders due today
-// and a row for each app that is installed, with how iCloud Drive and Photos stand.
+// and a row for each app that is installed, with what holds iCloud Drive or Photos up, if anything.
 //
 // Where it reads from, none of it over the network:
 //   - $XDG_RUNTIME_DIR/icloud/session.json, which icloud-sessiond writes whenever the sign-in changes, and
@@ -274,7 +274,8 @@ BarWidget {
     if (drive.problem === "offline" || drive.problem === "network") return strings.t("drive.offline")
     if (drive.problem !== "") return strings.t("problem")
     if (!drive.on) return strings.t("drive.off")
-    return drive.synced > 0 && now - drive.synced < driveBehind ? strings.t("drive.in sync") : strings.t("drive.syncing")
+    // In step is how it should be, and says nothing.
+    return drive.synced > 0 && now - drive.synced < driveBehind ? "" : strings.t("drive.syncing")
   }
   // Held up by the sign-in, which the card's first line tells of.
   readonly property bool driveWaits: drive.problem === "sign_in_required" || drive.problem === "session_rejected"
@@ -286,7 +287,8 @@ BarWidget {
     if (!photos.asked) return ""
     if (!photos.answered) return strings.t("problem")
     if (photos.left) return strings.t("left")
-    return photos.synced > 0 ? strings.t("synced").arg(ago(photos.synced)) : strings.t("photos.never")
+    // Photos syncs when it is opened: when that last was says nothing that wants a look.
+    return photos.synced > 0 ? "" : strings.t("photos.never")
   }
 
   // ---- how it all stands ------------------------------------------------------------------------------------
@@ -318,7 +320,7 @@ BarWidget {
   }
 
   // The card's rows, one for each app that is installed: { key, name, words, urgent, note }. The sign-in and
-  // the reminders due are the card's first line, so only iCloud Drive and Photos have words of their own.
+  // the reminders due are the card's first line, so only iCloud Drive and Photos have words of their own, and those only while something is not as it should be.
   readonly property var apps: {
     var out = []
     function row(key, words, urgent, note) {

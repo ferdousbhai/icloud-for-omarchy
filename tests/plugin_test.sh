@@ -407,11 +407,11 @@ photos() { # last-sync-unix-or-null
 head='iCloud | NO REMINDERS DUE TODAY | Reminders'
 tail='Notes | Find My'
 install icloud-drive icloud-photos icloud-findmy
-# The sync ran a moment ago: in sync, which is not a word that looks stuck. Photos syncs when it is opened.
+# The sync ran a moment ago: in step, which needs no word. Nor does when Photos, which syncs when it is opened, last did.
 answers icloud-drive "$(drive on "\"$(ago 10)\"" null)"
 answers icloud-photos "$(photos $(($(now) - 7300)))"
 open_card
-reads 5 "$head | iCloud Drive | in sync | Photos | synced 2 hours ago | $tail"
+reads 5 "$head | iCloud Drive | Photos | $tail"
 ask 'click iCloud Drive'
 ran 5 "bash '$there/open.sh' drive"
 ask 'click Photos'
@@ -426,26 +426,26 @@ reads 5 "$head | iCloud Drive | syncing | Photos | not synced yet | $tail"
 answers icloud-drive "$(drive on null null)"
 answers icloud-photos "$(photos $(($(now) - 30)))"
 open_card
-reads 5 "$head | iCloud Drive | syncing | Photos | synced just now | $tail"
+reads 5 "$head | iCloud Drive | syncing | Photos | $tail"
 # Off, with when it last was in step.
 answers icloud-drive "$(drive off "\"$(ago 11000)\"" null)"
 answers icloud-photos "$(photos $(($(now) - 3 * 86400 - 60)))"
 open_card
-reads 5 "$head | iCloud Drive | sync is off | last synced 3 hours ago | Photos | synced 3 days ago | $tail"
+reads 5 "$head | iCloud Drive | sync is off | last synced 3 hours ago | Photos | $tail"
 answers icloud-drive "$(drive off null null)"
 answers icloud-photos "$(photos $(($(now) - 2705)))"
 open_card
-reads 5 "$head | iCloud Drive | sync is off | Photos | synced 45 minutes ago | $tail"
+reads 5 "$head | iCloud Drive | sync is off | Photos | $tail"
 # What holds it up, in a word; the message, which may name a file, is never shown.
 answers icloud-drive "$(drive on "\"$(ago 3700)\"" '{"code":"sign_in_required","message":"sign in to iCloud required","hint":null}')"
 open_card
-reads 5 "$head | iCloud Drive | waiting for sign-in | last synced 1 hour ago | Photos | synced 45 minutes ago | $tail"
+reads 5 "$head | iCloud Drive | waiting for sign-in | last synced 1 hour ago | Photos | $tail"
 answers icloud-drive "$(drive on "\"$(ago 200000)\"" '{"code":"offline","message":"no network","hint":null}')"
 open_card
-reads 5 "$head | iCloud Drive | offline | last synced 2 days ago | Photos | synced 45 minutes ago | $tail"
+reads 5 "$head | iCloud Drive | offline | last synced 2 days ago | Photos | $tail"
 answers icloud-drive "$(drive on "\"$(ago 120)\"" '{"code":"too_many_deletions","message":"<b>Taxes</b> and 40 more would be deleted","hint":"<img src=x>"}')"
 open_card
-reads 5 "$head | iCloud Drive | a problem | last synced 2 minutes ago | Photos | synced 45 minutes ago | $tail"
+reads 5 "$head | iCloud Drive | a problem | last synced 2 minutes ago | Photos | $tail"
 # Left iCloud for Omacloud on this computer.
 answers icloud-drive '{"sync":"off","left":{"at":"2026-10-01T00:00:00Z","folder":"/home/alex/iCloud Drive"},"folder":"/home/alex/iCloud Drive"}'
 answers icloud-photos "$(jq -c '.left = {at: 1, folder: "/home/alex/Pictures"}' <<<"$(photos null)")"
@@ -468,7 +468,7 @@ plain
 uninstall icloud-reminders icloud-photos icloud-notes
 answers icloud-drive "$(drive on "\"$(ago 10)\"" null)"
 open_card
-reads 5 'iCloud | SIGNED IN | iCloud Drive | in sync | Find My'
+reads 5 'iCloud | SIGNED IN | iCloud Drive | Find My'
 uninstall icloud-drive icloud-findmy icloud-session
 open_card
 shows 5 'none dim | iCloud: not installed'
@@ -529,12 +529,12 @@ if [ -d "$real/Ui" ] && [ -d "$real/Commons" ]; then
   shows 15 'again lit [7] | iCloud: sign in again · 7 reminders'
   sleep 0.5
   ask 'apps'
-  reads 8 'iCloud | SIGN IN AGAIN · 7 REMINDERS | Call Dana | <img src=x> | <b>Bold</b> | Water the plants | Renew the passport | and 2 more | Reminders | iCloud Drive | in sync | Photos | synced 2 hours ago | Notes | Find My | Sign in'
+  reads 8 'iCloud | SIGN IN AGAIN · 7 REMINDERS | Call Dana | <img src=x> | <b>Bold</b> | Water the plants | Renew the passport | and 2 more | Reminders | iCloud Drive | Photos | Notes | Find My | Sign in'
   say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$in_a_month,\"signed_out\":false}"
   shows 8 'due lit [7] | iCloud: 7 reminders due today'
   say reminders '{"due":0,"titles":[]}'
   shows 8 'well | iCloud: no reminders due today'
-  reads 8 'iCloud | NO REMINDERS DUE TODAY | Reminders | iCloud Drive | in sync | Photos | synced 2 hours ago | Notes | Find My'
+  reads 8 'iCloud | NO REMINDERS DUE TODAY | Reminders | iCloud Drive | Photos | Notes | Find My'
   plain
   if grep -E 'Failed to load|is not installed|unavailable|TypeError|ReferenceError|is not a type|Unable to assign|non-existent property' "$work/log"; then
     fail "the widget did not load cleanly on the Omarchy shell at $real"

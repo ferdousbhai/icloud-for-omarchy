@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "Ferdous Bhai",
   "license": "MIT",
-  "description": "iCloud in the bar, for the apps of iCloud for Omarchy: a cloud that lights up when the Apple sign-in has to be made again or reminders are due today, with their count. A click drops a card with up to five reminder titles and a row for each installed app, which a click opens, with how iCloud Drive and Photos stand. It shows no note, photo, place or file name, and never asks for a password: Sign in opens Apple's own window. Needs at least one of the icloud-* packages.",
+  "description": "iCloud in the bar, for the apps of iCloud for Omarchy: a cloud that lights up when the Apple sign-in has to be made again or reminders are due today, with their count. A click drops a card with up to five reminder titles and a row for each installed app, which a click opens, with what holds iCloud Drive or Photos up, if anything. It shows no note, photo, place or file name, and never asks for a password: Sign in opens Apple's own window. Needs at least one of the icloud-* packages.",
   "kinds": ["bar-widget"],
   "entryPoints": {"barWidget": "plugin/Widget.qml"},
   "barWidget": {
