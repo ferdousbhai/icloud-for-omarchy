@@ -156,9 +156,9 @@ impl Reminder {
         let notes = doc("NotesDocument").transpose()?.unwrap_or_default();
         let due = match r.int("DueDate") {
             None => None,
-            Some(wall_ms) => {
+            Some(ms) => {
                 let zone = r.str("TimeZone").map(str::to_owned);
-                Some(Due::read(wall_ms, r.flag("AllDay"), zone).map_err(bad)?)
+                Some(Due::read(ms, r.flag("AllDay"), zone).map_err(bad)?)
             }
         };
         Ok(Parsed::Live(Box::new(Reminder {
@@ -226,7 +226,7 @@ pub fn update_fields(changes: &[Change], now_ms: i64) -> (Map<String, Value>, Ve
             }
             Change::Due(due) => {
                 let zone = due.as_ref().and_then(|d| d.time_zone.clone());
-                fields.insert("DueDate".into(), timestamp(due.as_ref().map(|d| d.wall_ms)));
+                fields.insert("DueDate".into(), timestamp(due.as_ref().map(|d| d.ms)));
                 fields.insert(
                     "AllDay".into(),
                     field("INT64", i64::from(due.as_ref().is_some_and(|d| d.all_day)).into()),
@@ -360,7 +360,7 @@ pub fn create_op(
     put("Priority", field("INT64", 0.into()));
     put("TitleDocument", field("STRING", topotext::encode(title).into()));
     if let Some(d) = due {
-        put("DueDate", timestamp(Some(d.wall_ms)));
+        put("DueDate", timestamp(Some(d.ms)));
         keys.push("dueDate");
         if let Some(zone) = &d.time_zone {
             put("TimeZone", field("STRING", zone.clone().into()));
