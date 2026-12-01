@@ -2460,6 +2460,70 @@ impl Env {
     }
 }
 
+/// `watch` says what fell due to a pipe: from the cache, and from the files
+/// once the reminders left iCloud. It shows no notification and saves nothing.
+#[test]
+fn watch_prints_a_line_for_a_reminder_that_fell_due() {
+    let env = start();
+    let dir = folder(&env);
+    let now = now_ms();
+    env.state.put(fake::reminder(
+        "REM-NOW",
+        "List/LIST-GROCERIES",
+        "Bread",
+        "",
+        Some(now - 5_000),
+        now - 10 * MINUTE,
+    ));
+    env.json(&["sync"]);
+    let notified = std::fs::read(env.data().join("notified.json")).ok();
+    let lines = |args: &[&str]| -> Vec<Value> {
+        let out = env.run(args);
+        assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
+        stdout(&out).lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    };
+    // A reader that starts now is told nothing of what is already due.
+    assert!(lines(&["watch", "--max-polls", "1"]).is_empty());
+    let since = (now - 30_000).to_string();
+    let said = lines(&["watch", "--since", &since, "--max-polls", "1"]);
+    assert_eq!(said.len(), 1, "{said:?}");
+    let line = &said[0];
+    assert_eq!(
+        (&line["source"], &line["title"], &line["from"], &line["at"]),
+        (
+            &json!("reminders"),
+            &json!("Bread"),
+            &json!("Groceries"),
+            &json!(now - 5_000)
+        )
+    );
+    assert!(line["id"].as_str().unwrap().starts_with("Reminder/REM-NOW|"), "{line}");
+    assert!(line["text"].as_str().unwrap().starts_with("Bread · due "), "{line}");
+    // To the pipe alone, and the timer's record of what it notified is untouched.
+    assert!(env.notifications().is_empty());
+    assert_eq!(std::fs::read(env.data().join("notified.json")).ok(), notified);
+    let (exit, e) = env.fails(&["watch", "--interval", "0"]);
+    assert_eq!((exit, e["code"].as_str().unwrap()), (1, "usage"));
+
+    // Once the reminders left iCloud, the files say what falls due.
+    fake_omacloud(&env, &["Documents"]);
+    env.json(&["leave", "--yes"]);
+    let path = dir.join("Groceries.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}- [ ] Tea 📅 2020-01-02 09:00\n")).unwrap();
+    // A file holds a due time to the minute, so look a few minutes back.
+    let since = (now - 5 * MINUTE).to_string();
+    let said = lines(&["watch", "--since", &since, "--max-polls", "1"]);
+    let titles: Vec<&str> = said.iter().map(|l| l["title"].as_str().unwrap()).collect();
+    assert!(
+        titles.contains(&"Bread") && !titles.contains(&"Tea"),
+        "long past is not news: {titles:?}"
+    );
+    let bread = said.iter().find(|l| l["title"] == "Bread").unwrap();
+    assert_eq!(bread["from"], "Groceries");
+    assert!(bread["id"].as_str().unwrap().starts_with("Groceries/Bread|"), "{bread}");
+}
+
 #[test]
 fn leave_refuses_until_omacloud_can_take_the_folder() {
     let env = start();

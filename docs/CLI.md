@@ -134,6 +134,7 @@ once.
 | Check box | `- [ ]` ↔ `- [x]` |
 | Edit dialog: Delete | remove the line |
 | Sync (Ctrl+R; every 60 s while shown) | `icloud-reminders sync [--full]` (also sends the files' edits now; otherwise the timer does within a minute) |
+| What falls due, for a program that reads a pipe | `icloud-reminders watch`: stays running and prints one JSON object a line, `{source: "reminders", id, at, from, title, text, all_day}` (`at` in Unix ms, `from` the list), as each open reminder falls due; `--since <unix ms>` also prints what fell due since then (12 hours back at most). It only reads what the timer keeps: no sync, no notification, nothing saved |
 | Notifications (the timer, window open or not) | `icloud-reminders background` (the timer runs it with `--styled`, which prints nothing when nothing fell due) |
 | Sign-in banner | `sign_in_required`, then `icloud-session sign-in` |
 | New List / rename a list / Delete List | make a file `NAME.md` / rename the list's file / remove it (see [icloud-reminders](#icloud-reminders) for the guards) |

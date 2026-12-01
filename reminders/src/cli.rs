@@ -36,6 +36,7 @@ use crate::folder;
 use crate::notify;
 use crate::service::{self, Service};
 use crate::store::{Cache, Store};
+use crate::watch;
 
 const AFTER_HELP: &str = "\
 Reminders are read and changed in ~/Documents/Reminders, one Markdown
@@ -167,6 +168,27 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Print one JSON object a line as each open reminder falls due, until stopped.
+    ///
+    /// For a program that reads a pipe: the moment the timer would show a
+    /// notification. It only reads what the timer keeps (the cache, or the
+    /// files once the reminders left iCloud): it syncs nothing, shows no
+    /// notification and saves nothing. A reminder made or moved into the
+    /// past is not printed.
+    ///
+    /// Each line (JSONL, no envelope): {source: "reminders", id, at (Unix
+    /// ms, when it fell due), from (the list), title, text, all_day}
+    Watch {
+        /// Also print what fell due since this time, in Unix milliseconds (12 hours back at most).
+        #[arg(long, value_name = "UNIX_MS")]
+        since: Option<i64>,
+        /// Seconds between looks.
+        #[arg(long, default_value_t = 30, value_name = "SECONDS")]
+        interval: u64,
+        /// Stop after this many looks (for scripts and tests).
+        #[arg(long, value_name = "N")]
+        max_polls: Option<u64>,
+    },
 }
 
 /// A failure: the contract's error object; its process exits 1.
@@ -240,6 +262,52 @@ impl Cli<'_> {
             (Command::Background { .. }, Some(left)) => self.background_files(&left.folder),
             (Command::Sync { full }, None) => self.sync(full),
             (Command::Background { sync }, None) => self.background(sync),
+            (
+                Command::Watch {
+                    since,
+                    interval,
+                    max_polls,
+                },
+                _,
+            ) => self.watch(since, interval, max_polls),
+        }
+    }
+
+    /// `watch`: each look reads what waits (the files once the reminders
+    /// left iCloud, else the cache) and prints what fell due since the last
+    /// one, flushed, until the reader is gone.
+    fn watch(&self, since: Option<i64>, interval: u64, max_polls: Option<u64>) -> Outcome {
+        use std::io::Write;
+        if !(1..=3600).contains(&interval) {
+            return Err(CliError::new(
+                "usage",
+                EXIT_ERROR,
+                format!("--interval must be 1 to 3600 seconds, not {interval}"),
+            ));
+        }
+        let store = &self.svc.store;
+        let mut after = watch::start(since, folder::clock().as_millisecond());
+        let mut polls = 0u64;
+        loop {
+            let now = folder::clock().to_zoned(self.local.clone());
+            let now_ms = now.timestamp().as_millisecond();
+            let waiting = match store.left().map_err(file)? {
+                Some(left) => watch::from_files(&left.folder, &now).map_err(file)?,
+                None => watch::from_cache(&store.cache().map_err(file)?, &self.local),
+            };
+            for line in watch::lines(&waiting, after, now_ms, &self.local) {
+                let mut stdout = std::io::stdout().lock();
+                let said = serde_json::to_string(&line).unwrap_or_default();
+                if writeln!(stdout, "{said}").and_then(|()| stdout.flush()).is_err() {
+                    return Ok(Response::silent());
+                }
+            }
+            after = now_ms;
+            polls += 1;
+            if max_polls.is_some_and(|max| polls >= max) {
+                return Ok(Response::silent());
+            }
+            std::thread::sleep(std::time::Duration::from_secs(interval));
         }
     }
 

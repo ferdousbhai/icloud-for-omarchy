@@ -225,6 +225,7 @@ commands.
 $ icloud-reminders open                       # the window (the desktop entry runs this)
 $ icloud-reminders sync [--full]              # sync now and apply the files' edits
 $ icloud-reminders background                 # what the timer runs
+$ icloud-reminders watch                      # stays running: a JSON line as each reminder falls due, for a program
 $ icloud-reminders leave [--yes]              # leave iCloud: the folder goes to Omacloud
 ```
 

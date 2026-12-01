@@ -78,7 +78,7 @@ Cargo workspace (`Cargo.toml`):
   Find My: a library, a GTK-free CLI (`src/main.rs` + `cli.rs`) and the window as `*-app`
   (`src/bin/app/`), with a fake Apple server in `examples/`. It speaks CloudKit
   (`cloudkit.rs`, container `com.apple.reminders`) and has the systemd timer that syncs and sends
-  due-time notifications (`data/`, `notify.rs`), and `folder.rs` keeps the reminders as Markdown
+  due-time notifications (`data/`, `notify.rs`; `watch.rs` is `icloud-reminders watch`, the same moment as JSON lines for a program, read-only), and `folder.rs` keeps the reminders as Markdown
   checklists in `~/Documents/Reminders` for what only carries files (Syncthing to a phone), from
   the same timer with no command to turn it on: read its header before changing how lines are matched to
   reminders or what a file may delete. It was away from 2026-10-13 to 2026-11-13 as the iCloud half of

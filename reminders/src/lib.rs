@@ -16,3 +16,4 @@ pub mod notify;
 pub mod service;
 pub mod store;
 pub mod topotext;
+pub mod watch;
