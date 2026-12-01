@@ -59,6 +59,11 @@ jq -c --argjson at "$now" --argjson then $((now + 30 * 86400)) '. + {at: $at, ex
 [ -z "$reminders" ] || jq -c --argjson at "$now" '. + {at: $at}' <<<"$reminders" >"$work/run/icloud/reminders.json"
 printf '%s' "$drive" >"$work/said/icloud-drive"
 if [ "$scene" = new ]; then
+  echo '{"cloned":false,"left_icloud":false,"sync_tool":true,"flagged":{}}' >"$work/said/icloud-notes"
+else
+  echo '{"cloned":true,"left_icloud":false,"sync_tool":true,"flagged":{}}' >"$work/said/icloud-notes"
+fi
+if [ "$scene" = new ]; then
   echo '{"signed_in":false,"last_sync_unix":null,"left":null}' >"$work/said/icloud-photos"
 else
   echo "{\"signed_in\":true,\"last_sync_unix\":$((now - 7300)),\"left\":null}" >"$work/said/icloud-photos"

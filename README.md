@@ -69,10 +69,12 @@ line says the same: the sign-in when it needs you, and how many reminders
 are due today (the overdue ones among them). Under it are the titles of the
 first five, then a row for each app that is installed (Reminders, iCloud
 Drive, Photos, Notes, Find My): a click opens the app, or for iCloud Drive
-its folder. A dot at the end of a row says how the app's sync stands: green
-in sync, yellow not yet (syncing, offline, waiting for the sign-in, never
-synced), red a problem, with a word beside a yellow or red one. Notes and
-Find My have none: they are not asked. "Sign in" appears when the sign-in needs it, and opens Apple's own
+its folder. A dot at the end of a row is the app's health: green working as
+it should, yellow not there yet (syncing, offline, never synced, not set
+up, nobody signed in), red not working (a problem, sync turned off, a
+conflict in a note, a sign-in that ended), with a word for it beside a
+yellow or red one. An app that left iCloud for Omacloud is no longer on the
+card. "Sign in" appears when the sign-in needs it, and opens Apple's own
 sign-in window from a terminal.
 
 The card shows reminder titles and nothing else of yours: no note, photo,
@@ -94,8 +96,9 @@ apps leave in `$XDG_RUNTIME_DIR/icloud/` and watches them, with no timer:
 and `reminders.json`, written by Reminders' timer each minute (both from
 version 0.15.0 on; with older packages the reminders are not counted).
 It runs `icloud-session --quiet status` once as it starts, and
-`icloud-drive --quiet status` and `icloud-photos --quiet status` each time
-the card opens; none of the three reaches the network. The files' shapes are
+`icloud-drive --quiet status`, `icloud-photos --quiet status` and
+`icloud-notes --quiet status` each time the card opens; none of the four
+reaches the network. The files' shapes are
 in [docs/CLI.md](docs/CLI.md#status-files-for-the-bar-widget), and
 `tests/plugin_test.sh` runs the widget with no display on made-up data.
 

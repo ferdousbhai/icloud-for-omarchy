@@ -974,8 +974,8 @@ are added, never renamed.
 
 A `reminders.json` older than five minutes is one whose timer stopped. There
 is none for Notes, Photos, Find My or iCloud Drive: the widget asks
-`icloud-drive --quiet status` and `icloud-photos --quiet status` when its
-card opens.
+`icloud-drive --quiet status`, `icloud-photos --quiet status` and
+`icloud-notes --quiet status` when its card opens.
 
 ## Recipes
 

@@ -1,7 +1,7 @@
 // What drops from the bar on a click on iCloud: a line that sums it up, the titles of the reminders due today,
-// then a row for each app that is installed, with a dot for how its sync stands (green, yellow, red) and a word
-// beside a dot that is not green. A click on a row opens its app; a click on a title opens Reminders. Everything
-// it shows it is handed by the widget (Widget.qml), which also runs what a click asks for.
+// then a row for each app that is installed, with a dot for its health (green, yellow, red) and a word beside a
+// dot that is not green. A click on a row opens its app; a click on a title opens Reminders. Everything it shows
+// it is handed by the widget (Widget.qml), which also runs what a click asks for.
 //
 // It shows the titles of at most five reminders, which the owner chose to see here, and no other content: never
 // a note's text, a photo, a place or a file's name. Nothing in it completes a reminder or changes anything.

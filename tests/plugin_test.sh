@@ -81,6 +81,7 @@ urls=$(grep -ohE 'https?://[^" ]+' "$plugin"/*.qml "$plugin"/*.sh | sort -u)
 # The only programs the widget starts by itself, with these arguments and no others.
 commands=$(grep -ohE 'command: \[[^]]*\]' "$plugin/Widget.qml" | sort)
 expected='command: ["icloud-drive", "--quiet", "status"]
+command: ["icloud-notes", "--quiet", "status"]
 command: ["icloud-photos", "--quiet", "status"]
 command: ["icloud-session", "--quiet", "status"]'
 [ "$commands" = "$expected" ] || fail "the widget runs something else: $commands"
@@ -248,18 +249,41 @@ in_a_month=$(($(now) + 30 * 86400))
 signed_in="{\"signed_in\":true,\"apple_id\":\"alex@example.com\",\"full_name\":\"Alex Example\",\"dsid\":\"1000\",\"expires_at\":$in_a_month,\"signing_in\":false,\"find_my_authorized\":false,\"find_my_password_stored\":false,\"sign_out_reason\":null}"
 signed_out() { jq -c --arg why "$1" '.signed_in = false | .apple_id = null | .expires_at = null | .sign_out_reason = (if $why == "" then null else $why end)' <<<"$signed_in"; }
 install icloud-session icloud-notes
+# Notes as its status has it: a vault that is set up, with its sync engine, and nothing to settle.
+notes() { # cloned [conflicts-json]
+  jq -cn --argjson cloned "$1" --argjson conflict "${2:-[]}" \
+    '{vault: "/home/alex/<b>Notes</b>", cloned: $cloned, left_icloud: false, sync_tool: true, signed_in: true, apple_id: "alex@example.com", notes: 97, folders: 11, flagged: (if ($conflict | length) > 0 then {conflict: $conflict} else {} end)}'
+}
+answers icloud-notes "$(notes true)"
 answers icloud-session "$signed_in"
 open_card
 shows 5 'well | iCloud: signed in'
 # Notes says nothing of itself here: its row is its name.
-reads 5 'iCloud | SIGNED IN | Notes'
+reads 5 'iCloud | SIGNED IN | Notes | (green)'
 ask 'click Notes'
 ran 5 "bash '$there/open.sh' notes"
+# Notes' own health: a vault not set up yet, notes with a conflict to settle (their count, never their names), no
+# answer, and a vault that left iCloud for Omacloud, which is no longer needed here.
+answers icloud-notes "$(notes false)"
+open_card
+reads 5 'iCloud | SIGNED IN | Notes | (yellow) | not set up yet'
+answers icloud-notes "$(notes true '["Work/<b>Plan</b>.md","Groceries.md"]')"
+open_card
+reads 5 'iCloud | SIGNED IN | Notes | (red) | 2 conflicts'
+answers icloud-notes ''
+open_card
+reads 5 'iCloud | SIGNED IN | Notes | (red) | a problem'
+answers icloud-notes "$(notes true | jq -c '.left_icloud = true')"
+open_card
+reads 5 'iCloud | SIGNED IN'
+answers icloud-notes "$(notes true)"
+open_card
+reads 5 'iCloud | SIGNED IN | Notes | (green)'
 # Nobody has signed in yet: quiet, with the way to.
 answers icloud-session "$(signed_out '')"
 open_card
 shows 5 'out dim | iCloud: not signed in'
-reads 5 'iCloud | NOT SIGNED IN | Notes | Sign in'
+reads 5 'iCloud | NOT SIGNED IN | Notes | (yellow) | Sign in'
 ask 'click Sign in'
 ran 5 "$signin"
 # Signed out because the owner asked: as quiet as before anyone signed in.
@@ -273,7 +297,7 @@ shows 5 'out dim | iCloud: not signed in'
 answers icloud-session "$(signed_out 'Apple ended the iCloud session (<b>it expired</b>)')"
 open_card
 shows 5 'again lit | iCloud: sign in again'
-reads 5 'iCloud | SIGN IN AGAIN | Notes | Sign in'
+reads 5 'iCloud | SIGN IN AGAIN | Notes | (red) | Sign in'
 ask 'click Sign in'
 ran 5 "$signin"
 # A sign-in that has run out reads the same, whatever else the answer says.
@@ -282,11 +306,11 @@ open_card
 ask 'click Notes'
 ran 5 "bash '$there/open.sh' notes"
 shows 5 'again lit | iCloud: sign in again'
-reads 5 'iCloud | SIGN IN AGAIN | Notes | Sign in'
+reads 5 'iCloud | SIGN IN AGAIN | Notes | (red) | Sign in'
 # The window is open.
 answers icloud-session "$(jq -c '.signing_in = true' <<<"$(signed_out '')")"
 open_card
-reads 5 'iCloud | SIGNING IN | Notes'
+reads 5 'iCloud | SIGNING IN | Notes | (green)'
 # No answer (the daemon cannot be reached), or one that is no status: unknown, quiet, and nothing to click that
 # would not help.
 for answer in '' 'half a li' '[1,2]' '{"signed_in":"<b>yes</b>"}' "{\"signed_in\":true,\"pad\":\"$(head -c 70000 /dev/zero | tr '\0' x)\"}"; do
@@ -296,7 +320,7 @@ for answer in '' 'half a li' '[1,2]' '{"signed_in":"<b>yes</b>"}' "{\"signed_in\
   answers icloud-session "$answer"
   open_card
   shows 5 'unknown dim | iCloud: sign-in unknown'
-  reads 5 'iCloud | SIGN-IN UNKNOWN | Notes'
+  reads 5 'iCloud | SIGN-IN UNKNOWN | Notes | (green)'
 done
 
 # ---- the sign-in, as icloud-sessiond writes it ----------------------------------------------------------------
@@ -338,29 +362,29 @@ shows 5 'well | iCloud: signed in'
 install icloud-reminders
 open_card
 shows 5 'due lit [2] | iCloud: 2 reminders due today'
-reads 5 'iCloud | 2 REMINDERS DUE TODAY | Call Dana | Water the plants | Reminders | (green) | Notes'
+reads 5 'iCloud | 2 REMINDERS DUE TODAY | Call Dana | Water the plants | Reminders | (green) | Notes | (green)'
 # A click on a title opens Reminders, and no title is part of what runs.
 ask 'click Water the plants'
 ran 5 "bash '$there/open.sh' reminders"
 # Nothing due reads as that, not as nothing known.
 say reminders '{"due":0,"titles":[]}'
 shows 5 'well | iCloud: no reminders due today'
-reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | Notes'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | Notes | (green)'
 say reminders '{"due":1,"titles":["Renew the passport"]}'
 shows 5 'due lit [1] | iCloud: 1 reminder due today'
 # More than the card names: the first five, and how many more.
 say reminders "$(jq -cn '{due: 12, titles: [range(1;9) | "Errand \(.)"]}')"
 shows 5 'due lit [12] | iCloud: 12 reminders due today'
-reads 5 'iCloud | 12 REMINDERS DUE TODAY | Errand 1 | Errand 2 | Errand 3 | Errand 4 | Errand 5 | and 7 more | Reminders | (green) | Notes'
+reads 5 'iCloud | 12 REMINDERS DUE TODAY | Errand 1 | Errand 2 | Errand 3 | Errand 4 | Errand 5 | and 7 more | Reminders | (green) | Notes | (green)'
 # A count alone, from a file that names none.
 say reminders '{"due":3}'
-reads 5 'iCloud | 3 REMINDERS DUE TODAY | Reminders | (green) | Notes'
+reads 5 'iCloud | 3 REMINDERS DUE TODAY | Reminders | (green) | Notes | (green)'
 # A title is anything that was typed: markup stays the text it is, a quote ends nothing, a long one is cut, one
 # of several lines is one line, and what is no title is passed over. Clicking one runs what any other does.
 long=$(printf 'x%.0s' $(seq 300))
 say reminders "$(jq -cn --arg long "$long" --arg quote "'; touch $work/pwned; '" \
   '{due: 4, titles: ["<b>Bold</b> <img src=\"file:///etc/passwd\">", null, 7, {name: "x"}, "", $quote, $long, "two\nlines"]}')"
-reads 5 "iCloud | 4 REMINDERS DUE TODAY | <b>Bold</b> <img src=\"file:///etc/passwd\"> | '; touch $work/pwned; ' | ${long:0:80} | two lines | Reminders | (green) | Notes"
+reads 5 "iCloud | 4 REMINDERS DUE TODAY | <b>Bold</b> <img src=\"file:///etc/passwd\"> | '; touch $work/pwned; ' | ${long:0:80} | two lines | Reminders | (green) | Notes | (green)"
 ask "click '; touch $work/pwned; '"
 ran 5 "bash '$there/open.sh' reminders"
 ask 'click <b>Bold</b> <img src="file:///etc/passwd">'
@@ -370,15 +394,15 @@ plain
 say reminders '{"due":"<b>9</b>","titles":["Call Dana"]}'
 shows 5 'well | iCloud: no reminders due today'
 say reminders '{"due":-4,"titles":"Call Dana"}'
-reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | Notes'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | Notes | (green)'
 say reminders '{"due":123456789012,"titles":["Call Dana"]}'
 shows 5 'due lit [9999] | iCloud: 9999 reminders due today'
-reads 5 'iCloud | 9999 REMINDERS DUE TODAY | Call Dana | and 9998 more | Reminders | (green) | Notes'
+reads 5 'iCloud | 9999 REMINDERS DUE TODAY | Call Dana | and 9998 more | Reminders | (green) | Notes | (green)'
 # The sign-in comes first, and the reminders still count.
 say reminders '{"due":2,"titles":["Call Dana","Water the plants"]}'
 say session '{"signed_in":false,"signing_in":false,"expires_at":0,"signed_out":true}'
 shows 5 'again lit [2] | iCloud: sign in again · 2 reminders'
-reads 5 'iCloud | SIGN IN AGAIN · 2 REMINDERS | Call Dana | Water the plants | Reminders | (yellow) | waiting for sign-in | Notes | Sign in'
+reads 5 'iCloud | SIGN IN AGAIN · 2 REMINDERS | Call Dana | Water the plants | Reminders | (red) | Notes | (red) | Sign in'
 say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$in_a_month,\"signed_out\":false}"
 shows 5 'due lit [2] | iCloud: 2 reminders due today'
 # A timer that stopped: its last line is two seconds from old, and nothing more is written. The reminders are
@@ -386,7 +410,7 @@ shows 5 'due lit [2] | iCloud: 2 reminders due today'
 say reminders '{"due":2,"titles":["Call Dana","Water the plants"]}' 298
 shows 5 'due lit [2] | iCloud: 2 reminders due today'
 shows 6 'well | iCloud: signed in'
-reads 5 'iCloud | SIGNED IN | Reminders | Notes'
+reads 5 'iCloud | SIGNED IN | Reminders | (red) | not running | Notes | (green)'
 # One that comes back is believed at once, and a line that is no JSON reads as no line.
 say reminders '{"due":1,"titles":["Call Dana"]}'
 shows 5 'due lit [1] | iCloud: 1 reminder due today'
@@ -405,7 +429,7 @@ photos() { # last-sync-unix-or-null
   jq -cn --argjson last "$1" '{signed_in: true, sign_in_error: null, assets: 1200, albums: 4, last_sync_unix: $last, library_dir: "/home/alex/Pictures/<b>iCloud</b>", left: null}'
 }
 head='iCloud | NO REMINDERS DUE TODAY | Reminders | (green)'
-tail='Notes | Find My'
+tail='Notes | (green) | Find My | (green)'
 install icloud-drive icloud-photos icloud-findmy
 # The sync ran a moment ago: in step, which needs no word. Nor does when Photos, which syncs when it is opened, last did.
 answers icloud-drive "$(drive on "\"$(ago 10)\"" null)"
@@ -431,11 +455,11 @@ reads 5 "$head | iCloud Drive | (yellow) | syncing | Photos | (green) | $tail"
 answers icloud-drive "$(drive off "\"$(ago 11000)\"" null)"
 answers icloud-photos "$(photos $(($(now) - 3 * 86400 - 60)))"
 open_card
-reads 5 "$head | iCloud Drive | sync is off | last synced 3 hours ago | Photos | (green) | $tail"
+reads 5 "$head | iCloud Drive | (red) | sync is off | last synced 3 hours ago | Photos | (green) | $tail"
 answers icloud-drive "$(drive off null null)"
 answers icloud-photos "$(photos $(($(now) - 2705)))"
 open_card
-reads 5 "$head | iCloud Drive | sync is off | Photos | (green) | $tail"
+reads 5 "$head | iCloud Drive | (red) | sync is off | Photos | (green) | $tail"
 # What holds it up, in a word; the message, which may name a file, is never shown.
 answers icloud-drive "$(drive on "\"$(ago 3700)\"" '{"code":"sign_in_required","message":"sign in to iCloud required","hint":null}')"
 open_card
@@ -446,11 +470,11 @@ reads 5 "$head | iCloud Drive | (yellow) | offline | last synced 2 days ago | Ph
 answers icloud-drive "$(drive on "\"$(ago 120)\"" '{"code":"too_many_deletions","message":"<b>Taxes</b> and 40 more would be deleted","hint":"<img src=x>"}')"
 open_card
 reads 5 "$head | iCloud Drive | (red) | a problem | last synced 2 minutes ago | Photos | (green) | $tail"
-# Left iCloud for Omacloud on this computer.
+# Left iCloud for Omacloud on this computer: no longer needed here, and off the card.
 answers icloud-drive '{"sync":"off","left":{"at":"2026-10-01T00:00:00Z","folder":"/home/alex/iCloud Drive"},"folder":"/home/alex/iCloud Drive"}'
 answers icloud-photos "$(jq -c '.left = {at: 1, folder: "/home/alex/Pictures"}' <<<"$(photos null)")"
 open_card
-reads 5 "$head | iCloud Drive | kept by Omacloud | Photos | kept by Omacloud | $tail"
+reads 5 "$head | $tail"
 # No answer, one that is no status, one too long to be one, a time that is no time: a problem, or no time.
 for answer in '' 'half a li' '"on"' "{\"sync\":\"on\",\"pad\":\"$(head -c 70000 /dev/zero | tr '\0' x)\"}"; do
   answers icloud-drive "$answer"
@@ -468,7 +492,7 @@ plain
 uninstall icloud-reminders icloud-photos icloud-notes
 answers icloud-drive "$(drive on "\"$(ago 10)\"" null)"
 open_card
-reads 5 'iCloud | SIGNED IN | iCloud Drive | (green) | Find My'
+reads 5 'iCloud | SIGNED IN | iCloud Drive | (green) | Find My | (green)'
 uninstall icloud-drive icloud-findmy icloud-session
 open_card
 shows 5 'none dim | iCloud: not installed'
@@ -478,10 +502,11 @@ say reminders '{"due":1,"titles":["Call Dana"]}'
 open_card
 shows 5 'due lit [1] | iCloud: 1 reminder due today'
 
-# Everything the widget ran by itself, from the first moment: the three status commands, each with its fixed
+# Everything the widget ran by itself, from the first moment: the four status commands, each with its fixed
 # arguments, and never the sign-in.
 ran_all=$(sort -u "$work/calls")
 [ "$ran_all" = 'icloud-drive --quiet status
+icloud-notes --quiet status
 icloud-photos --quiet status
 icloud-session --quiet status' ] || fail "the widget ran: $ran_all"
 [ ! -e "$work/pwned" ] || fail "a reminder's title was run"
@@ -529,12 +554,12 @@ if [ -d "$real/Ui" ] && [ -d "$real/Commons" ]; then
   shows 15 'again lit [7] | iCloud: sign in again · 7 reminders'
   sleep 0.5
   ask 'apps'
-  reads 8 'iCloud | SIGN IN AGAIN · 7 REMINDERS | Call Dana | <img src=x> | <b>Bold</b> | Water the plants | Renew the passport | and 2 more | Reminders | (yellow) | waiting for sign-in | iCloud Drive | (green) | Photos | (green) | Notes | Find My | Sign in'
+  reads 8 'iCloud | SIGN IN AGAIN · 7 REMINDERS | Call Dana | <img src=x> | <b>Bold</b> | Water the plants | Renew the passport | and 2 more | Reminders | (red) | iCloud Drive | (red) | Photos | (red) | Notes | (red) | Find My | (red) | Sign in'
   say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$in_a_month,\"signed_out\":false}"
   shows 8 'due lit [7] | iCloud: 7 reminders due today'
   say reminders '{"due":0,"titles":[]}'
   shows 8 'well | iCloud: no reminders due today'
-  reads 8 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | iCloud Drive | (green) | Photos | (green) | Notes | Find My'
+  reads 8 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | iCloud Drive | (green) | Photos | (green) | Notes | (green) | Find My | (green)'
   plain
   if grep -E 'Failed to load|is not installed|unavailable|TypeError|ReferenceError|is not a type|Unable to assign|non-existent property' "$work/log"; then
     fail "the widget did not load cleanly on the Omarchy shell at $real"

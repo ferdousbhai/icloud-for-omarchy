@@ -1,15 +1,15 @@
 // iCloud in the bar: a cloud that is lit when the sign-in has to be made again or reminders are due today
 // (with their count beside it), plain while all is well, and dimmed where nothing is installed or nobody
 // has signed in. A click drops a card (Card.qml) that says the same in a line, then the reminders due today
-// and a row for each app that is installed, with a dot for how its sync stands.
+// and a row for each app that is installed, with a dot for its health.
 //
 // Where it reads from, none of it over the network:
 //   - $XDG_RUNTIME_DIR/icloud/session.json, which icloud-sessiond writes whenever the sign-in changes, and
 //     reminders.json, which Reminders' timer writes each minute. Both are watched, never polled.
 //   - `icloud-session --quiet status` once as the widget starts, and when the card opens while no
 //     session.json has been read: the file goes with the login session, and a daemon before 0.15.0 writes none.
-//   - `icloud-drive --quiet status` and `icloud-photos --quiet status` each time the card opens: neither
-//     is shown in the bar, and Photos has nothing running in the background to write a file.
+//   - `icloud-drive --quiet status`, `icloud-photos --quiet status` and `icloud-notes --quiet status` each
+//     time the card opens: none is shown in the bar, and none of the three writes a file for it.
 // No timer here repeats. Everything read is taken as untrusted: numbers are clamped, the titles of the
 // reminders are cut and shown as plain text, and nothing read is ever part of a command.
 //
@@ -207,13 +207,36 @@ BarWidget {
   }
   readonly property int more: titles.length > 0 ? Math.max(0, due - titles.length) : 0
 
-  // ---- iCloud Drive and Photos, asked as the card opens -----------------------------------------------------
+  // ---- iCloud Drive, Photos and Notes, asked as the card opens -----------------------------------------------------
 
   property var drive: ({ asked: false })
   property var photos: ({ asked: false })
+  // { asked, answered, left, cloned, tool, conflicts }: the vault is set up, its sync engine is there, and how
+  // many notes hold a conflict to settle. Only that count is read of the notes, never a path.
+  property var notes: ({ asked: false })
   function askApps() {
     if (has("icloud-drive")) askingDrive.running = true
     if (has("icloud-photos")) askingPhotos.running = true
+    if (has("icloud-notes")) askingNotes.running = true
+  }
+  Process {
+    id: askingNotes
+    command: ["icloud-notes", "--quiet", "status"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var said = root.object(text)
+        var flagged = said.flagged && typeof said.flagged === "object" ? said.flagged.conflict : null
+        root.tick()
+        root.notes = {
+          asked: true,
+          answered: typeof said.cloned === "boolean",
+          left: said.left_icloud === true,
+          cloned: said.cloned === true,
+          tool: said.sync_tool !== false,
+          conflicts: Array.isArray(flagged) ? root.count(flagged.length) : 0
+        }
+      }
+    }
   }
   Process {
     id: askingDrive
@@ -269,7 +292,6 @@ BarWidget {
   readonly property string driveWords: {
     if (!drive.asked) return ""
     if (!drive.answered) return strings.t("problem")
-    if (drive.left) return strings.t("left")
     if (driveWaits) return strings.t("drive.waiting")
     if (drive.problem === "offline" || drive.problem === "network") return strings.t("drive.offline")
     if (drive.problem !== "") return strings.t("problem")
@@ -281,16 +303,23 @@ BarWidget {
   readonly property bool driveWaits: drive.problem === "sign_in_required" || drive.problem === "session_rejected"
   readonly property bool driveWrong: drive.asked && (!drive.answered || (!drive.left && !driveWaits && drive.problem !== "" && drive.problem !== "offline" && drive.problem !== "network"))
   readonly property string driveDot: !drive.asked ? ""
-    : driveWrong ? "red"
-    : drive.left || (!drive.on && !driveWaits && drive.problem === "") ? ""
+    : driveWrong || (!drive.on && !driveWaits && drive.problem === "") ? "red"
     : driveWords === "" ? "green" : "yellow"
+  readonly property string notesDot: !notes.asked ? ""
+    : !notes.answered || !notes.tool || notes.conflicts > 0 ? "red"
+    : notes.cloned ? "green" : "yellow"
+  readonly property string notesWords: {
+    if (!notes.asked) return ""
+    if (!notes.answered || !notes.tool) return strings.t("problem")
+    if (notes.conflicts > 0) return strings.tn("notes.conflicts", notes.conflicts).arg(Commons.I18n.formatNumber(notes.conflicts))
+    return notes.cloned ? "" : strings.t("notes.new")
+  }
   // Under it, while it is not syncing: when it last was in step.
   readonly property string driveNote: drive.asked && drive.answered && !drive.left && drive.synced > 0 && (drive.problem !== "" || !drive.on)
     ? strings.t("last synced").arg(ago(drive.synced)) : ""
   readonly property string photosWords: {
     if (!photos.asked) return ""
     if (!photos.answered) return strings.t("problem")
-    if (photos.left) return strings.t("left")
     // Photos syncs when it is opened: when that last was says nothing that wants a look.
     return photos.synced > 0 ? "" : strings.t("photos.never")
   }
@@ -323,23 +352,26 @@ BarWidget {
     return remindersKnown ? strings.t("summary.well") : strings.t("summary.in")
   }
 
-  // The card's rows, one for each app that is installed: { key, name, words, dot, note }. The dot is how its
-  // sync stands: green in step, yellow not yet (syncing, offline, waiting for the sign-in, never synced), red a
-  // problem, and none where nothing is known or nothing syncs (Notes and Find My are not asked; sync turned
-  // off, or left for Omacloud, is the owner's choice). The words are there only beside a yellow or a red one,
-  // or where there is no dot to say it.
+  // The card's rows, one for each app that is installed and has not left iCloud for Omacloud (that one is no
+  // longer needed here): { key, name, words, dot, note }. The dot is the app's health: green working as it
+  // should, yellow not there yet (syncing, offline, never synced, not set up, nobody signed in), red not working
+  // (a problem, sync turned off, a timer that stopped, a sign-in that ended), and none until the app has been
+  // asked. Beside a yellow or a red one are the words for it, but for the sign-in, which the card's first line
+  // tells of.
   readonly property var apps: {
     var out = []
-    function row(key, words, dot, note) {
-      if (root.has("icloud-" + key)) out.push({ key: key, name: strings.t("app." + key), words: words, dot: dot, note: note })
+    // The sign-in every app needs: gone, it is every row's dot.
+    var held = signIn === "again" ? "red" : signIn === "out" ? "yellow" : ""
+    function row(key, there, dot, words, note) {
+      if (root.has("icloud-" + key) && there)
+        out.push({ key: key, name: strings.t("app." + key), words: held !== "" ? "" : words, dot: held !== "" ? held : dot, note: note })
     }
-    // Reminders' timer goes on writing its line while the sign-in is gone, with what it last had.
-    var waits = remindersKnown && (signIn === "again" || signIn === "out")
-    row("reminders", waits ? strings.t("drive.waiting") : "", !remindersKnown ? "" : waits ? "yellow" : "green", "")
-    row("drive", driveWords, driveDot, driveNote)
-    row("photos", photosWords, !photos.asked || photos.left ? "" : !photos.answered ? "red" : photos.synced > 0 ? "green" : "yellow", "")
-    row("notes", "", "", "")
-    row("findmy", "", "", "")
+    row("reminders", true, remindersKnown ? "green" : "red", remindersKnown ? "" : strings.t("reminders.stopped"), "")
+    row("drive", !drive.left, driveDot, driveWords, driveNote)
+    row("photos", !photos.left, !photos.asked ? "" : !photos.answered ? "red" : photos.synced > 0 ? "green" : "yellow", photosWords, "")
+    row("notes", !notes.left, notesDot, notesWords, "")
+    // Find My keeps nothing in step: with the sign-in it works.
+    row("findmy", true, signIn === "in" ? "green" : "", "", "")
     return out
   }
   readonly property bool offersSignIn: has("icloud-session") && (signIn === "again" || signIn === "out")
