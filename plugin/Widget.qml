@@ -311,7 +311,8 @@ BarWidget {
       : signIn === "unknown" ? strings.t("summary.unknown")
       : signIn === "signing" ? strings.t("summary.signing")
       : ""
-    if (first !== "") return dueWords !== "" ? strings.t("between").arg(first).arg(dueWords) : first
+    // Beside the sign-in the count is said shortly, for the line to fit the card.
+    if (first !== "") return due > 0 ? strings.t("between").arg(first).arg(strings.tn("reminders.count", due).arg(Commons.I18n.formatNumber(due))) : first
     if (dueWords !== "") return dueWords
     return remindersKnown ? strings.t("summary.well") : strings.t("summary.in")
   }
@@ -388,7 +389,7 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Style.space(340))
+    contentWidth: popup.fittedContentWidth(Style.space(360))
     contentHeight: popup.fittedContentHeight(card.implicitHeight)
 
     // On a screen too short for everything, the card scrolls.

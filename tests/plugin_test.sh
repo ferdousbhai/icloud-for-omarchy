@@ -337,30 +337,30 @@ sleep 1
 shows 5 'well | iCloud: signed in'
 install icloud-reminders
 open_card
-shows 5 'due lit [2] | iCloud: 2 due today'
-reads 5 'iCloud | 2 DUE TODAY | Call Dana | Water the plants | Reminders | Notes'
+shows 5 'due lit [2] | iCloud: 2 reminders due today'
+reads 5 'iCloud | 2 REMINDERS DUE TODAY | Call Dana | Water the plants | Reminders | Notes'
 # A click on a title opens Reminders, and no title is part of what runs.
 ask 'click Water the plants'
 ran 5 "bash '$there/open.sh' reminders"
 # Nothing due reads as that, not as nothing known.
 say reminders '{"due":0,"titles":[]}'
-shows 5 'well | iCloud: nothing due today'
-reads 5 'iCloud | NOTHING DUE TODAY | Reminders | Notes'
+shows 5 'well | iCloud: no reminders due today'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | Notes'
 say reminders '{"due":1,"titles":["Renew the passport"]}'
-shows 5 'due lit [1] | iCloud: 1 due today'
+shows 5 'due lit [1] | iCloud: 1 reminder due today'
 # More than the card names: the first five, and how many more.
 say reminders "$(jq -cn '{due: 12, titles: [range(1;9) | "Errand \(.)"]}')"
-shows 5 'due lit [12] | iCloud: 12 due today'
-reads 5 'iCloud | 12 DUE TODAY | Errand 1 | Errand 2 | Errand 3 | Errand 4 | Errand 5 | and 7 more | Reminders | Notes'
+shows 5 'due lit [12] | iCloud: 12 reminders due today'
+reads 5 'iCloud | 12 REMINDERS DUE TODAY | Errand 1 | Errand 2 | Errand 3 | Errand 4 | Errand 5 | and 7 more | Reminders | Notes'
 # A count alone, from a file that names none.
 say reminders '{"due":3}'
-reads 5 'iCloud | 3 DUE TODAY | Reminders | Notes'
+reads 5 'iCloud | 3 REMINDERS DUE TODAY | Reminders | Notes'
 # A title is anything that was typed: markup stays the text it is, a quote ends nothing, a long one is cut, one
 # of several lines is one line, and what is no title is passed over. Clicking one runs what any other does.
 long=$(printf 'x%.0s' $(seq 300))
 say reminders "$(jq -cn --arg long "$long" --arg quote "'; touch $work/pwned; '" \
   '{due: 4, titles: ["<b>Bold</b> <img src=\"file:///etc/passwd\">", null, 7, {name: "x"}, "", $quote, $long, "two\nlines"]}')"
-reads 5 "iCloud | 4 DUE TODAY | <b>Bold</b> <img src=\"file:///etc/passwd\"> | '; touch $work/pwned; ' | ${long:0:80} | two lines | Reminders | Notes"
+reads 5 "iCloud | 4 REMINDERS DUE TODAY | <b>Bold</b> <img src=\"file:///etc/passwd\"> | '; touch $work/pwned; ' | ${long:0:80} | two lines | Reminders | Notes"
 ask "click '; touch $work/pwned; '"
 ran 5 "bash '$there/open.sh' reminders"
 ask 'click <b>Bold</b> <img src="file:///etc/passwd">'
@@ -368,32 +368,32 @@ ran 5 "bash '$there/open.sh' reminders"
 plain
 # A count that is no count is none, and one beyond belief is capped.
 say reminders '{"due":"<b>9</b>","titles":["Call Dana"]}'
-shows 5 'well | iCloud: nothing due today'
+shows 5 'well | iCloud: no reminders due today'
 say reminders '{"due":-4,"titles":"Call Dana"}'
-reads 5 'iCloud | NOTHING DUE TODAY | Reminders | Notes'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | Notes'
 say reminders '{"due":123456789012,"titles":["Call Dana"]}'
-shows 5 'due lit [9999] | iCloud: 9999 due today'
-reads 5 'iCloud | 9999 DUE TODAY | Call Dana | and 9998 more | Reminders | Notes'
+shows 5 'due lit [9999] | iCloud: 9999 reminders due today'
+reads 5 'iCloud | 9999 REMINDERS DUE TODAY | Call Dana | and 9998 more | Reminders | Notes'
 # The sign-in comes first, and the reminders still count.
 say reminders '{"due":2,"titles":["Call Dana","Water the plants"]}'
 say session '{"signed_in":false,"signing_in":false,"expires_at":0,"signed_out":true}'
-shows 5 'again lit [2] | iCloud: sign in again · 2 due today'
-reads 5 'iCloud | SIGN IN AGAIN · 2 DUE TODAY | Call Dana | Water the plants | Reminders | Notes | Sign in'
+shows 5 'again lit [2] | iCloud: sign in again · 2 reminders'
+reads 5 'iCloud | SIGN IN AGAIN · 2 REMINDERS | Call Dana | Water the plants | Reminders | Notes | Sign in'
 say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$in_a_month,\"signed_out\":false}"
-shows 5 'due lit [2] | iCloud: 2 due today'
+shows 5 'due lit [2] | iCloud: 2 reminders due today'
 # A timer that stopped: its last line is two seconds from old, and nothing more is written. The reminders are
 # then not known, which is not the same as none due.
 say reminders '{"due":2,"titles":["Call Dana","Water the plants"]}' 298
-shows 5 'due lit [2] | iCloud: 2 due today'
+shows 5 'due lit [2] | iCloud: 2 reminders due today'
 shows 6 'well | iCloud: signed in'
 reads 5 'iCloud | SIGNED IN | Reminders | Notes'
 # One that comes back is believed at once, and a line that is no JSON reads as no line.
 say reminders '{"due":1,"titles":["Call Dana"]}'
-shows 5 'due lit [1] | iCloud: 1 due today'
+shows 5 'due lit [1] | iCloud: 1 reminder due today'
 printf 'half a li' >"$work/run/icloud/reminders.json"
 shows 5 'well | iCloud: signed in'
 say reminders '{"due":0,"titles":[]}'
-shows 5 'well | iCloud: nothing due today'
+shows 5 'well | iCloud: no reminders due today'
 
 # ---- iCloud Drive and Photos, asked as the card opens ----------------------------------------------------------
 ago() { date -u -d "@$(($(now) - $1))" +%Y-%m-%dT%H:%M:%SZ; }
@@ -404,7 +404,7 @@ drive() { # sync last-sync-or-null problem-or-null
 photos() { # last-sync-unix-or-null
   jq -cn --argjson last "$1" '{signed_in: true, sign_in_error: null, assets: 1200, albums: 4, last_sync_unix: $last, library_dir: "/home/alex/Pictures/<b>iCloud</b>", left: null}'
 }
-head='iCloud | NOTHING DUE TODAY | Reminders'
+head='iCloud | NO REMINDERS DUE TODAY | Reminders'
 tail='Notes | Find My'
 install icloud-drive icloud-photos icloud-findmy
 # The sync ran a moment ago: in sync, which is not a word that looks stuck. Photos syncs when it is opened.
@@ -476,7 +476,7 @@ reads 5 "iCloud | NOT INSTALLED | This widget shows what iCloud for Omarchy's ap
 install icloud-session icloud-reminders icloud-notes
 say reminders '{"due":1,"titles":["Call Dana"]}'
 open_card
-shows 5 'due lit [1] | iCloud: 1 due today'
+shows 5 'due lit [1] | iCloud: 1 reminder due today'
 
 # Everything the widget ran by itself, from the first moment: the three status commands, each with its fixed
 # arguments, and never the sign-in.
@@ -526,15 +526,15 @@ if [ -d "$real/Ui" ] && [ -d "$real/Commons" ]; then
   answers icloud-photos "$(photos $(($(now) - 7300)))"
   say reminders '{"due":7,"titles":["Call Dana","<img src=x>","<b>Bold</b>","Water the plants","Renew the passport"]}'
   start
-  shows 15 'again lit [7] | iCloud: sign in again · 7 due today'
+  shows 15 'again lit [7] | iCloud: sign in again · 7 reminders'
   sleep 0.5
   ask 'apps'
-  reads 8 'iCloud | SIGN IN AGAIN · 7 DUE TODAY | Call Dana | <img src=x> | <b>Bold</b> | Water the plants | Renew the passport | and 2 more | Reminders | iCloud Drive | in sync | Photos | synced 2 hours ago | Notes | Find My | Sign in'
+  reads 8 'iCloud | SIGN IN AGAIN · 7 REMINDERS | Call Dana | <img src=x> | <b>Bold</b> | Water the plants | Renew the passport | and 2 more | Reminders | iCloud Drive | in sync | Photos | synced 2 hours ago | Notes | Find My | Sign in'
   say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$in_a_month,\"signed_out\":false}"
-  shows 8 'due lit [7] | iCloud: 7 due today'
+  shows 8 'due lit [7] | iCloud: 7 reminders due today'
   say reminders '{"due":0,"titles":[]}'
-  shows 8 'well | iCloud: nothing due today'
-  reads 8 'iCloud | NOTHING DUE TODAY | Reminders | iCloud Drive | in sync | Photos | synced 2 hours ago | Notes | Find My'
+  shows 8 'well | iCloud: no reminders due today'
+  reads 8 'iCloud | NO REMINDERS DUE TODAY | Reminders | iCloud Drive | in sync | Photos | synced 2 hours ago | Notes | Find My'
   plain
   if grep -E 'Failed to load|is not installed|unavailable|TypeError|ReferenceError|is not a type|Unable to assign|non-existent property' "$work/log"; then
     fail "the widget did not load cleanly on the Omarchy shell at $real"

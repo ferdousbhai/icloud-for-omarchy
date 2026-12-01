@@ -120,7 +120,7 @@ impl Window {
 
     /// What is the window's own text and not a widget's bound text.
     fn retranslate(self: &Rc<Self>) {
-        self.sidebar_title.set_title(&tr("Lists"));
+        self.sidebar_title.set_title(&tr("Reminders"));
         self.empty.set_title(&tr("No Reminders"));
         self.show_lists();
     }
@@ -811,7 +811,7 @@ fn build(app: &gtk::Application, banner: SignInBanner, local: TimeZone) -> Windo
         .selection_mode(gtk::SelectionMode::Single)
         .activate_on_single_click(true)
         .build();
-    let sidebar_title = omui::Title::new(&tr("Lists"), "");
+    let sidebar_title = omui::Title::new(&tr("Reminders"), "");
     let sidebar_header = omui::header(Some(sidebar_title.widget.upcast_ref()));
     let refresh = omui::icon_button(icons::name::REFRESH, "");
     i18n::bind_tooltip(&refresh, "Sync Now (Ctrl+R)");
