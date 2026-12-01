@@ -94,6 +94,7 @@ SHARED_SUPPORT.md                         nothing
 LICENSE                                   nothing
 NOTICE                                    nothing
 docs/*                                    nothing
+preview.png                               nothing     # the plugin marketplace's picture of the bar widget
 .agents/*                                 nothing
 .claude/*                                 nothing
 .gitignore                                nothing

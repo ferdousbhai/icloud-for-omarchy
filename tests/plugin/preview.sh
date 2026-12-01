@@ -6,6 +6,10 @@
 #
 #   tests/plugin/preview.sh [out.png] [well|due|again|new]
 #
+# The picture is 400 pixels wide, or that times QT_SCALE_FACTOR. preview.png at the root of the repository, which
+# the README shows and the plugin marketplace takes as the plugin's picture, is
+# `QT_SCALE_FACTOR=3 tests/plugin/preview.sh preview.png due`.
+#
 # Needs an Omarchy (its shell's components), quickshell and jq.
 set -euo pipefail
 

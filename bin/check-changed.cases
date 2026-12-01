@@ -108,6 +108,7 @@ SHARED_SUPPORT.md                                       => nothing
 LICENSE                                                 => nothing
 NOTICE                                                  => nothing
 docs/screenshots/tour.webp                              => nothing
+preview.png                                             => nothing
 .agents/skills/faster-ci/SKILL.md                       => nothing
 .claude/skills/faster-ci                                => nothing
 .gitignore                                              => nothing
