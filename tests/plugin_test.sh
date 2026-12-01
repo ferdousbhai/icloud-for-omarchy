@@ -35,6 +35,9 @@ fail() { echo "plugin: $*" >&2; exit 1; }
 "$qmllint" -W 0 -I "$here/plugin" "$plugin/Widget.qml" "$plugin/Card.qml"
 jq -e '.id == "ferdousbhai.icloud" and .entryPoints.barWidget == "plugin/Widget.qml" and .license == "MIT"' \
   "$root/manifest.json" >/dev/null || fail "manifest.json is not this plugin's"
+# The plugin marketplace takes a name, author and license of at most 120 characters and a description of at most 500.
+jq -e '(.description | length) <= 500 and (.name | length) <= 120 and (.author | length) <= 120 and (.license | length) <= 120' \
+  "$root/manifest.json" >/dev/null || fail "manifest.json: a field is longer than the plugin marketplace takes"
 bash -n "$plugin/open.sh"
 bash -n "$plugin/signin.sh"
 # Every catalog is a flat object of strings, or for a string that counts, of the forms its language has; and English
