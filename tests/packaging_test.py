@@ -319,8 +319,20 @@ class Packaging(unittest.TestCase):
             echo "gh $*" >>"$LOG"
             case "$1 $2" in
                 "run list") if [[ " $* " == *" --workflow check.yml "* ]]; then echo 41; else echo 42; fi ;;
-                "run watch") if [[ $3 == 41 ]]; then exit "${CHECK_EXIT:-0}"; else exit "${CI_EXIT:-0}"; fi ;;
-                "run view") echo true ;;
+                "run watch")
+                    [[ -z ${WATCH_EXIT:-} ]] || exit "$WATCH_EXIT"
+                    if [[ $3 == 41 ]]; then exit "${CHECK_EXIT:-0}"; else exit "${CI_EXIT:-0}"; fi
+                    ;;
+                "run view")
+                    if [[ " $* " != *" status,conclusion "* ]]; then echo true; exit; fi
+                    # How a run ended: unanswered SILENT times first, as under GitHub's request limit.
+                    asked=$(cat "$LOG.asked" 2>/dev/null || echo 0)
+                    echo $((asked + 1)) >"$LOG.asked"
+                    ((asked >= ${SILENT:-0})) || { echo "HTTP 403: API rate limit exceeded" >&2; exit 1; }
+                    failed=${CI_EXIT:-0}
+                    [[ $3 != 41 ]] || failed=${CHECK_EXIT:-0}
+                    if ((failed)); then echo "completed failure"; else echo "completed success"; fi
+                    ;;
                 "run download")
                     while [[ $1 != --dir ]]; do shift; done
                     python3 "$FIXTURES" "$2"
@@ -343,7 +355,7 @@ for arch in ("x86_64", "aarch64"):
             info.size = len(data)
             archive.addfile(info, io.BytesIO(data))
 ''')
-        self.env.update(LOG=str(self.work / "release.log"), FIXTURES=str(fixture))
+        self.env.update(LOG=str(self.work / "release.log"), FIXTURES=str(fixture), ICLOUD_RELEASE_RETRY_SECONDS="0")
         cache = root / "dist/cargo-aarch64/keep"
         cache.parent.mkdir(parents=True)
         cache.touch()
@@ -395,6 +407,32 @@ for arch in ("x86_64", "aarch64"):
         self.assertEqual(tags, "")
         self.assertEqual(subprocess.check_output(["/usr/bin/git", "rev-parse", "HEAD"], cwd=root, text=True), before)
         self.assertEqual(subprocess.check_output(["/usr/bin/git", "status", "--porcelain"], cwd=root, text=True), "")
+
+    def test_release_waits_when_github_does_not_answer_and_publishes_once_it_does(self):
+        # GitHub's request limit, used up: watching fails and so do the first questions about the build. The build
+        # itself passed, so nothing is withdrawn.
+        root = self.release_fixture()
+        result = subprocess.run([str(root / "bin/release"), "1.2.3"], env=dict(self.env, WATCH_EXIT="1", SILENT="3"),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("GitHub did not say how run 42 stands", result.stderr)
+        self.assertNotIn("Withdrawing", result.stderr)
+        log = Path(self.env["LOG"]).read_text()
+        self.assertNotIn(":refs/tags/v1.2.3", log)
+        self.assertIn("gh release create v1.2.3", log)
+
+    def test_release_withdraws_a_tag_whose_build_github_never_answers_about(self):
+        root = self.release_fixture()
+        before = subprocess.check_output(["/usr/bin/git", "rev-parse", "HEAD"], cwd=root, text=True)
+        result = subprocess.run([str(root / "bin/release"), "1.2.3"], env=dict(self.env, WATCH_EXIT="1", SILENT="100000"),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("GitHub never said how run 42 ended", result.stderr)
+        log = Path(self.env["LOG"]).read_text()
+        self.assertIn("git push -q origin :refs/tags/v1.2.3", log)
+        self.assertNotIn("--detach-sign", log)
+        self.assertNotIn("gh release create", log)
+        self.assertEqual(subprocess.check_output(["/usr/bin/git", "rev-parse", "HEAD"], cwd=root, text=True), before)
 
     def test_release_withdraws_its_tag_and_commit_when_the_tag_s_full_check_fails(self):
         root = self.release_fixture()

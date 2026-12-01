@@ -34,6 +34,25 @@ withdraw() {
   git reset -q --hard "$release_parent"
   exit 1
 }
+# How a CI run ended: 0 for success, 1 for a run that ended any other way. Not hearing is not failing: when
+# GitHub does not answer (its hourly request limit, which several releases at once can use up; a connection
+# that dropped) this waits a minute and asks again, for longer than that limit takes to come back. A run nobody
+# could ask about in all that time is withdrawn like a failed one, and says so.
+ended() { # run-id
+  local id=$1 state
+  for _ in {1..90}; do
+    # The run's progress, for whoever is watching; its verdict is asked for below, whatever this returns.
+    gh run watch "$id" --repo "$gh_repo" --interval 15 || true
+    state=$(gh run view "$id" --repo "$gh_repo" --json status,conclusion --jq '.status + " " + .conclusion' 2>/dev/null) || state=''
+    case $state in
+      'completed success') return 0 ;;
+      'completed '*) return 1 ;;
+      '') echo "GitHub did not say how run $id stands; asking again in a minute." >&2 ;;
+    esac
+    sleep "${ICLOUD_RELEASE_RETRY_SECONDS:-60}"
+  done
+  withdraw "GitHub never said how run $id ended"
+}
 git push -q origin "$tag"
 gh workflow run packages.yml --repo "$gh_repo" --ref "$tag"
 run_id=''
@@ -44,7 +63,7 @@ for attempt in {1..60}; do
   sleep 10
 done
 [[ -n $run_id ]] || withdraw "Native CI did not start"
-gh run watch "$run_id" --repo "$gh_repo" --exit-status || withdraw "Native CI failed (inspect run $run_id)"
+ended "$run_id" || withdraw "Native CI failed (inspect run $run_id)"
 # A push to main may have been checked only by what it changed (bin/check --changed). The tag's own
 # run of Check (.github/workflows/check.yml) is always everything, so that is the run a release
 # needs, on the release's commit: the push of the tag above started it.
@@ -56,7 +75,7 @@ for attempt in {1..60}; do
   sleep 10
 done
 [[ -n $check_id ]] || withdraw "The full check of $tag did not start"
-gh run watch "$check_id" --repo "$gh_repo" --exit-status || withdraw "The full check of $tag failed (inspect run $check_id)"
+ended "$check_id" || withdraw "The full check of $tag failed (inspect run $check_id)"
 check_valid=$(gh run view "$check_id" --repo "$gh_repo" \
   --json headSha,headBranch,event,status,conclusion,workflowName \
   --jq ".headSha == \"$source_commit\" and .headBranch == \"$tag\" and .event == \"push\" and .status == \"completed\" and .conclusion == \"success\" and .workflowName == \"Check\"")
