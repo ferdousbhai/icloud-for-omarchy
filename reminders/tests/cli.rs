@@ -1000,6 +1000,65 @@ fn background_notifies_once_when_due() {
     assert_eq!(env.ok(&["background", "--styled"]), "");
 }
 
+/// The timer leaves the bar widget its line each minute: how many open
+/// reminders are due by the end of today and the first titles, in a file
+/// that is the owner's alone. Only the timer's own run does, on the default
+/// data directory: one named with `--data-dir` says nothing to the bar.
+#[test]
+fn background_leaves_the_bar_widget_its_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = start();
+    let now = now_ms();
+    env.state.put(fake::reminder(
+        "REM-NOW",
+        "List/LIST-GROCERIES",
+        "Bread\n<b>and</b> butter",
+        "a note the bar never sees",
+        Some(now - 5_000),
+        now - 10 * MINUTE,
+    ));
+    env.json(&["background", "--sync"]);
+    let line = env.dir.path().join("run/icloud/reminders.json");
+    assert!(!line.exists(), "--data-dir is not the timer's run");
+
+    let tmp = env.dir.path();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_icloud-reminders"))
+        .args(["background", "--sync", "--json"])
+        .env("ICLOUD_SESSION_MOCK", "1")
+        .env("ICLOUD_SESSION_MOCK_URL", &env.base)
+        .env("HOME", tmp.join("home"))
+        .env("XDG_DATA_HOME", tmp.join("xdg"))
+        .env("XDG_RUNTIME_DIR", tmp.join("run"))
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+        .env("TZ", "UTC")
+        .env("PATH", tmp.join("bin"))
+        .env_remove("OMARCHY_PATH")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let text = std::fs::read_to_string(&line).unwrap();
+    let said: Value = serde_json::from_str(&text).unwrap();
+    let mut keys: Vec<&str> = said.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["at", "due", "titles"]);
+    let titles: Vec<&str> = said["titles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t.as_str().unwrap())
+        .collect();
+    // One line each, markup left as the text it is for the widget to show plain.
+    assert!(titles.contains(&"Bread <b>and</b> butter"), "{titles:?}");
+    assert!(titles.contains(&"Milk"), "{titles:?}");
+    assert!(
+        titles.len() <= 5 && said["due"].as_u64().unwrap() >= titles.len() as u64,
+        "{said}"
+    );
+    assert!(!text.contains("a note the bar never sees"), "{text}");
+    assert_eq!(std::fs::metadata(&line).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
 #[test]
 fn background_without_a_session_still_notifies_from_the_cache() {
     let env = start();

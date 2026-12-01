@@ -10,8 +10,9 @@ use serde_json::Value;
 
 /// The binary `bin` as a test runs it: icloud-session's mock mode sending
 /// every request to `base` (the fake server), stdin not a terminal,
-/// `--data-dir <tmp>/data`, a home and `XDG_DATA_HOME` in `tmp` too (so a
-/// mistake cannot reach the real data), and no session bus. Add the
+/// `--data-dir <tmp>/data`, a home, `XDG_DATA_HOME` and `XDG_RUNTIME_DIR` in
+/// `tmp` too (so a mistake cannot reach the real data, nor the bar widget's
+/// status files), and no session bus. Add the
 /// command's arguments and run it.
 pub fn command(bin: &str, base: &str, tmp: &Path) -> Command {
     let mut c = Command::new(bin);
@@ -21,6 +22,7 @@ pub fn command(bin: &str, base: &str, tmp: &Path) -> Command {
         .env("ICLOUD_SESSION_MOCK_URL", base)
         .env("HOME", tmp.join("home"))
         .env("XDG_DATA_HOME", tmp.join("xdg"))
+        .env("XDG_RUNTIME_DIR", tmp.join("run"))
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
         .stdin(Stdio::null());
     c

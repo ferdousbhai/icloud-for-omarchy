@@ -393,6 +393,8 @@ exec '{DAEMON}' "$@""#,
             .env("XDG_DATA_HOME", root.join("data"))
             .env("XDG_CACHE_HOME", root.join("cache"))
             .env("XDG_CONFIG_HOME", root.join("config"))
+            // The bar widget's status file goes here, never to the session's own.
+            .env("XDG_RUNTIME_DIR", root.join("run"))
             .env("ICLOUD_SESSION_SETUP_URL", opts.setup_url)
             .env("ICLOUD_SESSION_SIGNIN_BIN", signin)
             .env("ICLOUD_SESSIOND_IDLE_SECS", opts.idle_secs.to_string())
@@ -874,6 +876,73 @@ fn a_background_refresh_that_finds_the_session_ended_signs_out() {
     assert_eq!(change.dsid, None);
     assert!(env.account().is_none());
     sign_in_required_message(&conn);
+}
+
+/// The bar widget's status file (`$XDG_RUNTIME_DIR/icloud/session.json`),
+/// as the daemon last wrote it.
+fn bar_line(env: &Env) -> Option<Value> {
+    let bytes = fs::read(env.root().join("run/icloud/session.json")).ok()?;
+    Some(serde_json::from_slice(&bytes).unwrap())
+}
+
+/// The daemon leaves the bar widget how the sign-in stands, at start and
+/// with every change: no name, no Apple ID, no cookie. A session Apple ended
+/// is told apart from a sign-out the owner asked for.
+#[test]
+fn the_bar_widgets_status_file_follows_the_sign_in() {
+    let ended = Arc::new(AtomicBool::new(false));
+    let end = ended.clone();
+    let server = Server::start(move |s, n, base| match s.path() {
+        VALIDATE if end.load(Ordering::SeqCst) => signed_out(),
+        VALIDATE => validate_ok(n, base),
+        _ => Reply::json(404, json!({})),
+    });
+    let env = Env::start(Opts {
+        setup_url: &server.url,
+        validate_secs: 1.0,
+        handout_secs: 1.0,
+        ..Default::default()
+    });
+    let conn = env.conn();
+    let watch = changes(&conn);
+    assert!(watch.first.signed_in);
+    let line = bar_line(&env).expect("written at start");
+    let mut keys: Vec<&str> = line.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["at", "expires_at", "signed_in", "signed_out", "signing_in"]);
+    assert_eq!((&line["signed_in"], &line["signed_out"]), (&json!(true), &json!(false)));
+    assert!(line["expires_at"].as_u64().unwrap() > now());
+    assert!(line["at"].as_u64().unwrap() + 60 > now());
+    let mode = |p: &str| fs::metadata(env.root().join(p)).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode("run/icloud"), mode("run/icloud/session.json")), (0o700, 0o600));
+
+    // Apple ends the session: the widget is to ask for a new sign-in.
+    ended.store(true, Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(1100));
+    let _ = session(&conn);
+    watch.until("SignedIn false", |s| !s.signed_in);
+    wait_until("the bar's line to say so", Duration::from_secs(5), || {
+        bar_line(&env).is_some_and(|l| l["signed_in"] == false && l["signed_out"] == true)
+    });
+}
+
+/// After `icloud-session sign-out` nobody is to be asked back: the file says
+/// signed out by choice, as before anyone ever signed in.
+#[test]
+fn the_bar_widgets_status_file_after_a_sign_out_asks_for_nothing() {
+    let server = apple();
+    let env = Env::start(Opts {
+        setup_url: &server.url,
+        ..Default::default()
+    });
+    let conn = env.conn();
+    session(&conn).unwrap();
+    let watch = changes(&conn);
+    icloud_session::sign_out_on(&conn).unwrap();
+    watch.until("SignedIn false", |s| !s.signed_in);
+    wait_until("the bar's line to say so", Duration::from_secs(5), || {
+        bar_line(&env).is_some_and(|l| l["signed_in"] == false && l["signed_out"] == false)
+    });
 }
 
 /// A `/validate` that answers for another account than the one signed in

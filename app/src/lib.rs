@@ -2,6 +2,8 @@
 //! the helpers each of them used to carry a copy of. Internal: it builds no
 //! binary and ships in no package of its own.
 //!
+//! - [`bar`]: the small status file a background process leaves for the
+//!   bar widget.
 //! - [`cli`]: the command lines' small helpers on top of
 //!   `icloud_session::output` (confirm, the app's sign-in hint, warnings,
 //!   name folding) and the launcher that turns `icloud-<app>` with no
@@ -21,6 +23,7 @@
 //! the `*-app` binaries use. What every iCloud tool shares, GTK app or not,
 //! belongs in `icloud-session`; what only one app needs stays in that app.
 
+pub mod bar;
 pub mod cli;
 pub mod leave;
 pub mod store;

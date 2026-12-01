@@ -857,6 +857,19 @@ impl Daemon {
                 eprintln!("icloud-sessiond: PropertiesChanged: {e}");
             }
         }
+        // The bar widget's line, whether or not a bus heard the change: it
+        // outlives this daemon's idle exit, and holds no name and no cookie.
+        let mut line = serde_json::Map::new();
+        line.insert("signed_in".into(), now.signed_in.into());
+        line.insert("signing_in".into(), now.signing_in.into());
+        line.insert("expires_at".into(), now.expires_at.into());
+        // The sign-in ended without the owner asking: false before anyone
+        // ever signed in, and after `icloud-session sign-out`.
+        let ended = !now.signed_in && !now.sign_out_reason.is_empty() && now.sign_out_reason != SIGNED_OUT;
+        line.insert("signed_out".into(), ended.into());
+        if let Err(e) = icloud_app::bar::write("session", line) {
+            eprintln!("icloud-sessiond: the bar widget's status file: {e}");
+        }
         *published = now;
     }
 

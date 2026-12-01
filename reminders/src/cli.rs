@@ -203,9 +203,12 @@ pub fn run() -> u8 {
     }
     let transport = SessionTransport::default();
     let result = (|| {
+        // The timer runs with no options: only it speaks for the bar widget.
+        let bar = args.data_dir.is_none();
         let dir = args.data_dir.or_else(Store::default_dir).ok_or_else(no_data_dir)?;
         let cli = Cli {
             mode,
+            bar,
             svc: Service::new(&transport, Store::new(dir)),
             local: due::local_zone().map_err(other)?,
         };
@@ -219,6 +222,9 @@ pub fn run() -> u8 {
 
 struct Cli<'a> {
     mode: Mode,
+    /// Leave the bar widget its line (`bar.rs`): the reminders kept in the
+    /// default data directory, not another one named with `--data-dir`.
+    bar: bool,
     svc: Service<'a>,
     local: TimeZone,
 }
@@ -405,6 +411,7 @@ impl Cli<'_> {
             files::pin_folder(dir, &now).map_err(file)?
         };
         let items = files::open_due(dir, &now).map_err(file)?;
+        self.tell_bar(items.iter().map(|r| (r.title.as_str(), r.at)), &now);
         let _lock = store.lock().map_err(file)?;
         let previous = store.waiting().map_err(file)?;
         let (fire, mut next) = files::due_now(items, &previous, now.timestamp().as_millisecond());
@@ -442,6 +449,14 @@ impl Cli<'_> {
             text.push_str(&format!("; due dates pinned in {}", pinned.join(", ")));
         }
         Ok(Response::new(out, text).ids(titles).count(count))
+    }
+
+    /// What the bar widget shows of the reminders, left each minute.
+    /// Never worth failing the timer for.
+    fn tell_bar<'r>(&self, open: impl Iterator<Item = (&'r str, i64)>, now: &jiff::Zoned) {
+        if self.bar {
+            let _ = icloud_app::bar::write("reminders", crate::bar::line(open, now));
+        }
     }
 
     fn sync(&self, full: bool) -> Outcome {
@@ -527,7 +542,13 @@ impl Cli<'_> {
         let _lock = store.lock().map_err(file)?;
         let cache = store.cache().map_err(file)?;
         let previous = store.notified().map_err(file)?;
-        let (fire, mut state) = notify::due_now(&cache, &previous, jiff::Timestamp::now(), &self.local);
+        let now = jiff::Timestamp::now();
+        let open = cache.reminders.values().filter(|r| !r.completed);
+        self.tell_bar(
+            open.filter_map(|r| Some((r.title.as_str(), r.due.as_ref()?.instant(&self.local).as_millisecond()))),
+            &now.to_zoned(self.local.clone()),
+        );
+        let (fire, mut state) = notify::due_now(&cache, &previous, now, &self.local);
         state.sync_attempt_ms = attempted.or(state.sync_attempt_ms);
         let mut notified = Vec::new();
         let mut ids = Vec::new();

@@ -957,6 +957,25 @@ Its error codes are in the table under [Error codes](#error-codes).
 | `leave` | `{folder, left_at, already, omacloud_synced, lost}`: `left_at` in seconds since the epoch; `already` when it had left before (then `lost` is null); `lost` is `{completed_long_ago, alerts, priority, flagged, lists_with_colour, shared_lists, groups}`, what stays behind in iCloud |
 | (syncs) | `sync` and `background` also carry `warning` naming the records (`Reminder/<UUID>: why`) a sync skipped because it couldn't read them; the rest synced, the skipped ones keep their cached copy; that alone still exits 0 |
 
+### Status files for the bar widget
+
+Not command output: two files the background processes leave in
+`$XDG_RUNTIME_DIR/icloud/` (mode 700, the files 600) for the bar widget
+(`manifest.json`, `plugin/`) to watch. Each is replaced whole (written
+beside, then renamed), goes with the login session, and holds no Apple ID,
+name, cookie or note. `at` is when it was written, in Unix seconds. Fields
+are added, never renamed.
+
+| File | Written by | Shape |
+|---|---|---|
+| `session.json` | icloud-sessiond, as it starts and whenever one of these changes | `{signed_in, signing_in, expires_at, signed_out, at}`: `expires_at` in Unix seconds, 0 when unknown or signed out; `signed_out` is true when the sign-in ended without `icloud-session sign-out` (Apple ended the session, the keyring lost it), false before anyone signed in and after a sign-out that was asked for |
+| `reminders.json` | `icloud-reminders background` (the timer, each minute), on the default data directory only: a run with `--data-dir` writes none | `{due, titles, at}`: `due` counts the open reminders due by the end of today, the overdue ones among them; `titles` are the first 5 of them, soonest first, each one line of at most 80 characters. Also written once the reminders left iCloud, from the files |
+
+A `reminders.json` older than five minutes is one whose timer stopped. There
+is none for Notes, Photos, Find My or iCloud Drive: the widget asks
+`icloud-drive --quiet status` and `icloud-photos --quiet status` when its
+card opens.
+
 ## Recipes
 
 **Sync notes and read one**
