@@ -748,12 +748,15 @@ what it did.
     with the name of a file already there takes that file, and its lines
     are added to it.
   - A list someone else shared with you is synced (from their zone in
-    iCloud's shared database) and shown in the window, marked as shared, but
-    has no file: its reminders are ticked, added, edited and deleted in
-    the window, as far as its owner lets you (a list shared view-only
-    refuses with `read_only`), and the list is its owner's to rename or
-    delete. A
-    file named like it makes a list of your own. One no longer shared goes,
+    iCloud's shared database) and shown in the window, marked as shared. It
+    has a file like any other, its heading ending `(shared with you)`.
+    A tick, a new line and an edited line are sent, as far as its owner
+    lets you (the file of a list shared view-only is written back as
+    iCloud has it, with a warning). A removed line deletes nothing of
+    theirs: the line is written back, with a warning, however few they
+    are; a reminder of it is deleted in the window or on an Apple device.
+    The file removed does not delete the list, and renamed does not rename
+    it: it is written back, or renamed back. One no longer shared goes,
     with its reminders, at the next sync. `sync` counts them in
     `shared_lists`.
 - A file found in the folder before this computer wrote it (or with
@@ -961,10 +964,10 @@ Its error codes are in the table under [Error codes](#error-codes).
 
 | Command | `data` |
 |---|---|
-| `sync` | `{lists, shared_lists, reminders, changed, full, folder}` (`lists` counts every list; `shared_lists` those of them someone else shared with you, which have no file): `folder` is `{added, edited, deleted, written:[file], restored:[{list, file, kept}], warnings:[text], lists_created:[name], lists_renamed:[{from, to}], lists_deleted:[{list, file, reminders}], lists_kept:[{list, file, why}]}`, what the files in `~/Documents/Reminders` changed in iCloud, the files written, the files put back because they no longer listed `kept` reminders that were most of their list, each problem (a list whose run failed, a conflict copy removed unread or left, a file of a deleted list left, a new file not made into a list or still settling, a removed list file written back), the lists made from new files, renamed after their files, and deleted with their removed files (`reminders`: how many went with it), and the lists whose removed file was written back instead (`why`); or null with no home directory. Exit 1 with the data when `restored` or `warnings` is not empty |
+| `sync` | `{lists, shared_lists, reminders, changed, full, folder}` (`lists` counts every list; `shared_lists` those of them someone else shared with you, whose files never delete): `folder` is `{added, edited, deleted, written:[file], restored:[{list, file, kept}], warnings:[text], lists_created:[name], lists_renamed:[{from, to}], lists_deleted:[{list, file, reminders}], lists_kept:[{list, file, why}]}`, what the files in `~/Documents/Reminders` changed in iCloud, the files written, the files put back because they no longer listed `kept` reminders that were most of their list, each problem (a list whose run failed, a conflict copy removed unread or left, a file of a deleted list left, a new file not made into a list or still settling, a removed list file written back), the lists made from new files, renamed after their files, and deleted with their removed files (`reminders`: how many went with it), and the lists whose removed file was written back instead (`why`); or null with no home directory. Exit 1 with the data when `restored` or `warnings` is not empty |
 | `background` | `{synced, sync_error, notified:[{id, title}], folder}`; exit 0 also when the sync failed (`sync_error` says why). `folder` as for `sync` (null when changed files are waiting for a sync; a new file still settling is not named here); a folder run that failed is one entry in its `warnings` |
 | `background` (after `leave`) | `{synced: false, sync_error: null, notified:[{list, title}], folder: null, left: true, pinned:[file]}`: no request to iCloud; `pinned` names the files whose relative due dates were written as dates |
-| `leave` | `{folder, left_at, already, omacloud_synced, lost}`: `left_at` in seconds since the epoch; `already` when it had left before (then `lost` is null); `lost` is `{completed_long_ago, alerts, priority, flagged, lists_with_colour, shared_lists, groups, lists_shared_with_you}`, what stays behind in iCloud (`lists_shared_with_you`: others' lists, which have no file) |
+| `leave` | `{folder, left_at, already, omacloud_synced, lost}`: `left_at` in seconds since the epoch; `already` when it had left before (then `lost` is null); `lost` is `{completed_long_ago, alerts, priority, flagged, lists_with_colour, shared_lists, groups, lists_shared_with_you}`, what stays behind in iCloud (`lists_shared_with_you`: others' lists, whose files stay as they were) |
 | (syncs) | `sync` and `background` also carry `warning` naming the records (`Reminder/<UUID>: why`) a sync skipped because it couldn't read them; the rest synced, the skipped ones keep their cached copy; that alone still exits 0. It also says when lists shared with you could not be read: they keep their cached copy, your own lists synced, and that alone exits 0 too |
 
 ### Status files for the bar widget

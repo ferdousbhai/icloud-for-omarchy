@@ -199,9 +199,12 @@ reminder. One file per list, named after it (`Groceries.md`):
   `.folder.lists_kept`. Delete one list file at a time, and only when the
   user asked for that list to go.
 - Groups, sections, alerts, priority and flags only change in the app or on
-  an Apple device. A list someone else shared with the user is synced and
-  changed in the window, but has no file (`sync` counts it in
-  `shared_lists`): change it in the window or on an Apple device. Open reminders come in the
+  an Apple device. A list someone else shared with the user has a file
+  too, its heading ending `(shared with you)`: tick, add and edit lines
+  as in any list, but a removed line deletes nothing (it is written back,
+  with a warning; `sync` exits 1), and so is the file when removed or
+  renamed. To delete a reminder of such a list, ask the user to do it in
+  the app. Open reminders come in the
   list's order, then those completed in the last 7 days; a reorder is not
   kept.
 - Read a file just before changing it: writing back an older copy undoes

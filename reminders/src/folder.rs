@@ -32,11 +32,24 @@
 //!
 //! The files are the lists, as in Apple's app, and the file name is the
 //! list's name; the `# Title` line is written for whoever reads the file and
-//! is not read (a heading is layout). A group, a list's sections and a list
-//! shared with this account by someone else have no file: the first two are
-//! made and changed in the app, and the last, read from CloudKit's shared
-//! database, is shown and changed in the window only
-//! (a file's line deletes must never reach someone else's list). [`lists_from_files`] does what the files
+//! is not read (a heading is layout). A group and a list's sections have no
+//! file: they are made and changed in the app. A list someone else shared
+//! with this account (read from CloudKit's shared database, [`List::owner`])
+//! has a file like any other, its heading saying `(shared with you)`, and
+//! what a file may do to it is less, since it is someone else's:
+//!
+//! - A tick, a new line and an edited line are sent, as for any list.
+//! - A removed line deletes nothing: the line is written back, with a
+//!   warning. A reminder of theirs is deleted in the window or on an Apple
+//!   device, never by a file (cut off, tidied by an agent, or an older copy
+//!   brought back).
+//! - Its file removed does not delete the list (only its owner can): the
+//!   file is written back. Its file renamed does not rename it: the file is
+//!   renamed back.
+//! - A list shared view-only takes nothing: the file is written back as
+//!   iCloud has it, with a warning.
+//!
+//! [`lists_from_files`] does what the files
 //! ask before any list's lines are read:
 //!
 //! - A new `.md` file (not hidden, not a conflict copy or temp file, not a
@@ -224,6 +237,9 @@ pub const KEEP_DONE_MS: i64 = 7 * 24 * 3600 * 1000;
 /// What comes before a line's due date.
 pub const DUE_MARK: &str = "📅";
 const UNTITLED: &str = "(untitled)";
+/// After the name, in the heading of a list someone else shared with the
+/// account.
+pub const SHARED_WITH_YOU: &str = " (shared with you)";
 /// Titles at least this alike are one reminder, retitled.
 const ALIKE: f64 = 0.5;
 
@@ -603,7 +619,9 @@ pub fn render(list: &List, cache: &Cache, now: &Zoned) -> (String, Vec<String>) 
         .collect();
     all.sort_by_key(|r| key(r));
 
-    let mut text = format!("# {}\n", list.name.replace(['\n', '\r'], " "));
+    // The heading is not read back, so it can say whose the list is.
+    let theirs = if list.owner.is_some() { SHARED_WITH_YOU } else { "" };
+    let mut text = format!("# {}{theirs}\n", list.name.replace(['\n', '\r'], " "));
     let mut ids = Vec::new();
     for r in all.iter().filter(|r| under(r, &all).is_none()) {
         if ids.is_empty() {
@@ -1197,7 +1215,7 @@ fn one(run: Run, dir: &Path, ls: &mut ListState, report: &mut Report, save: Save
             let found = match cache.reminders.get(&id) {
                 Some(r) => Ok(Some(Some(r.clone()))),
                 None if failed.is_some() => Err(()),
-                None => svc.look_up(&id).map_err(|e| failed = Some(e)),
+                None => svc.look_up(&id, list.owner.as_deref()).map_err(|e| failed = Some(e)),
             };
             match found {
                 Err(()) => ls.pending.push(p),
@@ -1292,7 +1310,32 @@ fn one(run: Run, dir: &Path, ls: &mut ListState, report: &mut Report, save: Save
             });
             delta.deletes.clear();
         }
-        apply(run, delta, Source::File, ls, report, save)?;
+        // Someone else's list: a file never deletes a reminder of theirs.
+        if list.owner.is_some() && !delta.deletes.is_empty() {
+            report.warnings.push(format!(
+                "{}: {} removed, but not deleted: \"{}\" is someone else's list, shared with you; the file was written back (delete a reminder of it in the app)",
+                ls.file,
+                match delta.deletes.len() {
+                    1 => "1 line was".to_owned(),
+                    n => format!("{n} lines were"),
+                },
+                list.name
+            ));
+            delta.deletes.clear();
+        }
+        match apply(run, delta, Source::File, ls, report, save) {
+            // Shared view-only: nothing of the file is taken, and it is
+            // written back below as iCloud has it. The line that was being
+            // added reached nothing.
+            Err(Error::ReadOnly(_)) if list.owner.is_some() => {
+                ls.pending.clear();
+                report.warnings.push(format!(
+                    "{}: its changes were not taken: \"{}\" is shared with you to view only; the file was written back",
+                    ls.file, list.name
+                ));
+            }
+            other => other?,
+        }
         crash("file-applied");
         ls.text = text.clone();
         save(ls)?;
@@ -1350,11 +1393,9 @@ fn renamed(dir: &Path, ls: &mut ListState, to: String) {
     ls.was.push(std::mem::replace(&mut ls.file, to));
 }
 
-/// Whether `list` is kept as a file: not a group (no list), and not a list
-/// someone else shared with this account (changed in the window only: a
-/// file's line deletes must never reach someone else's list).
+/// Whether `list` is kept as a file: not a group (no list).
 fn has_file(list: &List) -> bool {
-    !list.group && list.owner.is_none()
+    !list.group
 }
 
 /// The list, other than `except`, whose file `name` is or would be, and
@@ -1579,6 +1620,27 @@ fn lists_from_files(
         let list = list_of(id).expect("gone lists are in iCloud");
         let name = stem(file).to_owned();
         let ls = state.lists.get_mut(id).expect("gone lists have a state");
+        // Someone else's list is theirs to rename: the file is renamed
+        // back, and its line changes are then read as any other's.
+        if list.owner.is_some() {
+            match fs::rename(dir.join(file), dir.join(&ls.file)) {
+                Ok(()) => {
+                    ls.missing_since = None;
+                    report.warnings.push(format!(
+                        "{file}: \"{}\" was not renamed, as it is someone else's list, shared with you; the file was renamed back to {}",
+                        list.name, ls.file
+                    ));
+                }
+                Err(e) => {
+                    report.warnings.push(format!(
+                        "{file}: \"{}\" was not renamed, as it is someone else's list, shared with you, and the file could not be renamed back to {} ({e})",
+                        list.name, ls.file
+                    ));
+                    waits.insert(id.clone());
+                }
+            }
+            continue;
+        }
         ls.retitling = Some(Retitle {
             name: name.clone(),
             file: file.clone(),
@@ -1705,6 +1767,11 @@ fn lists_from_files(
             .or_else(|| {
                 list.shared
                     .then(|| "it is shared with other people (delete a shared list in the app)".to_owned())
+            })
+            .or_else(|| {
+                list.owner
+                    .is_some()
+                    .then(|| "it is someone else's list, shared with you (only they delete it)".to_owned())
             });
         let ls = state.lists.get_mut(id).expect("gone lists have a state");
         if let Some(why) = why {
@@ -1781,7 +1848,7 @@ pub fn sync(svc: &Service, dir: &Path, state: &mut State, now: &Zoned) -> Result
     }
 
     let waits = lists_from_files(svc, dir, existed, state, now, &mut report)?;
-    // A group, and a list someone shared with this account, have no file.
+    // A group is not a list: it has no file.
     let mut cache = svc.cache()?;
     cache.lists.retain(has_file);
 

@@ -142,8 +142,10 @@ says what it did, and any file it refused or could not read.
   (to Recently Deleted), and a notification says so.
 - Groups and sections are not in the folder; change them, and share
   lists, in the app or on an Apple device. A list someone else shares with
-  you shows in the window, marked as shared, but has no file and is only
-  read here: change it in Apple's Reminders.
+  you shows in the window, marked as shared, and has a file headed
+  `(shared with you)`: its ticks, new lines and edits are sent, but a
+  removed line deletes nothing of theirs (it is written back), and the
+  file removed or renamed leaves their list as it is.
 - A line has no ID. A line whose title changed a little is the same
   reminder; one rewritten beyond recognition is one deleted and one added.
   A new line is a new reminder, even beside one of the same text just
@@ -322,11 +324,12 @@ protocol notes.
   `zoneID` naming the owner, with a sync token of its own. A zone no longer
   listed (or `ZONE_NOT_FOUND`) takes its lists and reminders with it; when
   the shared database cannot be read, they keep their cached copy and the
-  sync says so, while the account's own still sync. Such a list has no
-  file (a file's removed line deletes its reminder, which must never reach
-  someone else's list); in the window its reminders are ticked, added,
-  edited and deleted as any other, by a `records/modify` to the shared
-  database with the owner's `zoneID`. A list shared view-only refuses that
+  sync says so, while the account's own still sync. Its reminders are
+  ticked, added, edited and deleted in the window as any other, by a
+  `records/modify` to the shared database with the owner's `zoneID`. It
+  has a file too, headed `(shared with you)`, which ticks, adds and edits
+  but never deletes: a removed line, or the file removed or renamed, is
+  written back (see `src/folder.rs`). A list shared view-only refuses that
   (`ACCESS_DENIED`), and the list itself is its owner's to rename or
   delete: both are `read_only`. The shape is notes-sync's for shared notes
   folders; a Reminders account with a list shared with it has not been

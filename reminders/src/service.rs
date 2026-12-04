@@ -268,8 +268,9 @@ impl<'a> Service<'a> {
     /// Whether iCloud has ever had the reminder `id`: `None` when it has
     /// not (`NOT_FOUND`), `Some(None)` when it is deleted, else the
     /// reminder, now in the cache too.
-    pub fn look_up(&self, id: &str) -> Result<Option<Option<Reminder>>> {
-        let ck = CloudKit::connect(self.t)?;
+    /// `owner` names the zone it is in, as [`List::owner`] does.
+    pub fn look_up(&self, id: &str, owner: Option<&str>) -> Result<Option<Option<Reminder>>> {
+        let ck = self.zone_of(owner)?;
         let records = ck.lookup(&[id])?;
         if records
             .iter()

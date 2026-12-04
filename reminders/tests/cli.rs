@@ -709,7 +709,7 @@ fn share_family(env: &Env) {
 }
 
 #[test]
-fn a_list_shared_with_the_account_syncs_and_has_no_file() {
+fn a_list_shared_with_the_account_syncs_and_has_a_file() {
     let env = start();
     share_family(&env);
     let out = env.json(&["sync"]);
@@ -738,23 +738,149 @@ fn a_list_shared_with_the_account_syncs_and_has_no_file() {
             .all(|z| z["zoneName"] == "Reminders" && z["ownerRecordName"] == "_OWNER"),
         "{zones:?}"
     );
-    // It has no file, and no file writes to it.
+    // It has a file like any other, its heading saying whose it is.
     let dir = folder(&env);
-    assert_eq!(file_names(&dir), ["Groceries.md", "Reminders.md"]);
-    // A file named like it makes a list of the account's own.
-    std::fs::write(dir.join("Family.md"), "- [ ] Milk\n").unwrap();
-    settle(&dir.join("Family.md"));
-    env.json(&["sync"]);
-    assert!(env.sent("shared/records/modify").is_empty(), "{:?}", env.ops());
-    let created = list_writes(&env);
-    assert!(created.iter().any(|(op, _, _)| op == "create"), "{created:?}");
+    assert_eq!(file_names(&dir), ["Family.md", "Groceries.md", "Reminders.md"]);
+    let family = std::fs::read_to_string(dir.join("Family.md")).unwrap();
     assert!(
-        saved_cache(&env)
-            .lists
-            .iter()
-            .any(|l| l.name == "Family" && l.owner.is_none())
+        family.starts_with("# Family (shared with you)\n\n- [ ] Bread"),
+        "{family}"
     );
-    assert_eq!(saved_cache(&env).reminders["Reminder/REM-BREAD"].title, "Bread");
+    assert!(env.sent("shared/records/modify").is_empty(), "{:?}", env.ops());
+}
+
+/// The zones the shared database's records/modify calls named.
+fn shared_writes(env: &Env) -> Vec<Value> {
+    env.sent("shared/records/modify")
+        .iter()
+        .map(|b| b["zoneID"].clone())
+        .collect()
+}
+
+#[test]
+fn a_shared_list_s_file_ticks_adds_and_edits_but_never_deletes() {
+    let env = start();
+    share_family(&env);
+    let dir = folder(&env);
+    let path = dir.join("Family.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+
+    // A tick and a new line go to the owner's zone.
+    std::fs::write(
+        &path,
+        format!("{}- [ ] Milk\n", text.replace("- [ ] Bread", "- [x] Bread")),
+    )
+    .unwrap();
+    let out = env.background_at(0);
+    assert_eq!(out["folder"]["warnings"], json!([]), "{out}");
+    assert_eq!(
+        (out["folder"]["edited"].clone(), out["folder"]["added"].clone()),
+        (json!(1), json!(1))
+    );
+    let bread = env.state.shared_record("_OWNER", "Reminder/REM-BREAD").unwrap();
+    assert_eq!(bread["fields"]["Completed"]["value"], 1, "{bread}");
+    let cache = saved_cache(&env);
+    let milk = cache.reminders.values().find(|r| r.title == "Milk").expect("added");
+    assert_eq!(milk.owner.as_deref(), Some("_OWNER"));
+    assert!(env.state.shared_record("_OWNER", &milk.id).is_some());
+    assert!(env.state.record(&milk.id).is_none(), "not in the account's own zone");
+    let zones = shared_writes(&env);
+    assert!(
+        !zones.is_empty() && zones.iter().all(|z| z["ownerRecordName"] == "_OWNER"),
+        "{zones:?}"
+    );
+    assert_eq!(modifies(&env), 0, "nothing of it goes to the account's own zone");
+
+    // A removed line deletes nothing of theirs: it is written back.
+    let sent = shared_writes(&env).len();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let without: String = text
+        .lines()
+        .filter(|l| !l.contains("Milk"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(without, text);
+    std::fs::write(&path, &without).unwrap();
+    let out = env.background_at(60_000);
+    let warnings = out["folder"]["warnings"].to_string();
+    assert!(
+        warnings.contains("not deleted") && warnings.contains("someone else's"),
+        "{out}"
+    );
+    assert_eq!(out["folder"]["deleted"], 0, "{out}");
+    assert_eq!(shared_writes(&env).len(), sent, "{:?}", env.ops());
+    let milk_record = env.state.shared_record("_OWNER", &milk.id).unwrap();
+    assert_ne!(milk_record["fields"]["Deleted"]["value"], 1, "{milk_record}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+    // A whole file emptied is the same: nothing goes.
+    std::fs::write(&path, "").unwrap();
+    let out = env.background_at(120_000);
+    assert_eq!(out["folder"]["deleted"], 0, "{out}");
+    assert_eq!(shared_writes(&env).len(), sent);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn a_shared_list_s_file_removed_or_renamed_changes_nothing_of_the_list() {
+    let env = start();
+    share_family(&env);
+    let dir = folder(&env);
+    let text = std::fs::read_to_string(dir.join("Family.md")).unwrap();
+
+    // Renamed: the list is its owner's to rename, so the file goes back.
+    std::fs::rename(dir.join("Family.md"), dir.join("Kin.md")).unwrap();
+    settle(&dir.join("Kin.md"));
+    let out = env.background_at(0);
+    assert!(
+        out["folder"]["warnings"].to_string().contains("was not renamed"),
+        "{out}"
+    );
+    assert_eq!(out["folder"]["lists_renamed"], json!([]), "{out}");
+    assert_eq!(out["folder"]["lists_created"], json!([]), "{out}");
+    assert_eq!(file_names(&dir), ["Family.md", "Groceries.md", "Reminders.md"]);
+
+    // Removed: only its owner deletes it, so the file is written back,
+    // however long it stays gone.
+    std::fs::remove_file(dir.join("Family.md")).unwrap();
+    for at in [60_000, 180_000, 300_000] {
+        let out = env.background_at(at);
+        assert!(
+            out["folder"]["lists_kept"][0]["why"]
+                .as_str()
+                .unwrap()
+                .contains("someone else's"),
+            "{out}"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("Family.md")).unwrap(), text);
+        std::fs::remove_file(dir.join("Family.md")).unwrap();
+    }
+    assert!(shared_writes(&env).is_empty(), "{:?}", env.ops());
+    assert_eq!(modifies(&env), 0);
+    assert!(env.state.shared_record("_OWNER", "List/FAMILY").is_some());
+}
+
+#[test]
+fn a_list_shared_view_only_takes_nothing_from_its_file() {
+    let env = start();
+    share_family(&env);
+    env.state.view_only("_OWNER");
+    let dir = folder(&env);
+    let path = dir.join("Family.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        format!("{}- [ ] Milk\n", text.replace("- [ ] Bread", "- [x] Bread")),
+    )
+    .unwrap();
+    let out = env.background_at(0);
+    assert!(out["folder"]["warnings"].to_string().contains("to view only"), "{out}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    let bread = env.state.shared_record("_OWNER", "Reminder/REM-BREAD").unwrap();
+    assert_eq!(bread["fields"]["Completed"]["value"], 0, "{bread}");
+    // Said once: the file is as iCloud has it again.
+    let out = env.background_at(60_000);
+    assert_eq!(out["folder"]["warnings"], json!([]), "{out}");
 }
 
 #[test]

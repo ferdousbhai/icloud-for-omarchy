@@ -51,8 +51,10 @@ list, and removing one deletes its list and its reminders (once gone on two
 runs at least 50 seconds apart; not when another list file went too, the
 folder is empty, or the list is shared: the file is then written back).
 Groups, sections, subtasks, alerts, priority and flags are made in the app.
-Lists someone else shared with you are synced and changed in the window, as
-far as their owner lets you, but have no file.
+A list someone else shared with you has a file too, headed (shared with
+you): ticks, new lines and edits are sent, as far as its owner lets you,
+but a removed line, or the file removed or renamed, changes nothing of
+theirs and is written back (delete a reminder of it in the app).
 The timer applies a changed file within a minute; sync applies it now and
 reports what it did.
 
@@ -693,7 +695,8 @@ struct Lost {
     lists_with_colour: usize,
     shared_lists: usize,
     groups: usize,
-    /// Lists someone else shared with the account: they have no file.
+    /// Lists someone else shared with the account: their files stay, as
+    /// they were, and no longer change with the owner's list.
     lists_shared_with_you: usize,
 }
 
