@@ -113,7 +113,7 @@ impl<'a> Service<'a> {
         let same = start.account == account;
         let before = if same { snapshot(&start) } else { Snapshot::new() };
         let own_token = start.sync_token.clone().filter(|_| same && !full);
-        let own = fetch_zone(&CloudKit::connect(self.t)?, own_token.as_deref())?;
+        let own = fetch_zone(&CloudKit::connect(self.t)?, own_token.as_deref(), &start.lists)?;
 
         // Others' zones: `None` when they could not be listed.
         let mut shared_errors = Vec::new();
@@ -134,7 +134,11 @@ impl<'a> Service<'a> {
                 .get(&owner)
                 .and_then(|z| z.sync_token.clone())
                 .filter(|_| same && !full);
-            match fetch_zone(&CloudKit::connect_shared(self.t, zone.clone())?, token.as_deref()) {
+            match fetch_zone(
+                &CloudKit::connect_shared(self.t, zone.clone())?,
+                token.as_deref(),
+                &start.lists,
+            ) {
                 Ok(f) => fetched_shared.push((owner, zone.name.clone(), f)),
                 // Unshared since it was listed: gone, as an unlisted one is.
                 Err(Error::CloudKit { code, .. }) if code == "ZONE_NOT_FOUND" => {}
@@ -171,8 +175,19 @@ impl<'a> Service<'a> {
         };
         let mut out = BTreeMap::new();
         let mut lists = Vec::new();
-        let mut fold = |f: Fetched, (current, cached): (BTreeMap<String, Reminder>, Vec<List>)| {
-            out.append(&mut merge(&before, current, f.reminders, f.full, &f.skipped_ids));
+        let mut fold = |mut f: Fetched, (current, cached): (BTreeMap<String, Reminder>, Vec<List>)| {
+            // One a write touched during the fetch keeps its own, as in `merge`.
+            let touched: BTreeSet<String> = current
+                .iter()
+                .filter(|(id, r)| before.get(*id) != Some(&r.change_tag))
+                .map(|(id, _)| id.clone())
+                .collect();
+            let mut merged = merge(&before, current, f.reminders, f.full, &f.skipped_ids);
+            for (id, r) in merged.iter_mut().filter(|(id, _)| !touched.contains(*id)) {
+                r.tags = f.tags.remove(id).unwrap_or_default();
+                r.repeat = f.repeats.remove(id);
+            }
+            out.append(&mut merged);
             // Lists come whole each time: a skipped one keeps its cached copy.
             lists.extend(f.lists);
             lists.extend(cached.into_iter().filter(|l| f.skipped_ids.contains(&l.id)));
@@ -235,6 +250,39 @@ impl<'a> Service<'a> {
             None => cache.reminders.remove(id),
         };
         Ok(self.store.save_cache(&cache)?)
+    }
+
+    /// What iCloud has now of the reminder `id`'s tags: its `HashtagIDs`
+    /// (bare UUIDs), and of those the live ones as `(id, name, change tag)`.
+    #[allow(clippy::type_complexity)]
+    fn live_tags(&self, ck: &CloudKit, id: &str) -> Result<(Vec<String>, Vec<(String, String, Option<String>)>)> {
+        let found = ck.lookup(&[id])?;
+        let ids: Vec<String> = found
+            .iter()
+            .find(|r| r.name == id && r.error.is_none())
+            .map(|r| r.strings("HashtagIDs"))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|i| i.trim_start_matches("Hashtag/").to_owned())
+            .collect();
+        if ids.is_empty() {
+            return Ok((ids, Vec::new()));
+        }
+        let names: Vec<String> = ids.iter().map(|i| format!("Hashtag/{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let live = ck
+            .lookup(&names)?
+            .iter()
+            .filter(|r| r.error.is_none())
+            .filter_map(model::Linked::from_record)
+            .filter_map(|l| match l {
+                model::Linked::Tag {
+                    id, name, change_tag, ..
+                } => Some((id, name, change_tag)),
+                model::Linked::Repeat { .. } => None,
+            })
+            .collect();
+        Ok((ids, live))
     }
 
     /// The CloudKit for the zone `owner`'s records are in: the account's
@@ -307,11 +355,25 @@ impl<'a> Service<'a> {
         notes: &str,
         due: Option<&Due>,
     ) -> Result<Saved<Reminder>> {
+        self.add_under(uuid, list_id, title, notes, due, None)
+    }
+
+    /// [`Service::add_as`], as a subtask of the reminder `parent` when
+    /// that is given (`Reminder/<UUID>`, of the same list).
+    pub fn add_under(
+        &self,
+        uuid: &str,
+        list_id: &str,
+        title: &str,
+        notes: &str,
+        due: Option<&Due>,
+        parent: Option<&str>,
+    ) -> Result<Saved<Reminder>> {
         let list = self.cache()?.list(list_id).cloned();
         let owner = list.as_ref().and_then(|l| l.owner.clone());
         let replica = self.store.replica()?;
         let ck = self.zone_of(owner.as_deref())?;
-        let op = model::create_op(uuid, list_id, title, notes, due, &replica, now_ms());
+        let op = model::create_op(uuid, list_id, title, notes, due, parent, &replica, now_ms());
         let name = list.map_or_else(|| title.to_owned(), |l| l.name);
         let records = ck.modify(vec![op]).map_err(|e| view_only(e, owner.as_deref(), &name))?;
         let id = format!("Reminder/{uuid}");
@@ -335,9 +397,58 @@ impl<'a> Service<'a> {
         let owner = r.owner.as_deref();
         let replica = self.store.replica()?;
         let ck = self.zone_of(owner)?;
+        // The tags it has once written, when the changes say.
+        let tags = changes.iter().find_map(|c| match c {
+            Change::Tags(want) => Some(want),
+            _ => None,
+        });
         let write = |r: &Reminder, changes: &[Change]| {
-            let op = model::update_op(r, changes, &replica, now_ms()).map_err(Error::Other)?;
-            ck.modify(vec![op]).map_err(|e| view_only(e, owner, &r.title))
+            let now = now_ms();
+            let mut changes: Vec<Change> = changes.to_vec();
+            let mut ops = Vec::new();
+            if let Some(want) = tags.filter(|_| changes.iter().any(|c| matches!(c, Change::Tags(_)))) {
+                // Against what iCloud has now, so that a write whose answer
+                // was lost is not made twice.
+                let (ids, live) = self.live_tags(&ck, &r.id)?;
+                let (mut ids, gone) = (ids, tags_gone(&live, want));
+                ids.retain(|id| {
+                    !gone
+                        .iter()
+                        .any(|(gone_id, _)| gone_id.trim_start_matches("Hashtag/") == id)
+                });
+                for (id, change_tag) in &gone {
+                    ops.push(model::tag_delete_op(id, &r.id, change_tag.as_deref()));
+                }
+                for name in want
+                    .iter()
+                    .filter(|n| !live.iter().any(|t| t.1.to_lowercase() == n.to_lowercase()))
+                {
+                    let uuid = new_uuid();
+                    ops.push(model::tag_create_op(&uuid, &r.id, name, now));
+                    ids.push(uuid);
+                }
+                if !ops.is_empty() {
+                    changes.push(Change::HashtagIds(ids));
+                }
+            }
+            changes.retain(|c| !matches!(c, Change::Tags(_)));
+            if changes.is_empty() {
+                // Its tags were as asked already.
+                return ck.lookup(&[&r.id]);
+            }
+            ops.insert(0, model::update_op(r, &changes, &replica, now).map_err(Error::Other)?);
+            ck.modify(ops).map_err(|e| view_only(e, owner, &r.title))
+        };
+        let carry = |mut live: Reminder| {
+            live.tags = match tags {
+                Some(want) => {
+                    let kept = r.tags.iter().filter(|t| !model::tag_ok(t)).cloned();
+                    model::sorted_tags(want.iter().cloned().chain(kept))
+                }
+                None => r.tags.clone(),
+            };
+            live.repeat = r.repeat.clone();
+            live
         };
         let records = match write(r, changes) {
             Err(e) if e.is_conflict() || e.is_missing() => {
@@ -354,7 +465,7 @@ impl<'a> Service<'a> {
                 let left: Vec<Change> = changes.iter().filter(|c| !has(&fresh, c)).cloned().collect();
                 if left.is_empty() {
                     return Ok(Saved {
-                        value: Some(fresh),
+                        value: Some(carry(fresh)),
                         warning: None,
                     });
                 }
@@ -362,7 +473,7 @@ impl<'a> Service<'a> {
             }
             other => other?,
         };
-        let live = saved_reminder(&r.id, &records)?;
+        let live = saved_reminder(&r.id, &records)?.map(carry);
         Ok(Saved {
             warning: self.cache_written(&r.id, live.as_ref()),
             value: live,
@@ -456,6 +567,16 @@ impl<'a> Service<'a> {
     }
 }
 
+/// The live tags `(id, name, change tag)` that are not among `want` and
+/// could have been written in a file ([`model::tag_ok`]): the ones a
+/// [`Change::Tags`] deletes, as `(id, change tag)`.
+fn tags_gone(live: &[(String, String, Option<String>)], want: &[String]) -> Vec<(String, Option<String>)> {
+    live.iter()
+        .filter(|(_, name, _)| model::tag_ok(name) && !want.iter().any(|w| w.to_lowercase() == name.to_lowercase()))
+        .map(|(id, _, tag)| (id.clone(), tag.clone()))
+        .collect()
+}
+
 /// A write to a zone someone shared with the account that CloudKit refused
 /// with `ACCESS_DENIED`: they shared it view-only. [`Error::ReadOnly`]
 /// names `what`; any other error is returned as it is.
@@ -481,17 +602,34 @@ struct Fetched {
     full: bool,
     skipped: Vec<String>,
     skipped_ids: BTreeSet<String>,
+    /// Every live tag and repeat of the zone, by reminder (they come whole
+    /// each time, as lists do).
+    tags: BTreeMap<String, Vec<String>>,
+    repeats: BTreeMap<String, model::Repeat>,
 }
 
 /// Every `List` of `ck`'s zone, and its `Reminder` records changed since
 /// `token` (all of them without one, or when it is refused).
-fn fetch_zone(ck: &CloudKit, token: Option<&str>) -> Result<Fetched> {
-    let (list_records, _) = ck.all_changes(&["List"], None)?;
+fn fetch_zone(ck: &CloudKit, token: Option<&str>, cached: &[List]) -> Result<Fetched> {
+    let (list_records, _) = ck.all_changes(&["List", "ListSection"], None)?;
+    let section_names: BTreeMap<String, String> = list_records
+        .iter()
+        .filter(|r| r.is_type("ListSection") && !r.deleted && !r.flag("Deleted"))
+        .filter_map(|r| {
+            let name = r.text("DisplayName").or_else(|| r.text("CanonicalName"))?;
+            Some((r.name.trim_start_matches("ListSection/").to_owned(), name))
+        })
+        .collect();
     let mut lists = Vec::new();
     let mut skipped = Vec::new();
     let mut skipped_ids = BTreeSet::new();
     for r in &list_records {
         match List::from_record(r) {
+            Ok(Some(mut l)) => {
+                let was = cached.iter().find(|c| c.id == l.id).map(|c| &c.sections);
+                l.sections = sections(ck, r, was, &section_names);
+                lists.push(l);
+            }
             Ok(l) => lists.extend(l),
             Err(e) => {
                 skipped.push(e);
@@ -528,7 +666,23 @@ fn fetch_zone(ck: &CloudKit, token: Option<&str>) -> Result<Fetched> {
             }
         }
     }
+    let (linked, _) = ck.all_changes(&["Hashtag", "RecurrenceRule"], None)?;
+    let mut tags: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut repeats = BTreeMap::new();
+    for l in linked.iter().filter_map(model::Linked::from_record) {
+        match l {
+            model::Linked::Tag { reminder, name, .. } => tags.entry(reminder).or_default().push(name),
+            model::Linked::Repeat { reminder, repeat } => {
+                repeats.insert(reminder, repeat);
+            }
+        }
+    }
     Ok(Fetched {
+        tags: tags
+            .into_iter()
+            .map(|(id, names)| (id, model::sorted_tags(names)))
+            .collect(),
+        repeats,
         lists,
         reminders,
         changed: records.len(),
@@ -542,6 +696,57 @@ fn fetch_zone(ck: &CloudKit, token: Option<&str>) -> Result<Fetched> {
         skipped,
         skipped_ids,
     })
+}
+
+/// The sections of the list whose record is `r`, which had `was`. Their two
+/// assets are downloaded when the record names other ones than `was` was
+/// read from; one that cannot be read leaves what `was` has, to be tried
+/// again: sections are only shown, and a sync does not fail over them.
+fn sections(
+    ck: &CloudKit,
+    r: &Record,
+    was: Option<&model::Sections>,
+    names: &BTreeMap<String, String>,
+) -> model::Sections {
+    let asset = |key: &str| {
+        let v = r.value(key)?;
+        Some((
+            v.get("downloadURL")?.as_str()?,
+            v.get("fileChecksum").and_then(serde_json::Value::as_str).unwrap_or(""),
+        ))
+    };
+    let order = asset("SectionIDsOrderingAsData");
+    let members = asset("MembershipsOfRemindersInSectionsAsData");
+    let Some((order_url, order_sum)) = order else {
+        return model::Sections::default();
+    };
+    let sum = format!("{order_sum}:{}", members.map_or("", |(_, sum)| sum));
+    let mut out = match was {
+        Some(was) if was.sum == sum && sum != ":" => was.clone(),
+        _ => {
+            let read = || -> Result<model::Sections> {
+                Ok(model::Sections {
+                    sum,
+                    order: model::Sections::read_order(&ck.asset_json(order_url)?),
+                    of: match members {
+                        Some((url, _)) => model::Sections::read_members(&ck.asset_json(url)?),
+                        None => BTreeMap::new(),
+                    },
+                    names: BTreeMap::new(),
+                })
+            };
+            match read() {
+                Ok(s) => s,
+                Err(_) => was.cloned().unwrap_or_default(),
+            }
+        }
+    };
+    out.names = out
+        .order
+        .iter()
+        .filter_map(|id| Some((id.clone(), names.get(id)?.clone())))
+        .collect();
+    out
 }
 
 /// The list `id` among the records CloudKit answered with, as
@@ -610,6 +815,10 @@ fn has(r: &Reminder, change: &Change) -> bool {
         Change::Notes(n) => r.notes == *n,
         Change::Completed(c) => r.completed == *c,
         Change::Due(d) => r.due == *d,
+        Change::Priority(p) => r.priority == *p,
+        Change::Flagged(f) => r.flagged == *f,
+        // Checked against iCloud's `Hashtag` records when written.
+        Change::Tags(_) | Change::HashtagIds(_) => false,
         Change::Deleted => false,
     }
 }
@@ -710,6 +919,8 @@ mod tests {
             priority: 0,
             flagged: false,
             parent_id: None,
+            tags: Vec::new(),
+            repeat: None,
             alarms: 0,
             created_ms: None,
             modified_ms: Some(modified_ms),

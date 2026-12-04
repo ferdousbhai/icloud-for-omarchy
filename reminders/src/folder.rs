@@ -18,11 +18,25 @@
 //! ```text
 //! # Work
 //!
-//! - [ ] Send the quote 📅 2026-11-18 09:00
+//! - [ ] Send the quote #client 🚩 ⏫ 🔁 every week 📅 2026-11-18 09:00
 //!     Notes are the indented lines under a reminder.
 //!     - [ ] A subtask
-//! - [x] Submit the sitemap
+//! - [x] Submit the sitemap ✅ 2026-11-14
+//!
+//! ## Later
+//!
+//! - [ ] Redo the pricing page
 //! ```
+//!
+//! After a title come the marks Obsidian's Tasks plugin writes, so the
+//! folder reads as a vault there: `#tags`, [`FLAG_MARK`] and a priority
+//! ([`priority_mark`]) are the reminder's and are written to iCloud when
+//! changed; a repeat ([`REPEAT_MARK`]), the day a reminder was completed
+//! ([`DONE_MARK`]) and a list's sections (`## Headings`) are written for
+//! whoever reads the file and never read. A new indented checkbox is added
+//! as a subtask of the line above it ([`Delta::parents`]); a line that is a
+//! reminder already stays where iCloud has it, whatever its indent or the
+//! heading it is under.
 //!
 //! Ticking a box completes the reminder, a new line adds one (a bare line of
 //! text will do), a removed line deletes one (to Apple's Recently Deleted),
@@ -35,8 +49,8 @@
 //!
 //! The files are the lists, as in Apple's app, and the file name is the
 //! list's name; the `# Title` line is written for whoever reads the file and
-//! is not read (a heading is layout). A group and a list's sections have no
-//! file: they are made and changed in the app. A list someone else shared
+//! is not read (a heading is layout). A group has no
+//! file: groups and sections are made and changed in the app. A list someone else shared
 //! with this account (read from CloudKit's shared database, [`List::owner`])
 //! has a file like any other, its heading saying `(shared with you)`, and
 //! what a file may do to it is less, since it is someone else's:
@@ -139,8 +153,8 @@
 //!   shape are conflict copies (`copy_of`).
 //! - A list whose run failed and changed nothing is tried again after the
 //!   next sync or when its file changes, not every minute.
-//! - What a line cannot say (alerts, priority, flags, the due time's zone)
-//!   is never written, so it stays as it is in iCloud.
+//! - What a line cannot say (alerts, the due time's zone, a tag whose name
+//!   is not one word) is never written, so it stays as it is in iCloud.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -152,7 +166,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cloudkit::{Error, Result};
 use crate::due;
-use crate::model::{Change, List, ListChange, Reminder};
+use crate::model::{self, Change, List, ListChange, Reminder};
 use crate::service::Service;
 use crate::store::Cache;
 
@@ -247,13 +261,186 @@ pub const SHARED_WITH_YOU: &str = " (shared with you)";
 const ALIKE: f64 = 0.5;
 
 /// One line of a file, with the indented lines under it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     pub done: bool,
     pub title: String,
     /// As [`due::Due::display`] writes it: a date, or a date and time.
     pub due: Option<String>,
     pub notes: String,
+    /// As its mark says ([`priority_mark`]): 0 none, 1 high, 5 medium, 9
+    /// low. Not the reminder's own number, which may lie between.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub priority: i64,
+    /// The line has [`FLAG_MARK`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flagged: bool,
+    /// The `#tags` after its title, as [`model::sorted_tags`] orders them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+/// A flagged reminder's mark (Obsidian's Tasks has none for a flag).
+pub const FLAG_MARK: &str = "🚩";
+/// Before the day a reminder was completed: Obsidian Tasks' done date.
+pub const DONE_MARK: &str = "✅";
+/// Obsidian Tasks' priority marks, and the priority each is read as:
+/// highest and high are Apple's high, low and lowest its low.
+const PRIORITY_MARKS: &[(&str, i64)] = &[("🔺", 1), ("⏫", 1), ("🔼", 5), ("🔽", 9), ("⏬", 9)];
+
+/// The mark a priority is written as (EventKit's scale: 1 to 4 high, 5
+/// medium, 6 to 9 low), and the priority that mark is read as.
+pub fn priority_mark(priority: i64) -> Option<(&'static str, i64)> {
+    match priority {
+        1..=4 => Some(("⏫", 1)),
+        5 => Some(("🔼", 5)),
+        6..=9 => Some(("🔽", 9)),
+        _ => None,
+    }
+}
+
+/// Before how a reminder repeats (`🔁 every week`): Obsidian Tasks' mark.
+pub const REPEAT_MARK: &str = "🔁";
+
+/// `text` without the mark it ends with, when that mark stands alone (a
+/// space before it, or nothing) and has no backslash before it.
+fn strip_mark<'t>(text: &'t str, mark: &str) -> Option<&'t str> {
+    let rest = text.strip_suffix(mark)?;
+    (rest.is_empty() || rest.ends_with([' ', '\t'])).then(|| rest.trim_end())
+}
+
+/// `text`'s last word, and what is before it.
+fn last_word(text: &str) -> (&str, &str) {
+    match text.rfind([' ', '\t']) {
+        Some(at) => (text[..at].trim_end(), &text[at + 1..]),
+        None => ("", text),
+    }
+}
+
+/// The priority a word is the mark of.
+fn priority_of(word: &str) -> Option<i64> {
+    PRIORITY_MARKS.iter().find(|(mark, _)| *mark == word).map(|(_, p)| *p)
+}
+
+/// The tag a word is (`#home`).
+fn tag_of(word: &str) -> Option<&str> {
+    word.strip_prefix('#').filter(|name| model::tag_ok(name))
+}
+
+/// A word that is read as a mark or a tag after a title.
+fn is_mark(word: &str) -> bool {
+    word == FLAG_MARK || priority_of(word).is_some() || tag_of(word).is_some()
+}
+
+/// Where `text`'s repeat begins, when it ends with one as
+/// [`model::Repeat::display`] writes it (`🔁 every 2 weeks`).
+fn repeat_at(text: &str) -> Option<usize> {
+    let at = text.rfind(REPEAT_MARK)?;
+    let mut words = text[at + REPEAT_MARK.len()..].split_whitespace();
+    if words.next()? != "every" {
+        return None;
+    }
+    let mut unit = words.next()?;
+    if unit.parse::<u32>().is_ok() {
+        unit = words.next()?;
+    }
+    let known = ["day", "week", "month", "year"].contains(&unit.strip_suffix('s').unwrap_or(unit));
+    (known && words.next().is_none()).then_some(at)
+}
+
+/// `text` without the repeat it ends with: written for whoever reads the
+/// file and not read (a repeat is set in the app). One with a backslash
+/// before it is the title's own.
+fn strip_repeat(text: &str) -> &str {
+    match repeat_at(text) {
+        Some(at) if at == 0 || text[..at].ends_with([' ', '\t']) => text[..at].trim_end(),
+        _ => text,
+    }
+}
+
+/// What the marks after a title say.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Marks {
+    tags: Vec<String>,
+    priority: i64,
+    flagged: bool,
+}
+
+/// A line's text without the tags and marks after its title, and what they
+/// say. A last word with a backslash before it is the title's own
+/// ([`with_marks`] writes it so), as is a tag with nothing before it.
+fn split_marks(text: &str) -> (String, Marks) {
+    let (mut rest, mut marks) = (text.trim_end(), Marks::default());
+    loop {
+        let (before, word) = last_word(rest);
+        if word == FLAG_MARK {
+            marks.flagged = true;
+        } else if let Some(p) = priority_of(word) {
+            // The one nearest the title is the line's.
+            marks.priority = p;
+        } else if let Some(tag) = tag_of(word).filter(|_| !before.is_empty()) {
+            marks.tags.push(tag.to_owned());
+        } else {
+            break;
+        }
+        rest = before;
+    }
+    marks.tags = model::sorted_tags(std::mem::take(&mut marks.tags));
+    let word = last_word(rest).1;
+    let mut title = match word.strip_prefix('\\') {
+        Some(own) if is_mark(own.trim_start_matches('\\')) => format!("{}{own}", &rest[..rest.len() - word.len()]),
+        _ => rest.to_owned(),
+    };
+    if let Some(at) = repeat_at(&title).filter(|at| title[..*at].ends_with('\\')) {
+        title.remove(at - 1);
+    }
+    (title, marks)
+}
+
+/// A title with its tags, its marks and its repeat after it, as
+/// [`split_marks`] and [`strip_repeat`] read them back: a title that
+/// itself ends with one gets a backslash before it.
+fn with_marks(title: &str, r: &Reminder) -> String {
+    let word = last_word(title).1;
+    let mut out = if is_mark(word.trim_start_matches('\\')) {
+        format!("{}\\{word}", &title[..title.len() - word.len()])
+    } else {
+        title.to_owned()
+    };
+    if let Some(at) = repeat_at(&out) {
+        out.insert(at, '\\');
+    }
+    for tag in r.tags.iter().filter(|t| model::tag_ok(t)) {
+        out.push_str(&format!(" #{tag}"));
+    }
+    if r.flagged {
+        out.push_str(&format!(" {FLAG_MARK}"));
+    }
+    if let Some((mark, _)) = priority_mark(r.priority) {
+        out.push_str(&format!(" {mark}"));
+    }
+    if let Some(rule) = r.repeat.as_ref().and_then(model::Repeat::display) {
+        out.push_str(&format!(" {REPEAT_MARK} {rule}"));
+    }
+    out
+}
+
+/// `text` without the done date it ends with (`✅ 2026-12-04`): written for
+/// whoever reads the file, as Obsidian writes it on a tick, and not read.
+fn strip_done(text: &str) -> &str {
+    match text.rfind(DONE_MARK) {
+        Some(at) if text[at + DONE_MARK.len()..].trim().parse::<jiff::civil::Date>().is_ok() => {
+            match strip_mark(&text[..at + DONE_MARK.len()], DONE_MARK) {
+                Some(rest) => rest,
+                None => text,
+            }
+        }
+        _ => text,
+    }
 }
 
 /// An item of a file and the reminder it is.
@@ -460,6 +647,10 @@ impl Report {
 #[derive(Debug, Default, PartialEq)]
 pub struct Delta {
     pub adds: Vec<Item>,
+    /// For each of [`Delta::adds`], by its place there, the reminder its
+    /// line is indented under, if any: it is added as that one's subtask.
+    /// Shorter than `adds` when the later ones have none.
+    pub parents: Vec<Option<Parent>>,
     /// The reminder, the item as the file has it now, and what changed.
     pub updates: Vec<(String, Item, Vec<Change>)>,
     /// The reminders whose lines are gone from the file.
@@ -467,6 +658,25 @@ pub struct Delta {
     /// The reminders whose lines are marked for deletion (`- [-]`): asked
     /// for, where a line gone may have been lost.
     pub marked: Vec<String>,
+}
+
+/// The reminder a new line is indented under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Parent {
+    /// A reminder there is, by its ID.
+    Known(String),
+    /// One of this [`Delta`]'s own adds, by its place among them.
+    Added(usize),
+}
+
+/// A line of a file as [`parse_marked`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub item: Item,
+    /// Marked for deletion (`- [-]`).
+    pub cut: bool,
+    /// An indented checkbox: a subtask of the line at the margin above it.
+    pub sub: bool,
 }
 
 /// `[ ] text` or `[x] text`, with or without a bullet before it.
@@ -529,12 +739,21 @@ fn heading(body: &str) -> bool {
 }
 
 fn item(done: bool, text: &str, now: &Zoned) -> Option<Item> {
-    let (title, due) = split_due(text.trim(), now);
+    let (text, due) = split_due(strip_done(text.trim()), now);
+    let (title, marks) = split_marks(strip_repeat(text.trim_end()));
+    let Marks {
+        tags,
+        priority,
+        flagged,
+    } = marks;
     (!title.is_empty()).then_some(Item {
         done,
         title,
         due,
         notes: String::new(),
+        priority,
+        flagged,
+        tags,
     })
 }
 
@@ -545,15 +764,16 @@ fn item(done: bool, text: &str, now: &Zoned) -> Option<Item> {
 pub fn parse(text: &str, now: &Zoned) -> Vec<Item> {
     parse_marked(text, now)
         .into_iter()
-        .filter(|(_, cut)| !cut)
-        .map(|(it, _)| it)
+        .filter(|l| !l.cut)
+        .map(|l| l.item)
         .collect()
 }
 
 /// [`parse`], with the lines marked for deletion too (`- [-] Milk`, at the
-/// margin or as a subtask): each item, and whether it is marked.
-pub fn parse_marked(text: &str, now: &Zoned) -> Vec<(Item, bool)> {
-    let mut items: Vec<(Item, bool)> = Vec::new();
+/// margin or as a subtask), and whether each is a subtask.
+pub fn parse_marked(text: &str, now: &Zoned) -> Vec<Line> {
+    let read = |item: Option<Item>, cut: bool, sub: bool| item.map(|item| Line { item, cut, sub });
+    let mut items: Vec<Line> = Vec::new();
     let mut blanks = 0;
     // Some editors start a file with a byte order mark.
     for line in text.trim_start_matches('\u{feff}').lines() {
@@ -574,19 +794,19 @@ pub fn parse_marked(text: &str, now: &Zoned) -> Vec<(Item, bool)> {
                 continue;
             }
             if let Some(text) = cut_box(body) {
-                items.extend(item(false, text, now).map(|it| (it, true)));
+                items.extend(read(item(false, text, now), true, false));
                 continue;
             }
             let (done, text) = checkbox(body).unwrap_or((false, bullet(body).unwrap_or(body)));
-            items.extend(item(done, text, now).map(|it| (it, false)));
+            items.extend(read(item(done, text, now), false, false));
         } else if let Some(text) = cut_box(body) {
             blanks = 0;
-            items.extend(item(false, text, now).map(|it| (it, true)));
+            items.extend(read(item(false, text, now), true, true));
         } else if let Some((done, text)) = checkbox(body) {
             blanks = 0;
-            items.extend(item(done, text, now).map(|it| (it, false)));
+            items.extend(read(item(done, text, now), false, true));
         } else {
-            let last = &mut items.last_mut().expect("checked above").0;
+            let last = &mut items.last_mut().expect("checked above").item;
             // A note that reads as a box is written with a backslash.
             let text = body.strip_prefix('\\').filter(|r| boxed(r)).unwrap_or(body);
             if !last.notes.is_empty() {
@@ -607,12 +827,19 @@ fn write_item(out: &mut String, r: &Reminder, sub: bool, now: &Zoned) {
         t => t,
     };
     let done = if r.completed { 'x' } else { ' ' };
+    let title = with_marks(title, r);
     match &r.due {
         Some(d) => out.push_str(&format!(
             "{pad}- [{done}] {title} {DUE_MARK} {}",
             d.display(now.time_zone())
         )),
-        None => out.push_str(&format!("{pad}- [{done}] {}", escaped(title, now))),
+        None => out.push_str(&format!("{pad}- [{done}] {}", escaped(&title, now))),
+    }
+    // The day it was completed, as Obsidian writes it: not read back.
+    if let Some(ms) = r.completed_ms.filter(|_| r.completed)
+        && let Ok(at) = jiff::Timestamp::from_millisecond(ms)
+    {
+        out.push_str(&format!(" {DONE_MARK} {}", at.to_zoned(now.time_zone().clone()).date()));
     }
     out.push('\n');
     for line in r.notes.trim().lines() {
@@ -657,15 +884,25 @@ pub fn render(list: &List, cache: &Cache, now: &Zoned) -> (String, Vec<String>) 
     let theirs = if list.owner.is_some() { SHARED_WITH_YOU } else { "" };
     let mut text = format!("# {}{theirs}\n", list.name.replace(['\n', '\r'], " "));
     let mut ids = Vec::new();
-    for r in all.iter().filter(|r| under(r, &all).is_none()) {
-        if ids.is_empty() {
-            text.push('\n');
-        }
-        write_item(&mut text, r, false, now);
-        ids.push(r.id.clone());
-        for child in all.iter().filter(|c| under(c, &all) == Some(r.id.as_str())) {
-            write_item(&mut text, child, true, now);
-            ids.push(child.id.clone());
+    // The ones in no section, then each section under its heading (which is
+    // not read back: a line belongs to the section iCloud has it in).
+    let section = |r: &Reminder| list.sections.section(r.uuid());
+    let headings = std::iter::once((None, "")).chain(list.sections.shown().map(|(id, name)| (Some(id), name)));
+    for (id, name) in headings {
+        let mut first = true;
+        for r in all.iter().filter(|r| under(r, &all).is_none() && section(r) == id) {
+            if std::mem::take(&mut first) {
+                text.push('\n');
+                if id.is_some() {
+                    text.push_str(&format!("## {}\n\n", name.replace(['\n', '\r'], " ").trim()));
+                }
+            }
+            write_item(&mut text, r, false, now);
+            ids.push(r.id.clone());
+            for child in all.iter().filter(|c| under(c, &all) == Some(r.id.as_str())) {
+                write_item(&mut text, child, true, now);
+                ids.push(child.id.clone());
+            }
         }
     }
     (text, ids)
@@ -761,27 +998,45 @@ fn pair(base: &[Known], local: &[Item]) -> Vec<Option<usize>> {
 
 /// What the file's items ask for, against the items it last held.
 pub fn diff(base: &[Known], local: &[Item], now: &Zoned) -> Delta {
-    let local: Vec<(Item, bool)> = local.iter().map(|it| (it.clone(), false)).collect();
+    let local: Vec<Line> = local
+        .iter()
+        .map(|it| Line {
+            item: it.clone(),
+            cut: false,
+            sub: false,
+        })
+        .collect();
     diff_marked(base, &local, now)
 }
 
 /// [`diff`] of a file's items as [`parse_marked`] reads them: a marked
 /// line's reminder is [`Delta::marked`], whatever else the line changed,
 /// and a marked line that is no reminder's (new, or unlike any) asks for
-/// nothing.
-pub fn diff_marked(base: &[Known], local: &[(Item, bool)], now: &Zoned) -> Delta {
-    let items: Vec<Item> = local.iter().map(|(it, _)| it.clone()).collect();
+/// nothing. A new indented checkbox is added as a subtask of the line at
+/// the margin above it ([`Delta::parents`]); one that is a reminder
+/// already stays where iCloud has it, whatever its indent.
+pub fn diff_marked(base: &[Known], local: &[Line], now: &Zoned) -> Delta {
+    let items: Vec<Item> = local.iter().map(|l| l.item.clone()).collect();
     let pairs = pair(base, &items);
     let mut delta = Delta::default();
     let mut seen = vec![false; base.len()];
-    for ((it, cut), b) in local.iter().zip(pairs) {
+    // The reminder of the last line at the margin.
+    let mut top: Option<Parent> = None;
+    for (Line { item: it, cut, sub }, b) in local.iter().zip(pairs) {
         let Some(b) = b else {
             if !cut {
+                delta.parents.push(if *sub { top.clone() } else { None });
                 delta.adds.push(it.clone());
+            }
+            if !sub {
+                top = (!cut).then(|| Parent::Added(delta.adds.len() - 1));
             }
             continue;
         };
         seen[b] = true;
+        if !sub {
+            top = (!cut).then(|| Parent::Known(base[b].id.clone()));
+        }
         if *cut {
             delta.marked.push(base[b].id.clone());
             continue;
@@ -796,6 +1051,15 @@ pub fn diff_marked(base: &[Known], local: &[(Item, bool)], now: &Zoned) -> Delta
         }
         if it.done != was.done {
             changes.push(Change::Completed(it.done));
+        }
+        if it.priority != was.priority {
+            changes.push(Change::Priority(it.priority));
+        }
+        if it.flagged != was.flagged {
+            changes.push(Change::Flagged(it.flagged));
+        }
+        if it.tags != was.tags {
+            changes.push(Change::Tags(it.tags.clone()));
         }
         if it.due != was.due {
             // The text is what `display` wrote, so it parses.
@@ -1157,7 +1421,14 @@ fn apply(run: Run, delta: Delta, from: Source, ls: &mut ListState, report: &mut 
             save(ls)?;
         }
     }
-    for it in delta.adds {
+    // The reminder each add became, for the subtasks added under it.
+    let mut added: Vec<String> = Vec::new();
+    for (n, it) in delta.adds.into_iter().enumerate() {
+        let parent = match delta.parents.get(n).cloned().flatten() {
+            Some(Parent::Known(id)) => Some(id),
+            Some(Parent::Added(of)) => added.get(of).cloned(),
+            None => None,
+        };
         // Recorded before it is sent: a run that never hears back (killed,
         // or the answer lost) leaves the next one to look the ID up.
         let uuid = crate::service::new_uuid();
@@ -1169,18 +1440,36 @@ fn apply(run: Run, delta: Delta, from: Source, ls: &mut ListState, report: &mut 
         save(ls)?;
         crash("pending-saved");
         let when = it.due.as_deref().and_then(|d| due::parse_when(d, now).ok());
-        let saved = svc.add_as(&uuid, &list.id, &it.title, &it.notes, when.as_ref())?;
+        let saved = svc.add_under(&uuid, &list.id, &it.title, &it.notes, when.as_ref(), parent.as_deref())?;
         report.warnings.extend(saved.warning);
         report.added += 1;
         let made = saved.value;
+        added.push(made.id.clone());
         crash("added");
         // Known from here on, so a failure below does not add it again.
         known_now(ls, &uuid, &made);
         save(ls)?;
+        // What a new reminder is not made with: recorded once written, so
+        // a run killed first leaves the next to write it.
+        let mut rest = Vec::new();
         if it.done && !made.completed {
-            svc.update(&made, &[Change::Completed(true)])?;
+            rest.push(Change::Completed(true));
+        }
+        if it.priority != 0 {
+            rest.push(Change::Priority(it.priority));
+        }
+        if it.flagged {
+            rest.push(Change::Flagged(true));
+        }
+        if !it.tags.is_empty() {
+            rest.push(Change::Tags(it.tags.clone()));
+        }
+        if !rest.is_empty() {
+            svc.update(&made, &rest)?;
             crash("add-completed");
-            ls.items.last_mut().expect("just pushed").item.done = true;
+            let item = &mut ls.items.last_mut().expect("just pushed").item;
+            (item.done, item.priority, item.flagged) = (it.done || made.completed, it.priority, it.flagged);
+            item.tags.clone_from(&it.tags);
             save(ls)?;
         }
     }
@@ -1206,6 +1495,9 @@ fn known_now(ls: &mut ListState, uuid: &str, made: &Reminder) {
         id: made.id.clone(),
         item: Item {
             done: made.completed,
+            priority: 0,
+            flagged: false,
+            tags: Vec::new(),
             ..p.item
         },
     });
@@ -2125,14 +2417,14 @@ mod tests {
         let titles = |items: Vec<Item>| items.into_iter().map(|i| i.title).collect::<Vec<_>>();
         assert_eq!(titles(parse(text, &now())), ["Milk", "Tea"]);
         let all = parse_marked(text, &now());
-        let marked: Vec<&str> = all
-            .iter()
-            .filter(|(_, cut)| *cut)
-            .map(|(i, _)| i.title.as_str())
-            .collect();
+        let marked: Vec<&str> = all.iter().filter(|l| l.cut).map(|l| l.item.title.as_str()).collect();
         assert_eq!(marked, ["Sub", "Eggs", "New"]);
         // The note stays the item's it is under.
-        assert_eq!(all[0].0.notes, "A note");
+        assert_eq!(all[0].item.notes, "A note");
+        assert_eq!(
+            all.iter().map(|l| l.sub).collect::<Vec<_>>(),
+            [false, true, false, false, false]
+        );
         let base: Vec<Known> = ["Milk", "Sub", "Eggs", "Tea"]
             .iter()
             .map(|t| Known {
@@ -2142,6 +2434,7 @@ mod tests {
                     title: (*t).to_owned(),
                     due: None,
                     notes: if *t == "Milk" { "A note".into() } else { String::new() },
+                    ..Item::default()
                 },
             })
             .collect();
@@ -2151,6 +2444,158 @@ mod tests {
             delta.deletes.is_empty() && delta.adds.is_empty() && delta.updates.is_empty(),
             "{delta:?}"
         );
+    }
+
+    #[test]
+    fn marks_after_a_title_are_its_priority_and_flag() {
+        let one = |line: &str| parse(line, &now()).remove(0);
+        let it = one("- [ ] Pay rent 🚩 ⏫ 📅 2026-11-20");
+        assert_eq!((it.title.as_str(), it.priority, it.flagged), ("Pay rent", 1, true));
+        assert_eq!(it.due.as_deref(), Some("2026-11-20"));
+        // Any order, Obsidian's five marks, and none.
+        assert_eq!(one("- [ ] A 🔼 🚩").priority, 5);
+        assert_eq!((one("- [ ] A 🔽").priority, one("- [ ] A ⏬").priority), (9, 9));
+        assert_eq!(one("- [ ] A 🔺").priority, 1);
+        assert_eq!((one("- [ ] A").priority, one("- [ ] A").flagged), (0, false));
+        // A mark inside the title, or stuck to a word, is the title's.
+        assert_eq!(one("- [ ] Raise the 🚩 high").title, "Raise the 🚩 high");
+        assert_eq!(
+            (one("- [ ] Go⏫").title.as_str(), one("- [ ] Go⏫").priority),
+            ("Go⏫", 0)
+        );
+        // The done date Obsidian adds on a tick is not part of the title.
+        let done = one("- [x] Tea 🔽 📅 2026-11-10 09:00 ✅ 2026-11-12");
+        assert_eq!((done.title.as_str(), done.priority, done.done), ("Tea", 9, true));
+        assert_eq!(done.due.as_deref(), Some("2026-11-10 09:00"));
+        assert_eq!(one("- [x] Tea ✅ 2026-11-12").title, "Tea");
+        assert_eq!(one("- [x] Tea ✅ soon").title, "Tea ✅ soon");
+    }
+
+    /// Whatever a reminder's title, priority and flag, its line reads back
+    /// as them: a title ending in a mark is written with a backslash.
+    #[test]
+    fn a_line_reads_back_as_its_reminder_s_title_priority_and_flag() {
+        for title in [
+            "Milk",
+            "Party 🚩",
+            "Up ⏫",
+            "🚩",
+            "Call 📅 tomorrow",
+            "Odd \\ 🔽",
+            "A 🚩 🔼",
+        ] {
+            for (priority, read) in [(0, 0), (1, 1), (3, 1), (5, 5), (9, 9), (7, 9)] {
+                for flagged in [false, true] {
+                    for completed in [false, true] {
+                        let r = Reminder {
+                            title: title.into(),
+                            priority,
+                            flagged,
+                            completed,
+                            completed_ms: completed.then_some(1_794_000_000_000),
+                            ..reminder("X", title)
+                        };
+                        let mut out = String::new();
+                        write_item(&mut out, &r, false, &now());
+                        let items = parse(&out, &now());
+                        assert_eq!(items.len(), 1, "{out}");
+                        let it = &items[0];
+                        assert_eq!(
+                            (it.title.as_str(), it.priority, it.flagged, it.done),
+                            (title, read, flagged, completed),
+                            "{out}"
+                        );
+                    }
+                }
+            }
+        }
+        let mut out = String::new();
+        let r = Reminder {
+            completed: true,
+            completed_ms: Some(1_794_000_000_000),
+            priority: 1,
+            flagged: true,
+            ..reminder("X", "Tea")
+        };
+        write_item(&mut out, &r, false, &now());
+        assert_eq!(out, "- [x] Tea 🚩 ⏫ ✅ 2026-11-06\n");
+    }
+
+    #[test]
+    fn tags_after_a_title_are_its_tags_and_a_repeat_is_not_read() {
+        let one = |line: &str| parse(line, &now()).remove(0);
+        let it = one("- [ ] Pay rent #Home #bills 🚩 ⏫ 🔁 every 2 weeks 📅 2026-11-20");
+        assert_eq!((it.title.as_str(), it.priority, it.flagged), ("Pay rent", 1, true));
+        assert_eq!(it.tags, ["bills", "Home"]);
+        assert_eq!(it.due.as_deref(), Some("2026-11-20"));
+        // After the marks too, once each, whatever its case.
+        assert_eq!(one("- [ ] A 🚩 #x #X #y").tags, ["X", "y"]);
+        // Not tags: a number, a tag inside the title, one with nothing before it.
+        assert_eq!(
+            (one("- [ ] Fix #26").title.as_str(), one("- [ ] Fix #26").tags.len()),
+            ("Fix #26", 0)
+        );
+        assert_eq!(one("- [ ] See #a now").title, "See #a now");
+        assert_eq!((one("- [ ] #a").title.as_str(), one("- [ ] #a").tags.len()), ("#a", 0));
+        assert_eq!(one("#hashtag buy milk").title, "#hashtag buy milk");
+        // A repeat is dropped; anything else after the mark is the title's.
+        assert_eq!(one("- [ ] Water plants 🔁 every day").title, "Water plants");
+        assert_eq!(one("- [ ] Water 🔁 every other day").title, "Water 🔁 every other day");
+    }
+
+    #[test]
+    fn a_line_reads_back_as_its_reminder_s_title_and_tags() {
+        let titles = [
+            "Milk",
+            "Fix #bug",
+            "#a",
+            "#a #b",
+            "Odd \\#x",
+            "Odd \\🚩",
+            "Loop 🔁 every week",
+            "Loop \\🔁 every 2 days",
+            "Up ⏫",
+        ];
+        for title in titles {
+            for tags in [
+                vec![],
+                vec!["home".to_owned()],
+                vec!["a/b".to_owned(), "Zed_1".to_owned()],
+            ] {
+                for repeat in [
+                    None,
+                    Some(model::Repeat {
+                        frequency: 1,
+                        interval: 2,
+                    }),
+                ] {
+                    let r = Reminder {
+                        tags: tags.clone(),
+                        repeat,
+                        flagged: tags.len() == 1,
+                        ..reminder("X", title)
+                    };
+                    let mut out = String::new();
+                    write_item(&mut out, &r, false, &now());
+                    let items = parse(&out, &now());
+                    assert_eq!(items.len(), 1, "{out}");
+                    assert_eq!((items[0].title.as_str(), &items[0].tags), (title, &tags), "{out}");
+                }
+            }
+        }
+        let r = Reminder {
+            tags: vec!["home".into(), "2026".into(), "two words".into()],
+            repeat: Some(model::Repeat {
+                frequency: 2,
+                interval: 1,
+            }),
+            priority: 5,
+            ..reminder("X", "Rent")
+        };
+        let mut out = String::new();
+        write_item(&mut out, &r, false, &now());
+        // A tag that would not read back is not written.
+        assert_eq!(out, "- [ ] Rent #home 🔼 🔁 every month\n");
     }
 
     /// A note that reads as a marked line is written so that it is read
@@ -2166,7 +2611,7 @@ mod tests {
         write_item(&mut out, &r, false, &now());
         let items = parse_marked(&out, &now());
         assert_eq!(items.len(), 1, "{out}");
-        assert_eq!(items[0].0.notes, "- [-] not a task");
+        assert_eq!(items[0].item.notes, "- [-] not a task");
     }
 
     fn reminder(uuid: &str, title: &str) -> Reminder {
@@ -2181,6 +2626,8 @@ mod tests {
             priority: 0,
             flagged: false,
             parent_id: None,
+            tags: Vec::new(),
+            repeat: None,
             alarms: 0,
             created_ms: Some(1),
             modified_ms: Some(1),
@@ -2240,7 +2687,7 @@ mod tests {
         let (text, ids) = render(&list(&["E", "A"]), &cache(vec![quote, sub, done, old, plain]), &now);
         assert_eq!(
             text,
-            "# Work\n\n- [ ] Mac connector test\n- [ ] Send the quote 📅 2026-11-18 09:00\n    First line\n\n    \\- [ ] not a subtask\n    indented\n    - [ ] A subtask\n- [x] Submit the sitemap\n"
+            "# Work\n\n- [ ] Mac connector test\n- [ ] Send the quote 📅 2026-11-18 09:00\n    First line\n\n    \\- [ ] not a subtask\n    indented\n    - [ ] A subtask\n- [x] Submit the sitemap ✅ 2026-11-14\n"
         );
         assert_eq!(ids, ["Reminder/E", "Reminder/A", "Reminder/B", "Reminder/C"]);
         let read = known(&text, ids, &now).unwrap();

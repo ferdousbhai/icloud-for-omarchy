@@ -138,7 +138,9 @@ once.
 | Notifications (the timer, window open or not) | `icloud-reminders background` (the timer runs it with `--styled`, which prints nothing when nothing fell due) |
 | Sign-in banner | `sign_in_required`, then `icloud-session sign-in` |
 | New List / rename a list / Delete List | make a file `NAME.md` / rename the list's file / remove it (see [icloud-reminders](#icloud-reminders) for the guards) |
-| Groups, sections, sharing, alerts, priority, flags | not in the files: the app or an Apple device |
+| Priority, flag, tags | the marks after the title: `⏫` `🔼` `🔽`, `🚩`, `#tag` |
+| Subtasks | an indented `- [ ]` under the reminder |
+| Groups, sections, repeats, sharing, alerts | not changed in the files: the app or an Apple device (sections and repeats are shown) |
 | (no window action) | `icloud-reminders leave`: the folder goes to Omacloud and iCloud is left; the window then only shows where the files are, with Open Folder |
 
 ### iCloud Drive (`drive/`)
@@ -697,10 +699,14 @@ what it did.
 ```markdown
 # Groceries
 
-- [ ] Milk 📅 2026-11-18 09:00
+- [ ] Milk #dairy 🚩 ⏫ 🔁 every week 📅 2026-11-18 09:00
     Oat, 2 cartons
     - [ ] A subtask
-- [x] Eggs
+- [x] Eggs ✅ 2026-11-16
+
+## Later
+
+- [ ] Paint
 ```
 
 - The heading and blank lines are layout. Any other line at the margin is a
@@ -712,7 +718,22 @@ what it did.
 - Indented lines under a reminder are its notes. Subtasks made on an Apple
   device are written indented under their parent, as checkboxes, and can be
   ticked, edited and removed like any line; a new indented checkbox is
-  added as an ordinary reminder, not a subtask.
+  added as a subtask of the line at the margin above it. Indenting or
+  outdenting a line that is a reminder already does not move it.
+- After the title come the marks Obsidian's Tasks plugin uses, in this
+  order, each optional: `#tags` (letters, digits, `_`, `-`, `/`; not digits
+  alone), `🚩` flagged, a priority (`⏫` high, `🔼` medium, `🔽` low; `🔺`
+  and `⏬` are read as high and low), then `🔁 every week` (how it repeats)
+  before the `📅`, and `✅ DATE` (the day it was completed) after it. Adding,
+  changing or removing a tag, the flag or the priority changes the
+  reminder. The repeat and the completion date are shown only: set a
+  repeat in the app or on an Apple device. A title that itself ends with a
+  tag or a mark is written with a backslash before it (`Fix \#bug`).
+- A list's sections are `## Headings`, the reminders in none first. They
+  are shown only: a line belongs to the section iCloud has it in, a new
+  line is in none wherever it is written, and a section with nothing to
+  show has no heading. Sections are read as the reminders-bridge project
+  measured them, not from Apple's documentation.
 - `📅 WHEN` at the end of a line is its due date: `2026-10-10` (all day),
   `2026-10-10 17:30`, `today` or `tomorrow` with an optional time, `17:30`,
   or `+30m`/`+2h`/`+3d`. It is written back as a date and time. Removing the
@@ -749,7 +770,7 @@ what it did.
     list's file, and the list is not shared with other people. Otherwise
     nothing is deleted and the file is written back, said in
     `folder.lists_kept`, `folder.warnings` and a notification.
-  - Groups, sections, alerts, priority and flags are not in the files:
+  - Groups, sections, repeats and alerts are not changed in the files:
     change them in the app or on an Apple device. A list made in the app
     with the name of a file already there takes that file, and its lines
     are added to it.
@@ -802,7 +823,7 @@ iCloud keeps its copy as it was; nothing there is deleted.
 ```console
 $ icloud-reminders --quiet leave --yes
 {"folder":"/home/me/Documents/Reminders","left_at":1795000000,"already":false,"omacloud_synced":true,
- "lost":{"completed_long_ago":12,"alerts":2,"priority":1,"flagged":0,"lists_with_colour":3,"shared_lists":0,"groups":0,"lists_shared_with_you":0}}
+ "lost":{"completed_long_ago":12,"alerts":2,"priority":0,"flagged":0,"lists_with_colour":3,"shared_lists":0,"groups":0,"lists_shared_with_you":0}}
 ```
 
 1. Omacloud must be installed, set up and syncing `~/Documents`; each
@@ -811,7 +832,7 @@ $ icloud-reminders --quiet leave --yes
    and nothing changes.
 2. It asks first (`--yes` where nobody can be asked), naming what stays
    behind in iCloud because a file cannot hold it: reminders completed over
-   a week ago, alerts, priorities, flags, list colours, groups, sharing,
+   a week ago, alerts, list colours, groups, sharing,
    sections and repeats. `lost` counts them.
 3. It syncs with iCloud a last time, folder step included; a folder not in
    step (a file put back, a warning, a new file still settling) fails with

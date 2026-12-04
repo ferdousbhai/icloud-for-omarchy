@@ -46,12 +46,16 @@ most of the list are refused and written back) or change its box to [-]
 (deleted for sure, however many), indented lines under one
 are its notes, and the text after 📅 is its due date (2026-10-10,
 \"2026-10-10 17:30\", today, tomorrow, either followed by a time, a time
-alone, or +30m, +2h, +3d). The file name is the list's name: a new file
+alone, or +30m, +2h, +3d). After the title a line may have #tags, 🚩 for
+flagged and a priority (⏫ high, 🔼 medium, 🔽 low), which change the
+reminder, and an indented checkbox under a line is its subtask. A repeat
+(🔁 every week), a completion date (✅ 2026-11-14) and a list's sections
+(## headings) are shown only. The file name is the list's name: a new file
 makes a list (once unchanged for 10 seconds), renaming a file renames its
 list, and removing one deletes its list and its reminders (once gone on two
 runs at least 50 seconds apart; not when another list file went too, the
 folder is empty, or the list is shared: the file is then written back).
-Groups, sections, subtasks, alerts, priority and flags are made in the app.
+Groups, sections, repeats and alerts are made in the app.
 A list someone else shared with you has a file too, headed (shared with
 you): ticks, new lines and edits are sent, as far as its owner lets you,
 but a removed line, or the file removed or renamed, changes nothing of
@@ -164,9 +168,10 @@ enum Command {
     /// are the reminders, Omacloud carries them to your other computers,
     /// and the timer still notifies when one falls due. iCloud keeps its
     /// copy as it was. What a file cannot hold stays behind in iCloud:
-    /// alerts, priority, flags, repeats, list colours, groups, sections,
-    /// sharing, and reminders completed over a week ago (`lost` counts
-    /// them). Run it on each computer.
+    /// alerts, repeats, list colours, groups, sections, sharing, and
+    /// reminders completed over a week ago (`lost` counts them; its
+    /// `priority` and `flagged` are 0, the files holding both as marks).
+    /// Run it on each computer.
     ///
     /// JSON: {folder, left_at, already, omacloud_synced, lost: {completed_long_ago, alerts, priority, flagged, lists_with_colour, shared_lists, groups}}
     #[command(after_help = AFTER_HELP)]
@@ -718,8 +723,6 @@ impl Lost {
                 continue;
             }
             lost.alerts += usize::from(r.alarms > 0);
-            lost.priority += usize::from(r.priority != 0);
-            lost.flagged += usize::from(r.flagged);
         }
         lost
     }
@@ -753,7 +756,7 @@ impl Lost {
         .filter(|(n, _)| *n > 0)
         .map(|(n, what)| format!("{n} {what}"))
         .collect();
-        let repeats = "repeats and sections, which the files never held";
+        let repeats = "repeats and sections, which the files only show";
         if parts.is_empty() {
             format!("The files hold everything but {repeats}.")
         } else {

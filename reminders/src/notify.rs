@@ -140,6 +140,8 @@ mod tests {
             priority: 0,
             flagged: false,
             parent_id: None,
+            tags: Vec::new(),
+            repeat: None,
             alarms: 0,
             created_ms: None,
             modified_ms: modified.map(ms),

@@ -309,6 +309,7 @@ fn item_of(r: &Reminder) -> Item {
         title: r.title.clone(),
         due: r.due.as_ref().map(|d| d.display(&TimeZone::UTC)),
         notes: r.notes.clone(),
+        ..Item::default()
     }
 }
 
@@ -842,6 +843,7 @@ impl Case {
                         title,
                         due,
                         notes,
+                        ..Item::default()
                     },
                     style: self.rng.below(4),
                     sub: self.rng.chance(10),
@@ -871,6 +873,7 @@ impl Case {
                             title,
                             due: None,
                             notes: String::new(),
+                            ..Item::default()
                         },
                         style: 0,
                         sub: false,
@@ -969,6 +972,7 @@ impl Case {
                     title,
                     due,
                     notes: String::new(),
+                    ..Item::default()
                 },
                 style: self.rng.below(4),
                 sub: false,
@@ -1085,6 +1089,7 @@ impl Case {
                 title,
                 due: None,
                 notes: String::new(),
+                ..Item::default()
             };
             let at = self.rng.below(lines.len() + 1);
             lines.insert(at, it.clone());
@@ -1105,6 +1110,7 @@ impl Case {
                         title,
                         due: None,
                         notes: String::new(),
+                        ..Item::default()
                     },
                     style: 0,
                     sub: false,
@@ -1190,6 +1196,10 @@ impl Case {
                                 Change::Notes(n) => item.notes = n.clone(),
                                 Change::Completed(d) => item.done = *d,
                                 Change::Due(_) => item.due = it.due.clone(),
+                                Change::Priority(p) => item.priority = *p,
+                                Change::Flagged(f) => item.flagged = *f,
+                                Change::Tags(t) => item.tags.clone_from(t),
+                                Change::HashtagIds(_) => {}
                                 Change::Deleted => unreachable!(),
                             }
                         }

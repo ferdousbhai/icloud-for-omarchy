@@ -24,6 +24,8 @@
 //! Each write carries a `ResolutionTokenMap` raised for what it writes, as
 //! Skykeep's do. A `List` with `IsGroup` is a group (a folder of lists).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -60,6 +62,72 @@ pub struct List {
     /// `ResolutionTokenMap` as last read, for [`list_update_op`].
     #[serde(default)]
     pub tokens: Option<String>,
+    /// Its sections, as the last sync read them.
+    #[serde(default, skip_serializing_if = "Sections::is_empty")]
+    pub sections: Sections,
+}
+
+/// A list's sections. Apple keeps them beside the list, not in it: each
+/// section a `ListSection` record with a name, and on the `List` record two
+/// assets of JSON, the sections in order (`SectionIDsOrderingAsData`) and
+/// which reminder is in which (`MembershipsOfRemindersInSectionsAsData`).
+/// Not Apple's documentation: the shapes are the ones the reminders-bridge
+/// project measured (its docs/INTERNALS.md). Only read here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sections {
+    /// The two assets' checksums when they were read: unchanged, they are
+    /// not downloaded again.
+    pub sum: String,
+    /// The sections' UUIDs, in the order they are shown.
+    pub order: Vec<String>,
+    /// The section each reminder is in, both by UUID.
+    pub of: BTreeMap<String, String>,
+    /// The sections' names by UUID.
+    pub names: BTreeMap<String, String>,
+}
+
+impl Sections {
+    pub fn is_empty(&self) -> bool {
+        *self == Sections::default()
+    }
+
+    /// The sections that have a name, in order: `(UUID, name)`.
+    pub fn shown(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.order
+            .iter()
+            .filter_map(|id| Some((id.as_str(), self.names.get(id)?.as_str())))
+    }
+
+    /// The UUID of the section the reminder with this UUID is shown in.
+    pub fn section(&self, reminder: &str) -> Option<&str> {
+        let id = self.of.get(reminder)?;
+        self.shown().find(|(s, _)| s == id).map(|(s, _)| s)
+    }
+
+    /// `SectionIDsOrderingAsData`'s JSON: the UUIDs in order.
+    pub fn read_order(v: &Value) -> Vec<String> {
+        let ids = v.get("orderedIdentifiers").and_then(Value::as_array);
+        ids.into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// `MembershipsOfRemindersInSectionsAsData`'s JSON: the section of each
+    /// reminder that is in one.
+    pub fn read_members(v: &Value) -> BTreeMap<String, String> {
+        let all = v.get("memberships").and_then(Value::as_array);
+        all.into_iter()
+            .flatten()
+            .filter_map(|m| {
+                Some((
+                    m.get("memberID")?.as_str()?.to_owned(),
+                    m.get("groupID")?.as_str()?.to_owned(),
+                ))
+            })
+            .collect()
+    }
 }
 
 impl List {
@@ -96,6 +164,7 @@ impl List {
             owner: r.owner.clone(),
             change_tag: r.change_tag.clone(),
             tokens: r.str("ResolutionTokenMap").map(str::to_owned),
+            sections: Sections::default(),
         }))
     }
 }
@@ -114,6 +183,14 @@ pub struct Reminder {
     pub priority: i64,
     pub flagged: bool,
     pub parent_id: Option<String>,
+    /// Its tags' names, sorted: its live `Hashtag` records', as the last
+    /// sync read them. Not in the reminder's own record.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// How it repeats: its `RecurrenceRule` record, as the last sync read
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<Repeat>,
     /// Alerts set on an Apple device (`Alarm` records). This app does not
     /// read or move them: they keep their time when the due date changes.
     pub alarms: usize,
@@ -181,6 +258,8 @@ impl Reminder {
             priority: r.int("Priority").unwrap_or(0),
             flagged: r.flag("Flagged"),
             parent_id: r.reference("ParentReminder").map(str::to_owned),
+            tags: Vec::new(),
+            repeat: None,
             alarms: r.strings("AlarmIDs").len(),
             created_ms: r.created_ms,
             modified_ms: r.modified_ms,
@@ -196,6 +275,129 @@ impl Reminder {
     }
 }
 
+/// A reminder's `RecurrenceRule`: every `interval` days, weeks, months or
+/// years (`frequency` 0 to 3, as pyicloud's `RecurrenceFrequency`). What
+/// else a rule may say (which weekdays, an end) is not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Repeat {
+    pub frequency: i64,
+    pub interval: i64,
+}
+
+impl Repeat {
+    /// `every day`, `every 2 weeks`: as Obsidian's Tasks writes a rule.
+    /// `None` for a frequency this does not know.
+    pub fn display(&self) -> Option<String> {
+        let unit = ["day", "week", "month", "year"].get(usize::try_from(self.frequency).ok()?)?;
+        Some(match self.interval {
+            ..=1 => format!("every {unit}"),
+            n => format!("every {n} {unit}s"),
+        })
+    }
+}
+
+/// A live `Hashtag` or `RecurrenceRule` record, of the reminder it names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Linked {
+    Tag {
+        id: String,
+        reminder: String,
+        name: String,
+        change_tag: Option<String>,
+    },
+    Repeat {
+        reminder: String,
+        repeat: Repeat,
+    },
+}
+
+impl Linked {
+    /// `None` for any other record, a deleted one, or one that names no
+    /// reminder.
+    pub fn from_record(r: &Record) -> Option<Linked> {
+        if r.deleted || r.flag("Deleted") {
+            return None;
+        }
+        let reminder = r.reference("Reminder")?.to_owned();
+        if r.is_type("Hashtag") {
+            Some(Linked::Tag {
+                id: r.name.clone(),
+                reminder,
+                name: r.text("Name")?,
+                change_tag: r.change_tag.clone(),
+            })
+        } else if r.is_type("RecurrenceRule") {
+            Some(Linked::Repeat {
+                reminder,
+                repeat: Repeat {
+                    frequency: r.int("Frequency")?,
+                    interval: r.int("Interval").unwrap_or(1),
+                },
+            })
+        } else {
+            None
+        }
+    }
+}
+
+/// Whether `name` can be written `#name` in a file and read back: letters,
+/// digits, `_`, `-` and `/`, not digits alone (Obsidian's rule for a tag).
+pub fn tag_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
+        && !name.chars().all(|c| c.is_numeric())
+}
+
+/// Tag names as [`Reminder::tags`] holds them: sorted without regard to
+/// case, one of each.
+pub fn sorted_tags(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort_by_key(|n| (n.to_lowercase(), n.clone()));
+    names.dedup_by_key(|n| n.to_lowercase());
+    names
+}
+
+/// The operation creating the `Hashtag` record `Hashtag/<uuid>` named
+/// `name` of the reminder `reminder` (pyicloud's `create_hashtag`). The
+/// reminder's `HashtagIDs` must name it in the same request.
+pub fn tag_create_op(uuid: &str, reminder: &str, name: &str, now_ms: i64) -> Value {
+    use base64::Engine as _;
+    let name = base64::engine::general_purpose::STANDARD.encode(name);
+    json!({
+        "operationType": "create",
+        "record": {
+            "recordName": format!("Hashtag/{uuid}"),
+            "recordType": "Hashtag",
+            "fields": {
+                "Name": field("ENCRYPTED_BYTES", name.into()),
+                "Deleted": field("INT64", 0.into()),
+                "Reminder": field("REFERENCE", json!({ "recordName": reminder, "action": "VALIDATE" })),
+                "CreationDate": field("TIMESTAMP", now_ms.into()),
+            },
+            "parent": { "recordName": reminder },
+        },
+    })
+}
+
+/// The operation deleting the `Hashtag` record `id` of `reminder`, as
+/// Apple does: marked deleted (pyicloud's `delete_hashtag`).
+pub fn tag_delete_op(id: &str, reminder: &str, change_tag: Option<&str>) -> Value {
+    json!({
+        "operationType": "update",
+        "record": {
+            "recordName": id,
+            "recordType": "Hashtag",
+            "recordChangeTag": change_tag,
+            "fields": {
+                "Deleted": field("INT64", 1.into()),
+                "Reminder": field("REFERENCE", json!({ "recordName": reminder, "action": "VALIDATE" })),
+            },
+        },
+    })
+}
+
 /// One change to a reminder.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
@@ -203,6 +405,16 @@ pub enum Change {
     Notes(String),
     Completed(bool),
     Due(Option<Due>),
+    /// 0 none, 1 high, 5 medium, 9 low ([`Reminder::priority`]).
+    Priority(i64),
+    Flagged(bool),
+    /// Its tags are to be these names: [`crate::service::Service::update`]
+    /// makes and deletes the `Hashtag` records. Names that are not
+    /// [`tag_ok`] are left as they are.
+    Tags(Vec<String>),
+    /// The reminder's `HashtagIDs` field: the service's own, written with
+    /// the `Hashtag` records of a [`Change::Tags`].
+    HashtagIds(Vec<String>),
     Deleted,
 }
 
@@ -246,6 +458,20 @@ pub fn update_fields(changes: &[Change], now_ms: i64) -> (Map<String, Value>, Ve
                     field("STRING", zone.map_or(Value::Null, Value::from)),
                 );
                 keys.extend(["dueDate", "allDay", "timeZone"]);
+            }
+            Change::Priority(p) => {
+                fields.insert("Priority".into(), field("INT64", (*p).into()));
+                keys.push("priority");
+            }
+            Change::Flagged(f) => {
+                fields.insert("Flagged".into(), field("INT64", i64::from(*f).into()));
+                keys.push("flagged");
+            }
+            // Written by the service as `HashtagIds` and `Hashtag` records.
+            Change::Tags(_) => {}
+            Change::HashtagIds(ids) => {
+                fields.insert("HashtagIDs".into(), field("STRING_LIST", json!(ids)));
+                keys.push("hashtagIDs");
             }
             Change::Deleted => {
                 fields.insert("Deleted".into(), field("INT64", 1.into()));
@@ -322,13 +548,16 @@ pub fn update_op(r: &Reminder, changes: &[Change], replica: &str, now_ms: i64) -
 
 /// The records/modify operation creating a reminder in `list_id`, named
 /// `Reminder/<uuid>`: pyicloud's `create` (its fields, its token map keys,
-/// the list as the record's parent).
+/// the list as the record's parent). `parent` makes it a subtask of that
+/// reminder (`Reminder/<UUID>`).
+#[allow(clippy::too_many_arguments)]
 pub fn create_op(
     uuid: &str,
     list_id: &str,
     title: &str,
     notes: &str,
     due: Option<&Due>,
+    parent: Option<&str>,
     replica: &str,
     now_ms: i64,
 ) -> Value {
@@ -367,6 +596,13 @@ pub fn create_op(
         field("REFERENCE", json!({ "recordName": list_id, "action": "VALIDATE" })),
     );
     put("NotesDocument", field("STRING", topotext::encode(notes).into()));
+    // A subtask: the reminder it is under (pyicloud's `ParentReminder`).
+    if let Some(parent) = parent {
+        put(
+            "ParentReminder",
+            field("REFERENCE", json!({ "recordName": parent, "action": "VALIDATE" })),
+        );
+    }
     put("Priority", field("INT64", 0.into()));
     put("TitleDocument", field("STRING", topotext::encode(title).into()));
     if let Some(d) = due {
@@ -635,7 +871,7 @@ mod tests {
     #[test]
     fn creating_matches_pyicloud_s_shape_and_reads_back() {
         let due = Due::read(1_791_622_800_000, false, Some("Europe/Helsinki".into())).unwrap();
-        let op = create_op("U-1", "List/A", "Milk", "", Some(&due), "ME", 7);
+        let op = create_op("U-1", "List/A", "Milk", "", Some(&due), None, "ME", 7);
         assert_eq!(op["operationType"], "create");
         let rec = &op["record"];
         assert_eq!(rec["parent"]["recordName"], "List/A");

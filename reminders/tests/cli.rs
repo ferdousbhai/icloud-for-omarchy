@@ -860,6 +860,252 @@ fn a_line_marked_for_deletion_deletes_its_reminder() {
 }
 
 #[test]
+fn a_line_s_marks_set_priority_and_flag_and_icloud_s_come_back_as_marks() {
+    let env = start();
+    // Set on an Apple device: shown as marks.
+    let mut milk = env.state.record("Reminder/REM-MILK").unwrap();
+    milk["fields"]["Priority"]["value"] = json!(5);
+    milk["fields"]["Flagged"]["value"] = json!(1);
+    env.state.put(milk);
+    let dir = folder(&env);
+    let path = dir.join("Groceries.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("- [ ] Milk 🚩 🔼 📅 20"), "{text}");
+    assert!(text.contains("- [ ] Eggs\n"), "{text}");
+
+    // Marks on a line there, marks taken off another, and a new line with marks.
+    let edited = text
+        .replace("- [ ] Milk 🚩 🔼 📅", "- [ ] Milk 🔽 📅")
+        .replace("- [ ] Eggs\n", "- [ ] Eggs ⏫ 🚩\n- [ ] Bread 🚩 🔼\n");
+    std::fs::write(&path, edited).unwrap();
+    let out = env.background_at(0);
+    assert_eq!(out["folder"]["warnings"], json!([]), "{out}");
+    let field = |name: &str, f: &str| env.state.record(name).unwrap()["fields"][f]["value"].clone();
+    assert_eq!(
+        (
+            field("Reminder/REM-MILK", "Priority"),
+            field("Reminder/REM-MILK", "Flagged")
+        ),
+        (json!(9), json!(0))
+    );
+    assert_eq!(
+        (
+            field("Reminder/REM-EGGS", "Priority"),
+            field("Reminder/REM-EGGS", "Flagged")
+        ),
+        (json!(1), json!(1))
+    );
+    let bread = reminder(&env, "Bread");
+    assert_eq!(
+        (bread.title.as_str(), bread.priority, bread.flagged),
+        ("Bread", 5, true)
+    );
+    // The titles are untouched by it.
+    assert_eq!(reminder(&env, "REM-EGGS").title, "Eggs");
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        after.contains("- [ ] Eggs 🚩 ⏫\n") && after.contains("- [ ] Bread 🚩 🔼\n"),
+        "{after}"
+    );
+    assert!(after.contains("- [ ] Milk 🔽 📅 20"), "{after}");
+    // In step: nothing more to send.
+    let sent = modifies(&env);
+    env.background_at(60_000);
+    assert_eq!(modifies(&env), sent);
+}
+
+#[test]
+fn a_new_indented_checkbox_is_a_subtask_of_the_line_above_it() {
+    let env = start();
+    let dir = folder(&env);
+    let path = dir.join("Groceries.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    // Under a reminder there is, and under a line added in the same edit.
+    let edited = format!(
+        "{}- [ ] Party\n    - [ ] Cake\n    - [x] Candles\n",
+        text.replace("- [ ] Eggs\n", "- [ ] Eggs\n    - [ ] Free range\n")
+    );
+    std::fs::write(&path, edited).unwrap();
+    let out = env.background_at(0);
+    assert_eq!(out["folder"]["warnings"], json!([]), "{out}");
+    assert_eq!(out["folder"]["added"], 4, "{out}");
+    let parent = |title: &str| reminder(&env, title).parent_id;
+    assert_eq!(parent("Free range").as_deref(), Some("Reminder/REM-EGGS"));
+    let party = reminder(&env, "Party");
+    assert_eq!(party.parent_id, None);
+    assert_eq!(parent("Cake").as_deref(), Some(party.id.as_str()));
+    assert_eq!(parent("Candles").as_deref(), Some(party.id.as_str()));
+    assert!(reminder(&env, "Candles").completed);
+    // Written back under their parents, and in step.
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(after.contains("- [ ] Eggs\n    - [ ] Free range\n"), "{after}");
+    assert!(after.contains("- [ ] Party\n    - [ ] Cake\n"), "{after}");
+    let sent = modifies(&env);
+    let out = env.background_at(60_000);
+    assert_eq!(
+        (modifies(&env), out["folder"]["written"].clone()),
+        (sent, json!([])),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_line_s_tags_are_the_reminder_s_and_icloud_s_tags_and_repeat_come_back() {
+    let env = start();
+    // A tag and a repeat set on an Apple device.
+    let mut milk = env.state.record("Reminder/REM-MILK").unwrap();
+    milk["fields"]["HashtagIDs"] = json!({ "type": "STRING_LIST", "value": ["TAG-1", "TAG-2"] });
+    env.state.put(milk);
+    let reminder_ref =
+        json!({ "type": "REFERENCE", "value": { "recordName": "Reminder/REM-MILK", "action": "VALIDATE" } });
+    for (id, name) in [("TAG-1", "ZGFpcnk="), ("TAG-2", "dHdvIHdvcmRz")] {
+        env.state.put(json!({
+            "recordName": format!("Hashtag/{id}"), "recordType": "Hashtag", "recordChangeTag": "t1",
+            "fields": { "Name": { "type": "ENCRYPTED_BYTES", "value": name }, "Reminder": reminder_ref },
+        }));
+    }
+    env.state.put(json!({
+        "recordName": "RecurrenceRule/RULE-1", "recordType": "RecurrenceRule", "recordChangeTag": "t1",
+        "fields": {
+            "Frequency": { "type": "INT64", "value": 1 }, "Interval": { "type": "INT64", "value": 1 },
+            "Reminder": reminder_ref,
+        },
+    }));
+    let dir = folder(&env);
+    let path = dir.join("Groceries.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    // "two words" cannot be written as a tag: it is left out, and kept.
+    assert!(text.contains("- [ ] Milk #dairy 🔁 every week 📅 20"), "{text}");
+
+    // One tag swapped for another, a tag on a line that had none, a new line with two.
+    let edited = text
+        .replace("- [ ] Milk #dairy 🔁", "- [ ] Milk #cold 🔁")
+        .replace("- [ ] Eggs\n", "- [ ] Eggs #dairy\n- [ ] Bread #bakery #fresh\n");
+    std::fs::write(&path, edited).unwrap();
+    let out = env.background_at(0);
+    assert_eq!(out["folder"]["warnings"], json!([]), "{out}");
+    let live = |reminder: &str| {
+        let mut names: Vec<String> = env
+            .state
+            .records()
+            .into_iter()
+            .filter(|r| r["recordType"] == "Hashtag" && r["fields"]["Deleted"]["value"] != 1)
+            .filter(|r| r["fields"]["Reminder"]["value"]["recordName"] == reminder)
+            .map(|r| r["fields"]["Name"]["value"].as_str().unwrap().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    // "cold" made, "dairy" marked deleted, "two words" untouched.
+    assert_eq!(live("Reminder/REM-MILK"), ["Y29sZA==", "dHdvIHdvcmRz"]);
+    assert_eq!(live("Reminder/REM-EGGS"), ["ZGFpcnk="]);
+    let bread = reminder(&env, "Bread");
+    assert_eq!(bread.title, "Bread");
+    assert_eq!(live(&bread.id), ["YmFrZXJ5", "ZnJlc2g="]);
+    // Each reminder names its tags, and only the live ones.
+    let ids = |name: &str| {
+        env.state.record(name).unwrap()["fields"]["HashtagIDs"]["value"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(
+        (ids("Reminder/REM-MILK"), ids("Reminder/REM-EGGS"), ids(&bread.id)),
+        (2, 1, 2)
+    );
+    assert_eq!(reminder(&env, "REM-MILK").title, "Milk");
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(after.contains("- [ ] Milk #cold 🔁 every week 📅 20"), "{after}");
+    assert!(
+        after.contains("- [ ] Eggs #dairy\n") && after.contains("- [ ] Bread #bakery #fresh\n"),
+        "{after}"
+    );
+    // In step: nothing more to send, and a sync brings the same tags back.
+    let sent = modifies(&env);
+    let out = env.background_at(60_000);
+    assert_eq!(
+        (modifies(&env), out["folder"]["written"].clone()),
+        (sent, json!([])),
+        "{out}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+}
+
+#[test]
+fn a_list_s_sections_are_headings_and_a_line_stays_in_the_section_icloud_has_it_in() {
+    let env = start();
+    let hex = |v: Value| v.to_string().bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    let asset = |v: Value, sum: &str| {
+        json!({ "type": "ASSETID", "value": {
+            "fileChecksum": sum,
+            "downloadURL": format!("https://cvws.icloud-content.com/fake/asset/{}", hex(v)),
+        } })
+    };
+    let mut list = env.state.record("List/LIST-GROCERIES").unwrap();
+    list["fields"]["SectionIDsOrderingAsData"] = asset(
+        json!({ "orderedIdentifiers": ["SEC-FRIDGE", "SEC-GONE", "SEC-EMPTY"], "minimumSupportedVersion": 20230430 }),
+        "order-1",
+    );
+    list["fields"]["MembershipsOfRemindersInSectionsAsData"] = asset(
+        json!({ "minimumSupportedVersion": 20230430, "memberships": [
+            { "memberID": "REM-MILK", "groupID": "SEC-FRIDGE", "modifiedOn": 810022299.5 },
+            { "memberID": "REM-EGGS", "modifiedOn": 810022214.6 },
+        ] }),
+        "members-1",
+    );
+    env.state.put(list);
+    for (id, name) in [("SEC-FRIDGE", "Fridge"), ("SEC-EMPTY", "Later")] {
+        env.state.put(json!({
+            "recordName": format!("ListSection/{id}"), "recordType": "ListSection", "recordChangeTag": "t1",
+            "fields": { "DisplayName": { "type": "STRING", "value": name } },
+        }));
+    }
+    let dir = folder(&env);
+    let path = dir.join("Groceries.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    // The ones in no section first; a section with nothing in it has no heading.
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(&lines[..4], ["# Groceries", "", "- [ ] Eggs", ""], "{text}");
+    assert_eq!(lines[4], "## Fridge", "{text}");
+    assert!(lines[6].starts_with("- [ ] Milk 📅 "), "{text}");
+    assert!(!text.contains("Later"), "{text}");
+
+    // A tick under a heading is the reminder's; a line moved out of its
+    // section, and a new one written under the heading, are in none.
+    let milk = lines[6];
+    let edited = format!(
+        "# Groceries\n\n{}\n    Oat, 2 cartons\n- [x] Eggs\n\n## Fridge\n\n- [ ] Butter\n",
+        milk
+    );
+    std::fs::write(&path, edited).unwrap();
+    let out = env.background_at(0);
+    assert_eq!(out["folder"]["warnings"], json!([]), "{out}");
+    assert!(reminder(&env, "REM-EGGS").completed);
+    assert_eq!(reminder(&env, "Butter").title, "Butter");
+    assert_eq!(all_titles(&env, "Groceries").len(), 3);
+    // The list's record is as it was: sections are not written.
+    let list = env.state.record("List/LIST-GROCERIES").unwrap();
+    assert_eq!(
+        list["fields"]["MembershipsOfRemindersInSectionsAsData"]["value"]["fileChecksum"],
+        "members-1"
+    );
+    let after = std::fs::read_to_string(&path).unwrap();
+    let at = |what: &str| after.find(what).unwrap_or_else(|| panic!("{what}: {after}"));
+    assert!(
+        at("- [ ] Butter") < at("## Fridge") && at("## Fridge") < at("- [ ] Milk"),
+        "{after}"
+    );
+    // In step, and the assets are not downloaded again while they are the same.
+    let sent = modifies(&env);
+    let out = env.background_at(60_000);
+    assert_eq!(
+        (modifies(&env), out["folder"]["written"].clone()),
+        (sent, json!([])),
+        "{out}"
+    );
+}
+
+#[test]
 fn marked_lines_delete_however_many_where_removed_ones_would_be_put_back() {
     let env = start();
     let dir = folder(&env);
@@ -1569,7 +1815,8 @@ fn the_timer_writes_one_checklist_per_list() {
     let reminders = std::fs::read_to_string(dir.join("Reminders.md")).unwrap();
     assert!(reminders.contains("- [ ] Call the dentist 📅 "), "{reminders}");
     // Completed in the last week: still listed, after the open ones.
-    assert!(reminders.trim_end().ends_with("- [x] Buy paint"), "{reminders}");
+    let last = reminders.trim_end().lines().last().unwrap();
+    assert!(last.starts_with("- [x] Buy paint ✅ 20"), "{reminders}");
     assert_eq!(modifies(&env), 0);
 }
 
@@ -1601,7 +1848,8 @@ fn a_file_s_changes_reach_icloud_once_and_come_back() {
         after.contains("- [ ] Butter 📅 2030-01-02 09:30\n    Salted\n"),
         "{after}"
     );
-    assert!(after.trim_end().ends_with("- [x] Eggs"), "{after}");
+    let last = after.trim_end().lines().last().unwrap();
+    assert!(last.starts_with("- [x] Eggs ✅ 20"), "{after}");
 
     // Nothing left to send: no further writes, and nothing said.
     let sent = modifies(&env);
@@ -1923,7 +2171,7 @@ fn a_run_killed_between_writes_does_not_add_twice() {
     assert_eq!((butter.completed, butter.notes.as_str()), (true, "Salted"));
     let after = std::fs::read_to_string(&path).unwrap();
     assert!(
-        after.contains("- [ ] Bread\n") && after.contains("- [x] Butter 📅 2030-01-02 09:30\n"),
+        after.contains("- [ ] Bread\n") && after.contains("- [x] Butter 📅 2030-01-02 09:30 ✅ 20"),
         "{after}"
     );
 
@@ -2073,7 +2321,10 @@ fn a_file_edited_after_a_run_ended_before_its_write_landed_is_read_against_what_
     let dir = folder(&env);
     let path = dir.join("Groceries.md");
     let text = std::fs::read_to_string(&path).unwrap();
-    assert!(text.contains("- [ ] Tea\n") && text.contains("- [x] Tea\n"), "{text}");
+    assert!(
+        text.contains("- [ ] Tea\n") && text.contains("- [x] Tea ✅ 20"),
+        "{text}"
+    );
     // Reopened in iCloud; the run writing that ends before its rename.
     let mut tea = env.state.record("Reminder/REM-TEA-1").unwrap();
     tea["fields"]["Completed"]["value"] = json!(0);

@@ -148,6 +148,20 @@ impl Record {
         self.value(key).and_then(Value::as_str)
     }
 
+    /// A short text field: Apple sends some as STRING and some as the
+    /// text's bytes in base64 (a hashtag's `Name`).
+    pub fn text(&self, key: &str) -> Option<String> {
+        use base64::Engine as _;
+        let raw = self.str(key)?;
+        let kind = self.fields.get(key).and_then(|f| f.get("type")).and_then(Value::as_str);
+        let plain = kind.is_some_and(|k| k.ends_with("STRING"));
+        if plain {
+            return Some(raw.to_owned());
+        }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(raw).ok()?;
+        String::from_utf8(bytes).ok()
+    }
+
     pub fn flag(&self, key: &str) -> bool {
         self.int(key).is_some_and(|v| v != 0)
     }
@@ -302,6 +316,12 @@ impl<'t> CloudKit<'t> {
         let v = self.t.post_json(&url, body)?;
         server_error(&v)?;
         Ok(v)
+    }
+
+    /// The JSON an asset field's `downloadURL` serves (a list's sections).
+    pub fn asset_json(&self, url: &str) -> Result<Value> {
+        // CloudKit leaves the file's name to the client.
+        Ok(self.t.get_json(&url.replace("${f}", "asset.json"))?)
     }
 
     /// One page of changes/zone for `types`, from `token` (`None`: the whole

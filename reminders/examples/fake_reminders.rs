@@ -388,6 +388,13 @@ impl State {
             *self.signed_out.lock().unwrap() = false;
             return (200, json!({ "ok": true }));
         }
+        // An asset's download: the JSON its address spells out in hex.
+        if let Some(hex) = path.strip_prefix("/fake/asset/") {
+            let bytes: Vec<u8> = (0..hex.len() / 2)
+                .filter_map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok())
+                .collect();
+            return (200, serde_json::from_slice(&bytes).unwrap_or(Value::Null));
+        }
         if path == "/fake/requests" {
             return (200, json!(self.requests()));
         }

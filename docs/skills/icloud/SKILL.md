@@ -167,18 +167,27 @@ reminder. One file per list, named after it (`Groceries.md`):
 ```markdown
 # Groceries
 
-- [ ] Milk 📅 2026-11-18 09:00
+- [ ] Milk #dairy 🚩 ⏫ 🔁 every week 📅 2026-11-18 09:00
     Oat, 2 cartons
     - [ ] A subtask
-- [x] Eggs
+- [x] Eggs ✅ 2026-11-16
+
+## Later
+
+- [ ] Paint
 ```
 
 - `- [ ]` open, `- [x]` completed: tick to complete, untick to reopen.
 - A new line adds a reminder (a bare line of text is enough). A changed
   title is the same reminder; one rewritten beyond recognition is a delete
-  plus an add. Indented plain lines under one are its notes; subtasks made
-  on an Apple device show indented under their parent, but a new indented
-  checkbox becomes an ordinary reminder.
+  plus an add. Indented plain lines under one are its notes; an indented
+  checkbox is its subtask, and a new one is added as a subtask.
+- After the title, in this order and each optional: `#tags`, `🚩` flagged,
+  a priority (`⏫` high, `🔼` medium, `🔽` low), `🔁 every week`, the `📅`,
+  and `✅ DATE` on a completed one. Add, change or remove tags, the flag
+  and the priority to change them. The repeat, the completion date and the
+  `## Section` headings are shown only: leave them as they are (a new line
+  is in no section wherever it is written).
 - `📅 WHEN` at the end of a line is its due date: `2026-10-10` (all day),
   `2026-10-10 17:30`, `today`/`tomorrow` (optionally with a time), `17:30`,
   `+30m`, `+2h`, `+3d`; it is rewritten as a date and time. Delete the 📅
@@ -200,7 +209,7 @@ reminder. One file per list, named after it (`Groceries.md`):
   other people; otherwise the file is written back and `sync` names it in
   `.folder.lists_kept`. Delete one list file at a time, and only when the
   user asked for that list to go.
-- Groups, sections, alerts, priority and flags only change in the app or on
+- Groups, sections, repeats and alerts only change in the app or on
   an Apple device. A list someone else shared with the user has a file
   too, its heading ending `(shared with you)`: tick, add and edit lines
   as in any list, and mark a line `[-]` to delete its reminder; a removed

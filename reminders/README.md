@@ -114,11 +114,18 @@ stays where the reminders are kept; the folder is a working copy.
 ```markdown
 # Work
 
-- [ ] Send the quote 📅 2026-11-18 09:00
+- [ ] Send the quote #client 🚩 ⏫ 🔁 every week 📅 2026-11-18 09:00
     Notes are the indented lines under a reminder.
     - [ ] A subtask
-- [x] Submit the sitemap
+- [x] Submit the sitemap ✅ 2026-11-14
+
+## Later
+
+- [ ] Redo the pricing page
 ```
+
+The marks after a title are the ones Obsidian's Tasks plugin uses, so the
+folder reads well as an Obsidian vault.
 
 A changed file is sent within a minute, and what changed in iCloud is
 written at the next sync. `icloud-reminders sync` does both at once and
@@ -126,8 +133,15 @@ says what it did, and any file it refused or could not read.
 
 - Tick a box to complete a reminder; untick to reopen it.
 - A new line adds one. A bare line of text is enough; the checkbox is
-  written for you. An indented checkbox is written as a plain reminder,
-  not a subtask.
+  written for you. An indented checkbox under a line is its
+  subtask.
+- After the title: `#tags`, `🚩` for flagged, and a priority (`⏫` high,
+  `🔼` medium, `🔽` low). Add, change or remove them to change the reminder.
+- `🔁 every week` says how a reminder repeats and `✅ 2026-11-14` when it
+  was completed. Both are shown only; set a repeat in the app or on an
+  Apple device.
+- A list's sections are `## Headings`. They are shown only: a line stays
+  in the section it has in iCloud, and a new line is in none.
 - A removed line deletes the reminder, to Recently Deleted on Apple devices.
   So does a line whose box you change to `[-]` (`- [-] Milk`, the mark
   Obsidian reads as cancelled): the sure way to delete, which works for any
@@ -143,8 +157,8 @@ says what it did, and any file it refused or could not read.
   and its lines are its reminders. Renaming a file renames its list and
   keeps its reminders. Removing a file deletes the list and its reminders
   (to Recently Deleted), and a notification says so.
-- Groups and sections are not in the folder; change them, and share
-  lists, in the app or on an Apple device. A list someone else shares with
+- Groups are not in the folder; change them and a list's sections, and
+  share lists, in the app or on an Apple device. A list someone else shares with
   you shows in the window, marked as shared, and has a file headed
   `(shared with you)`: its ticks, new lines and edits are sent, but a
   removed line deletes nothing of theirs (it is written back: mark the
@@ -154,7 +168,7 @@ says what it did, and any file it refused or could not read.
   reminder; one rewritten beyond recognition is one deleted and one added.
   A new line is a new reminder, even beside one of the same text just
   added on the phone; a run cut short while adding it does not add it twice.
-  Alerts, priority and flags are never written, so they stay as they are.
+  Alerts are never written, so they stay as they are.
 
 What keeps a bad file from costing reminders: a file that no longer
 lists more than three reminders that are also most of its list deletes
@@ -362,8 +376,13 @@ protocol notes.
   writes until it has seen them reach Apple devices; this app has not
   checked that on a device either.
 
-Not done yet: subtasks show flat, and tags, attachments, recurrence and
-alarms are not read.
+Not done yet: the window shows subtasks flat and no tags; attachments and
+alarms are not read; a repeat is read as every N days, weeks, months or
+years and no more; sections are read as the reminders-bridge project
+measured them (two JSON assets on the list's record) and never written.
+Tags are written as pyicloud writes them (a `Hashtag` record per tag,
+named in the reminder's `HashtagIDs`), which this app has not checked on
+an Apple device.
 
 ## Releasing
 
