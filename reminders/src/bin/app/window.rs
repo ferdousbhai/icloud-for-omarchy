@@ -555,12 +555,22 @@ impl Window {
         };
         self.lists.remove_all();
         let mut select = None;
-        let entries = std::iter::once((UPCOMING.to_owned(), tr("Upcoming")))
-            .chain(cache.lists.iter().map(|l| (l.id.clone(), l.name.clone())));
-        for (id, name) in entries {
+        let entries = std::iter::once((UPCOMING.to_owned(), tr("Upcoming"), false)).chain(
+            cache
+                .lists
+                .iter()
+                .map(|l| (l.id.clone(), l.name.clone(), l.owner.is_some())),
+        );
+        for (id, name, theirs) in entries {
             let open = open(&id);
             let count = (open > 0).then(|| i18n::format_int(open as i64));
-            let row = omui::sidebar_row(&id, None, &name, count.as_deref());
+            // Someone else's list, shared with this account: read here,
+            // changed in Apple's Reminders.
+            let icon = theirs.then_some(icons::name::USERS);
+            let row = omui::sidebar_row(&id, icon, &name, count.as_deref());
+            if theirs {
+                row.set_tooltip_text(Some(&tr("Shared with you: read-only here")));
+            }
             if id == selected {
                 select = Some(row.clone());
             }
@@ -582,6 +592,10 @@ impl Window {
         let list = cache.list(&selected);
         self.content_title
             .set_title(&list.map_or_else(|| tr("Upcoming"), |l| l.name.clone()));
+        // Nothing is added to a list someone shared with this account.
+        let theirs = list.is_some_and(|l| l.owner.is_some());
+        self.new_title.set_sensitive(!theirs);
+        self.new_due.set_sensitive(!theirs);
         let rows = cache.sorted(&self.local, |r| {
             (selected == UPCOMING || r.list_id == selected) && (completed || !r.completed)
         });
@@ -625,11 +639,15 @@ impl Window {
         let check = gtk::CheckButton::builder()
             .active(r.completed)
             .valign(gtk::Align::Center)
-            .tooltip_text(if r.completed {
+            .tooltip_text(if r.owner.is_some() {
+                tr("Shared with you: read-only here")
+            } else if r.completed {
                 tr("Mark as Not Completed")
             } else {
                 tr("Mark as Completed")
             })
+            // In a list someone shared with this account: only read.
+            .sensitive(r.owner.is_none())
             .build();
         let weak = Rc::downgrade(self);
         let reminder = r.clone();

@@ -26,6 +26,7 @@
   "Reminders left iCloud on this computer. Each list is a checklist in {}, which Omacloud keeps in sync on your computers, and due reminders still notify.": "Reminders left iCloud on this computer. Each list is a checklist in {}, which Omacloud keeps in sync on your computers, and due reminders still notify.",
   "Save": "Save",
   "Saved in iCloud; cannot read the local cache: {}": "Saved in iCloud; cannot read the local cache: {}",
+  "Shared with you: read-only here": "Shared with you: read-only here",
   "Show Completed": "Show Completed",
   "Show the shortcuts": "Show the shortcuts",
   "Sign in to iCloud to see your reminders": "Sign in to iCloud to see your reminders",

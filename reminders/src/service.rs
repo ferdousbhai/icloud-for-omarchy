@@ -16,7 +16,7 @@ use std::time::Duration;
 use crate::cloudkit::{CloudKit, Error, Record, Result, SessionTransport};
 use crate::due::Due;
 use crate::model::{self, Change, List, Parsed, Reminder};
-use crate::store::{Cache, Store};
+use crate::store::{Cache, SharedZone, Store};
 
 /// A background run syncs when the last sync is older than this.
 pub const SYNC_EVERY: Duration = Duration::from_secs(4 * 60);
@@ -28,7 +28,10 @@ pub struct Service<'a> {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SyncReport {
+    /// Every list, the account's own and those shared with it.
     pub lists: usize,
+    /// Of [`SyncReport::lists`], those someone else shared with the account.
+    pub shared_lists: usize,
     pub reminders: usize,
     /// Reminder records that came in (changed or gone).
     pub changed: usize,
@@ -37,15 +40,19 @@ pub struct SyncReport {
     /// Records this version could not read, each `<recordName>: <why>`.
     /// The sync went on without them; see [`Service::sync`].
     pub skipped: Vec<String>,
+    /// Why lists others shared with the account could not be read (they
+    /// keep what was cached); the account's own synced.
+    pub shared_error: Option<String>,
 }
 
 impl SyncReport {
-    /// The skipped records as one line, for stderr, a toast or `warning`.
+    /// The skipped records, and lists shared with the account that could not
+    /// be read, as one line, for stderr, a toast or `warning`.
     pub fn warning(&self) -> Option<String> {
         // A few to look up, not one per record: a format change can skip
         // them all.
         const SHOWN: usize = 3;
-        (!self.skipped.is_empty()).then(|| {
+        let skipped = (!self.skipped.is_empty()).then(|| {
             let more = match self.skipped.len().saturating_sub(SHOWN) {
                 0 => String::new(),
                 n => format!("; and {n} more"),
@@ -56,7 +63,15 @@ impl SyncReport {
                 self.skipped.len(),
                 shown.join("; ")
             )
-        })
+        });
+        let shared = self
+            .shared_error
+            .as_ref()
+            .map(|e| format!("lists shared with you were not synced and show as last synced: {e}"));
+        match (skipped, shared) {
+            (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+            (a, b) => a.or(b),
+        }
     }
 }
 
@@ -82,92 +97,131 @@ impl<'a> Service<'a> {
     /// record is never taken as gone: its cached copy, if any, stays as it
     /// was. The sync token is then not advanced, so the next sync fetches it
     /// again (and says so again) instead of losing it until it next changes.
+    ///
+    /// The account's own zone comes first; then each zone someone else shared
+    /// with it ([`CloudKit::shared_zones`]), read the same way with a token of
+    /// its own. A zone no longer listed, or gone when read (`ZONE_NOT_FOUND`:
+    /// unshared meanwhile), takes its lists and reminders from the cache. One
+    /// that fails otherwise, or all of them when the listing does, keeps what
+    /// was cached and is named in [`SyncReport::shared_error`]: the account's
+    /// own reminders still sync. Signed out fails the sync, as ever.
     pub fn sync(&self, full: bool) -> Result<SyncReport> {
         // The signed-in account's dsid: a cache of another account's data
         // is never shown.
         let account = self.t.with(|s| Ok(s.dsid().to_owned()))?;
-        let ck = CloudKit::connect(self.t)?;
-        let (list_records, _) = ck.all_changes(&["List"], None)?;
-        let mut lists = Vec::new();
-        let mut skipped = Vec::new();
-        let mut skipped_ids = BTreeSet::new();
-        for r in &list_records {
-            match List::from_record(r) {
-                Ok(l) => lists.extend(l),
-                Err(e) => {
-                    skipped.push(e);
-                    skipped_ids.insert(r.name.clone());
-                }
-            }
-        }
-
         let start = self.cache()?;
-        let before = if start.account == account {
-            snapshot(&start)
-        } else {
-            Snapshot::new()
-        };
-        let token = start.sync_token.filter(|_| start.account == account && !full);
-        // CloudKit refuses a stale token with CHANGE_TOKEN_EXPIRED, or at zone
-        // level with BAD_REQUEST ("Unknown sync continuation type"); the Notes
-        // engine recovers from the latter the same way
-        // (notes-sync/src/cloudkit/client.rs, fetch_zone_changes).
-        let delta = match &token {
-            Some(t) => match ck.all_changes(&["Reminder"], Some(t)) {
-                Ok(delta) => Some(delta),
-                Err(Error::CloudKit { code, .. }) if code == "CHANGE_TOKEN_EXPIRED" || code == "BAD_REQUEST" => None,
-                Err(e) => return Err(e),
-            },
-            None => None,
-        };
-        let (records, new_token, full) = match delta {
-            Some((records, token)) => (records, token, false),
-            None => {
-                let (records, token) = ck.all_changes(&["Reminder"], None)?;
-                (records, token, true)
+        let same = start.account == account;
+        let before = if same { snapshot(&start) } else { Snapshot::new() };
+        let own_token = start.sync_token.clone().filter(|_| same && !full);
+        let own = fetch_zone(&CloudKit::connect(self.t)?, own_token.as_deref())?;
+
+        // Others' zones: `None` when they could not be listed.
+        let mut shared_errors = Vec::new();
+        let listed = match CloudKit::shared_zones(self.t) {
+            Ok(zones) => Some(zones),
+            Err(e) if e.is_sign_in() => return Err(e),
+            Err(e) => {
+                shared_errors.push(e.to_string());
+                None
             }
         };
-
-        let mut fetched = Vec::new();
-        for r in &records {
-            match Reminder::from_record(r) {
-                Ok(p) => fetched.push(p),
+        let mut fetched_shared: Vec<(String, String, Fetched)> = Vec::new();
+        let mut failed: BTreeSet<String> = BTreeSet::new();
+        for zone in listed.iter().flatten() {
+            let owner = zone.owner.clone().expect("shared_zones lists only zones with an owner");
+            let token = start
+                .shared_zones
+                .get(&owner)
+                .and_then(|z| z.sync_token.clone())
+                .filter(|_| same && !full);
+            match fetch_zone(&CloudKit::connect_shared(self.t, zone.clone())?, token.as_deref()) {
+                Ok(f) => fetched_shared.push((owner, zone.name.clone(), f)),
+                // Unshared since it was listed: gone, as an unlisted one is.
+                Err(Error::CloudKit { code, .. }) if code == "ZONE_NOT_FOUND" => {}
+                Err(e) if e.is_sign_in() => return Err(e),
                 Err(e) => {
-                    skipped.push(e);
-                    skipped_ids.insert(r.name.clone());
+                    shared_errors.push(e.to_string());
+                    failed.insert(owner);
                 }
             }
         }
+
         let _lock = self.store.lock()?;
         // Re-read under the lock: a write may have landed meanwhile.
         let mut cache = self.cache()?;
         if cache.account != account {
             cache.reminders.clear();
             cache.lists.clear();
+            cache.shared_zones.clear();
         }
         cache.account = account;
-        let changed = records.len();
-        cache.reminders = merge(
-            &before,
-            std::mem::take(&mut cache.reminders),
-            fetched,
-            full,
-            &skipped_ids,
-        );
-        // Lists come whole each time: a skipped one keeps its cached copy.
-        lists.extend(cache.lists.drain(..).filter(|l| skipped_ids.contains(&l.id)));
+        let mut reminders = std::mem::take(&mut cache.reminders);
+        let mut cached_lists = std::mem::take(&mut cache.lists);
+        // The cached reminders and lists of one zone, taken out.
+        let mut zone_of = |owner: Option<&str>| {
+            let (zone, rest): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut reminders)
+                .into_iter()
+                .partition(|(_, r)| r.owner.as_deref() == owner);
+            reminders = rest;
+            let (lists, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut cached_lists)
+                .into_iter()
+                .partition(|l| l.owner.as_deref() == owner);
+            cached_lists = rest;
+            (zone, lists)
+        };
+        let mut out = BTreeMap::new();
+        let mut lists = Vec::new();
+        let mut fold = |f: Fetched, (current, cached): (BTreeMap<String, Reminder>, Vec<List>)| {
+            out.append(&mut merge(&before, current, f.reminders, f.full, &f.skipped_ids));
+            // Lists come whole each time: a skipped one keeps its cached copy.
+            lists.extend(f.lists);
+            lists.extend(cached.into_iter().filter(|l| f.skipped_ids.contains(&l.id)));
+        };
+        let changed = own.changed + fetched_shared.iter().map(|(_, _, f)| f.changed).sum::<usize>();
+        let full = own.full;
+        let mut skipped = own.skipped.clone();
+        cache.sync_token = own.token.clone();
+        fold(own, zone_of(None));
+        let mut shared_zones = BTreeMap::new();
+        for (owner, name, f) in fetched_shared {
+            skipped.extend(f.skipped.iter().cloned());
+            shared_zones.insert(
+                owner.clone(),
+                SharedZone {
+                    name,
+                    sync_token: f.token.clone(),
+                },
+            );
+            fold(f, zone_of(Some(&owner)));
+        }
+        // A zone that could not be read keeps what was cached of it.
+        let kept: Vec<String> = match &listed {
+            None => cache.shared_zones.keys().cloned().collect(),
+            Some(_) => failed.into_iter().collect(),
+        };
+        for owner in kept {
+            let (rs, ls) = zone_of(Some(&owner));
+            out.extend(rs);
+            lists.extend(ls);
+            if let Some(z) = cache.shared_zones.get(&owner) {
+                shared_zones.insert(owner, z.clone());
+            }
+        }
+        // What is left belongs to zones no longer shared: it goes.
         lists.sort_by_key(|l| l.name.to_lowercase());
+        cache.reminders = out;
         cache.lists = lists;
-        // With a record skipped, the next sync asks from the same token.
-        cache.sync_token = if skipped.is_empty() { Some(new_token) } else { token };
+        cache.shared_zones = shared_zones;
         cache.synced_ms = Some(now_ms());
         self.store.save_cache(&cache)?;
         Ok(SyncReport {
             lists: cache.lists.len(),
+            shared_lists: cache.lists.iter().filter(|l| l.owner.is_some()).count(),
             reminders: cache.reminders.len(),
             changed,
             full,
             skipped,
+            shared_error: (!shared_errors.is_empty()).then(|| shared_errors.join("; ")),
         })
     }
 
@@ -232,6 +286,9 @@ impl<'a> Service<'a> {
         notes: &str,
         due: Option<&Due>,
     ) -> Result<Saved<Reminder>> {
+        if let Some(list) = self.cache()?.list(list_id).filter(|l| l.owner.is_some()) {
+            return Err(Error::ReadOnly(list.name.clone()));
+        }
         let replica = self.store.replica()?;
         let ck = CloudKit::connect(self.t)?;
         let op = model::create_op(uuid, list_id, title, notes, due, &replica, now_ms());
@@ -254,6 +311,9 @@ impl<'a> Service<'a> {
     /// looked up the same way, and found gone. Returns the reminder as
     /// saved; `None` after a delete.
     pub fn update(&self, r: &Reminder, changes: &[Change]) -> Result<Saved<Option<Reminder>>> {
+        if r.owner.is_some() {
+            return Err(Error::ReadOnly(r.title.clone()));
+        }
         let replica = self.store.replica()?;
         let ck = CloudKit::connect(self.t)?;
         let write = |r: &Reminder, changes: &[Change]| {
@@ -344,6 +404,9 @@ impl<'a> Service<'a> {
     /// already has it. Returns the list as saved; `None` once deleted. A
     /// rename of a list deleted meanwhile is [`Error::Gone`].
     pub fn update_list(&self, l: &List, change: &model::ListChange) -> Result<Saved<Option<List>>> {
+        if l.owner.is_some() {
+            return Err(Error::ReadOnly(l.name.clone()));
+        }
         let replica = self.store.replica()?;
         let ck = CloudKit::connect(self.t)?;
         let write = |l: &List| {
@@ -372,6 +435,84 @@ impl<'a> Service<'a> {
             value: live,
         })
     }
+}
+
+/// What one zone's fetch brought.
+struct Fetched {
+    /// Every live list of the zone (lists come whole each time).
+    lists: Vec<List>,
+    /// The Reminder records changed since the token, read.
+    reminders: Vec<Parsed>,
+    /// Reminder records that came in (changed or gone).
+    changed: usize,
+    /// The token to ask from next time: the one asked from again when a
+    /// record was skipped.
+    token: Option<String>,
+    /// Every reminder was fetched (no token, or it was refused).
+    full: bool,
+    skipped: Vec<String>,
+    skipped_ids: BTreeSet<String>,
+}
+
+/// Every `List` of `ck`'s zone, and its `Reminder` records changed since
+/// `token` (all of them without one, or when it is refused).
+fn fetch_zone(ck: &CloudKit, token: Option<&str>) -> Result<Fetched> {
+    let (list_records, _) = ck.all_changes(&["List"], None)?;
+    let mut lists = Vec::new();
+    let mut skipped = Vec::new();
+    let mut skipped_ids = BTreeSet::new();
+    for r in &list_records {
+        match List::from_record(r) {
+            Ok(l) => lists.extend(l),
+            Err(e) => {
+                skipped.push(e);
+                skipped_ids.insert(r.name.clone());
+            }
+        }
+    }
+    // CloudKit refuses a stale token with CHANGE_TOKEN_EXPIRED, or at zone
+    // level with BAD_REQUEST ("Unknown sync continuation type"); the Notes
+    // engine recovers from the latter the same way
+    // (notes-sync/src/cloudkit/client.rs, fetch_zone_changes).
+    let delta = match token {
+        Some(t) => match ck.all_changes(&["Reminder"], Some(t)) {
+            Ok(delta) => Some(delta),
+            Err(Error::CloudKit { code, .. }) if code == "CHANGE_TOKEN_EXPIRED" || code == "BAD_REQUEST" => None,
+            Err(e) => return Err(e),
+        },
+        None => None,
+    };
+    let (records, new_token, full) = match delta {
+        Some((records, token)) => (records, token, false),
+        None => {
+            let (records, token) = ck.all_changes(&["Reminder"], None)?;
+            (records, token, true)
+        }
+    };
+    let mut reminders = Vec::new();
+    for r in &records {
+        match Reminder::from_record(r) {
+            Ok(p) => reminders.push(p),
+            Err(e) => {
+                skipped.push(e);
+                skipped_ids.insert(r.name.clone());
+            }
+        }
+    }
+    Ok(Fetched {
+        lists,
+        reminders,
+        changed: records.len(),
+        // With a record skipped, the next sync asks from the same token.
+        token: if skipped.is_empty() {
+            Some(new_token)
+        } else {
+            token.map(str::to_owned)
+        },
+        full,
+        skipped,
+        skipped_ids,
+    })
 }
 
 /// The list `id` among the records CloudKit answered with, as
@@ -545,6 +686,7 @@ mod tests {
             modified_ms: Some(modified_ms),
             change_tag: Some(tag.into()),
             tokens: None,
+            owner: None,
         }
     }
 
@@ -554,6 +696,39 @@ mod tests {
 
     fn live(r: &Reminder) -> Parsed {
         Parsed::Live(Box::new(r.clone()))
+    }
+
+    /// Nothing is written to a list someone shared with the account, nor to
+    /// its reminders: refused as `ReadOnly` before anything is sent (the
+    /// transport here is never connected).
+    #[test]
+    fn writes_to_what_others_shared_are_refused_before_sending() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_path_buf());
+        let theirs = List {
+            id: "List/FAMILY".into(),
+            name: "Family".into(),
+            owner: Some("_OWNER".into()),
+            ..List::default()
+        };
+        store
+            .save_cache(&Cache {
+                lists: vec![theirs.clone()],
+                ..Cache::default()
+            })
+            .unwrap();
+        let t = SessionTransport::default();
+        let svc = Service::new(&t, store);
+        let read_only = |e: Error| matches!(e, Error::ReadOnly(_));
+        assert!(read_only(svc.add("List/FAMILY", "Milk", "", None).unwrap_err()));
+        let mut r = rem("Reminder/BREAD", "t1", 1);
+        r.owner = Some("_OWNER".into());
+        assert!(read_only(svc.update(&r, &[Change::Completed(true)]).unwrap_err()));
+        assert!(read_only(svc.update(&r, &[Change::Deleted]).unwrap_err()));
+        let rename = model::ListChange::Name("Kin".into());
+        assert!(read_only(svc.update_list(&theirs, &rename).unwrap_err()));
+        // Nor is one of theirs the list an unnamed add goes to.
+        assert!(svc.cache().unwrap().only_list().is_none());
     }
 
     #[test]

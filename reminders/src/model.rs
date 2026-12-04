@@ -46,11 +46,14 @@ pub struct List {
     /// `IsGroup`: a group of lists in the app, not a list.
     #[serde(default)]
     pub group: bool,
-    /// Shared with other people: the record has a `share`. (Lists others
-    /// share with this account are in CloudKit's shared database, which
-    /// this app does not read.)
+    /// Shared with other people: the record has a `share`.
     #[serde(default)]
     pub shared: bool,
+    /// Someone else's list, shared with this account: their
+    /// `ownerRecordName`, the zone it is read from in CloudKit's shared
+    /// database. This app only reads such a list (see [`crate::cloudkit`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     #[serde(default)]
     pub change_tag: Option<String>,
     /// `ResolutionTokenMap` as last read, for [`list_update_op`].
@@ -89,6 +92,7 @@ impl List {
             order,
             group: r.flag("IsGroup"),
             shared: r.shared,
+            owner: r.owner.clone(),
             change_tag: r.change_tag.clone(),
             tokens: r.str("ResolutionTokenMap").map(str::to_owned),
         }))
@@ -118,6 +122,10 @@ pub struct Reminder {
     pub change_tag: Option<String>,
     /// `ResolutionTokenMap` as last read, for [`bump_tokens`].
     pub tokens: Option<String>,
+    /// In a list someone else shared with this account: its owner, as
+    /// [`List::owner`]. Such a reminder is only read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 /// What a `Reminder` record says: a live reminder, or that it is gone
@@ -177,6 +185,7 @@ impl Reminder {
             modified_ms: r.modified_ms,
             change_tag: r.change_tag.clone(),
             tokens: r.str("ResolutionTokenMap").map(str::to_owned),
+            owner: r.owner.clone(),
         })))
     }
 

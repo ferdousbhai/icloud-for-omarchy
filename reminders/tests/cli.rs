@@ -684,6 +684,164 @@ fn a_group_has_no_file() {
     assert_eq!(file_names(&dir), ["Groceries.md", "Reminders.md"]);
 }
 
+/// The cache as saved.
+fn saved_cache(env: &Env) -> Cache {
+    serde_json::from_slice(&std::fs::read(env.data().join("cache.json")).unwrap()).unwrap()
+}
+
+/// Someone (`_OWNER`) shares their list "Family" with the account, with one
+/// reminder due in an hour.
+fn share_family(env: &Env) {
+    env.state.shared_with_me(
+        "_OWNER",
+        vec![
+            fake::list("List/FAMILY", "Family", &["REM-BREAD"], "#FF2D55"),
+            fake::reminder(
+                "REM-BREAD",
+                "List/FAMILY",
+                "Bread",
+                "",
+                Some(now_ms() + 60 * MINUTE),
+                now_ms(),
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_list_shared_with_the_account_syncs_read_only_and_has_no_file() {
+    let env = start();
+    share_family(&env);
+    let out = env.json(&["sync"]);
+    assert_eq!(out["lists"], 3, "{out}");
+    assert_eq!(out["shared_lists"], 1, "{out}");
+    let cache = saved_cache(&env);
+    let family = cache.list("List/FAMILY").expect("the shared list is cached");
+    assert_eq!(family.owner.as_deref(), Some("_OWNER"));
+    let bread = &cache.reminders["Reminder/REM-BREAD"];
+    assert_eq!(
+        (bread.title.as_str(), bread.owner.as_deref()),
+        ("Bread", Some("_OWNER"))
+    );
+    // The account's own lists stay its own.
+    assert!(cache.list("List/LIST-GROCERIES").unwrap().owner.is_none());
+    // Read from the owner's zone in the shared database.
+    let zones: Vec<Value> = env
+        .sent("shared/changes/zone")
+        .iter()
+        .map(|b| b["zones"][0]["zoneID"].clone())
+        .collect();
+    assert!(!zones.is_empty());
+    assert!(
+        zones
+            .iter()
+            .all(|z| z["zoneName"] == "Reminders" && z["ownerRecordName"] == "_OWNER"),
+        "{zones:?}"
+    );
+    // It has no file, and nothing is ever written to it.
+    let dir = folder(&env);
+    assert_eq!(file_names(&dir), ["Groceries.md", "Reminders.md"]);
+    // A file named like it makes a list of the account's own.
+    std::fs::write(dir.join("Family.md"), "- [ ] Milk\n").unwrap();
+    settle(&dir.join("Family.md"));
+    env.json(&["sync"]);
+    assert!(env.sent("shared/records/modify").is_empty(), "{:?}", env.ops());
+    let created = list_writes(&env);
+    assert!(created.iter().any(|(op, _, _)| op == "create"), "{created:?}");
+    assert!(
+        saved_cache(&env)
+            .lists
+            .iter()
+            .any(|l| l.name == "Family" && l.owner.is_none())
+    );
+    assert_eq!(saved_cache(&env).reminders["Reminder/REM-BREAD"].title, "Bread");
+}
+
+#[test]
+fn a_shared_list_syncs_from_its_own_token_and_goes_when_unshared() {
+    let env = start();
+    share_family(&env);
+    env.json(&["sync"]);
+    // A reminder added by its owner comes in, asked for from the zone's token.
+    env.state.shared_with_me(
+        "_OWNER",
+        vec![fake::reminder("REM-JAM", "List/FAMILY", "Jam", "", None, now_ms())],
+    );
+    let out = env.json(&["sync"]);
+    assert_eq!(out["full"], false, "{out}");
+    let asked = env.sent("shared/changes/zone");
+    assert!(
+        asked
+            .iter()
+            .any(|b| b["zones"][0]["desiredRecordTypes"][0] == "Reminder" && b["zones"][0]["syncToken"].is_string()),
+        "{asked:?}"
+    );
+    let cache = saved_cache(&env);
+    assert_eq!(cache.reminders["Reminder/REM-JAM"].owner.as_deref(), Some("_OWNER"));
+    assert!(cache.shared_zones["_OWNER"].sync_token.is_some());
+    // The account's own full fetch does not take the shared reminders with it.
+    assert_eq!(env.json(&["sync", "--full"])["shared_lists"], 1);
+    assert!(saved_cache(&env).reminders.contains_key("Reminder/REM-JAM"));
+    // Unshared: its list and reminders go, and the account's own stay.
+    env.state.unshared("_OWNER");
+    let out = env.json(&["sync"]);
+    assert_eq!(
+        (out["lists"].clone(), out["shared_lists"].clone()),
+        (json!(2), json!(0))
+    );
+    let cache = saved_cache(&env);
+    assert!(cache.list("List/FAMILY").is_none());
+    assert!(cache.reminders.values().all(|r| r.owner.is_none()));
+    assert!(cache.shared_zones.is_empty());
+    assert!(cache.reminders.contains_key("Reminder/REM-MILK"));
+}
+
+#[test]
+fn a_shared_zone_unshared_between_listing_and_reading_is_dropped_not_failed() {
+    let env = start();
+    share_family(&env);
+    // Listed by changes/database, then ZONE_NOT_FOUND when read.
+    env.state.listed_but_gone("_GONE");
+    let out = env.json(&["sync"]);
+    assert_eq!(out["shared_lists"], 1, "{out}");
+    assert!(out.get("warning").is_none(), "{out}");
+    assert!(
+        env.sent("shared/changes/zone")
+            .iter()
+            .any(|b| b["zones"][0]["zoneID"]["ownerRecordName"] == "_GONE")
+    );
+    assert_eq!(saved_cache(&env).shared_zones.keys().collect::<Vec<_>>(), ["_OWNER"]);
+}
+
+#[test]
+fn shared_lists_that_cannot_be_read_keep_what_was_cached_and_say_so() {
+    let env = start();
+    share_family(&env);
+    env.json(&["sync"]);
+    // The shared database fails; the account's own reminders still sync.
+    *env.state.shared_fails.lock().unwrap() = true;
+    env.state.put(fake::reminder(
+        "REM-TEA",
+        "List/LIST-GROCERIES",
+        "Tea",
+        "",
+        None,
+        now_ms(),
+    ));
+    let out = env.json(&["sync"]);
+    assert!(
+        out["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("lists shared with you were not synced")),
+        "{out}"
+    );
+    assert_eq!(out["shared_lists"], 1, "{out}");
+    let cache = saved_cache(&env);
+    assert!(cache.reminders.contains_key("Reminder/REM-TEA"));
+    assert_eq!(cache.reminders["Reminder/REM-BREAD"].owner.as_deref(), Some("_OWNER"));
+    assert!(cache.shared_zones.contains_key("_OWNER"));
+}
+
 #[test]
 fn a_list_making_a_run_ended_in_is_made_once() {
     for point in ["list-create-pending", "list-created"] {

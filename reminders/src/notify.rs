@@ -145,6 +145,7 @@ mod tests {
             modified_ms: modified.map(ms),
             change_tag: None,
             tokens: None,
+            owner: None,
         }
     }
 

@@ -399,7 +399,7 @@ they fail with the engine's codes, below.
 
 | Kind | Codes |
 |---|---|
-| other | `io`, `error` (also a record or zone CloudKit refused), `http` (a 4xx), `folder_unsettled` (`leave` found the folder not in step with iCloud: nothing was left), `omacloud`/`omacloud_<code>` (`leave`: Omacloud failed, with its own code); also `sync` with its data when the folder step reported a problem (`folder.restored` or `folder.warnings` not empty) |
+| other | `io`, `error` (also a record or zone CloudKit refused), `read_only` (a change to a list someone shared with you, or to one of its reminders: this app only reads those), `http` (a 4xx), `folder_unsettled` (`leave` found the folder not in step with iCloud: nothing was left), `omacloud`/`omacloud_<code>` (`leave`: Omacloud failed, with its own code); also `sync` with its data when the folder step reported a problem (`folder.restored` or `folder.warnings` not empty) |
 | usage | `usage` (also `leave` without `--yes` where nobody can be asked) |
 | a person acts | `sign_in_required`, `session_rejected`; `left_icloud` (`sync` once the reminders left iCloud on this computer); `leave`'s `omacloud_missing` (install Omacloud), `omacloud_not_set_up` (`omacloud init`), `omacloud_folder_off` (Omacloud does not sync `~/Documents` here: `omacloud folders add ~/Documents`) |
 | not found | `not_found` |
@@ -743,10 +743,16 @@ what it did.
     list's file, and the list is not shared with other people. Otherwise
     nothing is deleted and the file is written back, said in
     `folder.lists_kept`, `folder.warnings` and a notification.
-  - Groups, sections, lists others share with you, alerts, priority and
-    flags are not in the files: change them in the app or on an Apple
-    device. A list made in the app with the name of a file already there
-    takes that file, and its lines are added to it.
+  - Groups, sections, alerts, priority and flags are not in the files:
+    change them in the app or on an Apple device. A list made in the app
+    with the name of a file already there takes that file, and its lines
+    are added to it.
+  - A list someone else shared with you is synced (from their zone in
+    iCloud's shared database) and shown in the window, marked as shared, but
+    has no file and is only read here: change it in Apple's Reminders. A
+    file named like it makes a list of your own. One no longer shared goes,
+    with its reminders, at the next sync. `sync` counts them in
+    `shared_lists`.
 - A file found in the folder before this computer wrote it (or with
   `folder.json` gone) only adds. Syncthing conflict copies
   (`Groceries.sync-conflict-….md`) give only ticks of open reminders and
@@ -756,7 +762,7 @@ what it did.
 
 ```console
 $ icloud-reminders --quiet sync
-{"lists":2,"reminders":5,"changed":0,"full":false,
+{"lists":2,"shared_lists":0,"reminders":5,"changed":0,"full":false,
  "folder":{"added":1,"edited":1,"deleted":1,"written":["Groceries.md"],"restored":[],"warnings":[],
   "lists_created":["Hardware"],"lists_renamed":[{"from":"Groceries","to":"Food"}],
   "lists_deleted":[{"list":"Old","file":"Old.md","reminders":3}],"lists_kept":[]}}
@@ -783,7 +789,7 @@ iCloud keeps its copy as it was; nothing there is deleted.
 ```console
 $ icloud-reminders --quiet leave --yes
 {"folder":"/home/me/Documents/Reminders","left_at":1795000000,"already":false,"omacloud_synced":true,
- "lost":{"completed_long_ago":12,"alerts":2,"priority":1,"flagged":0,"lists_with_colour":3,"shared_lists":0,"groups":0}}
+ "lost":{"completed_long_ago":12,"alerts":2,"priority":1,"flagged":0,"lists_with_colour":3,"shared_lists":0,"groups":0,"lists_shared_with_you":0}}
 ```
 
 1. Omacloud must be installed, set up and syncing `~/Documents`; each
@@ -952,11 +958,11 @@ Its error codes are in the table under [Error codes](#error-codes).
 
 | Command | `data` |
 |---|---|
-| `sync` | `{lists, reminders, changed, full, folder}`: `folder` is `{added, edited, deleted, written:[file], restored:[{list, file, kept}], warnings:[text], lists_created:[name], lists_renamed:[{from, to}], lists_deleted:[{list, file, reminders}], lists_kept:[{list, file, why}]}`, what the files in `~/Documents/Reminders` changed in iCloud, the files written, the files put back because they no longer listed `kept` reminders that were most of their list, each problem (a list whose run failed, a conflict copy removed unread or left, a file of a deleted list left, a new file not made into a list or still settling, a removed list file written back), the lists made from new files, renamed after their files, and deleted with their removed files (`reminders`: how many went with it), and the lists whose removed file was written back instead (`why`); or null with no home directory. Exit 1 with the data when `restored` or `warnings` is not empty |
+| `sync` | `{lists, shared_lists, reminders, changed, full, folder}` (`lists` counts every list; `shared_lists` those of them someone else shared with you, which are only read): `folder` is `{added, edited, deleted, written:[file], restored:[{list, file, kept}], warnings:[text], lists_created:[name], lists_renamed:[{from, to}], lists_deleted:[{list, file, reminders}], lists_kept:[{list, file, why}]}`, what the files in `~/Documents/Reminders` changed in iCloud, the files written, the files put back because they no longer listed `kept` reminders that were most of their list, each problem (a list whose run failed, a conflict copy removed unread or left, a file of a deleted list left, a new file not made into a list or still settling, a removed list file written back), the lists made from new files, renamed after their files, and deleted with their removed files (`reminders`: how many went with it), and the lists whose removed file was written back instead (`why`); or null with no home directory. Exit 1 with the data when `restored` or `warnings` is not empty |
 | `background` | `{synced, sync_error, notified:[{id, title}], folder}`; exit 0 also when the sync failed (`sync_error` says why). `folder` as for `sync` (null when changed files are waiting for a sync; a new file still settling is not named here); a folder run that failed is one entry in its `warnings` |
 | `background` (after `leave`) | `{synced: false, sync_error: null, notified:[{list, title}], folder: null, left: true, pinned:[file]}`: no request to iCloud; `pinned` names the files whose relative due dates were written as dates |
-| `leave` | `{folder, left_at, already, omacloud_synced, lost}`: `left_at` in seconds since the epoch; `already` when it had left before (then `lost` is null); `lost` is `{completed_long_ago, alerts, priority, flagged, lists_with_colour, shared_lists, groups}`, what stays behind in iCloud |
-| (syncs) | `sync` and `background` also carry `warning` naming the records (`Reminder/<UUID>: why`) a sync skipped because it couldn't read them; the rest synced, the skipped ones keep their cached copy; that alone still exits 0 |
+| `leave` | `{folder, left_at, already, omacloud_synced, lost}`: `left_at` in seconds since the epoch; `already` when it had left before (then `lost` is null); `lost` is `{completed_long_ago, alerts, priority, flagged, lists_with_colour, shared_lists, groups, lists_shared_with_you}`, what stays behind in iCloud (`lists_shared_with_you`: others' lists, which have no file) |
+| (syncs) | `sync` and `background` also carry `warning` naming the records (`Reminder/<UUID>: why`) a sync skipped because it couldn't read them; the rest synced, the skipped ones keep their cached copy; that alone still exits 0. It also says when lists shared with you could not be read: they keep their cached copy, your own lists synced, and that alone exits 0 too |
 
 ### Status files for the bar widget
 
