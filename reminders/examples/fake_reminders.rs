@@ -13,6 +13,11 @@
 //! update to `Deleted = 1`), and a list's `Name` is refused without
 //! `isEncrypted`, as Skykeep found CloudKit does (see `src/model.rs`). A
 //! list shared with other people carries a `share` ([`State::share`]).
+//! The shared database holds the zones other people shared with the account
+//! ([`State::shared_with_me`]), by owner: `changes/database` lists them,
+//! `changes/zone` and `records/lookup` read one (`ZONE_NOT_FOUND` once it is
+//! unshared), and a `records/modify` there is refused, since the app never
+//! writes one. Those requests are recorded as `shared/<op>`.
 //! Every request is recorded: `GET /fake/requests` lists them. `/fake/sign-out`
 //! signs the account out, until the app's Sign In (`/mock/reauthenticate`).
 //! A write of a reminder whose title starts with `Slow` is applied at once
@@ -25,7 +30,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 
-use icloud_reminders::cloudkit::DB_PATH;
+use icloud_reminders::cloudkit::{DB_PATH, SHARED_DB_PATH};
 
 #[derive(Clone)]
 struct Stored {
@@ -60,6 +65,13 @@ fn is_slow(sent: &Value) -> bool {
 #[derive(Default)]
 pub struct State {
     zone: Mutex<Zone>,
+    /// The zones others shared with the account, by `ownerRecordName`.
+    shared: Mutex<BTreeMap<String, Zone>>,
+    /// Owners whose zone changes/database lists but which is gone when read
+    /// (`ZONE_NOT_FOUND`): unshared between the two calls.
+    listed_gone: Mutex<Vec<String>>,
+    /// Answer every shared-database call with a server error.
+    pub shared_fails: Mutex<bool>,
     requests: Mutex<Vec<Value>>,
     /// Answer 421 to everything: a signed-out account.
     pub signed_out: Mutex<bool>,
@@ -174,6 +186,33 @@ impl State {
         self.put(record);
     }
 
+    /// Someone else (`owner`) shares their `Reminders` zone with the account,
+    /// holding `records` (as [`list`] and [`reminder`] make them).
+    #[allow(dead_code)] // The tests share zones; the example does not.
+    pub fn shared_with_me(&self, owner: &str, records: Vec<Value>) {
+        let mut shared = self.shared.lock().unwrap();
+        let zone = shared.entry(owner.to_owned()).or_default();
+        for mut record in records {
+            zone.seq += 1;
+            record["recordChangeTag"] = json!(format!("tag-{}", zone.seq));
+            let name = record["recordName"].as_str().unwrap().to_owned();
+            let seq = zone.seq;
+            zone.records.insert(name, Stored { seq, record });
+        }
+    }
+
+    /// `owner` stops sharing their zone with the account.
+    #[allow(dead_code)] // The tests unshare zones; the example does not.
+    pub fn unshared(&self, owner: &str) {
+        self.shared.lock().unwrap().remove(owner);
+    }
+
+    /// `owner`'s zone is listed but gone when read (see [`State::listed_gone`]).
+    #[allow(dead_code)] // The tests use it; the example does not.
+    pub fn listed_but_gone(&self, owner: &str) {
+        self.listed_gone.lock().unwrap().push(owner.to_owned());
+    }
+
     /// A record as the server holds it now.
     pub fn record(&self, name: &str) -> Option<Value> {
         self.zone.lock().unwrap().records.get(name).map(|s| s.record.clone())
@@ -197,6 +236,41 @@ impl State {
     }
 
     fn changes(&self, sent: &Value) -> Value {
+        let z = self.zone.lock().unwrap();
+        self.changes_in(&z, sent)
+    }
+
+    /// The shared database's changes/database: every zone shared with the
+    /// account (the token is not read: the listing is always whole).
+    fn shared_zones(&self) -> Value {
+        let mut owners: Vec<String> = self.shared.lock().unwrap().keys().cloned().collect();
+        owners.extend(self.listed_gone.lock().unwrap().iter().cloned());
+        let zones: Vec<Value> = owners
+            .iter()
+            .map(|owner| json!({ "zoneID": { "zoneName": "Reminders", "ownerRecordName": owner, "zoneType": "REGULAR_CUSTOM_ZONE" } }))
+            .collect();
+        json!({ "zones": zones, "syncToken": "db-tok", "moreComing": false })
+    }
+
+    /// A shared zone's answer to `sent`, by the owner its `zoneID` names; a
+    /// zone no longer shared is `ZONE_NOT_FOUND`.
+    fn in_shared(&self, sent: &Value, zone_id: &Value, f: impl FnOnce(&Zone) -> Value) -> Value {
+        let shared = self.shared.lock().unwrap();
+        match zone_id["ownerRecordName"].as_str().and_then(|o| shared.get(o)) {
+            Some(z) => f(z),
+            None => {
+                let refused =
+                    json!({ "zoneID": zone_id, "serverErrorCode": "ZONE_NOT_FOUND", "reason": "zone not found" });
+                if sent.get("zones").is_some() {
+                    json!({ "zones": [refused] })
+                } else {
+                    refused
+                }
+            }
+        }
+    }
+
+    fn changes_in(&self, z: &Zone, sent: &Value) -> Value {
         let zone_req = &sent["zones"][0];
         let types: Vec<&str> = zone_req["desiredRecordTypes"]
             .as_array()
@@ -229,7 +303,6 @@ impl State {
             0 => limit,
             n => n.min(limit),
         };
-        let z = self.zone.lock().unwrap();
         let mut changed: Vec<&Stored> = z
             .records
             .values()
@@ -259,6 +332,75 @@ impl State {
 
     fn lookup(&self, sent: &Value) -> Value {
         let z = self.zone.lock().unwrap();
+        lookup_in(&z, sent)
+    }
+
+    fn modify(&self, sent: &Value) -> Value {
+        let mut z = self.zone.lock().unwrap();
+        modify_in(&mut z, sent)
+    }
+
+    fn route(&self, path: &str, sent: &Value) -> (u16, Value) {
+        let path = path.split('?').next().unwrap_or(path);
+        if path == "/mock/reauthenticate" {
+            *self.signed_out.lock().unwrap() = false;
+            return (200, json!({ "ok": true }));
+        }
+        if path == "/fake/requests" {
+            return (200, json!(self.requests()));
+        }
+        if path == "/fake/sign-out" {
+            *self.signed_out.lock().unwrap() = true;
+            return (200, json!({ "ok": true }));
+        }
+        if *self.signed_out.lock().unwrap() {
+            return (421, Value::Null);
+        }
+        if let Some(op) = path.strip_prefix(SHARED_DB_PATH).map(|p| p.trim_start_matches('/')) {
+            self.requests
+                .lock()
+                .unwrap()
+                .push(json!({ "op": format!("shared/{op}"), "body": sent }));
+            if *self.shared_fails.lock().unwrap() {
+                return (503, json!({ "error": "the shared database is unavailable" }));
+            }
+            return match op {
+                "changes/database" => (200, self.shared_zones()),
+                "changes/zone" => (
+                    200,
+                    self.in_shared(sent, &sent["zones"][0]["zoneID"], |z| self.changes_in(z, sent)),
+                ),
+                "records/lookup" => (200, self.in_shared(sent, &sent["zoneID"], |z| lookup_in(z, sent))),
+                // The app only reads what others share.
+                _ => (403, json!({ "error": "this fake refuses writes to a shared zone" })),
+            };
+        }
+        let Some(op) = path.strip_prefix(DB_PATH).map(|p| p.trim_start_matches('/')) else {
+            return (404, json!({ "error": "not found" }));
+        };
+        self.requests.lock().unwrap().push(json!({ "op": op, "body": sent }));
+        match op {
+            "changes/zone" => (200, self.changes(sent)),
+            "records/lookup" => (200, self.lookup(sent)),
+            "records/modify" => {
+                let number = self.requests().iter().filter(|r| r["op"] == "records/modify").count();
+                let reply = self.modify(sent);
+                if is_slow(sent) {
+                    std::thread::sleep(SLOW_WRITE);
+                    eprintln!("answered a slow write");
+                }
+                while *self.hold_modify.lock().unwrap() == Some(number) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                (200, reply)
+            }
+            _ => (404, json!({ "error": "not found" })),
+        }
+    }
+}
+
+fn lookup_in(z: &Zone, sent: &Value) -> Value {
+    {
         let records: Vec<Value> = sent["records"]
             .as_array()
             .into_iter()
@@ -271,9 +413,10 @@ impl State {
             .collect();
         json!({ "records": records })
     }
+}
 
-    fn modify(&self, sent: &Value) -> Value {
-        let mut z = self.zone.lock().unwrap();
+fn modify_in(z: &mut Zone, sent: &Value) -> Value {
+    {
         let ops = sent["operations"].as_array().cloned().unwrap_or_default();
         // Check every operation first: an atomic batch applies all or none.
         let mut errors = Vec::new();
@@ -339,45 +482,6 @@ impl State {
             z.records.insert(name, Stored { seq, record: stored });
         }
         json!({ "records": out })
-    }
-
-    fn route(&self, path: &str, sent: &Value) -> (u16, Value) {
-        let path = path.split('?').next().unwrap_or(path);
-        if path == "/mock/reauthenticate" {
-            *self.signed_out.lock().unwrap() = false;
-            return (200, json!({ "ok": true }));
-        }
-        if path == "/fake/requests" {
-            return (200, json!(self.requests()));
-        }
-        if path == "/fake/sign-out" {
-            *self.signed_out.lock().unwrap() = true;
-            return (200, json!({ "ok": true }));
-        }
-        if *self.signed_out.lock().unwrap() {
-            return (421, Value::Null);
-        }
-        let Some(op) = path.strip_prefix(DB_PATH).map(|p| p.trim_start_matches('/')) else {
-            return (404, json!({ "error": "not found" }));
-        };
-        self.requests.lock().unwrap().push(json!({ "op": op, "body": sent }));
-        match op {
-            "changes/zone" => (200, self.changes(sent)),
-            "records/lookup" => (200, self.lookup(sent)),
-            "records/modify" => {
-                let number = self.requests().iter().filter(|r| r["op"] == "records/modify").count();
-                let reply = self.modify(sent);
-                if is_slow(sent) {
-                    std::thread::sleep(SLOW_WRITE);
-                    eprintln!("answered a slow write");
-                }
-                while *self.hold_modify.lock().unwrap() == Some(number) {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                (200, reply)
-            }
-            _ => (404, json!({ "error": "not found" })),
-        }
     }
 }
 

@@ -3,6 +3,17 @@
 //! POST of a JSON body to
 //! `{ckdatabasews}/database/1/com.apple.reminders/production/private/<op>`.
 //!
+//! Lists other people shared with the account are in their owners' zones,
+//! which CloudKit serves from the shared database (`…/production/shared`):
+//! `changes/database` there lists them, and each is then read as the private
+//! zone is, its `zoneID` naming the owner (`ownerRecordName`). The Notes
+//! engine reads shared folders the same way (notes-sync,
+//! `fetch_shared_zone_ids`), on answers measured there. This account's shared
+//! database answered Reminders' `changes/database` in that shape (`{zones,
+//! syncToken, moreComing}`, 2026-12-04) but held no list to read, so the
+//! records in a shared zone are taken to be the private zone's `List` and
+//! `Reminder`. This app only reads the shared zones: it writes nothing there.
+//!
 //! The request shapes are timlaing/pyicloud's Reminders service
 //! (`services/reminders/{client,_reads,_writes}.py`), the only public
 //! description of them; Reminders left CalDAV for this store in iOS 13.
@@ -14,6 +25,8 @@ use serde_json::{Map, Value, json};
 pub use icloud_app::SessionTransport;
 
 pub const DB_PATH: &str = "/database/1/com.apple.reminders/production/private";
+/// Where the zones other people shared with the account are.
+pub const SHARED_DB_PATH: &str = "/database/1/com.apple.reminders/production/shared";
 pub const ZONE: &str = "Reminders";
 /// Records per changes/zone page (pyicloud asks for 200 too).
 const PAGE_LIMIT: u64 = 200;
@@ -32,6 +45,12 @@ pub enum Error {
     /// The reminder a write was for has been deleted on another device.
     #[error("\"{0}\" has been deleted")]
     Gone(String),
+    /// A write to a list someone else shared with the account, or to one of
+    /// its reminders: this app only reads those.
+    #[error(
+        "\"{0}\" is in a list someone shared with you, which this app can only read: change it in Apple's Reminders"
+    )]
+    ReadOnly(String),
     #[error("{0}")]
     Other(String),
 }
@@ -81,6 +100,9 @@ pub struct Record {
     /// other people has (CloudKit Web Services' record dictionary names the
     /// share record there).
     pub shared: bool,
+    /// Read from a zone someone else shared with the account: its owner
+    /// ([`Zone::owner`]). Set by the [`CloudKit`] that read it.
+    pub owner: Option<String>,
 }
 
 impl Record {
@@ -99,6 +121,7 @@ impl Record {
             modified_ms: v.pointer("/modified/timestamp").and_then(Value::as_i64),
             error,
             shared: v.get("share").is_some_and(|s| !s.is_null()),
+            owner: None,
         })
     }
 
@@ -148,24 +171,127 @@ pub struct ZoneChanges {
     pub more_coming: bool,
 }
 
+/// A zone of reminders: the account's own (`owner` none, in the private
+/// database), or one someone else shared with it (in the shared database,
+/// `owner` their `ownerRecordName`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Zone {
+    pub name: String,
+    pub owner: Option<String>,
+}
+
+impl Zone {
+    /// The account's own `Reminders` zone.
+    pub fn private() -> Zone {
+        Zone {
+            name: ZONE.to_owned(),
+            owner: None,
+        }
+    }
+
+    /// The `zoneID` CloudKit takes: the owner named for a shared zone.
+    pub fn id(&self) -> Value {
+        match &self.owner {
+            None => json!({ "zoneName": self.name, "zoneType": "REGULAR_CUSTOM_ZONE" }),
+            Some(owner) => {
+                json!({ "zoneName": self.name, "ownerRecordName": owner, "zoneType": "REGULAR_CUSTOM_ZONE" })
+            }
+        }
+    }
+}
+
 pub struct CloudKit<'t> {
     t: &'t SessionTransport,
     base: String,
+    zone: Zone,
 }
 
+/// The account's own zone's `zoneID`.
 pub fn zone_id() -> Value {
-    json!({ "zoneName": ZONE, "zoneType": "REGULAR_CUSTOM_ZONE" })
+    Zone::private().id()
+}
+
+fn database_root(t: &SessionTransport) -> Result<String> {
+    let root = t
+        .service_url("ckdatabasews")?
+        .ok_or_else(|| Error::Other("iCloud did not offer the ckdatabasews service for this account".into()))?;
+    Ok(root.trim_end_matches('/').to_owned())
 }
 
 impl<'t> CloudKit<'t> {
+    /// The account's own zone.
     pub fn connect(t: &'t SessionTransport) -> Result<Self> {
-        let root = t
-            .service_url("ckdatabasews")?
-            .ok_or_else(|| Error::Other("iCloud did not offer the ckdatabasews service for this account".into()))?;
         Ok(Self {
             t,
-            base: format!("{}{DB_PATH}", root.trim_end_matches('/')),
+            base: format!("{}{DB_PATH}", database_root(t)?),
+            zone: Zone::private(),
         })
+    }
+
+    /// A zone someone else shared with the account, to read.
+    pub fn connect_shared(t: &'t SessionTransport, zone: Zone) -> Result<Self> {
+        Ok(Self {
+            t,
+            base: format!("{}{SHARED_DB_PATH}", database_root(t)?),
+            zone,
+        })
+    }
+
+    /// The zones other people shared with the account: the shared database's
+    /// `changes/database` from the start, page by page. A zone marked
+    /// `deleted` or `purged` (no longer shared) is left out, and one listed
+    /// twice is one. A page that says more is coming without a new token is
+    /// an error, never asked for again (as notes-sync does).
+    pub fn shared_zones(t: &SessionTransport) -> Result<Vec<Zone>> {
+        let url = format!(
+            "{}{SHARED_DB_PATH}/changes/database?remapEnums=true&getCurrentSyncToken=true",
+            database_root(t)?
+        );
+        let mut zones: Vec<Zone> = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let body = match &token {
+                Some(t) => json!({ "syncToken": t }),
+                None => json!({}),
+            };
+            let v = t.post_json(&url, &body)?;
+            server_error(&v)?;
+            let listed = v
+                .get("zones")
+                .and_then(Value::as_array)
+                .ok_or_else(|| Error::Other("the shared database's changes/database returned no zones".into()))?;
+            for z in listed {
+                let id = z.get("zoneID");
+                let Some(name) = id.and_then(|id| id.get("zoneName")).and_then(Value::as_str) else {
+                    return Err(Error::Other("the shared database listed a zone with no name".into()));
+                };
+                let zone = Zone {
+                    name: name.to_owned(),
+                    owner: id
+                        .and_then(|id| id.get("ownerRecordName"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                };
+                let gone = [z.get("deleted"), z.get("purged")]
+                    .into_iter()
+                    .any(|f| f.and_then(Value::as_bool) == Some(true));
+                zones.retain(|known| *known != zone);
+                // A shared zone always has an owner; one without is not read.
+                if !gone && zone.owner.is_some() {
+                    zones.push(zone);
+                }
+            }
+            let next = v.get("syncToken").and_then(Value::as_str).map(str::to_owned);
+            if v.get("moreComing").and_then(Value::as_bool) != Some(true) {
+                return Ok(zones);
+            }
+            if next.is_none() || next == token {
+                return Err(Error::Other(
+                    "the shared database said more zones are coming without a new syncToken".into(),
+                ));
+            }
+            token = next;
+        }
     }
 
     /// The session appends its client params (clientBuildNumber, dsid, ...).
@@ -180,7 +306,7 @@ impl<'t> CloudKit<'t> {
     /// zone). A zone-level error (an expired token) is returned, so the
     /// caller can start over without one.
     pub fn zone_changes(&self, types: &[&str], token: Option<&str>) -> Result<ZoneChanges> {
-        let mut zone = json!({ "zoneID": zone_id(), "desiredRecordTypes": types, "reverse": false });
+        let mut zone = json!({ "zoneID": self.zone.id(), "desiredRecordTypes": types, "reverse": false });
         if let Some(t) = token {
             zone["syncToken"] = json!(t);
         }
@@ -192,7 +318,7 @@ impl<'t> CloudKit<'t> {
             .ok_or_else(|| Error::Other("changes/zone returned no zone".into()))?;
         server_error(z)?;
         Ok(ZoneChanges {
-            records: records_of(z),
+            records: self.owned(records_of(z)),
             sync_token: z
                 .get("syncToken")
                 .and_then(Value::as_str)
@@ -217,14 +343,30 @@ impl<'t> CloudKit<'t> {
     /// Records by name (missing ones come back with an error code).
     pub fn lookup(&self, names: &[&str]) -> Result<Vec<Record>> {
         let records: Vec<Value> = names.iter().map(|n| json!({ "recordName": n })).collect();
-        let v = self.post("records/lookup", &json!({ "records": records, "zoneID": zone_id() }))?;
-        Ok(records_of(&v))
+        let v = self.post(
+            "records/lookup",
+            &json!({ "records": records, "zoneID": self.zone.id() }),
+        )?;
+        Ok(self.owned(records_of(&v)))
+    }
+
+    /// The records this client read, marked with its zone's owner.
+    fn owned(&self, mut records: Vec<Record>) -> Vec<Record> {
+        for r in &mut records {
+            r.owner.clone_from(&self.zone.owner);
+        }
+        records
     }
 
     /// One records/modify of `operations`, atomic. Returns the records
     /// CloudKit answered with; a per-record refusal is the error.
     pub fn modify(&self, operations: Vec<Value>) -> Result<Vec<Record>> {
-        let body = json!({ "operations": operations, "zoneID": zone_id(), "atomic": true });
+        if self.zone.owner.is_some() {
+            return Err(Error::Other(
+                "this app does not write to a list someone shared with you".into(),
+            ));
+        }
+        let body = json!({ "operations": operations, "zoneID": self.zone.id(), "atomic": true });
         let records = records_of(&self.post("records/modify", &body)?);
         if let Some((code, reason)) = records.iter().find_map(|r| r.error.clone()) {
             return Err(Error::CloudKit { code, reason });

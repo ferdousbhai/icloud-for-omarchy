@@ -33,9 +33,10 @@
 //! The files are the lists, as in Apple's app, and the file name is the
 //! list's name; the `# Title` line is written for whoever reads the file and
 //! is not read (a heading is layout). A group, a list's sections and a list
-//! shared with this account by someone else have no file (the last are in
-//! CloudKit's shared database, which this app does not read): those are
-//! made and changed in the app. [`lists_from_files`] does what the files
+//! shared with this account by someone else have no file: the first two are
+//! made and changed in the app, and the last, read from CloudKit's shared
+//! database, is shown in the window and changed only in Apple's Reminders
+//! (a file's line deletes must never reach someone else's list). [`lists_from_files`] does what the files
 //! ask before any list's lines are read:
 //!
 //! - A new `.md` file (not hidden, not a conflict copy or temp file, not a
@@ -1349,6 +1350,12 @@ fn renamed(dir: &Path, ls: &mut ListState, to: String) {
     ls.was.push(std::mem::replace(&mut ls.file, to));
 }
 
+/// Whether `list` is kept as a file: not a group (no list), and not a list
+/// someone else shared with this account (only read; see [`crate::cloudkit`]).
+fn has_file(list: &List) -> bool {
+    !list.group && list.owner.is_none()
+}
+
 /// The list, other than `except`, whose file `name` is or would be, and
 /// whether it has a file yet: a new file of that name is not another list.
 fn holder<'c>(state: &State, lists: &[&'c List], name: &str, except: Option<&str>) -> Option<(&'c List, bool)> {
@@ -1453,7 +1460,7 @@ fn lists_from_files(
     }
 
     let cache = svc.cache()?;
-    let lists: Vec<&List> = cache.lists.iter().filter(|l| !l.group).collect();
+    let lists: Vec<&List> = cache.lists.iter().filter(|l| has_file(l)).collect();
     let list_of = |id: &str| lists.iter().find(|l| l.id == id).copied();
 
     // A rename a killed run sent: done when iCloud has the name and the
@@ -1773,9 +1780,9 @@ pub fn sync(svc: &Service, dir: &Path, state: &mut State, now: &Zoned) -> Result
     }
 
     let waits = lists_from_files(svc, dir, existed, state, now, &mut report)?;
-    // A group is not a list: it has no file.
+    // A group, and a list someone shared with this account, have no file.
     let mut cache = svc.cache()?;
-    cache.lists.retain(|l| !l.group);
+    cache.lists.retain(has_file);
 
     // A list gone from iCloud: its file goes too, unless it was changed.
     state.left.retain(|file| dir.join(file).exists());
@@ -2006,6 +2013,7 @@ mod tests {
             modified_ms: Some(1),
             change_tag: Some("t".into()),
             tokens: None,
+            owner: None,
         }
     }
 

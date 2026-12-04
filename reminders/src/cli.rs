@@ -51,6 +51,8 @@ list, and removing one deletes its list and its reminders (once gone on two
 runs at least 50 seconds apart; not when another list file went too, the
 folder is empty, or the list is shared: the file is then written back).
 Groups, sections, subtasks, alerts, priority and flags are made in the app.
+Lists someone else shared with you are synced and shown in the window, but
+have no file and are only read: change them in Apple's Reminders.
 The timer applies a changed file within a minute; sync applies it now and
 reports what it did.
 
@@ -79,6 +81,8 @@ code says what failed:
   omacloud_missing, omacloud_not_set_up, omacloud_folder_off
                         leave: what Omacloud lacks (the hint names the command)
   not_found             the reminder or list is gone
+  read_only             the reminder or list is in a list someone shared
+                        with you, which this app only reads
   offline, keyring_unavailable (unlock the keyring holding the session),
   bad_response (iCloud answered with something unreadable), http (a 5xx
   says iCloud has trouble; a 4xx no hint), error";
@@ -208,6 +212,7 @@ fn cloud_error(e: cloudkit::Error) -> Failure {
     match e {
         C::Session(e) => session_failure(&e),
         C::Gone(_) => CliError::new("not_found", EXIT_ERROR, e.to_string()),
+        C::ReadOnly(_) => CliError::new("read_only", EXIT_ERROR, e.to_string()),
         C::CloudKit { .. } | C::Other(_) => other(e.to_string()),
     }
 }
@@ -542,14 +547,19 @@ impl Cli<'_> {
         }
         let mut out = json!({
             "lists": report.lists,
+            "shared_lists": report.shared_lists,
             "reminders": report.reminders,
             "changed": report.changed,
             "full": report.full,
             "folder": folder_report.as_ref().map_or(Value::Null, folder_json),
         });
         warn(&mut out, report.warning());
+        let shared = match report.shared_lists {
+            0 => String::new(),
+            n => format!(" ({n} shared with you, read-only)"),
+        };
         let mut text = format!(
-            "Synced: {} lists, {} reminders ({} changed{})",
+            "Synced: {} lists{shared}, {} reminders ({} changed{})",
             report.lists,
             report.reminders,
             report.changed,
@@ -683,18 +693,22 @@ struct Lost {
     lists_with_colour: usize,
     shared_lists: usize,
     groups: usize,
+    /// Lists someone else shared with the account: they have no file.
+    lists_shared_with_you: usize,
 }
 
 impl Lost {
     fn of(cache: &Cache, now_ms: i64) -> Lost {
-        let lists: Vec<_> = cache.lists.iter().filter(|l| !l.group).collect();
+        let own: Vec<_> = cache.lists.iter().filter(|l| l.owner.is_none()).collect();
+        let lists: Vec<_> = own.iter().filter(|l| !l.group).collect();
         let mut lost = Lost {
             lists_with_colour: lists.iter().filter(|l| l.color.is_some()).count(),
             shared_lists: lists.iter().filter(|l| l.shared).count(),
-            groups: cache.lists.iter().filter(|l| l.group).count(),
+            groups: own.iter().filter(|l| l.group).count(),
+            lists_shared_with_you: cache.lists.iter().filter(|l| l.owner.is_some()).count(),
             ..Lost::default()
         };
-        for r in cache.reminders.values() {
+        for r in cache.reminders.values().filter(|r| r.owner.is_none()) {
             if r.completed && r.completed_ms.is_none_or(|ms| now_ms - ms >= folder::KEEP_DONE_MS) {
                 lost.completed_long_ago += 1;
                 continue;
@@ -715,6 +729,7 @@ impl Lost {
             "lists_with_colour": self.lists_with_colour,
             "shared_lists": self.shared_lists,
             "groups": self.groups,
+            "lists_shared_with_you": self.lists_shared_with_you,
         })
     }
 
@@ -728,6 +743,7 @@ impl Lost {
             (self.lists_with_colour, "list colours"),
             (self.shared_lists, "lists' sharing"),
             (self.groups, "groups"),
+            (self.lists_shared_with_you, "lists shared with you"),
         ]
         .into_iter()
         .filter(|(n, _)| *n > 0)
@@ -834,6 +850,7 @@ mod tests {
         };
         assert_eq!(code(refused), ("error".into(), 1));
         assert_eq!(code(cloudkit::Error::Gone("x".into())), ("not_found".into(), 1));
+        assert_eq!(code(cloudkit::Error::ReadOnly("x".into())), ("read_only".into(), 1));
         assert_eq!(code(cloudkit::Error::Other("x".into())), ("error".into(), 1));
     }
 }

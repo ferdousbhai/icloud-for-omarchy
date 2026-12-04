@@ -37,15 +37,29 @@ const LEFT_FILE: &str = "left-icloud.json";
 use crate::model::{List, Reminder};
 
 /// Bumped when `cache.json` changes shape; an older one is synced afresh.
-const CACHE_VERSION: u32 = 1;
+/// 2: lists and reminders others shared with the account (`owner`, `shared_zones`).
+const CACHE_VERSION: u32 = 2;
+
+/// A zone someone else shared with the account, as last synced.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SharedZone {
+    /// The zone's name in its owner's database (`Reminders`).
+    pub name: String,
+    /// changes/zone's token for its Reminder records.
+    pub sync_token: Option<String>,
+}
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Cache {
     pub version: u32,
     /// The dsid the cache belongs to.
     pub account: String,
-    /// changes/zone's token for Reminder records.
+    /// changes/zone's token for the account's own zone's Reminder records.
     pub sync_token: Option<String>,
+    /// The zones others shared with the account, by owner
+    /// ([`crate::model::List::owner`]).
+    #[serde(default)]
+    pub shared_zones: BTreeMap<String, SharedZone>,
     /// When the last sync finished (Unix ms).
     pub synced_ms: Option<i64>,
     pub lists: Vec<List>,
@@ -64,9 +78,12 @@ impl Cache {
     /// contracts nor any other client reads one (Tooker/icloud-reminders-cli
     /// makes `--list` required). So with several lists the caller must name
     /// one; a list's name is never taken as a sign that it is the default.
+    /// Lists others shared with the account do not count: nothing is added
+    /// to those.
     pub fn only_list(&self) -> Option<&List> {
-        match self.lists.as_slice() {
-            [only] => Some(only),
+        let mut own = self.lists.iter().filter(|l| l.owner.is_none());
+        match (own.next(), own.next()) {
+            (Some(only), None) => Some(only),
             _ => None,
         }
     }

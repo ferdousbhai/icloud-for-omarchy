@@ -140,8 +140,10 @@ says what it did, and any file it refused or could not read.
   and its lines are its reminders. Renaming a file renames its list and
   keeps its reminders. Removing a file deletes the list and its reminders
   (to Recently Deleted), and a notification says so.
-- Groups, sections and lists someone shares with you are not in the
-  folder; change them, and share lists, in the app or on an Apple device.
+- Groups and sections are not in the folder; change them, and share
+  lists, in the app or on an Apple device. A list someone else shares with
+  you shows in the window, marked as shared, but has no file and is only
+  read here: change it in Apple's Reminders.
 - A line has no ID. A line whose title changed a little is the same
   reminder; one rewritten beyond recognition is one deleted and one added.
   A new line is a new reminder, even beside one of the same text just
@@ -314,6 +316,17 @@ protocol notes.
   on stderr, as `warning` in the data and in a toast in the window, and
   kept as last synced: never taken as deleted. The sync token then stays
   where it was, so each sync fetches it again until it reads.
+- **Lists shared with you** (`src/cloudkit.rs`, `src/service.rs`): after
+  the account's own zone, `changes/database` in the shared database lists
+  the zones others share with it, and each is read the same way, its
+  `zoneID` naming the owner, with a sync token of its own. A zone no longer
+  listed (or `ZONE_NOT_FOUND`) takes its lists and reminders with it; when
+  the shared database cannot be read, they keep their cached copy and the
+  sync says so, while the account's own still sync. Nothing is written
+  there: such a list has no file, the window greys out its boxes and its
+  add line, and a write is refused (`read_only`). The shape is notes-sync's
+  for shared notes folders; a Reminders account with a list shared with it
+  has not been tried.
 - **Writes**: `records/modify` with the record's change tag. An update
   writes only the fields it changes, and raises those fields' counters in
   `ResolutionTokenMap` (Apple's per-field merge tokens) with this
