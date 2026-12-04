@@ -24,8 +24,9 @@ one Apple sign-in, published as one signed pacman repository.
   its Markdown files), with JSON output for scripts and AI agents.
 
 ```bash
-curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh
-echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  install.sh" | sha256sum -c && sudo bash install.sh
+sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh &&
+  echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  $f" | sha256sum -c && bash "$f"'
 ```
 
 | Directory | Package | What it is |
@@ -179,22 +180,25 @@ opens in a window from `icloud-session sign-in`.
 ## Install
 
 ```bash
-curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh
-echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  install.sh" | sha256sum -c && sudo bash install.sh
+sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh &&
+  echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  $f" | sha256sum -c && bash "$f"'
 ```
 
-The second line runs the installer only if it is the file this page was
-written for (its SHA-256), so nothing unchecked runs as root. It
-installs Notes, Photos, Find My, Reminders and iCloud Drive (icloud-notes, icloud-photos, icloud-findmy, icloud-reminders, icloud-drive), which pull in icloud-session. iCloud Drive syncs nothing until you run `icloud-drive start`. To install only some, name them: `sudo bash install.sh icloud-photos icloud-findmy`.
+Root downloads the installer to a file of its own, checks it is the file this
+page was written for (its SHA-256), and runs that same file, so nothing
+unchecked runs as root, and nothing can change it in between. It
+installs Notes, Photos, Find My, Reminders and iCloud Drive (icloud-notes, icloud-photos, icloud-findmy, icloud-reminders, icloud-drive), which pull in icloud-session. iCloud Drive syncs nothing until you run `icloud-drive start`. To install only some, name them after `bash "$f"`, as in `bash "$f" icloud-photos icloud-findmy'`.
 
 Coming from a Mac? One more script installs these together with Mail, Calendar and Contacts (the [Cloud apps](#calendar-mail-and-the-rest-of-icloud)), then signs you in to iCloud once for all of them:
 
 ```bash
-curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install-everything.sh
-echo "2cf944f0320d346edde539863d86c8d4ad5f8dbe8a719f6ee3b67e47187bcf5c  install-everything.sh" | sha256sum -c && sudo bash install-everything.sh
+sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install-everything.sh &&
+  echo "2cf944f0320d346edde539863d86c8d4ad5f8dbe8a719f6ee3b67e47187bcf5c  $f" | sha256sum -c && bash "$f"'
 ```
 
-[install-everything.sh](install-everything.sh) runs each app's own installer: one release's `install.sh`, downloaded and run only if it has the SHA-256 written in the script. A file that differs is not run, and that app is reported as not installed. To install only some, name them, from `icloud` (the apps above), `cloudmail`, `cloud-calendar`, `cloud-contacts` and `recall`: `sudo bash install-everything.sh icloud cloud-calendar`. At a terminal it asks one question: whether to add [Recall](https://github.com/ferdousbhai/recall-for-omarchy), which searches these apps and your files by meaning. Without a terminal it asks nothing, and prints the sign in commands to run as yourself. The apps' page is <https://ferdousbhai.com/icloud>.
+[install-everything.sh](install-everything.sh) runs each app's own installer: one release's `install.sh`, downloaded and run only if it has the SHA-256 written in the script. A file that differs is not run, and that app is reported as not installed. To install only some, name them after `bash "$f"`, from `icloud` (the apps above), `cloudmail`, `cloud-calendar`, `cloud-contacts` and `recall`: `bash "$f" icloud cloud-calendar'`. At a terminal it asks one question: whether to add [Recall](https://github.com/ferdousbhai/recall-for-omarchy), which searches these apps and your files by meaning. Without a terminal it asks nothing, and prints the sign in commands to run as yourself. The apps' page is <https://ferdousbhai.com/icloud>.
 
 The script ([install.sh](install.sh)) trusts the package-signing key (after
 checking it against the fingerprint pinned in the script), adds the signed

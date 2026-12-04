@@ -19,12 +19,13 @@ Omarchy/Arch, install only the missing app (`icloud-notes`, `icloud-photos`,
 `icloud-session`):
 
 ```bash
-curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh
-echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  install.sh" | sha256sum -c && sudo bash install.sh icloud-photos
+sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh &&
+  echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  $f" | sha256sum -c && bash "$f" icloud-photos'
 ```
 
-The second line runs the installer only if its SHA-256 is the one written
-here. The installer adds the signed package repository and installs the chosen app;
+Root downloads the installer to a file of its own and runs that same file
+only if its SHA-256 is the one written here. The installer adds the signed package repository and installs the chosen app;
 `icloud-session` comes as a dependency. Explain this first; if sudo needs a
 password, the user runs it in their terminal. Never collect Apple credentials or
 recovery codes in chat. Notes, photos, device names and reminders

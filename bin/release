@@ -15,7 +15,7 @@ gh_repo=${url#https://github.com/}
 # install-everything.sh, must have (tests/install_test.sh holds that to this tree's files). The
 # release they name is this one, or an earlier one that published this same file.
 for installer in install.sh install-everything.sh; do
-  pinned=$(git grep -h "^curl -fsSLO https://github.com/.*/releases/download/v[0-9.]*/${installer//./\\.}\$" -- '*.md' | sed "s|.*/download/v||; s|/$installer\$||" | sort -u) || true
+  pinned=$(git grep -h "^  curl -fsSLo \"\\\$f\" https://github.com/.*/releases/download/v[0-9.]*/${installer//./\\.} &&\$" -- '*.md' | sed "s|.*/download/v||; s|/$installer &&\$||" | sort -u) || true
   for named in ${pinned:-none}; do
     [[ $named == "$version" ]] || { [[ $named =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && git show "v$named:$installer" 2>/dev/null | cmp -s - "$installer"; } \
       || { echo "The pages install from v$named, whose $installer is not this release's. Point them at v$version (and its SHA-256), then release." >&2; exit 1; }

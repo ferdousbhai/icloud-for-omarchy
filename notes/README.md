@@ -68,12 +68,14 @@ key, adds the signed `[icloud-for-omarchy]` repository (all the iCloud
 apps and what they share), and installs the app:
 
 ```bash
-curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh
-echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  install.sh" | sha256sum -c && sudo bash install.sh icloud-notes
+sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh &&
+  echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  $f" | sha256sum -c && bash "$f" icloud-notes'
 ```
 
-The second line runs the installer only if it is the file this page was
-written for (its SHA-256), so nothing unchecked runs as root. Updates then
+Root downloads the installer to a file of its own, checks it is the file this
+page was written for (its SHA-256), and runs that same file, so nothing
+unchecked runs as root, and nothing can change it in between. Updates then
 arrive with `omarchy update`. The installer is [`install.sh`](../install.sh)
 at the root of this repository, told to install just this app. It also
 installs an Omarchy `pre-refresh-pacman` hook so `omarchy refresh pacman`

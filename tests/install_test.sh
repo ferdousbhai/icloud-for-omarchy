@@ -45,31 +45,35 @@ if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
     echo "add_signed_repo drifted from its pinned hash: review the change and update tests/add_signed_repo.sha256" >&2
     exit 1
   fi
-  # The install commands on every page run an installer only after checking it: one release's
-  # install.sh (or install-everything.sh) by its version, then the SHA-256 it must have, which is
-  # this tree's file (bin/release refuses pages that name a release whose file is another). No page
-  # pipes a download into a shell or downloads an installer any other way. So a change to either
-  # script needs the pages moved to the version that will carry it.
+  # The install commands on every page run an installer only after checking it, as root and on bytes no one else
+  # can touch: root downloads one release's install.sh (or install-everything.sh) into a file of its own, checks
+  # the SHA-256 it must have, which is this tree's file (bin/release refuses pages that name a release whose file
+  # is another), and runs that same file. No page pipes a download into a shell, downloads an installer any other
+  # way, or checks a file in the user's own folder that root then runs. So a change to either script needs the
+  # pages moved to the version that will carry it.
   sha=$(sha256sum install.sh | cut -d' ' -f1)
   everything_sha=$(sha256sum install-everything.sh | cut -d' ' -f1)
-  release='^curl -fsSLO https://github\.com/ferdousbhai/icloud-for-omarchy/releases/download/v[0-9]+\.[0-9]+\.[0-9]+'
-  download="$release/install\\.sh\$"
-  download_everything="$release/install-everything\\.sh\$"
+  release='^  curl -fsSLo "\$f" https://github\.com/ferdousbhai/icloud-for-omarchy/releases/download/v[0-9]+\.[0-9]+\.[0-9]+'
+  download="$release/install\\.sh &&\$"
+  download_everything="$release/install-everything\\.sh &&\$"
   unchecked_download() { grep -E 'curl.*install[a-z-]*\.sh' "$1" | grep -vE "$download|$download_everything"; }
-  # Every download line is followed at once by the check of this tree's file, which alone runs it.
-  every_download_is_checked() { # <page> <download line> <file> <its SHA-256>
-    download=$2 check="echo \"$4  $3\" | sha256sum -c && sudo bash $3" awk '
-      wanted { if ($0 != ENVIRON["check"] && index($0, ENVIRON["check"] " ") != 1) bad = 1; wanted = 0 }
-      $0 ~ ENVIRON["download"] { wanted = 1 }
+  # Every download line is the middle of the one command that alone runs it: a root shell's file of its own before
+  # it, and the check of this tree's file, then that file run, after it.
+  every_download_is_checked() { # <page> <download line> <its SHA-256>
+    download=$2 before="sudo bash -c 'f=\$(mktemp) && trap \"rm -f \$f\" EXIT &&" \
+      check="  echo \"$3  \$f\" | sha256sum -c && bash \"\$f\"" awk '
+      wanted { if ((index($0, ENVIRON["check"]) != 1) || $0 !~ /\x27$/ || (length($0) > length(ENVIRON["check"]) + 1 && substr($0, length(ENVIRON["check"]) + 1, 1) != " ")) bad = 1; wanted = 0 }
+      $0 ~ ENVIRON["download"] { wanted = 1; if (last != ENVIRON["before"]) bad = 1 }
+      { last = $0 }
       END { exit bad || wanted }' "$1"
   }
-  named_in() { grep -E "$2" "$1" | sed 's|.*/download/v||; s|/install[a-z-]*\.sh$||' || true; }
+  named_in() { grep -E "$2" "$1" | sed 's|.*/download/v||; s|/install[a-z-]*\.sh &&$||' || true; }
   versions='' everything_versions=''
   for page in README.md ./*/README.md docs/*.md docs/skills/*/SKILL.md; do
     check "$page pipes no download into a shell" not pipes_into_a_shell "$page"
     check "$page downloads no installer but a release's install.sh or install-everything.sh" not unchecked_download "$page"
-    check "$page checks install.sh against this tree's SHA-256 before running it" every_download_is_checked "$page" "$download" install.sh "$sha"
-    check "$page checks install-everything.sh against this tree's SHA-256 before running it" every_download_is_checked "$page" "$download_everything" install-everything.sh "$everything_sha"
+    check "$page checks install.sh against this tree's SHA-256 before running it" every_download_is_checked "$page" "$download" "$sha"
+    check "$page checks install-everything.sh against this tree's SHA-256 before running it" every_download_is_checked "$page" "$download_everything" "$everything_sha"
     versions+=$(named_in "$page" "$download")$'\n'
     everything_versions+=$(named_in "$page" "$download_everything")$'\n'
   done
@@ -87,7 +91,7 @@ if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
     check "$(basename "$f") shows no download piped into a shell" not pipes_into_a_shell "$f"
   done
   if ((fail)); then
-    echo "an install command is not: download a release's install.sh ($sha) or install-everything.sh ($everything_sha), check that SHA-256, then run it" >&2
+    echo "an install command is not, in one root shell: download a release's install.sh ($sha) or install-everything.sh ($everything_sha) to a file of its own, check that SHA-256, then run that file" >&2
     exit 1
   fi
 

@@ -297,9 +297,10 @@ class Packaging(unittest.TestCase):
     def release_fixture(self, pages_install_from="1.2.3", everything_from=None):
         root = self.suite_checkout()
         # The pages' install commands name the release whose install.sh, or install-everything.sh, they check.
-        download = "curl -fsSLO https://github.com/ferdousbhai/icloud-for-omarchy/releases/download"
+        download = '  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download'
         (root / "README.md").write_text(
-            f"{download}/v{pages_install_from}/install.sh\n{download}/v{everything_from or pages_install_from}/install-everything.sh\n"
+            f"{download}/v{pages_install_from}/install.sh &&\n"
+            f"{download}/v{everything_from or pages_install_from}/install-everything.sh &&\n"
         )
         self.copy_scripts(root, "release", "collect-packages", "make-installers")
         (root / "bin/check").write_text('#!/bin/bash\necho "bin/check $*" >>"$LOG"\n')
