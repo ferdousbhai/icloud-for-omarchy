@@ -29,6 +29,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand, ValueEnum};
 use icloud_app::cli::{usage, with_sign_in_hint};
 use icloud_app::leave::{self, Left};
+use icloud_app::sources::{self, How};
 use icloud_photos::catalog::{Catalog, LAST_SYNC_KEY, Row, SYNC_TOKEN_KEY};
 use icloud_photos::cloudkit::{CloudKit, Kind, Modified, sanitize};
 use icloud_photos::config::{Dirs, DownloadMode, Settings};
@@ -43,6 +44,9 @@ use icloud_session::cli::{self, EXIT_ERROR};
 use icloud_session::output::{self, CliError, Mode as OutMode, OutputFlags, Response, SIGN_IN_HINT};
 use icloud_session::time::{days_from_civil, rfc3339};
 use serde_json::{Value, json};
+
+/// The command's name, as the lines of what it showed say it (`icloud_app::sources`).
+const NAME: &str = "icloud-photos";
 
 const AFTER_HELP: &str = "\
 Output: human-readable text on a terminal, a JSON envelope
@@ -686,6 +690,25 @@ fn row_json(r: &Row) -> Value {
     })
 }
 
+/// An item as a line of what a command showed (`icloud_app::sources`): its file name, when it was taken, and
+/// the album where the command is about one.
+fn source(r: &Row, album: Option<&str>) -> sources::Item {
+    sources::Item {
+        id: r.id.clone(),
+        title: r.filename.clone(),
+        from: album.unwrap_or_default().to_owned(),
+        at: Some(r.created.saturating_mul(1000)),
+        text: String::new(),
+    }
+}
+
+/// Says the item a command fetched to be looked at, where a harness asked.
+fn say_read(cat: &Catalog, id: &str) {
+    if let Ok(Some(r)) = cat.asset(id) {
+        sources::say(NAME, How::Read, [source(&r, None)]);
+    }
+}
+
 fn albums(ctx: &Ctx) -> Res<Response> {
     let rows = ctx.catalog()?.albums()?;
     let v: Vec<Value> = rows
@@ -754,6 +777,8 @@ fn list(
         .collect::<Vec<_>>()
         .join("\n");
     let data: Vec<Value> = rows.iter().map(row_json).collect();
+    let name = album.and_then(|id| cat.albums().ok()?.into_iter().find(|a| a.id == id).map(|a| a.name));
+    sources::say(NAME, How::Listed, rows.iter().map(|r| source(r, name.as_deref())));
     Ok(Response::new(data, plural(rows.len(), "item", "items"))
         .human(human)
         .ids(rows.iter().map(|r| r.id.clone()).collect()))
@@ -818,6 +843,7 @@ fn info(ctx: &Ctx, id: &str) -> Res<Response> {
         ),
     ]
     .join("\n");
+    sources::say(NAME, How::Read, [source(&r, None)]);
     Ok(
         Response::new(v, format!("{} ({}, {})", r.filename, kind_of(&r), rfc3339(r.created)))
             .human(human)
@@ -845,6 +871,7 @@ fn thumb(ctx: &Ctx, id: &str, out: Option<&Path>) -> Res<Response> {
         None => cached.clone(),
     };
     let text = path.display().to_string();
+    say_read(&cat, id);
     Ok(Response::new(json!({ "id": id, "path": path, "cache_path": cached }), text).ids(vec![id.to_owned()]))
 }
 
@@ -987,6 +1014,10 @@ fn download(ctx: &Ctx, ids: Vec<String>, all: bool, medium: bool, out: Option<&P
         // Text mode: lines as each finishes; the data keeps the order asked for.
         match &result {
             Ok(v) => {
+                // The items asked for by id were fetched to be looked at; `--all` fills the library.
+                if !all {
+                    say_read(&cat, &id);
+                }
                 if !v["live_error"].is_null() {
                     failed += 1;
                 }

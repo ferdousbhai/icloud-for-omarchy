@@ -10,6 +10,8 @@
 //!   command into `icloud-<app>-app`.
 //! - [`leave`]: leaving iCloud for Omacloud, app by app: Omacloud's
 //!   readiness, the left record, the folder's marker.
+//! - [`sources`]: the items a command showed, said where `GHOST_SOURCES`
+//!   names a file, for Ghost's cards.
 //! - [`store`]: an app's data directory, its `flock`, and JSON files
 //!   replaced whole.
 //! - [`SessionTransport`]: one lazily connected `icloud_session::Session`.
@@ -26,6 +28,7 @@
 pub mod bar;
 pub mod cli;
 pub mod leave;
+pub mod sources;
 pub mod store;
 #[cfg(feature = "testing")]
 pub mod testing;

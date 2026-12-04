@@ -682,6 +682,68 @@ fn search_finds_text_and_titles_whatever_their_case() {
     assert_eq!(w.json(["search", "no such text"]).ok(), json!([]));
 }
 
+// ---- what was shown, said to an agent's harness ---------------------------
+
+#[test]
+fn the_notes_a_command_showed_are_said_where_ghost_sources_names_a_file() {
+    let Some(w) = World::seeded() else { return };
+    let file = w.scratch().join("sources.jsonl");
+    let said = || -> Vec<Value> {
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    };
+    let modified = fs::metadata(w.path("Notes/Alpha.md")).unwrap().modified().unwrap();
+    let ms = modified.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+
+    // Nothing asked, nothing written; and a command that changes or reports says nothing.
+    w.run(["list"]).ok();
+    w.cmd(["status"]).env("GHOST_SOURCES", &file).run().ok();
+    assert!(!file.exists());
+
+    // A list, in text mode as in JSON: each note by the path `read` takes.
+    let plain = w.cmd(["list", "--folder", "Notes"]).env("GHOST_SOURCES", &file).run();
+    let listed = said();
+    assert_eq!(column(&json!(listed), "id"), column(&plain.ok(), "path"));
+    let alpha = listed.iter().find(|line| line["id"] == "Notes/Alpha.md").unwrap();
+    assert_eq!(
+        alpha,
+        &json!({"app": "icloud-notes", "id": "Notes/Alpha.md", "how": "listed", "title": "Alpha", "from": "Notes",
+            "at": ms, "text": "milk"})
+    );
+    w.cmd(["list", "--folder", "Notes"])
+        .styled()
+        .env("GHOST_SOURCES", &file)
+        .run();
+    assert_eq!(said().len(), 2 * listed.len(), "added to, in text mode too");
+
+    // A search's hits, then the note read: lines added after the list's.
+    w.cmd(["search", "eggs"]).env("GHOST_SOURCES", &file).run().ok();
+    w.cmd(["read", "alpha"]).env("GHOST_SOURCES", &file).run().ok();
+    let all = said();
+    assert_eq!(
+        all[2 * listed.len()..],
+        [
+            json!({"app": "icloud-notes", "id": "Notes/Alpha.md", "how": "listed", "title": "Alpha", "from": "Notes",
+                "text": "eggs"}),
+            json!({"app": "icloud-notes", "id": "Notes/Alpha.md", "how": "read", "title": "Alpha", "from": "Notes",
+                "at": ms, "text": "milk"}),
+        ]
+    );
+    // A note in the vault's root is in no folder; a note not found is not said.
+    w.cmd(["read", "no such note"]).env("GHOST_SOURCES", &file).run();
+    w.cmd(["read", "Twin.md"]).env("GHOST_SOURCES", &file).run().ok();
+    let all = said();
+    assert_eq!(all.len(), 2 * listed.len() + 3);
+    assert!(all.last().unwrap().get("from").is_none());
+
+    // A file that cannot be written changes nothing the command prints.
+    let unwritable = w
+        .cmd(["list", "--folder", "Notes"])
+        .env("GHOST_SOURCES", w.scratch())
+        .run();
+    assert_eq!(unwritable.ok(), plain.ok());
+}
+
 #[test]
 fn search_wants_two_characters() {
     let Some(w) = World::seeded() else { return };

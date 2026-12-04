@@ -83,6 +83,8 @@ impl Env {
         let home = self.root.join("home");
         let out: Output = Command::new(env!("CARGO_BIN_EXE_icloud-photos"))
             .args(args)
+            // A harness the tests may run under is not told what they list.
+            .env_remove("GHOST_SOURCES")
             .envs(vars.iter().map(|(k, v)| (*k, *v)))
             .env("ICLOUD_SESSION_MOCK", "1")
             .env("ICLOUD_SESSION_MOCK_URL", url)
@@ -481,6 +483,61 @@ fn albums_list_and_info() {
         .collect();
     assert_eq!(in_albums, vec!["Trips", "Family"], "item #0 is in both albums");
     assert!(env.styled(&["info", id]).stdout.contains("Albums:    Trips, Family"));
+}
+
+#[test]
+fn the_items_a_command_showed_are_said_where_ghost_sources_names_a_file() {
+    let env = Env::synced("sources", 30);
+    let file = env.root.join("sources.jsonl");
+    let data = env.data();
+    let run = |args: &[&str]| {
+        let mut all = vec!["--data-dir", data.to_str().unwrap(), "--json"];
+        all.extend_from_slice(args);
+        let r = env.bare_with(&all, &[("GHOST_SOURCES", &file)]);
+        assert_eq!(r.code, 0, "{args:?}: {}", r.stderr);
+        r.json()
+    };
+    let said = || -> Vec<Value> {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    };
+
+    // Nothing asked, nothing written; albums and a status are no items.
+    env.json(&["list", "--limit", "2"]);
+    run(&["albums"]);
+    run(&["status"]);
+    assert!(!file.exists());
+
+    // A list says each item: its id, its file name, when it was taken, and the album asked for.
+    let rows = run(&["list", "--album", "ALBUM-FAMILY", "--limit", "2"]);
+    let first = &rows[0];
+    let listed = said();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(
+        listed[0],
+        serde_json::json!({"app": "icloud-photos", "id": first["id"], "how": "listed", "title": first["filename"],
+            "from": "Family", "at": first["created_unix"].as_i64().unwrap() * 1000})
+    );
+    // No album asked for, none said.
+    run(&["list", "--limit", "1"]);
+    assert!(said()[2].get("from").is_none());
+
+    // One item shown or fetched is read: info, thumb, download by id.
+    let id = first["id"].as_str().unwrap();
+    run(&["info", id]);
+    run(&["thumb", id]);
+    run(&["download", id]);
+    let all = said();
+    assert_eq!(all.len(), 6);
+    for line in &all[3..] {
+        assert_eq!(
+            (&line["how"], &line["id"], &line["title"]),
+            (&serde_json::json!("read"), &first["id"], &first["filename"])
+        );
+    }
+    // `download --all` fills the library folder: nothing is said of it.
+    run(&["download", "--all"]);
+    assert_eq!(said().len(), 6);
 }
 
 #[test]

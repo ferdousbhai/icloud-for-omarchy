@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use icloud_app::sources::{self, How};
 use icloud_session::cli::{EXIT_ERROR, EXIT_OK};
 use icloud_session::output::{
     CliError, Flags, Mode, NETWORK_HINT, SESSION_SERVICE_HINT, SIGN_IN_HINT, interactive, sign_in_message,
@@ -50,6 +51,9 @@ use crate::syncmodel;
 use crate::text::{eq_ignoring_case, join_path, split_path, to_int, utf16_len};
 use crate::vault::Vault;
 use crate::{files, json as layout};
+
+/// The command's name, as the lines of what it showed say it (`icloud_app::sources`).
+const NAME: &str = "icloud-notes";
 
 /// How long a command waits for the vault's lock when a background sync or
 /// another command holds it (the window holds it while open: no waiting
@@ -425,6 +429,17 @@ impl Note {
         &self.file[..self.file.len().saturating_sub(3)]
     }
 
+    /// The note as a line of what a command showed (`icloud_app::sources`): its path is what `read` takes.
+    fn source(&self) -> sources::Item {
+        sources::Item {
+            id: self.path(),
+            title: titled(&self.title, &self.file),
+            from: self.folder.clone(),
+            at: (self.modified_ms > 0).then_some(self.modified_ms),
+            text: self.snippet.clone(),
+        }
+    }
+
     fn json(&self) -> Value {
         json!({
             "path": self.path(),
@@ -437,6 +452,15 @@ impl Note {
             "id": or_null(&self.id),
             "flags": self.flags,
         })
+    }
+}
+
+/// The note's title, or its file's name where it has none.
+fn titled(title: &str, file: &str) -> String {
+    if title.trim().is_empty() {
+        file.strip_suffix(".md").unwrap_or(file).to_string()
+    } else {
+        title.to_string()
     }
 }
 
@@ -1133,6 +1157,7 @@ fn list(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     let mut items = Vec::new();
     let mut lines = Vec::new();
     let mut ids = Vec::new();
+    let mut shown = Vec::new();
     for note in scan_notes(b, &folder) {
         if flag.is_some_and(|flag| !note.flags.contains(&flag)) {
             continue;
@@ -1146,7 +1171,9 @@ fn list(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
             iso(note.modified_ms),
             note.flags.join(",")
         ));
+        shown.push(note);
     }
+    sources::say(NAME, How::Listed, shown.iter().map(Note::source));
     let mut done = Done::new(json!(items), lines.join("\n"), plural(ids.len(), "note", "notes"));
     done.ids = Some(ids);
     Ok(done)
@@ -1187,6 +1214,7 @@ fn read(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     fields.insert("conflicts_unreadable".into(), json!(b.note_conflicts_unreadable()));
     fields.insert("has_synced_copy".into(), json!(b.note_has_synced_copy()));
     let text = if raw { b.note_content() } else { b.note_body() };
+    sources::say(NAME, How::Read, [note.source()]);
     let mut done = Done::new(data, text, format!("{} ({})", note.title, note.path()));
     done.ids = Some(vec![note.path()]);
     Ok(done)
@@ -1200,8 +1228,16 @@ fn search(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     let mut items = Vec::new();
     let mut lines = Vec::new();
     let mut ids = Vec::new();
+    let mut shown = Vec::new();
     for hit in b.search_vault(query) {
         let path = join_path(&hit.folder, &hit.file);
+        shown.push(sources::Item {
+            id: path.clone(),
+            title: titled(&hit.title, &hit.file),
+            from: hit.folder.clone(),
+            at: None,
+            text: hit.snippet.clone(),
+        });
         items.push(json!({
             "path": path,
             "folder": hit.folder,
@@ -1212,6 +1248,7 @@ fn search(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
         lines.push(format!("{path}\t{}\t{}", hit.title, hit.snippet));
         ids.push(path);
     }
+    sources::say(NAME, How::Listed, shown);
     let summary = format!("{} matching \"{query}\"", plural(ids.len(), "note", "notes"));
     let mut done = Done::new(json!(items), lines.join("\n"), summary);
     done.ids = Some(ids);

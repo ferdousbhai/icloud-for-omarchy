@@ -49,7 +49,7 @@ Cargo workspace (`Cargo.toml`):
   helpers on top of `icloud_session::output` (`cli.rs`: confirm, the "or Sign In in the app" hint,
   `session_failure`, warnings, name folding, the launcher that turns `icloud-<app> open` or no command
   into `icloud-<app>-app`, found in `/usr/lib/icloud-<app>/` or beside the command), an app's data directory, its `flock` and JSON files replaced whole
-  (`store.rs`), the lazily connected `SessionTransport` (`transport.rs`), and what the apps'
+  (`store.rs`), the items a command showed, said to Ghost (`sources.rs`), the lazily connected `SessionTransport` (`transport.rs`), and what the apps'
   `tests/cli.rs` share (`testing.rs`, feature `testing`, dev-dependencies only). `app/ui/` —
   `icloud-app-ui`, the GTK half: `application`, omui's with the app's catalogs and app/ui's registered (omui
   gives every window the app's short name as its Wayland app id; `name_window` is `omui::name_window`, kept for
@@ -162,6 +162,12 @@ sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds th
   exit 1 (`Response::exit`) for partial failures and signed-out `status`.
   `push --dry-run` and `diff` report their changes and exit 0. Nothing prompts outside text mode on
   a TTY. New commands must follow this and be added to docs/CLI.md and the skill.
+- A command that shows items says so where `GHOST_SOURCES` names a file (`icloud_app::sources`, `app/src/sources.rs`):
+  a line an item it listed or showed in full, appended, for Ghost to draw as cards under its answer (Ghost's
+  CONTRACTS.md, "Sources"). Today `icloud-notes` `list`, `search`, `read` and `icloud-photos` `list`, `info`, `thumb`,
+  `download ID`; Reminders and Drive have no such command. A new command that lists or shows a note, a photo, a
+  reminder or a Drive file calls `sources::say` with the id its own commands take; one that creates, changes, deletes,
+  uploads, syncs or reports a status does not. Shapes in docs/CLI.md, "Other conventions".
 - No app signs in by itself: everything goes through icloud-sessiond. Tests never touch the real
   account; use the fakes.
 - The sign-in window holds the whole web session while it is open. Keep what `sessiond/src/signin/browser.rs`

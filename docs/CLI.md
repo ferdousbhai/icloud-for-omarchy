@@ -304,6 +304,20 @@ are for people. Remediation commands (`run icloud-session sign-in`) are in
   `lost-mode`) ask there; anywhere else they refuse with `usage`
   unless `--yes` is given. (`icloud-session set-password` reads the password
   from a terminal without echo, or from stdin.)
+- **What a command showed, for an agent's harness.** Where `GHOST_SOURCES`
+  names a file, a command that shows items adds a line to it for each, one
+  JSON object a line (`{"app","id","how","title","from"?,"at"?,"text"?}`,
+  the first 100 of a longer list), in every output mode; Ghost draws them
+  as cards under its answer. `icloud-notes`: `list` and `search` (`how`
+  `listed`) and `read` (`read`), `id` the note's vault path, `from` its
+  folder, `at` its last change in Unix milliseconds, `text` its first
+  words. `icloud-photos`: `list` (`listed`) and `info`, `thumb` and
+  `download ID…` (`read`), `id` the item's id, `title` its file name,
+  `from` the album `list --album` named, `at` when it was taken.
+  `icloud-reminders` and `icloud-drive` have no command that shows a
+  reminder or a file (they are files in `~/Documents/Reminders` and
+  `~/iCloud Drive`), so they say nothing. Without the variable nothing is
+  written; a file that cannot be written changes nothing.
 - **Mock and scratch modes** for tests: `ICLOUD_SESSION_MOCK=1` with
   `ICLOUD_SESSION_MOCK_URL` (no D-Bus; photos, findmy and reminders
   talk to a fake Apple server, `examples/` in each crate),
