@@ -1093,6 +1093,51 @@ fn merges_that_name_another_account_are_refused() {
     assert!(env.account().is_none());
 }
 
+/// The daemon's own environment is the one D-Bus started it with, often before the desktop had said where it is
+/// (at login, the apps' timers start it first). A sign-in window opens on the display the user's systemd manager
+/// has now, which here is a stand-in `systemctl`, and keeps the rest of the daemon's environment.
+#[test]
+fn a_sign_in_window_opens_on_the_display_the_session_has_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    write_script(
+        &bin,
+        "systemctl",
+        r#"[ "$*" = "--user show-environment" ] || exit 1
+printf 'HOME=/elsewhere\nWAYLAND_DISPLAY=wayland-7\nDISPLAY=:7\nXDG_CURRENT_DESKTOP=Hyprland\n'"#,
+    );
+    let daemon = write_script(
+        dir.path(),
+        "sessiond",
+        &format!("PATH='{}':\"$PATH\" exec '{DAEMON}' \"$@\"", bin.display()),
+    );
+    let seen = dir.path().join("seen");
+    let signin = write_script(
+        dir.path(),
+        "signin",
+        &format!(
+            "echo \"$WAYLAND_DISPLAY|$DISPLAY|$XDG_CURRENT_DESKTOP|$HOME\" >'{0}.part' && mv '{0}.part' '{0}'\nexit 1",
+            seen.display()
+        ),
+    );
+    let env = Env::start(Opts {
+        signin: Some(&signin),
+        exec: &daemon,
+        seed: false,
+        ..Default::default()
+    });
+    let conn = env.conn();
+    conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), "SignIn", &())
+        .unwrap();
+    wait_until("the window to start", Duration::from_secs(10), || seen.exists());
+    let home = env.root().join("home");
+    assert_eq!(
+        fs::read_to_string(&seen).unwrap().trim(),
+        format!("wayland-7|:7|Hyprland|{}", home.display())
+    );
+}
+
 #[test]
 fn report_sign_in_required_confirms_with_validate() {
     let expired = Arc::new(AtomicBool::new(false));

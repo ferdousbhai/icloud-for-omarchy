@@ -1971,6 +1971,7 @@ impl Daemon {
         args: &[&str],
     ) -> Result<(ChildStdin, WindowOutput, Window<'_>), WindowError> {
         let bin = &self.cfg.signin_bin;
+        let display = session_display();
         // Spawned under the slot's lock, so a SignOut either sees the
         // child (and kills it) or has already moved `key` on.
         let mut slot = lock(slot);
@@ -1979,6 +1980,7 @@ impl Daemon {
         }
         let mut child = Command::new(bin)
             .args(args)
+            .envs(display)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2563,6 +2565,47 @@ impl Drop for Window<'_> {
     }
 }
 
+/// What says where the desktop is: the display a window opens on, and the
+/// desktop it is (some browsers pick their window system by it).
+const DISPLAY_VARS: [&str; 5] = [
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "XAUTHORITY",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+];
+
+/// Where the desktop is now, as the user's systemd manager has it, for a
+/// sign-in window to open on. The daemon's own environment is the one D-Bus
+/// started it with, which is often from before the desktop: at login the
+/// apps' timers and iCloud Drive's service start it before the compositor
+/// has said where it is, and their calls then keep it running all session,
+/// so a window opened with that environment had no display and closed at
+/// once. Nothing is read when there is no manager to ask; what the manager
+/// does not have, the daemon's own environment gives.
+fn session_display() -> Vec<(String, String)> {
+    let out = Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match out {
+        Ok(out) if out.status.success() => display_vars(&String::from_utf8_lossy(&out.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+/// The [`DISPLAY_VARS`] in `systemctl show-environment`'s lines. A value it
+/// quoted (`$'…'`, for a character a shell would read) is left out.
+fn display_vars(environment: &str) -> Vec<(String, String)> {
+    environment
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter(|(name, value)| DISPLAY_VARS.contains(name) && !value.is_empty() && !value.starts_with("$'"))
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect()
+}
+
 /// Why the sign-in window could not be started, saying how to install it
 /// when it is not there.
 fn spawn_error(bin: &Path, e: &std::io::Error) -> String {
@@ -2850,5 +2893,25 @@ impl Service {
     #[zbus(name = "SignOut")]
     async fn sign_out(&self) -> Result<(), ServiceError> {
         self.call(|d| d.sign_out()).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display_vars;
+
+    #[test]
+    fn a_window_takes_the_display_the_manager_has_and_nothing_else() {
+        let shown = "HOME=/home/greg\nWAYLAND_DISPLAY=wayland-1\nDISPLAY=:0\nXDG_CURRENT_DESKTOP=Hyprland\n\
+                     XAUTHORITY=$'/tmp/odd\\nname'\nXDG_SESSION_TYPE=\nPATH=/usr/bin\n";
+        assert_eq!(
+            display_vars(shown),
+            [
+                ("WAYLAND_DISPLAY".to_string(), "wayland-1".to_string()),
+                ("DISPLAY".to_string(), ":0".to_string()),
+                ("XDG_CURRENT_DESKTOP".to_string(), "Hyprland".to_string()),
+            ]
+        );
+        assert!(display_vars("").is_empty());
     }
 }
