@@ -183,10 +183,12 @@ reminder. One file per list, named after it (`Groceries.md`):
   `2026-10-10 17:30`, `today`/`tomorrow` (optionally with a time), `17:30`,
   `+30m`, `+2h`, `+3d`; it is rewritten as a date and time. Delete the 📅
   part to remove it. Text after a 📅 that is no date stays in the title.
-- Removing a line deletes the reminder (to Recently Deleted on Apple
-  devices). Removing more than 3 lines that are also most of a list is
-  refused: nothing is deleted and the lines are written back (do it a few
-  lines at a time, or in the app, if the user really wants that).
+- To delete a reminder, change its box to `[-]` (`- [-] Milk`): it goes
+  to Recently Deleted on Apple devices and the line leaves the file.
+  Prefer this to removing the line. A removed line deletes too, but only
+  in the user's own lists, and removing more than 3 lines that are also
+  most of a list is refused: nothing is deleted and the lines are written
+  back. Marked lines are deleted whatever their number.
 - Lists follow the files, and the file name is the list's name (the
   `# Heading` is not read). A new `NAME.md` makes the list NAME with its
   lines, once the file has not changed for 10 seconds (a name another list
@@ -201,10 +203,9 @@ reminder. One file per list, named after it (`Groceries.md`):
 - Groups, sections, alerts, priority and flags only change in the app or on
   an Apple device. A list someone else shared with the user has a file
   too, its heading ending `(shared with you)`: tick, add and edit lines
-  as in any list, but a removed line deletes nothing (it is written back,
-  with a warning; `sync` exits 1), and so is the file when removed or
-  renamed. To delete a reminder of such a list, ask the user to do it in
-  the app. Open reminders come in the
+  as in any list, and mark a line `[-]` to delete its reminder; a removed
+  line deletes nothing there (it is written back, with a warning; `sync`
+  exits 1), and so is the file when removed or renamed. Open reminders come in the
   list's order, then those completed in the last 7 days; a reorder is not
   kept.
 - Read a file just before changing it: writing back an older copy undoes

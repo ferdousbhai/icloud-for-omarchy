@@ -26,6 +26,9 @@
 //!
 //! Ticking a box completes the reminder, a new line adds one (a bare line of
 //! text will do), a removed line deletes one (to Apple's Recently Deleted),
+//! as does a line whose box is changed to `[-]` (the mark task tools read
+//! as cancelled: deletion asked for, which none of the guards below hold
+//! back, where a line gone may have been lost),
 //! and the text after 📅 is anything [`due::parse_when`] reads. Open
 //! reminders come in the list's own order, then the ones completed in the
 //! last week; a reorder made in the file is not kept.
@@ -40,9 +43,9 @@
 //!
 //! - A tick, a new line and an edited line are sent, as for any list.
 //! - A removed line deletes nothing: the line is written back, with a
-//!   warning. A reminder of theirs is deleted in the window or on an Apple
-//!   device, never by a file (cut off, tidied by an agent, or an older copy
-//!   brought back).
+//!   warning. A reminder of theirs is deleted by marking its line `- [-]`,
+//!   in the window or on an Apple device, never by a line gone from a file
+//!   (cut off, tidied by an agent, or an older copy brought back).
 //! - Its file removed does not delete the list (only its owner can): the
 //!   file is written back. Its file renamed does not rename it: the file is
 //!   renamed back.
@@ -91,8 +94,8 @@
 //!
 //! - More than a few removed lines that are also most of the list ([`risky`])
 //!   delete nothing: the lines are written back and a notification says so.
-//!   A cut-off or emptied file looks like this. To delete that many, use the
-//!   app, or remove a few lines at a time.
+//!   A cut-off or emptied file looks like this. To delete that many, mark
+//!   them `- [-]`, use the app, or remove a few lines at a time.
 //! - A file seen for the first time (not yet [`ListState::adopted`]) only
 //!   ever adds: its other lines are written over from iCloud.
 //! - Syncthing's conflict copies (`Work.sync-conflict-….md`) are made from an
@@ -459,7 +462,11 @@ pub struct Delta {
     pub adds: Vec<Item>,
     /// The reminder, the item as the file has it now, and what changed.
     pub updates: Vec<(String, Item, Vec<Change>)>,
+    /// The reminders whose lines are gone from the file.
     pub deletes: Vec<String>,
+    /// The reminders whose lines are marked for deletion (`- [-]`): asked
+    /// for, where a line gone may have been lost.
+    pub marked: Vec<String>,
 }
 
 /// `[ ] text` or `[x] text`, with or without a bullet before it.
@@ -471,6 +478,18 @@ fn checkbox(body: &str) -> Option<(bool, &str)> {
         _ => return None,
     };
     Some((done, rest[3..].trim()))
+}
+
+/// `[-] text`, with or without a bullet before it: a line marked for
+/// deletion (the box Obsidian and other task tools read as cancelled).
+fn cut_box(body: &str) -> Option<&str> {
+    let rest = bullet(body).unwrap_or(body);
+    (rest.get(..3)? == "[-]").then(|| rest[3..].trim())
+}
+
+/// A line that reads as a box, of either kind.
+fn boxed(body: &str) -> bool {
+    checkbox(body).is_some() || cut_box(body).is_some()
 }
 
 /// The text after a `- `, `* ` or `+ `.
@@ -521,9 +540,20 @@ fn item(done: bool, text: &str, now: &Zoned) -> Option<Item> {
 
 /// The items of a file. Headings and blank lines are layout; any other line
 /// at the margin is a reminder, checkbox or not; an indented checkbox is a
-/// subtask and any other indented line is a line of notes.
+/// subtask and any other indented line is a line of notes. A line marked
+/// for deletion (`- [-]`) is no item: see [`parse_marked`].
 pub fn parse(text: &str, now: &Zoned) -> Vec<Item> {
-    let mut items: Vec<Item> = Vec::new();
+    parse_marked(text, now)
+        .into_iter()
+        .filter(|(_, cut)| !cut)
+        .map(|(it, _)| it)
+        .collect()
+}
+
+/// [`parse`], with the lines marked for deletion too (`- [-] Milk`, at the
+/// margin or as a subtask): each item, and whether it is marked.
+pub fn parse_marked(text: &str, now: &Zoned) -> Vec<(Item, bool)> {
+    let mut items: Vec<(Item, bool)> = Vec::new();
     let mut blanks = 0;
     // Some editors start a file with a byte order mark.
     for line in text.trim_start_matches('\u{feff}').lines() {
@@ -543,18 +573,22 @@ pub fn parse(text: &str, now: &Zoned) -> Vec<Item> {
             if heading(body) {
                 continue;
             }
+            if let Some(text) = cut_box(body) {
+                items.extend(item(false, text, now).map(|it| (it, true)));
+                continue;
+            }
             let (done, text) = checkbox(body).unwrap_or((false, bullet(body).unwrap_or(body)));
-            items.extend(item(done, text, now));
+            items.extend(item(done, text, now).map(|it| (it, false)));
+        } else if let Some(text) = cut_box(body) {
+            blanks = 0;
+            items.extend(item(false, text, now).map(|it| (it, true)));
         } else if let Some((done, text)) = checkbox(body) {
             blanks = 0;
-            items.extend(item(done, text, now));
+            items.extend(item(done, text, now).map(|it| (it, false)));
         } else {
-            let last = items.last_mut().expect("checked above");
-            // A note that reads as a checkbox is written with a backslash.
-            let text = body
-                .strip_prefix('\\')
-                .filter(|r| checkbox(r).is_some())
-                .unwrap_or(body);
+            let last = &mut items.last_mut().expect("checked above").0;
+            // A note that reads as a box is written with a backslash.
+            let text = body.strip_prefix('\\').filter(|r| boxed(r)).unwrap_or(body);
             if !last.notes.is_empty() {
                 last.notes.push_str(&"\n".repeat(blanks + 1));
             }
@@ -586,7 +620,7 @@ fn write_item(out: &mut String, r: &Reminder, sub: bool, now: &Zoned) {
         if line.is_empty() {
             out.push('\n');
         } else {
-            let escape = if checkbox(line).is_some() { "\\" } else { "" };
+            let escape = if boxed(line) { "\\" } else { "" };
             out.push_str(&format!("{pad}    {escape}{line}\n"));
         }
     }
@@ -727,15 +761,31 @@ fn pair(base: &[Known], local: &[Item]) -> Vec<Option<usize>> {
 
 /// What the file's items ask for, against the items it last held.
 pub fn diff(base: &[Known], local: &[Item], now: &Zoned) -> Delta {
-    let pairs = pair(base, local);
+    let local: Vec<(Item, bool)> = local.iter().map(|it| (it.clone(), false)).collect();
+    diff_marked(base, &local, now)
+}
+
+/// [`diff`] of a file's items as [`parse_marked`] reads them: a marked
+/// line's reminder is [`Delta::marked`], whatever else the line changed,
+/// and a marked line that is no reminder's (new, or unlike any) asks for
+/// nothing.
+pub fn diff_marked(base: &[Known], local: &[(Item, bool)], now: &Zoned) -> Delta {
+    let items: Vec<Item> = local.iter().map(|(it, _)| it.clone()).collect();
+    let pairs = pair(base, &items);
     let mut delta = Delta::default();
     let mut seen = vec![false; base.len()];
-    for (it, b) in local.iter().zip(pairs) {
+    for ((it, cut), b) in local.iter().zip(pairs) {
         let Some(b) = b else {
-            delta.adds.push(it.clone());
+            if !cut {
+                delta.adds.push(it.clone());
+            }
             continue;
         };
         seen[b] = true;
+        if *cut {
+            delta.marked.push(base[b].id.clone());
+            continue;
+        }
         let was = &base[b].item;
         let mut changes = Vec::new();
         if it.title != was.title {
@@ -1282,11 +1332,13 @@ fn one(run: Run, dir: &Path, ls: &mut ListState, report: &mut Report, save: Save
     // compares against that, so a write that failed is tried again and one
     // that worked is not.
     if let Some(text) = on_disk.as_ref().filter(|text| **text != ls.text) {
-        let mut delta = diff(&ls.items, &parse(text, now), now);
+        let mut delta = diff_marked(&ls.items, &parse_marked(text, now), now);
         if first {
             // Nobody knows how old it is: what it lacks is not removed, and
-            // a line that differs from its reminder does not change it.
+            // a line that differs from its reminder does not change it, nor
+            // does a mark delete it.
             delta.deletes.clear();
+            delta.marked.clear();
             delta.updates.clear();
         }
         // A conflict copy's, which the file has yet to be written with: not
@@ -1313,7 +1365,7 @@ fn one(run: Run, dir: &Path, ls: &mut ListState, report: &mut Report, save: Save
         // Someone else's list: a file never deletes a reminder of theirs.
         if list.owner.is_some() && !delta.deletes.is_empty() {
             report.warnings.push(format!(
-                "{}: {} removed, but not deleted: \"{}\" is someone else's list, shared with you; the file was written back (delete a reminder of it in the app)",
+                "{}: {} removed, but not deleted: \"{}\" is someone else's list, shared with you; the file was written back (to delete a reminder of it, mark its line `- [-]`)",
                 ls.file,
                 match delta.deletes.len() {
                     1 => "1 line was".to_owned(),
@@ -1323,6 +1375,9 @@ fn one(run: Run, dir: &Path, ls: &mut ListState, report: &mut Report, save: Save
             ));
             delta.deletes.clear();
         }
+        // Marked lines are asked for: deleted whatever their number, and in
+        // someone else's list too.
+        delta.deletes.append(&mut delta.marked);
         match apply(run, delta, Source::File, ls, report, save) {
             // Shared view-only: nothing of the file is taken, and it is
             // written back below as iCloud has it. The line that was being
@@ -2062,6 +2117,56 @@ mod tests {
             .parse::<jiff::Timestamp>()
             .unwrap()
             .to_zoned(TimeZone::UTC)
+    }
+
+    #[test]
+    fn a_marked_line_is_no_item_and_its_reminder_is_marked() {
+        let text = "# L\n\n- [ ] Milk\n    A note\n    - [-] Sub\n- [-] Eggs\n* [-] New\n- [x] Tea\n";
+        let titles = |items: Vec<Item>| items.into_iter().map(|i| i.title).collect::<Vec<_>>();
+        assert_eq!(titles(parse(text, &now())), ["Milk", "Tea"]);
+        let all = parse_marked(text, &now());
+        let marked: Vec<&str> = all
+            .iter()
+            .filter(|(_, cut)| *cut)
+            .map(|(i, _)| i.title.as_str())
+            .collect();
+        assert_eq!(marked, ["Sub", "Eggs", "New"]);
+        // The note stays the item's it is under.
+        assert_eq!(all[0].0.notes, "A note");
+        let base: Vec<Known> = ["Milk", "Sub", "Eggs", "Tea"]
+            .iter()
+            .map(|t| Known {
+                id: format!("Reminder/{t}"),
+                item: Item {
+                    done: *t == "Tea",
+                    title: (*t).to_owned(),
+                    due: None,
+                    notes: if *t == "Milk" { "A note".into() } else { String::new() },
+                },
+            })
+            .collect();
+        let delta = diff_marked(&base, &all, &now());
+        assert_eq!(delta.marked, ["Reminder/Sub", "Reminder/Eggs"]);
+        assert!(
+            delta.deletes.is_empty() && delta.adds.is_empty() && delta.updates.is_empty(),
+            "{delta:?}"
+        );
+    }
+
+    /// A note that reads as a marked line is written so that it is read
+    /// back as the note.
+    #[test]
+    fn a_note_that_reads_as_a_marked_line_stays_a_note() {
+        let mut out = String::new();
+        let r = Reminder {
+            title: "Milk".into(),
+            notes: "- [-] not a task".into(),
+            ..reminder("MILK", "Milk")
+        };
+        write_item(&mut out, &r, false, &now());
+        let items = parse_marked(&out, &now());
+        assert_eq!(items.len(), 1, "{out}");
+        assert_eq!(items[0].0.notes, "- [-] not a task");
     }
 
     fn reminder(uuid: &str, title: &str) -> Reminder {

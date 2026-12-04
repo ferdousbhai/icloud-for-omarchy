@@ -721,8 +721,14 @@ what it did.
 - A removed line deletes its reminder (to Recently Deleted on Apple
   devices). More than 3 removed lines that are also most of the list delete
   nothing: the lines are written back, `sync` reports the file in
-  `folder.restored` and a notification says so. To delete that many, use
-  the app, or remove a few lines at a time.
+  `folder.restored` and a notification says so.
+- A line whose box is changed to `[-]` (`- [-] Milk`, the mark Obsidian
+  and other task tools read as cancelled) deletes its reminder too, and is
+  the sure way to: asked for, where a line gone may have been lost, so it
+  works for any number of lines and in a list someone shared with you. The
+  line leaves the file with the next write. A marked line that is no
+  reminder's (new, or unlike any) adds nothing; a note that reads as one
+  is written with a backslash before it.
 - Open reminders come in the list's order, then those completed in the last
   7 days; a reorder made in the file is not kept.
 - The files are the lists, as in Apple's app, and the file name is the
@@ -754,7 +760,8 @@ what it did.
     lets you (the file of a list shared view-only is written back as
     iCloud has it, with a warning). A removed line deletes nothing of
     theirs: the line is written back, with a warning, however few they
-    are; a reminder of it is deleted in the window or on an Apple device.
+    are; a reminder of it is deleted by marking its line `- [-]`, in the
+    window or on an Apple device.
     The file removed does not delete the list, and renamed does not rename
     it: it is written back, or renamed back. One no longer shared goes,
     with its reminders, at the next sync. `sync` counts them in

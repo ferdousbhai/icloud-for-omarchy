@@ -42,7 +42,8 @@ const AFTER_HELP: &str = "\
 Reminders are read and changed in ~/Documents/Reminders, one Markdown
 checklist per list (Work.md): tick a box to complete, untick to reopen,
 add a line to add, remove a line to delete (more than 3 lines that are
-most of the list are refused and written back), indented lines under one
+most of the list are refused and written back) or change its box to [-]
+(deleted for sure, however many), indented lines under one
 are its notes, and the text after 📅 is its due date (2026-10-10,
 \"2026-10-10 17:30\", today, tomorrow, either followed by a time, a time
 alone, or +30m, +2h, +3d). The file name is the list's name: a new file
@@ -54,7 +55,7 @@ Groups, sections, subtasks, alerts, priority and flags are made in the app.
 A list someone else shared with you has a file too, headed (shared with
 you): ticks, new lines and edits are sent, as far as its owner lets you,
 but a removed line, or the file removed or renamed, changes nothing of
-theirs and is written back (delete a reminder of it in the app).
+theirs and is written back (mark a line [-] to delete its reminder).
 The timer applies a changed file within a minute; sync applies it now and
 reports what it did.
 

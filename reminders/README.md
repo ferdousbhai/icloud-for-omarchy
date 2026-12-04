@@ -129,6 +129,9 @@ says what it did, and any file it refused or could not read.
   written for you. An indented checkbox is written as a plain reminder,
   not a subtask.
 - A removed line deletes the reminder, to Recently Deleted on Apple devices.
+  So does a line whose box you change to `[-]` (`- [-] Milk`, the mark
+  Obsidian reads as cancelled): the sure way to delete, which works for any
+  number of lines and in a list someone shared with you.
 - The text after 📅 is the due date: `2026-10-10`, `2026-10-10 17:30`,
   `today` or `tomorrow` with an optional time (`📅 tomorrow 9:00`), `17:30`,
   or `+30m`/`+2h`/`+3d`; it is rewritten as a date and time.
@@ -144,7 +147,8 @@ says what it did, and any file it refused or could not read.
   lists, in the app or on an Apple device. A list someone else shares with
   you shows in the window, marked as shared, and has a file headed
   `(shared with you)`: its ticks, new lines and edits are sent, but a
-  removed line deletes nothing of theirs (it is written back), and the
+  removed line deletes nothing of theirs (it is written back: mark the
+  line `- [-]` to delete it), and the
   file removed or renamed leaves their list as it is.
 - A line has no ID. A line whose title changed a little is the same
   reminder; one rewritten beyond recognition is one deleted and one added.
@@ -328,8 +332,8 @@ protocol notes.
   ticked, added, edited and deleted in the window as any other, by a
   `records/modify` to the shared database with the owner's `zoneID`. It
   has a file too, headed `(shared with you)`, which ticks, adds and edits
-  but never deletes: a removed line, or the file removed or renamed, is
-  written back (see `src/folder.rs`). A list shared view-only refuses that
+  but deletes only a line marked `- [-]`: a removed line, or the file
+  removed or renamed, is written back (see `src/folder.rs`). A list shared view-only refuses that
   (`ACCESS_DENIED`), and the list itself is its owner's to rename or
   delete: both are `read_only`. The shape is notes-sync's for shared notes
   folders; a Reminders account with a list shared with it has not been

@@ -821,6 +821,90 @@ fn a_shared_list_s_file_ticks_adds_and_edits_but_never_deletes() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 }
 
+/// Whether the account's own record `name` is deleted.
+fn deleted(env: &Env, name: &str) -> bool {
+    env.state.record(name).unwrap()["fields"]["Deleted"]["value"] == 1
+}
+
+#[test]
+fn a_line_marked_for_deletion_deletes_its_reminder() {
+    let env = start();
+    let dir = folder(&env);
+    let path = dir.join("Groceries.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("- [ ] Eggs"), "{text}");
+    // Marked, and retitled a little on the way: deleted all the same, and
+    // not retitled first.
+    std::fs::write(&path, text.replace("- [ ] Eggs", "- [-] Eggs!")).unwrap();
+    let out = env.background_at(0);
+    assert_eq!(out["folder"]["warnings"], json!([]), "{out}");
+    assert_eq!(
+        (out["folder"]["deleted"].clone(), out["folder"]["edited"].clone()),
+        (json!(1), json!(0))
+    );
+    assert!(deleted(&env, "Reminder/REM-EGGS"));
+    assert!(!deleted(&env, "Reminder/REM-MILK"));
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert!(!after.contains("Eggs") && after.contains("Milk"), "{after}");
+
+    // A marked line that is no reminder's adds nothing and deletes nothing.
+    let sent = modifies(&env);
+    std::fs::write(&path, format!("{after}- [-] Never was\n")).unwrap();
+    let out = env.background_at(60_000);
+    assert_eq!(
+        (out["folder"]["deleted"].clone(), out["folder"]["added"].clone()),
+        (json!(0), json!(0))
+    );
+    assert_eq!(modifies(&env), sent);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+}
+
+#[test]
+fn marked_lines_delete_however_many_where_removed_ones_would_be_put_back() {
+    let env = start();
+    let dir = folder(&env);
+    let path = dir.join("Groceries.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let more: String = (1..=6).map(|n| format!("- [ ] Thing {n}\n")).collect();
+    std::fs::write(&path, format!("{text}{more}")).unwrap();
+    env.background_at(0);
+    let full = std::fs::read_to_string(&path).unwrap();
+    // All six gone from the file: most of the list, so none is deleted.
+    let without: String = full
+        .lines()
+        .filter(|l| !l.contains("Thing"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&path, &without).unwrap();
+    let out = env.background_at(60_000);
+    assert_eq!(out["folder"]["deleted"], 0, "{out}");
+    assert_eq!(out["folder"]["restored"][0]["kept"], 6, "{out}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), full);
+    // All six marked: asked for, so all six go.
+    std::fs::write(&path, full.replace("- [ ] Thing", "- [-] Thing")).unwrap();
+    let out = env.background_at(120_000);
+    assert_eq!(out["folder"]["deleted"], 6, "{out}");
+    assert_eq!(out["folder"]["restored"], json!([]), "{out}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), without);
+}
+
+#[test]
+fn a_marked_line_deletes_a_reminder_of_a_shared_list() {
+    let env = start();
+    share_family(&env);
+    let dir = folder(&env);
+    let path = dir.join("Family.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("- [ ] Bread", "- [-] Bread")).unwrap();
+    let out = env.background_at(0);
+    assert_eq!(out["folder"]["warnings"], json!([]), "{out}");
+    assert_eq!(out["folder"]["deleted"], 1, "{out}");
+    let bread = env.state.shared_record("_OWNER", "Reminder/REM-BREAD").unwrap();
+    assert_eq!(bread["fields"]["Deleted"]["value"], 1, "{bread}");
+    assert_eq!(modifies(&env), 0, "in the owner's zone, not the account's own");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Family (shared with you)\n");
+}
+
 #[test]
 fn a_shared_list_s_file_removed_or_renamed_changes_nothing_of_the_list() {
     let env = start();
