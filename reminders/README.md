@@ -322,11 +322,15 @@ protocol notes.
   `zoneID` naming the owner, with a sync token of its own. A zone no longer
   listed (or `ZONE_NOT_FOUND`) takes its lists and reminders with it; when
   the shared database cannot be read, they keep their cached copy and the
-  sync says so, while the account's own still sync. Nothing is written
-  there: such a list has no file, the window greys out its boxes and its
-  add line, and a write is refused (`read_only`). The shape is notes-sync's
-  for shared notes folders; a Reminders account with a list shared with it
-  has not been tried.
+  sync says so, while the account's own still sync. Such a list has no
+  file (a file's removed line deletes its reminder, which must never reach
+  someone else's list); in the window its reminders are ticked, added,
+  edited and deleted as any other, by a `records/modify` to the shared
+  database with the owner's `zoneID`. A list shared view-only refuses that
+  (`ACCESS_DENIED`), and the list itself is its owner's to rename or
+  delete: both are `read_only`. The shape is notes-sync's for shared notes
+  folders; a Reminders account with a list shared with it has not been
+  tried.
 - **Writes**: `records/modify` with the record's change tag. An update
   writes only the fields it changes, and raises those fields' counters in
   `ResolutionTokenMap` (Apple's per-field merge tokens) with this

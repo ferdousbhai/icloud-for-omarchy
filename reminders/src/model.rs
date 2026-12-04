@@ -51,7 +51,8 @@ pub struct List {
     pub shared: bool,
     /// Someone else's list, shared with this account: their
     /// `ownerRecordName`, the zone it is read from in CloudKit's shared
-    /// database. This app only reads such a list (see [`crate::cloudkit`]).
+    /// database. Its reminders are written there; the list itself is its
+    /// owner's to rename or delete (see [`crate::cloudkit`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
     #[serde(default)]
@@ -123,7 +124,7 @@ pub struct Reminder {
     /// `ResolutionTokenMap` as last read, for [`bump_tokens`].
     pub tokens: Option<String>,
     /// In a list someone else shared with this account: its owner, as
-    /// [`List::owner`]. Such a reminder is only read.
+    /// [`List::owner`]. Its writes go to that owner's zone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
 }

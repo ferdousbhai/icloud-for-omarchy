@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use crate::cloudkit::{CloudKit, Error, Record, Result, SessionTransport};
+use crate::cloudkit::{self, CloudKit, Error, Record, Result, SessionTransport, Zone};
 use crate::due::Due;
 use crate::model::{self, Change, List, Parsed, Reminder};
 use crate::store::{Cache, SharedZone, Store};
@@ -237,9 +237,29 @@ impl<'a> Service<'a> {
         Ok(self.store.save_cache(&cache)?)
     }
 
+    /// The CloudKit for the zone `owner`'s records are in: the account's
+    /// own (`None`), or the one that owner shared with it.
+    fn zone_of(&self, owner: Option<&str>) -> Result<CloudKit<'a>> {
+        let Some(owner) = owner else {
+            return CloudKit::connect(self.t);
+        };
+        let name = self
+            .cache()?
+            .shared_zones
+            .get(owner)
+            .map_or_else(|| cloudkit::ZONE.to_owned(), |z| z.name.clone());
+        CloudKit::connect_shared(
+            self.t,
+            Zone {
+                name,
+                owner: Some(owner.to_owned()),
+            },
+        )
+    }
+
     /// A fresh copy of one reminder from iCloud; `None` when it is gone.
-    fn fetch(&self, id: &str) -> Result<Option<Reminder>> {
-        let ck = CloudKit::connect(self.t)?;
+    fn fetch(&self, id: &str, owner: Option<&str>) -> Result<Option<Reminder>> {
+        let ck = self.zone_of(owner)?;
         let live = saved_reminder(id, &ck.lookup(&[id])?)?;
         self.store_one(id, live.as_ref())?;
         Ok(live)
@@ -286,13 +306,13 @@ impl<'a> Service<'a> {
         notes: &str,
         due: Option<&Due>,
     ) -> Result<Saved<Reminder>> {
-        if let Some(list) = self.cache()?.list(list_id).filter(|l| l.owner.is_some()) {
-            return Err(Error::ReadOnly(list.name.clone()));
-        }
+        let list = self.cache()?.list(list_id).cloned();
+        let owner = list.as_ref().and_then(|l| l.owner.clone());
         let replica = self.store.replica()?;
-        let ck = CloudKit::connect(self.t)?;
+        let ck = self.zone_of(owner.as_deref())?;
         let op = model::create_op(uuid, list_id, title, notes, due, &replica, now_ms());
-        let records = ck.modify(vec![op])?;
+        let name = list.map_or_else(|| title.to_owned(), |l| l.name);
+        let records = ck.modify(vec![op]).map_err(|e| view_only(e, owner.as_deref(), &name))?;
         let id = format!("Reminder/{uuid}");
         let live = saved_reminder(&id, &records)?
             .ok_or_else(|| Error::Other(format!("CloudKit answered the new {id} as deleted")))?;
@@ -311,18 +331,16 @@ impl<'a> Service<'a> {
     /// looked up the same way, and found gone. Returns the reminder as
     /// saved; `None` after a delete.
     pub fn update(&self, r: &Reminder, changes: &[Change]) -> Result<Saved<Option<Reminder>>> {
-        if r.owner.is_some() {
-            return Err(Error::ReadOnly(r.title.clone()));
-        }
+        let owner = r.owner.as_deref();
         let replica = self.store.replica()?;
-        let ck = CloudKit::connect(self.t)?;
+        let ck = self.zone_of(owner)?;
         let write = |r: &Reminder, changes: &[Change]| {
             let op = model::update_op(r, changes, &replica, now_ms()).map_err(Error::Other)?;
-            ck.modify(vec![op])
+            ck.modify(vec![op]).map_err(|e| view_only(e, owner, &r.title))
         };
         let records = match write(r, changes) {
             Err(e) if e.is_conflict() || e.is_missing() => {
-                let Some(fresh) = self.fetch(&r.id)? else {
+                let Some(fresh) = self.fetch(&r.id, owner)? else {
                     return if changes.contains(&Change::Deleted) {
                         Ok(Saved {
                             value: None,
@@ -434,6 +452,16 @@ impl<'a> Service<'a> {
             warning: self.list_written(&l.id, live.as_ref()),
             value: live,
         })
+    }
+}
+
+/// A write to a zone someone shared with the account that CloudKit refused
+/// with `ACCESS_DENIED`: they shared it view-only. [`Error::ReadOnly`]
+/// names `what`; any other error is returned as it is.
+fn view_only(e: Error, owner: Option<&str>, what: &str) -> Error {
+    match e {
+        Error::CloudKit { code, .. } if owner.is_some() && code == "ACCESS_DENIED" => Error::ReadOnly(what.to_owned()),
+        e => e,
     }
 }
 
@@ -698,11 +726,11 @@ mod tests {
         Parsed::Live(Box::new(r.clone()))
     }
 
-    /// Nothing is written to a list someone shared with the account, nor to
-    /// its reminders: refused as `ReadOnly` before anything is sent (the
-    /// transport here is never connected).
+    /// A list someone shared with the account is its owner's to rename or
+    /// delete: refused as `ReadOnly` before anything is sent (the transport
+    /// here is never connected). Nor is it the list an unnamed add goes to.
     #[test]
-    fn writes_to_what_others_shared_are_refused_before_sending() {
+    fn a_list_someone_shared_is_not_renamed_or_deleted() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().to_path_buf());
         let theirs = List {
@@ -720,14 +748,11 @@ mod tests {
         let t = SessionTransport::default();
         let svc = Service::new(&t, store);
         let read_only = |e: Error| matches!(e, Error::ReadOnly(_));
-        assert!(read_only(svc.add("List/FAMILY", "Milk", "", None).unwrap_err()));
-        let mut r = rem("Reminder/BREAD", "t1", 1);
-        r.owner = Some("_OWNER".into());
-        assert!(read_only(svc.update(&r, &[Change::Completed(true)]).unwrap_err()));
-        assert!(read_only(svc.update(&r, &[Change::Deleted]).unwrap_err()));
         let rename = model::ListChange::Name("Kin".into());
         assert!(read_only(svc.update_list(&theirs, &rename).unwrap_err()));
-        // Nor is one of theirs the list an unnamed add goes to.
+        assert!(read_only(
+            svc.update_list(&theirs, &model::ListChange::Deleted).unwrap_err()
+        ));
         assert!(svc.cache().unwrap().only_list().is_none());
     }
 

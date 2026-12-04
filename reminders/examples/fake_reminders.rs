@@ -16,8 +16,9 @@
 //! The shared database holds the zones other people shared with the account
 //! ([`State::shared_with_me`]), by owner: `changes/database` lists them,
 //! `changes/zone` and `records/lookup` read one (`ZONE_NOT_FOUND` once it is
-//! unshared), and a `records/modify` there is refused, since the app never
-//! writes one. Those requests are recorded as `shared/<op>`.
+//! unshared), and `records/modify` writes one as the account's own zone is
+//! written, unless its owner shared it view-only ([`State::view_only`]):
+//! `ACCESS_DENIED` then. Those requests are recorded as `shared/<op>`.
 //! Every request is recorded: `GET /fake/requests` lists them. `/fake/sign-out`
 //! signs the account out, until the app's Sign In (`/mock/reauthenticate`).
 //! A write of a reminder whose title starts with `Slow` is applied at once
@@ -70,6 +71,8 @@ pub struct State {
     /// Owners whose zone changes/database lists but which is gone when read
     /// (`ZONE_NOT_FOUND`): unshared between the two calls.
     listed_gone: Mutex<Vec<String>>,
+    /// Owners who shared their zone view-only: a write is `ACCESS_DENIED`.
+    view_only: Mutex<Vec<String>>,
     /// Answer every shared-database call with a server error.
     pub shared_fails: Mutex<bool>,
     requests: Mutex<Vec<Value>>,
@@ -199,6 +202,45 @@ impl State {
             let seq = zone.seq;
             zone.records.insert(name, Stored { seq, record });
         }
+    }
+
+    /// `owner` lets the account only view what they shared.
+    #[allow(dead_code)] // The tests use it; the example does not.
+    pub fn view_only(&self, owner: &str) {
+        self.view_only.lock().unwrap().push(owner.to_owned());
+    }
+
+    /// A record of the zone `owner` shared, as the server holds it now.
+    #[allow(dead_code)] // The tests read them; the example does not.
+    pub fn shared_record(&self, owner: &str, name: &str) -> Option<Value> {
+        let shared = self.shared.lock().unwrap();
+        shared.get(owner)?.records.get(name).map(|s| s.record.clone())
+    }
+
+    /// A records/modify to a shared zone, by the owner its `zoneID` names.
+    fn modify_shared(&self, sent: &Value) -> Value {
+        let zone_id = &sent["zoneID"];
+        let owner = zone_id["ownerRecordName"].as_str().unwrap_or("");
+        let mut shared = self.shared.lock().unwrap();
+        let Some(z) = shared.get_mut(owner) else {
+            return json!({ "zoneID": zone_id, "serverErrorCode": "ZONE_NOT_FOUND", "reason": "zone not found" });
+        };
+        if self.view_only.lock().unwrap().iter().any(|o| o == owner) {
+            let records: Vec<Value> = sent["operations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|op| {
+                    json!({
+                        "recordName": op["record"]["recordName"],
+                        "serverErrorCode": "ACCESS_DENIED",
+                        "reason": "WRITE operation not permitted",
+                    })
+                })
+                .collect();
+            return json!({ "records": records });
+        }
+        modify_in(z, sent)
     }
 
     /// `owner` stops sharing their zone with the account.
@@ -371,8 +413,8 @@ impl State {
                     self.in_shared(sent, &sent["zones"][0]["zoneID"], |z| self.changes_in(z, sent)),
                 ),
                 "records/lookup" => (200, self.in_shared(sent, &sent["zoneID"], |z| lookup_in(z, sent))),
-                // The app only reads what others share.
-                _ => (403, json!({ "error": "this fake refuses writes to a shared zone" })),
+                "records/modify" => (200, self.modify_shared(sent)),
+                _ => (404, json!({ "error": "not found" })),
             };
         }
         let Some(op) = path.strip_prefix(DB_PATH).map(|p| p.trim_start_matches('/')) else {

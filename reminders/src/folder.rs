@@ -35,7 +35,7 @@
 //! is not read (a heading is layout). A group, a list's sections and a list
 //! shared with this account by someone else have no file: the first two are
 //! made and changed in the app, and the last, read from CloudKit's shared
-//! database, is shown in the window and changed only in Apple's Reminders
+//! database, is shown and changed in the window only
 //! (a file's line deletes must never reach someone else's list). [`lists_from_files`] does what the files
 //! ask before any list's lines are read:
 //!
@@ -1351,7 +1351,8 @@ fn renamed(dir: &Path, ls: &mut ListState, to: String) {
 }
 
 /// Whether `list` is kept as a file: not a group (no list), and not a list
-/// someone else shared with this account (only read; see [`crate::cloudkit`]).
+/// someone else shared with this account (changed in the window only: a
+/// file's line deletes must never reach someone else's list).
 fn has_file(list: &List) -> bool {
     !list.group && list.owner.is_none()
 }

@@ -709,7 +709,7 @@ fn share_family(env: &Env) {
 }
 
 #[test]
-fn a_list_shared_with_the_account_syncs_read_only_and_has_no_file() {
+fn a_list_shared_with_the_account_syncs_and_has_no_file() {
     let env = start();
     share_family(&env);
     let out = env.json(&["sync"]);
@@ -738,7 +738,7 @@ fn a_list_shared_with_the_account_syncs_read_only_and_has_no_file() {
             .all(|z| z["zoneName"] == "Reminders" && z["ownerRecordName"] == "_OWNER"),
         "{zones:?}"
     );
-    // It has no file, and nothing is ever written to it.
+    // It has no file, and no file writes to it.
     let dir = folder(&env);
     assert_eq!(file_names(&dir), ["Groceries.md", "Reminders.md"]);
     // A file named like it makes a list of the account's own.

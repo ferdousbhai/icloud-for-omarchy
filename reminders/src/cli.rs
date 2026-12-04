@@ -51,8 +51,8 @@ list, and removing one deletes its list and its reminders (once gone on two
 runs at least 50 seconds apart; not when another list file went too, the
 folder is empty, or the list is shared: the file is then written back).
 Groups, sections, subtasks, alerts, priority and flags are made in the app.
-Lists someone else shared with you are synced and shown in the window, but
-have no file and are only read: change them in Apple's Reminders.
+Lists someone else shared with you are synced and changed in the window, as
+far as their owner lets you, but have no file.
 The timer applies a changed file within a minute; sync applies it now and
 reports what it did.
 
@@ -81,8 +81,8 @@ code says what failed:
   omacloud_missing, omacloud_not_set_up, omacloud_folder_off
                         leave: what Omacloud lacks (the hint names the command)
   not_found             the reminder or list is gone
-  read_only             the reminder or list is in a list someone shared
-                        with you, which this app only reads
+  read_only             someone else's, shared with you: their list to
+                        rename or delete, or shared with you view-only
   offline, keyring_unavailable (unlock the keyring holding the session),
   bad_response (iCloud answered with something unreadable), http (a 5xx
   says iCloud has trouble; a 4xx no hint), error";
@@ -556,7 +556,7 @@ impl Cli<'_> {
         warn(&mut out, report.warning());
         let shared = match report.shared_lists {
             0 => String::new(),
-            n => format!(" ({n} shared with you, read-only)"),
+            n => format!(" ({n} shared with you)"),
         };
         let mut text = format!(
             "Synced: {} lists{shared}, {} reminders ({} changed{})",

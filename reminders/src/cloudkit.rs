@@ -12,7 +12,10 @@
 //! database answered Reminders' `changes/database` in that shape (`{zones,
 //! syncToken, moreComing}`, 2026-12-04) but held no list to read, so the
 //! records in a shared zone are taken to be the private zone's `List` and
-//! `Reminder`. This app only reads the shared zones: it writes nothing there.
+//! `Reminder`. A reminder in a shared zone is written as one in the private
+//! zone is, by a `records/modify` to the shared database with that `zoneID`
+//! (CloudKit's rule for a participant's write; not measured either, for the
+//! same reason); a list there is its owner's to rename or delete.
 //!
 //! The request shapes are timlaing/pyicloud's Reminders service
 //! (`services/reminders/{client,_reads,_writes}.py`), the only public
@@ -45,11 +48,10 @@ pub enum Error {
     /// The reminder a write was for has been deleted on another device.
     #[error("\"{0}\" has been deleted")]
     Gone(String),
-    /// A write to a list someone else shared with the account, or to one of
-    /// its reminders: this app only reads those.
-    #[error(
-        "\"{0}\" is in a list someone shared with you, which this app can only read: change it in Apple's Reminders"
-    )]
+    /// A change the account may not make to what someone else shared with
+    /// it: renaming or deleting their list, or any write when they shared it
+    /// view-only (CloudKit's `ACCESS_DENIED`).
+    #[error("\"{0}\" is someone else's, shared with you, and this is theirs to change")]
     ReadOnly(String),
     #[error("{0}")]
     Other(String),
@@ -228,7 +230,7 @@ impl<'t> CloudKit<'t> {
         })
     }
 
-    /// A zone someone else shared with the account, to read.
+    /// A zone someone else shared with the account.
     pub fn connect_shared(t: &'t SessionTransport, zone: Zone) -> Result<Self> {
         Ok(Self {
             t,
@@ -361,13 +363,8 @@ impl<'t> CloudKit<'t> {
     /// One records/modify of `operations`, atomic. Returns the records
     /// CloudKit answered with; a per-record refusal is the error.
     pub fn modify(&self, operations: Vec<Value>) -> Result<Vec<Record>> {
-        if self.zone.owner.is_some() {
-            return Err(Error::Other(
-                "this app does not write to a list someone shared with you".into(),
-            ));
-        }
         let body = json!({ "operations": operations, "zoneID": self.zone.id(), "atomic": true });
-        let records = records_of(&self.post("records/modify", &body)?);
+        let records = self.owned(records_of(&self.post("records/modify", &body)?));
         if let Some((code, reason)) = records.iter().find_map(|r| r.error.clone()) {
             return Err(Error::CloudKit { code, reason });
         }

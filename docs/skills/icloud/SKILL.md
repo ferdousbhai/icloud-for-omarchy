@@ -200,9 +200,8 @@ reminder. One file per list, named after it (`Groceries.md`):
   user asked for that list to go.
 - Groups, sections, alerts, priority and flags only change in the app or on
   an Apple device. A list someone else shared with the user is synced and
-  shown in the window, read-only, but has no file (`sync` counts it in
-  `shared_lists`): it is changed only in Apple's Reminders, and a write to
-  it fails with `read_only`. Open reminders come in the
+  changed in the window, but has no file (`sync` counts it in
+  `shared_lists`): change it in the window or on an Apple device. Open reminders come in the
   list's order, then those completed in the last 7 days; a reorder is not
   kept.
 - Read a file just before changing it: writing back an older copy undoes
