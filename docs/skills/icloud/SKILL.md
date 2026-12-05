@@ -137,7 +137,7 @@ path (`Notes/Groceries.md`), apple-note-id, or a unique title.
 ## Photos: `icloud-photos`
 
 `sync` · `albums` · `list [--album ID] [--since DATE] [--kind photo|video|live|screenshot] [--limit N]`
-· `search [WORDS...] [--since DATE] [--before DATE] [--kind K] [--favorite] [--album ID|NAME] [--near LAT,LON [--radius KM]] [--limit N]`
+· `search [WORDS...] [--since DATE] [--before DATE] [--kind K] [--favorite] [--album ID|NAME] [--near LAT,LON|PLACE [--radius KM]] [--limit N]`
 · `info ID` · `download ID...|--all [--medium] [--out DIR]` · `thumb ID` ·
 `open ID` · `upload FILE... [--album ID] [--no-sync]` · `delete ID... --yes` ·
 `restore ID...` (undoes `delete`) · `copy ID` (to the clipboard) ·
@@ -146,8 +146,11 @@ path (`Notes/Groceries.md`), apple-note-id, or a unique title.
 To find a photo use `search` (the catalog only, newest first; `sync` first
 for what is new): by date, kind, favourite, album, the words of its file
 name, title, caption or keywords, and where it was taken. A place is asked
-for by coordinates you supply (`--near 38.72,-9.14 --radius 25`, kilometres,
-10 unless given): iCloud says where a photo was taken and names no place.
+for by `--near` with `--radius KM` (10 unless given): coordinates
+(`--near 38.72,-9.14 --radius 25`), or its name (`--near "Ubud, Bali"`),
+which Lastbook looks up offline where it is installed; the summary says
+which place was used and names others of that name, so check it and narrow
+with the region. `place_names_unavailable` or `not_found`: give coordinates.
 Each item has `favorite`, `caption`, `keywords`, `latitude`, `longitude`,
 `duration` (a video's seconds) beside its id, file name and date. The
 command does not know what a picture shows or who is in it: for "the photo

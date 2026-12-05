@@ -95,7 +95,7 @@ timer's sync). All of it is new, in the app binary: see
 | In the window | Command | |
 |---|---|---|
 | All Photos grid, by month; album sidebar | `icloud-photos list [--album ID] [--since DATE] [--kind K] [--limit N]`, `icloud-photos albums` | existed |
-| Search field (file names; with Recall, its matches by meaning among the cached thumbnails: the window only) | `icloud-photos search [WORDS...] [--since DATE] [--before DATE] [--kind K] [--favorite] [--album ID\|NAME] [--near LAT,LON [--radius KM]] [--limit N]`: by what iCloud says of an item (title, caption, keywords, dates, kind, favourite, album, place: the command line only) | added |
+| Search field (file names; with Recall, its matches by meaning among the cached thumbnails: the window only) | `icloud-photos search [WORDS...] [--since DATE] [--before DATE] [--kind K] [--favorite] [--album ID\|NAME] [--near LAT,LON\|PLACE [--radius KM]] [--limit N]`: by what iCloud says of an item (title, caption, keywords, dates, kind, favourite, album, place: the command line only) | added |
 | Thumbnails | `icloud-photos thumb ID [--out PATH]` | existed |
 | Viewer: large preview | `icloud-photos download ID --medium [--out DIR]` | existed |
 | Viewer: info line | `icloud-photos info ID` | existed |
@@ -424,8 +424,8 @@ they fail with the engine's codes, below.
 | other | `cancelled`, `io`, `error` (also a signed download URL Apple refused even after a fresh lookup: not the session), `http` (a 4xx); a batch with failed items (the data lists them); `download_incomplete` (`leave`: some originals did not download, so nothing was left; run it again to resume), `omacloud`/`omacloud_<code>` (`leave`: Omacloud failed, with its own code) |
 | usage | `usage` (also `delete` or `leave` without `--yes` when nobody can be asked) |
 | a person acts | `sign_in_required`, `photos_unavailable` (iCloud Photos is not on for this Apple ID), `session_rejected`; also `status` while signed out (the status is printed; not once Photos left iCloud); `left_icloud` (any command that would reach iCloud once Photos left it on this computer: everything but `status`, `albums`, `list`, `search`, `info`, `prune-cache`, `config`, `leave`); `leave`'s `omacloud_missing` (install Omacloud), `omacloud_not_set_up` (`omacloud init`), `omacloud_folder_off` (Omacloud does not sync the library folder here: `omacloud folders add ~/Pictures`) |
-| not found | `not_found` (no such item or album in the catalog: `sync` first) |
-| unavailable | `offline`, `network`, `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx) |
+| not found | `not_found` (no such item or album in the catalog: `sync` first; also `search --near NAME` with a name Lastbook knows no place of) |
+| unavailable | `offline`, `network`, `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx), `place_names_unavailable` (`search --near NAME`: Lastbook, which says where a named place is, is not installed or did not answer as it should: give `LAT,LON`) |
 
 **icloud-findmy**
 
@@ -611,10 +611,22 @@ $ icloud-photos --quiet download AQx... --out ~/Downloads/holiday
   `--radius KM` (10 unless given), which keeps the items that say where
   they were taken and were taken that near, each with its `distance_km`;
   `--limit N`. WORDS must all be in the item's file name, title, caption or
-  keywords, case aside. It cannot find a photo by what is in the picture,
-  by a person, or by the name of a place: iCloud's web service sends the
-  coordinates and no name (a name after `--near` is a usage error that says
-  so), no people, and no index of what pictures show. (The window's search
+  keywords, case aside. It cannot find a photo by what is in the picture
+  or by a person: iCloud's web service sends no people and no index of
+  what pictures show.
+- `--near` also takes a place's name (`--near "Ubud, Bali"`). iCloud sends
+  coordinates and no name, and Photos keeps no list of places: the name is
+  asked of Lastbook, the offline library,
+  where it is installed (`lastbook place NAME`, its offline index of the
+  world's places: no network, the name one argument, five seconds at
+  most). The first place of exactly that name is used, else the first
+  place, and the summary says which: `3 items near Ubud, Bali, Indonesia
+  (10 km)`. When several places have exactly that name the summary names
+  the others, to ask again with the region (`--near "Springfield,
+  Missouri"`). Without Lastbook, or when it does not answer as it should,
+  the error is `place_names_unavailable`; a name it does not know is
+  `not_found`; both say to give `LAT,LON`. What is written in numbers is
+  always coordinates, and a name starting with `-` is a `usage` error. (The window's search
   field asks Recall, where it is installed, about the thumbnails already
   cached; no command does.) Hidden items are in neither `list` nor `search`.
 - A catalog an earlier release made has every item and none of what

@@ -130,12 +130,14 @@ $ icloud-photos restore ID
 `search` finds items by what iCloud says of them: when they were taken
 (`--since`, `--before`), their kind (`--kind photo|video|live|screenshot`),
 `--favorite`, an album (`--album`, by id or name), where they were taken
-(`--near LAT,LON`, within `--radius` kilometres, 10 unless given) and the
+(`--near LAT,LON`, within `--radius` kilometres, 10 unless given; or
+`--near "Ubud, Bali"`, a place's name, which Lastbook looks up offline
+where it is installed, the summary saying which place it used) and the
 words of their file name, title, caption and keywords. It reads the catalog,
 so `sync` first for what is new; the first sync after an update that brought
 `search` lists the whole library once. The command does not know what a
-picture shows, who is in it, or the name of a place: iCloud's web service
-sends coordinates and no name, and no index of what pictures show. (The
+picture shows or who is in it, and knows no place by name itself: iCloud's
+web service sends coordinates and no name, and no index of what pictures show. (The
 window's search field can ask [Recall](../README.md#optional-recall-search)
 about the thumbnails already cached.)
 

@@ -78,9 +78,10 @@ Cargo workspace (`Cargo.toml`):
   `Details` is what a CPLAsset says of an item beyond its date, each field verified on the real service or marked
   not), `bplist.rs` reads the binary property lists two of those fields are, `catalog.rs` keeps it all in SQLite
   (`Catalog::search` is `list` and `search`; a column added later goes in `DETAIL_COLUMNS`, which makes the next
-  sync a full listing so that items already here gain it). The `search` command goes only by what iCloud sends; the
+  sync a full listing so that items already here gain it). The `search` command goes only by what iCloud sends
+  (`--near NAME` asks Lastbook's `lastbook place` where a named place is, `place.rs`: no list of places here); the
   window's search field also asks Recall, where it runs, about the cached thumbnails (`recall_client.rs`, the window's
-  alone). No model, OCR or geocoder belongs in this crate.
+  alone). No model, OCR, geocoder or list of places belongs in this crate.
 - `reminders/` — `icloud-reminders`, built like Photos and
   Find My: a library, a GTK-free CLI (`src/main.rs` + `cli.rs`) and the window as `*-app`
   (`src/bin/app/`), with a fake Apple server in `examples/`. It speaks CloudKit

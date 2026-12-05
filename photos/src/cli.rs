@@ -34,6 +34,7 @@ use icloud_photos::catalog::{Catalog, Find, LAST_SYNC_KEY, Row, SYNC_TOKEN_KEY, 
 use icloud_photos::cloudkit::{CloudKit, Kind, Modified, sanitize};
 use icloud_photos::config::{Dirs, DownloadMode, Settings};
 use icloud_photos::crash;
+use icloud_photos::place;
 use icloud_photos::session;
 use icloud_photos::still;
 use icloud_photos::sync::{self, Mode, Progress, Report};
@@ -130,9 +131,13 @@ enum Command {
     /// (case ignored); each option narrows further, and all must hold. Reads
     /// the catalog only: no network, nothing changed; run `sync` first for
     /// what changed in iCloud. What a picture shows is not known here: there
-    /// is no search by what is in it, by person, or by the name of a place
-    /// (iCloud says where an item was taken as coordinates alone, so --near
-    /// takes coordinates).
+    /// is no search by what is in it or by person. iCloud says where an item
+    /// was taken as coordinates alone, so --near takes coordinates, or a
+    /// place's name where Lastbook is installed: its offline index of places
+    /// (`lastbook place NAME`, no network) says where that is, and the
+    /// summary says which place was used ("near Ubud, Bali, Indonesia (10
+    /// km)") and names the others of that name, to narrow ("Ubud, Bali").
+    /// Without Lastbook, or for a name it does not know, give LAT,LON.
     ///
     /// JSON: the items as `list` gives them: [{id, filename, created,
     /// created_unix, kind ("photo", "video", "live", "screenshot"), size,
@@ -145,6 +150,7 @@ enum Command {
     ///   icloud-photos search --kind screenshot --since 2026-11-01
     ///   icloud-photos search --since 2026-07-01 --before 2026-08-01 --kind video
     ///   icloud-photos search --near 38.72,-9.14 --radius 25 --album Trips
+    ///   icloud-photos search --near "Ubud, Bali" --since 2026-01-01
     ///   icloud-photos search harbour dinner
     #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
     Search {
@@ -165,9 +171,10 @@ enum Command {
         /// Only favourites.
         #[arg(long, visible_alias = "favourite")]
         favorite: bool,
-        /// Only items taken within --radius of this point, in degrees (38.72,-9.14).
-        #[arg(long, value_name = "LAT,LON", value_parser = parse_point, allow_hyphen_values = true)]
-        near: Option<(f64, f64)>,
+        /// Only items taken within --radius of this point, in degrees (38.72,-9.14), or of the place of this
+        /// name ("Ubud, Bali"), which Lastbook looks up.
+        #[arg(long, value_name = "LAT,LON|PLACE", value_parser = parse_near, allow_hyphen_values = true)]
+        near: Option<Near>,
         /// How far from --near, in kilometres.
         #[arg(long, value_name = "KM", requires = "near", default_value = "10", value_parser = parse_radius)]
         radius: f64,
@@ -532,7 +539,9 @@ fn run(cli: Cli, mode: OutMode) -> Res<Response> {
                 favorite,
                 placed: near.is_some(),
             };
-            search(&ctx, &words, find, near.map(|point| (point, radius)), limit)
+            // The place first: a name nobody knows fails before anything is read.
+            let near = near.map(|near| around(near, radius)).transpose()?;
+            search(&ctx, &words, find, near, limit)
         }
         Command::Info { id } => info(&ctx, &id),
         Command::Thumb { id, out } => thumb(&ctx, &id, out.as_deref()),
@@ -930,13 +939,8 @@ fn has_words(r: &Row, words: &[String]) -> bool {
     words.iter().all(|w| text.contains(w.as_str()))
 }
 
-fn search(
-    ctx: &Ctx,
-    words: &[String],
-    mut find: Find,
-    near: Option<((f64, f64), f64)>,
-    limit: Option<usize>,
-) -> Res<Response> {
+fn search(ctx: &Ctx, words: &[String], mut find: Find, around: Option<Around>, limit: Option<usize>) -> Res<Response> {
+    let near = around.as_ref().map(|a| (a.point, a.radius));
     let cat = ctx.catalog()?;
     let album = find.album.take().map(|a| album_named(&cat, &a)).transpose()?;
     find.album = album.as_ref().map(|(id, _)| id.clone());
@@ -975,10 +979,97 @@ fn search(
         .collect();
     let name = album.as_ref().map(|(_, name)| name.as_str());
     sources::say(NAME, How::Listed, rows.iter().map(|r| source(r, name)));
-    let response = Response::new(data, plural(rows.len(), "item", "items"))
+    let mut summary = plural(rows.len(), "item", "items");
+    if let Some(said) = around.as_ref().and_then(|a| a.said.as_deref()) {
+        summary.push(' ');
+        summary.push_str(said);
+    }
+    let response = Response::new(data, summary)
         .human(human)
         .ids(rows.iter().map(|r| r.id.clone()).collect());
     with_stale_warning(&cat, response)
+}
+
+/// What `--near` was given: a point, or a place's name for Lastbook to find.
+#[derive(Debug, Clone, PartialEq)]
+enum Near {
+    Point(f64, f64),
+    Place(String),
+}
+
+/// Where `search --near` looks: within `radius` kilometres of `point`. For a
+/// place asked for by name, `said` is which place that came to, for the
+/// summary: `near Ubud, Bali, Indonesia (10 km)`, and the others of that name.
+struct Around {
+    point: (f64, f64),
+    radius: f64,
+    said: Option<String>,
+}
+
+/// A distance as the summary says it: `10 km`, `0.5 km`.
+fn km(radius: f64) -> String {
+    if radius.fract() == 0.0 && radius < 1e9 {
+        format!("{radius:.0} km")
+    } else {
+        format!("{radius} km")
+    }
+}
+
+/// The point `--near` means: the one given, or where Lastbook says the place of that name is.
+fn around(near: Near, radius: f64) -> std::result::Result<Around, CliError> {
+    const HINT: &str = "give the place as LAT,LON in degrees: --near 38.72,-9.14";
+    let name = match near {
+        Near::Point(lat, lon) => {
+            return Ok(Around {
+                point: (lat, lon),
+                radius,
+                said: None,
+            });
+        }
+        Near::Place(name) => name,
+    };
+    let found = place::named(&name).map_err(|failure| match failure {
+        place::Failure::Missing => CliError::new(
+            "place_names_unavailable",
+            EXIT_ERROR,
+            format!(
+                "{name:?} is a place's name, and Lastbook, which supplies the places' names, is not installed \
+                 (iCloud says where a photo was taken as coordinates alone)"
+            ),
+        )
+        .hint(HINT),
+        place::Failure::Unknown => not_found(format!("Lastbook knows no place named {name:?}"))
+            .hint("give another name for it, or LAT,LON in degrees: --near 38.72,-9.14"),
+        place::Failure::Failed(why) => CliError::new(
+            "place_names_unavailable",
+            EXIT_ERROR,
+            format!("Lastbook could not say where {name:?} is: {why}"),
+        )
+        .hint(HINT),
+    })?;
+    let mut said = format!("near {} ({})", found.place.full(), km(radius));
+    if !found.place.exact {
+        said.push_str(&format!("; no place is named exactly {name:?}"));
+    }
+    if !found.others.is_empty() {
+        let others: Vec<String> = found.others.iter().take(4).map(place::Place::full).collect();
+        let more = found.others.len() - others.len();
+        said.push_str(&format!(
+            "; also {}{}: name one with its region, as --near {:?}",
+            others.join("; "),
+            if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            },
+            others[0],
+        ));
+    }
+    Ok(Around {
+        point: (found.place.lat, found.place.lon),
+        radius,
+        said: Some(said),
+    })
 }
 
 /// The ids in the order given, each once: an id named twice is acted on once.
@@ -1785,18 +1876,29 @@ fn parse_date(s: &str) -> std::result::Result<i64, String> {
     Ok(days_from_civil(y, m as u32, d as u32) * 86_400 + secs)
 }
 
-/// `LAT,LON` in degrees. A name is refused here, where the reason can be said.
-fn parse_point(s: &str) -> std::result::Result<(f64, f64), String> {
-    let bad = || {
-        format!(
-            "{s:?} is not LAT,LON in degrees, as 38.72,-9.14 (iCloud says where a photo was taken as \
-             coordinates and names no place, so a place is asked for by its coordinates)"
-        )
-    };
+/// `LAT,LON` in degrees, or a place's name. What is written in numbers is a
+/// point and has to be one on the globe; anything else is a name, which is
+/// one line and never an option of the program that looks it up.
+fn parse_near(s: &str) -> std::result::Result<Near, String> {
+    let s = s.trim();
+    let numbers = !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | ',' | ' ' | 'e' | 'E'));
+    if !numbers {
+        if s.is_empty() || s.starts_with('-') || s.len() > place::NAME_MOST || s.chars().any(char::is_control) {
+            return Err(format!(
+                "{s:?} is neither LAT,LON in degrees, as 38.72,-9.14, nor a place's name, as \"Ubud, Bali\""
+            ));
+        }
+        return Ok(Near::Place(s.to_owned()));
+    }
+    let bad = || format!("{s:?} is not LAT,LON in degrees, as 38.72,-9.14");
     let (lat, lon) = s.split_once(',').ok_or_else(bad)?;
     let degrees = |part: &str| part.trim().parse::<f64>().ok().filter(|d| d.is_finite());
     match (degrees(lat), degrees(lon)) {
-        (Some(lat), Some(lon)) if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) => Ok((lat, lon)),
+        (Some(lat), Some(lon)) if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) => {
+            Ok(Near::Point(lat, lon))
+        }
         _ => Err(bad()),
     }
 }

@@ -520,6 +520,121 @@ fn found(env: &Env, args: &[&str]) -> Vec<String> {
 /// beach and été when i % 9 == 3; two in three say where they were taken,
 /// in Lisbon, in Sintra (23 km from it) or in Tokyo. #0 is the newest, two
 /// days between one and the next.
+/// `search --near NAME` asks Lastbook where the place is, the name one
+/// argument, and says which place it used; what Lastbook says is held to
+/// the globe, and without an answer the error says to give coordinates.
+#[test]
+fn search_near_a_place_by_name_asks_lastbook() {
+    let env = Env::synced("search-place", 30);
+    let asked = env.root.join("asked");
+    let stub = |answer: &str| {
+        env.stub(
+            "lastbook",
+            &format!(
+                "for a in \"$@\"; do printf '<%s>' \"$a\"; done >>'{}'\nprintf '%s' '{}'",
+                asked.display(),
+                answer.replace('\'', "'\\''")
+            ),
+        );
+    };
+    let by_point = env
+        .run(&["--quiet", "--ids-only", "search", "--near", "38.7223,-9.1393"])
+        .stdout;
+    assert!(by_point.lines().count() > 1, "{by_point}");
+
+    // One exact match among partial ones: it is the place, and the summary names it.
+    stub(
+        r#"{"query":"x","places":[{"name":"Lisbon Falls","detail":"Maine, United States","lat":44.0,"lon":-70.06,"match":"partial"},
+        {"name":"Lisbon","kind":"city","detail":"Lisbon, Portugal","lat":38.7223,"lon":-9.1393,"match":"exact"}]}"#,
+    );
+    let r = env.run(&["--quiet", "--ids-only", "search", "--near", "Lisbon"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert_eq!(r.stdout, by_point);
+    let r = env.run(&["--json", "search", "--near", "Lisbon", "--radius", "25"]);
+    assert!(
+        r.stderr.contains("near Lisbon, Lisbon, Portugal (25 km)")
+            || r.stdout.contains("near Lisbon, Lisbon, Portugal (25 km)"),
+        "{} {}",
+        r.stdout,
+        r.stderr
+    );
+    // The name is one argument, whatever is in it.
+    let tricky = "St. John's \"Old\" Town; $(touch pwned) `id`";
+    let r = env.run(&["--quiet", "--count", "search", "--near", tricky]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let said = std::fs::read_to_string(&asked).unwrap();
+    assert!(said.ends_with(&format!("<place><{tricky}>")), "{said}");
+    assert!(said.contains("<place><Lisbon>"), "{said}");
+
+    // Several places of that very name: the first is used and the others are named.
+    stub(
+        r#"{"places":[{"name":"Lisbon","detail":"Lisbon, Portugal","lat":38.7223,"lon":-9.1393,"match":"exact"},
+        {"name":"Lisbon","detail":"Ohio, United States","lat":40.77,"lon":-80.77,"match":"exact"}]}"#,
+    );
+    let r = env.run(&["--json", "search", "--near", "Lisbon"]);
+    let all = format!("{}{}", r.stdout, r.stderr);
+    assert!(
+        all.contains(
+            "near Lisbon, Lisbon, Portugal (10 km); also Lisbon, Ohio, United States: name one with its region"
+        ),
+        "{all}"
+    );
+
+    // Partial matches only: the first, and the summary says none is named so.
+    stub(r#"{"places":[{"name":"Lisbon Falls","detail":"Maine","lat":38.7223,"lon":-9.1393,"match":"partial"}]}"#);
+    let r = env.run(&["--json", "search", "--near", "Lisb"]);
+    let all = format!("{}{}", r.stdout, r.stderr);
+    assert_eq!(r.code, 0, "{all}");
+    assert!(
+        all.contains("near Lisbon Falls, Maine (10 km); no place is named exactly \\\"Lisb\\\""),
+        "{all}"
+    );
+
+    let code = |args: &[&str]| {
+        let r = env.run(args);
+        assert_eq!((r.code, r.stdout.as_str()), (1, ""), "{args:?}");
+        let e = icloud_session::output::error_line(r.stderr.as_bytes()).unwrap_or_else(|| panic!("{}", r.stderr));
+        (e["error"]["code"].as_str().unwrap().to_owned(), e["error"].to_string())
+    };
+    // No place of that name.
+    stub(r#"{"query":"Nowhere","places":[]}"#);
+    let (kind, said) = code(&["--quiet", "search", "--near", "Nowhere"]);
+    assert_eq!(kind, "not_found");
+    assert!(said.contains("LAT,LON"), "{said}");
+    // An answer that is none, a place off the globe, and a Lastbook that fails.
+    for answer in [
+        "half a li",
+        "",
+        r#"{"places":[{"name":"Off","lat":91,"lon":0,"match":"exact"}]}"#,
+    ] {
+        stub(answer);
+        let (kind, said) = code(&["--quiet", "search", "--near", "Lisbon"]);
+        assert_eq!(kind, "place_names_unavailable", "{answer}");
+        assert!(said.contains("LAT,LON") && said.contains("Lastbook"), "{said}");
+    }
+    env.stub("lastbook", "exit 3");
+    let (kind, said) = code(&["--quiet", "search", "--near", "Lisbon"]);
+    assert_eq!(kind, "place_names_unavailable");
+    assert!(said.contains("exited with 3"), "{said}");
+    // One that never answers is stopped after a few seconds.
+    env.stub("lastbook", "exec /usr/bin/sleep 60");
+    let began = std::time::Instant::now();
+    let (kind, said) = code(&["--quiet", "search", "--near", "Lisbon"]);
+    assert_eq!(kind, "place_names_unavailable");
+    assert!(said.contains("did not answer within"), "{said}");
+    assert!(began.elapsed() < std::time::Duration::from_secs(20));
+    env.stub("lastbook", "exit 3");
+    // Coordinates never ask it.
+    let before = std::fs::read_to_string(&asked).unwrap();
+    assert_eq!(
+        env.run(&["--quiet", "--ids-only", "search", "--near", "38.7223,-9.1393"])
+            .stdout,
+        by_point
+    );
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), before);
+    assert!(!env.root.join("pwned").exists() && !std::path::Path::new("pwned").exists());
+}
+
 #[test]
 fn search_finds_items_by_what_icloud_says_of_them() {
     let env = Env::synced("search", 30);
@@ -654,12 +769,20 @@ fn search_finds_items_by_what_icloud_says_of_them() {
             e["error"]["message"].to_string(),
         )
     };
+    // A place's name with no Lastbook to look it up: said so, with the way that needs none.
     let (kind, message) = code(&["search", "--near", "Lisbon"]);
-    assert_eq!(kind, "usage");
-    assert!(message.contains("names no place"), "{message}");
+    assert_eq!(kind, "place_names_unavailable");
+    assert!(
+        message.contains("Lastbook") && message.contains("not installed"),
+        "{message}"
+    );
     for bad in [
         &["search", "--near", "91,0"][..],
         &["search", "--near", "38.7"],
+        &["search", "--near", "--help-me"],
+        &["search", "--near", "-Lisbon"],
+        &["search", "--near", ""],
+        &["search", "--near", "a\nb"],
         &["search", "--near", lisbon, "--radius", "0"],
         &["search", "--radius", "5"],
         &["search", "--kind", "panorama"],
