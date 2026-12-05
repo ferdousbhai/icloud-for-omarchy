@@ -531,6 +531,36 @@ ask 'click Undo'
 reads 5 'iCloud | NO REMINDERS DUE TODAY | Still completed, could not undo: Water the plants | Reminders | (green) | 10 open | Notes | (green) | 97 notes'
 reads 9 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | 10 open | Notes | (green) | 97 notes'
 rm "$work/said/icloud-reminders.fails"
+# Two boxes one after the other, the second before the first one's line has gone. What each took off the card
+# is off until the file says otherwise, and no longer: a file that leaves both out, then one that names the
+# first again (reopened on a phone), shows it, with its box, and counts it.
+say reminders '{"due":2,"open":12,"items":[{"id":"REM-1","title":"Call Dana"},{"id":"REM-2","title":"Water the plants"}]}'
+reads 5 'iCloud | 2 REMINDERS DUE TODAY | Call Dana | [ ] | Water the plants | [ ] | Reminders | (green) | 12 open | Notes | (green) | 97 notes'
+ask 'tick Call Dana'
+reads 5 'iCloud | 1 REMINDER DUE TODAY | Water the plants | [ ] | Done: Call Dana | Undo | Reminders | (green) | 11 open | Notes | (green) | 97 notes'
+ask 'tick Water the plants'
+calls 5 'icloud-reminders --quiet done REM-2'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Done: Water the plants | Undo | Reminders | (green) | 10 open | Notes | (green) | 97 notes'
+say reminders '{"due":0,"open":10,"items":[]}'
+say reminders '{"due":1,"open":11,"items":[{"id":"REM-1","title":"Call Dana"}]}'
+shows 3 'due lit [1] | iCloud: 1 reminder due today'
+reads 3 'iCloud | 1 REMINDER DUE TODAY | Call Dana | [ ] | Done: Water the plants | Undo | Reminders | (green) | 11 open | Notes | (green) | 97 notes'
+reads 9 'iCloud | 1 REMINDER DUE TODAY | Call Dana | [ ] | Reminders | (green) | 11 open | Notes | (green) | 97 notes'
+# And a file written after the boxes that names both still (neither write reached iCloud's list) is believed at
+# once: both rows are back and counted, and no line says one of them is done.
+say reminders '{"due":2,"open":12,"items":[{"id":"REM-1","title":"Call Dana"},{"id":"REM-2","title":"Water the plants"}]}'
+reads 5 'iCloud | 2 REMINDERS DUE TODAY | Call Dana | [ ] | Water the plants | [ ] | Reminders | (green) | 12 open | Notes | (green) | 97 notes'
+ask 'tick Call Dana'
+reads 5 'iCloud | 1 REMINDER DUE TODAY | Water the plants | [ ] | Done: Call Dana | Undo | Reminders | (green) | 11 open | Notes | (green) | 97 notes'
+ask 'tick Water the plants'
+calls 5 'icloud-reminders --quiet done REM-2'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Done: Water the plants | Undo | Reminders | (green) | 10 open | Notes | (green) | 97 notes'
+sleep 1.1
+say reminders '{"due":2,"open":12,"items":[{"id":"REM-1","title":"Call Dana"},{"id":"REM-2","title":"Water the plants"}]}'
+shows 3 'due lit [2] | iCloud: 2 reminders due today'
+reads 3 'iCloud | 2 REMINDERS DUE TODAY | Call Dana | [ ] | Water the plants | [ ] | Reminders | (green) | 12 open | Notes | (green) | 97 notes'
+say reminders '{"due":0,"open":10,"items":[]}'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | 10 open | Notes | (green) | 97 notes'
 # An id is anything a file holds: one not written as a reminder's is not used. Its title has no box and opens the
 # app, as a title from a file of before does, and nothing of it is run.
 ran_reminders=$(called icloud-reminders)

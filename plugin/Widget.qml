@@ -217,6 +217,7 @@ BarWidget {
   property bool remindersFresh: false
   function remindersSaid(said) {
     root.reminders = said
+    root.settle(said)
     root.tick()
     var left = root.seconds(said.at) > 0 ? root.seconds(said.at) + root.oldAfter - root.now : 0
     root.remindersFresh = left > 0
@@ -258,11 +259,57 @@ BarWidget {
     }
     return out
   }
-  // The reminders a box completed here, by id, until the file agrees: they are off the card at once.
+  // The reminders a box completed here, by id: off the card at once, and until the file agrees. { id: 0 } while
+  // `done` is being written, then { id: when it was (ms) }. From then on the file is the one to believe: one
+  // that no longer names the reminder ends it, so that one naming it again later (reopened on another device, or
+  // by `undone`) shows it; one written in a later second than `done` was, and naming it still, shows it at once;
+  // and so does a file not written again that names it a few seconds on.
   property var ticked: ({})
-  readonly property int tickedDue: named.filter(function(item) { return item.id !== "" && root.ticked[item.id] === true }).length
+  function settle(said) {
+    var listed = Array.isArray(said.items) ? said.items : []
+    var here = {}
+    for (let i = 0; i < listed.length && i < 50; i++) {
+      if (listed[i] && typeof listed[i] === "object" && typeof listed[i].id === "string") here[listed[i].id] = true
+    }
+    var next = {}
+    var dropped = false
+    for (const id in root.ticked) {
+      const at = root.ticked[id]
+      const again = at > 0 && here[id] === true && root.seconds(said.at) > Math.floor(at / 1000)
+      if (again || (at > 0 && here[id] !== true)) dropped = true
+      else next[id] = at
+      // Its row is back: a line saying it is done would be untrue beside it.
+      if (again && root.receipt && root.receipt.kind === "done" && root.receipt.id === id) {
+        receiptGone.stop()
+        root.receipt = null
+      }
+    }
+    if (dropped) root.ticked = next
+  }
+  // The same for what no file dropped: one timer, run for the oldest of them.
+  function sweep() {
+    var next = {}
+    var soonest = 0
+    var dropped = false
+    for (const id in root.ticked) {
+      const at = root.ticked[id]
+      if (at > 0 && Date.now() - at >= root.receiptFor) { dropped = true; continue }
+      next[id] = at
+      if (at > 0 && (soonest === 0 || at < soonest)) soonest = at
+    }
+    if (dropped) root.ticked = next
+    if (soonest > 0) {
+      swept.interval = Math.max(50, soonest + root.receiptFor - Date.now())
+      swept.restart()
+    }
+  }
+  Timer {
+    id: swept
+    onTriggered: root.sweep()
+  }
+  readonly property int tickedDue: named.filter(function(item) { return item.id !== "" && root.ticked[item.id] !== undefined }).length
   readonly property int due: remindersKnown ? Math.max(0, count(reminders.due) - tickedDue) : 0
-  readonly property var dueItems: due > 0 ? named.filter(function(item) { return item.id === "" || root.ticked[item.id] !== true }) : []
+  readonly property var dueItems: due > 0 ? named.filter(function(item) { return item.id === "" || root.ticked[item.id] === undefined }) : []
   readonly property int more: dueItems.length > 0 ? Math.max(0, due - dueItems.length) : 0
   // Every open reminder, due or not: -1 where the file does not say.
   readonly property int openReminders: {
@@ -277,9 +324,10 @@ BarWidget {
   property var ticking: null
   // { kind: "done" | "failed" | "unfailed", id, title }: what the line under the reminders says.
   property var receipt: null
-  function setTicked(id, on) {
+  // at: 0 while it is being written, then the moment it was; -1 takes it off.
+  function setTicked(id, at) {
     var next = Object.assign({}, root.ticked)
-    if (on) next[id] = true
+    if (at >= 0) next[id] = at
     else delete next[id]
     root.ticked = next
   }
@@ -287,7 +335,7 @@ BarWidget {
     if (!root.reminderId(id) || root.ticking || !root.has("icloud-reminders")) return
     receiptGone.stop()
     root.receipt = null
-    root.setTicked(id, true)
+    root.setTicked(id, 0)
     root.ticking = { id: id, title: root.line(title, root.titleLength), back: false }
     ticker.running = true
   }
@@ -304,12 +352,16 @@ BarWidget {
     root.ticking = null
     if (was.back) {
       // Reopened, the file names it again; not reopened, it is still completed, and the file still lacks it.
-      root.setTicked(was.id, false)
+      root.setTicked(was.id, -1)
       root.receipt = worked ? null : { kind: "unfailed", id: was.id, title: was.title }
     } else if (worked) {
+      // Written: from here the file says, as soon as one is read without it, or a few seconds on.
+      root.setTicked(was.id, Date.now())
+      root.settle(root.reminders)
+      root.sweep()
       root.receipt = { kind: "done", id: was.id, title: was.title }
     } else {
-      root.setTicked(was.id, false)
+      root.setTicked(was.id, -1)
       root.receipt = { kind: "failed", id: was.id, title: was.title }
     }
     if (root.receipt) receiptGone.restart()
@@ -321,15 +373,12 @@ BarWidget {
     // One that could not be started ends without an exit.
     onRunningChanged: if (!running) Qt.callLater(function() { if (!ticker.running) root.written(false) })
   }
-  // The line goes after a few seconds, and with it what was kept off the card: `done` has left the file
-  // without the reminder by then, and a file that still names it is the one to believe.
+  // The line goes after a few seconds. What was kept off the card goes by the file (settle, sweep), whether
+  // or not its line is still there: another box clicked meanwhile takes the line and leaves that as it is.
   Timer {
     id: receiptGone
     interval: root.receiptFor
-    onTriggered: {
-      if (root.receipt && root.receipt.kind === "done") root.setTicked(root.receipt.id, false)
-      root.receipt = null
-    }
+    onTriggered: root.receipt = null
   }
 
   // ---- iCloud Drive, Photos, Notes and Find My, asked as the card opens ------------------------------------------
