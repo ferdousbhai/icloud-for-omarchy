@@ -2132,31 +2132,32 @@ fn parse_date(s: &str) -> std::result::Result<i64, String> {
     Ok(days_from_civil(y, m as u32, d as u32) * 86_400 + secs)
 }
 
-/// `LAT,LON` in degrees, or a place's name. What is written in numbers is a
-/// point and has to be one on the globe; anything else is a name, which is
-/// one line and never an option of the program that looks it up.
+/// `LAT,LON` in degrees, or a place's name. Two numbers with a comma between
+/// are a point, which has to be one on the globe, and one number alone is
+/// half of one; anything else is a name ("Ee", "E", "1600 Pennsylvania
+/// Avenue"), which is one line and never an option of the program that
+/// looks it up.
 fn parse_near(s: &str) -> std::result::Result<Near, String> {
     let s = s.trim();
-    let numbers = !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | ',' | ' ' | 'e' | 'E'));
-    if !numbers {
-        if s.is_empty() || s.starts_with('-') || s.len() > place::NAME_MOST || s.chars().any(char::is_control) {
-            return Err(format!(
-                "{s:?} is neither LAT,LON in degrees, as 38.72,-9.14, nor a place's name, as \"Ubud, Bali\""
-            ));
-        }
-        return Ok(Near::Place(s.to_owned()));
-    }
-    let bad = || format!("{s:?} is not LAT,LON in degrees, as 38.72,-9.14");
-    let (lat, lon) = s.split_once(',').ok_or_else(bad)?;
     let degrees = |part: &str| part.trim().parse::<f64>().ok().filter(|d| d.is_finite());
-    match (degrees(lat), degrees(lon)) {
-        (Some(lat), Some(lon)) if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) => {
-            Ok(Near::Point(lat, lon))
+    let bad = || format!("{s:?} is not LAT,LON in degrees, as 38.72,-9.14");
+    if let Some((lat, lon)) = s.split_once(',') {
+        if let (Some(lat), Some(lon)) = (degrees(lat), degrees(lon)) {
+            return if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
+                Ok(Near::Point(lat, lon))
+            } else {
+                Err(bad())
+            };
         }
-        _ => Err(bad()),
+    } else if degrees(s).is_some() {
+        return Err(bad());
     }
+    if s.is_empty() || s.starts_with('-') || s.len() > place::NAME_MOST || s.chars().any(char::is_control) {
+        return Err(format!(
+            "{s:?} is neither LAT,LON in degrees, as 38.72,-9.14, nor a place's name, as \"Ubud, Bali\""
+        ));
+    }
+    Ok(Near::Place(s.to_owned()))
 }
 
 /// The words of `--like`: some, on one line.

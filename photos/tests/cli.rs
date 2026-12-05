@@ -568,6 +568,33 @@ fn search_near_a_place_by_name_asks_lastbook() {
     let said = std::fs::read_to_string(&asked).unwrap();
     assert!(said.ends_with(&format!("<place><{tricky}>")), "{said}");
     assert!(said.contains("<place><Lisbon>"), "{said}");
+    // A name is whatever is not two numbers with a comma between, though every letter of it could stand in a
+    // number: Ee is a village in Friesland, and a street's number comes before a comma too.
+    for name in [
+        "Ee",
+        "E",
+        "e",
+        "1600 Pennsylvania Avenue, Washington",
+        "10, Downing Street",
+        "1e, 2",
+    ] {
+        let r = env.run(&["--quiet", "--count", "search", "--near", name]);
+        assert_eq!(r.code, 0, "{name}: {}", r.stderr);
+        let said = std::fs::read_to_string(&asked).unwrap();
+        assert!(said.ends_with(&format!("<place><{name}>")), "{name}: {said}");
+    }
+    // And two numbers are a point, however they are written: Lastbook is not asked.
+    let before = std::fs::read_to_string(&asked).unwrap();
+    for point in ["38.7223, -9.1393", " +38.7223,-9.1393", "3.87223e1,-9.1393E0"] {
+        let r = env.run(&["--quiet", "--ids-only", "search", "--near", point]);
+        assert_eq!(
+            (r.code, r.stdout.as_str()),
+            (0, by_point.as_str()),
+            "{point}: {}",
+            r.stderr
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), before);
 
     // Several places of that very name: the first is used and the others are named.
     stub(
@@ -782,6 +809,9 @@ fn search_finds_items_by_what_icloud_says_of_them() {
     for bad in [
         &["search", "--near", "91,0"][..],
         &["search", "--near", "38.7"],
+        &["search", "--near", "1e5,0"],
+        &["search", "--near", "0,181"],
+        &["search", "--near", "-9"],
         &["search", "--near", "--help-me"],
         &["search", "--near", "-Lisbon"],
         &["search", "--near", ""],

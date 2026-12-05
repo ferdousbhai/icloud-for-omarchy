@@ -626,8 +626,9 @@ $ icloud-photos --quiet download AQx... --out ~/Downloads/holiday
   the others, to ask again with the region (`--near "Springfield,
   Missouri"`). Without Lastbook, or when it does not answer as it should,
   the error is `place_names_unavailable`; a name it does not know is
-  `not_found`; both say to give `LAT,LON`. What is written in numbers is
-  always coordinates, and a name starting with `-` is a `usage` error.
+  `not_found`; both say to give `LAT,LON`. Two numbers with a
+  comma between are always coordinates, which have to be on the globe; one
+  number alone, and a name starting with `-`, are `usage` errors.
   Hidden items are in neither `list` nor `search`.
 - `--like WORDS` (`--like "red bicycle"`) finds items by what is in the
   picture. Photos looks at no picture itself: it asks Recall, where it is
