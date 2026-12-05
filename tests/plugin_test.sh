@@ -848,6 +848,26 @@ calls 8 'icloud-photos --quiet thumb P-9'
 calls 8 'icloud-photos --quiet thumb P-10'
 jq -e '(.at | type) == "number" and .at <= now and (.tried | sort) == ["P-10", "P-9"]' "$kept" >/dev/null || fail "the round kept: $(cat "$kept")"
 [ ! -e "$work/pwned" ] || fail "something kept was run"
+
+# The plugin updates apart from the packages. With those of 0.15.5: Photos lists no item's preview, so there is
+# no photo to draw and none is fetched; Notes takes no `--limit` and Find My no `--cached`, and each says so in
+# place of a list; the reminders file names titles alone. The card is what it was then, and nothing is broken.
+rm "$kept"
+answers icloud-photos.list '[{"id":"O-1","filename":"IMG_1.HEIC","created":"2026-10-09T10:00:00Z","created_unix":1,"kind":"photo","width":4032,"height":3024,"size":1,"local_path":null,"live_path":null},{"id":"O-2","filename":"IMG_2.HEIC","created":"2026-10-09T10:00:00Z","created_unix":1,"kind":"photo","width":4032,"height":3024,"size":1,"local_path":null,"live_path":null}]'
+answers icloud-notes.list '{"ok":false,"error":{"code":"usage","message":"unknown option --limit","hint":"run `icloud-notes --help`"}}'
+answers icloud-findmy.devices '{"ok":false,"error":{"code":"usage","message":"unexpected argument '\''--cached'\'' found","hint":"run `icloud-findmy --help`"}}'
+before=$(thumbs_ran)
+again "$due"
+reads 8 "iCloud | 1 REMINDER DUE TODAY | Call Dana | $rows"
+sleep 1.5
+[ "$(thumbs_ran)" = "$before" ] || fail "previews fetched that no listing could show: $(thumbs_ran)"
+[ ! -e "$kept" ] || fail "a round was noted that never ran: $(cat "$kept")"
+ask 'click Call Dana'
+ran 5 "bash '$there/open.sh' reminders"
+plain
+if grep -E 'TypeError|ReferenceError|Unable to assign|non-existent property' "$work/log"; then
+  fail "the card broke on the answers of 0.15.5"
+fi
 uninstall icloud-drive icloud-photos icloud-findmy
 open_card
 reads 5 'iCloud | 1 REMINDER DUE TODAY | Call Dana | Reminders | (green) | Notes | (green) | 97 notes'

@@ -470,9 +470,11 @@ BarWidget {
       onStreamFinished: {
         var said = root.listed(text)
         var out = []
+        // A Photos of 0.15.5 or before says of no item where its preview is: there is nothing to draw then,
+        // and nothing to fetch that could be drawn, so there are no photos here.
         for (let i = 0; i < said.length && i < 20 && out.length < root.photosShown; i++) {
           const item = said[i]
-          if (item && typeof item === "object" && root.photoId(item.id)) out.push({ id: item.id, thumb: root.thumbFile(item.thumb_path) })
+          if (item && typeof item === "object" && root.photoId(item.id) && item.thumb_path !== undefined) out.push({ id: item.id, thumb: root.thumbFile(item.thumb_path) })
         }
         root.recentPhotos = out
         root.wantThumbs()
