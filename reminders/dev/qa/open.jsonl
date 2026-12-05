@@ -1,0 +1,22 @@
+# `icloud-reminders open ID` (open.args: the window started with `open REM-PAINT`, as that command starts it), on a
+# cache that is empty until the first sync: the window comes up on that reminder's list, not on Upcoming, with Show
+# Completed on, as the reminder is completed, and the keyboard on its row.
+{"do":"wait","role":"list-item","name":"Buy paint","visible":true,"focused":true,"timeout_ms":15000}
+{"do":"wait","role":"list-item","name":"Reminders, 2","selected":true}
+{"do":"wait","role":"toggle-button","name":"Show Completed","checked":true}
+{"do":"wait","role":"list-item","name":"Eggs","visible":false}
+{"do":"shot","path":"open.png"}
+
+# A second `open ID` reaches the window already open as the application's action: it moves to that reminder's list
+# and row.
+{"do":"action","name":"app.show-reminder","parameter":"'REM-EGGS'"}
+{"do":"wait","role":"list-item","name":"Groceries, 2","selected":true}
+{"do":"wait","role":"list-item","name":"Eggs","visible":true,"focused":true}
+{"do":"wait","role":"list-item","name":"Buy paint","visible":false}
+
+# What is not written as an id, and an id no reminder has, move nothing.
+{"do":"action","name":"app.show-reminder","parameter":"'--help'"}
+{"do":"action","name":"app.show-reminder","parameter":"'REM-NONE'"}
+{"do":"wait","role":"list-item","name":"Groceries, 2","selected":true}
+{"do":"wait","role":"list-item","name":"Eggs","visible":true,"focused":true}
+{"do":"quit"}

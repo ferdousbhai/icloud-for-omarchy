@@ -242,11 +242,17 @@ Delete the directory to start over; the next sync fetches everything.
 no GTK, so the timer can run it every minute; `icloud-reminders open` (and
 no command) opens the app, running the window's binary
 `/usr/lib/icloud-reminders/icloud-reminders-app` (beside the command in a
-cargo build). Reminders are read and changed in the files above, not by
-commands.
+cargo build). Reminders are changed in the files above, not by commands;
+`list` and `show` print the ones this computer holds (as last synced: no
+network, nothing changed), each with the id `open` takes to show it in the
+window.
 
 ```console
 $ icloud-reminders open                       # the window (the desktop entry runs this)
+$ icloud-reminders list [--list NAME] [--done | --all] [--flagged] [--query WORDS]
+                        [--due-before WHEN] [--due-after WHEN] [--limit N]
+$ icloud-reminders show ID                    # one reminder in full: notes, tags, subtasks
+$ icloud-reminders open ID                    # the window at that reminder
 $ icloud-reminders sync [--full]              # sync now and apply the files' edits
 $ icloud-reminders background                 # what the timer runs
 $ icloud-reminders watch                      # stays running: a JSON line as each reminder falls due, for a program

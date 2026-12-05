@@ -205,8 +205,9 @@ pub fn as_is(text: impl Into<String>) -> impl Fn() -> String + 'static {
 pub struct Window;
 
 impl Window {
+    /// The window, built: its state, which holds the window itself (`Ui::window`).
     #[allow(clippy::new_ret_no_self)]
-    pub fn new(app: &gtk::Application) -> gtk::ApplicationWindow {
+    pub fn new(app: &gtk::Application) -> Rc<Ui> {
         let saved = Settings::load();
         let window = gtk::ApplicationWindow::builder()
             .application(app)
@@ -580,7 +581,7 @@ impl Window {
         window.connect_destroy(move |_| {
             let _ = &keep;
         });
-        window
+        ui
     }
 }
 
@@ -1344,6 +1345,20 @@ impl Ui {
             self.pull_if_stale();
         }
         opened
+    }
+
+    /// Opens the note whose id is `path`, its path in the vault
+    /// (`Notes/Groceries.md`, as `icloud-notes list` gives it): what
+    /// `icloud-notes open ID` asks for. The vault is read again first, for a
+    /// note written since. False when there is no such note, or edits that
+    /// cannot be saved yet keep the open one.
+    pub fn show_note(self: &Rc<Self>, path: &str) -> bool {
+        let (folder, file) = path.rsplit_once('/').unwrap_or(("", path));
+        if !self.backend.borrow().vault().path().join(path).is_file() || !self.flush_edits() {
+            return false;
+        }
+        self.backend.borrow_mut().refresh();
+        self.open_note(folder, file) && self.backend.borrow().current_path() == path
     }
 
     /// Makes it the open note, for acting on it (its menu, a drag) rather

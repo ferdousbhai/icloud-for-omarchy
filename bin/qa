@@ -14,7 +14,8 @@
 # omui's `{"do":"close"}`, so that the app ends by itself once its work is done, and end with a
 # command that cannot answer within omui's five seconds: a script <name>.after beside it then checks what the app
 # left (bash, with QA_ROOT the run's scratch root, its home/, config/, data/... and QA_FAKE_LOG the fake's output). A script's `shot`s are written under
-# target/qa/<app>/, the app's working directory.
+# target/qa/<app>/, the app's working directory. A script <name>.args beside it holds the arguments the window's
+# binary is started with, one a line (`open` and an item's id: what `icloud-<app> open ID` hands it).
 # Several apps (or scripts) named, or none, run side by side (one for every two processors), each in a run of its own
 # on a display of its own; what each printed follows in the order they were named.
 #   QA_TIMEOUT=120   seconds before one script's run is stopped
@@ -103,7 +104,8 @@ start_stand_in() {
 
 # One script: a fresh scratch home, display and stand-in, the app driven to its end, and all of it stopped again.
 run() {
-  local app=$1 script=$2 display port status=0
+  local app=$1 script=$2 display port status=0 args=()
+  [[ ! -f ${script%.jsonl}.args ]] || mapfile -t args < "${script%.jsonl}.args"
   root=$(mktemp -d /tmp/icloud-qa.XXXXXX)
   mkdir -p "$root"/{home,config,state,data,cache,runtime}
   chmod 700 "$root/runtime"
@@ -127,7 +129,7 @@ run() {
     HOME="$root/home" XDG_CONFIG_HOME="$root/config" XDG_STATE_HOME="$root/state" XDG_DATA_HOME="$root/data" \
     XDG_CACHE_HOME="$root/cache" XDG_RUNTIME_DIR="$root/runtime" LC_ALL=C.UTF-8 TZ=UTC "${stand_in[@]}" \
     GDK_BACKEND=broadway BROADWAY_DISPLAY=":$display" OMUI_QA=1 OMUI_QA_INPUT="127.0.0.1:$port" OMUI_QA_FD=3 \
-    timeout "${QA_TIMEOUT:-120}" "$target/debug/icloud-$app-app" < "$script" 3> "$root/answers" > "$root/app.log" 2>&1) &
+    timeout "${QA_TIMEOUT:-120}" "$target/debug/icloud-$app-app" "${args[@]}" < "$script" 3> "$root/answers" > "$root/app.log" 2>&1) &
   app_pid=$!
   wait "$app_pid" || status=$?
   app_pid=""

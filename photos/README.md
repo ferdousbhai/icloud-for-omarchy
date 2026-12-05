@@ -114,7 +114,7 @@ app.
 
 ```console
 $ icloud-photos open                     # the window
-$ icloud-photos open ID                  # one photo, in your default app
+$ icloud-photos open ID                  # one photo, in your default app (ID as list gives it)
 $ icloud-photos status
 $ icloud-photos sync
 $ icloud-photos albums

@@ -1862,6 +1862,50 @@ pub fn is_cli_invocation(arg: &str) -> bool {
             || help::find(arg).is_some())
 }
 
+/// A note's id as `list`, `search` and `read` give it, and as a line of
+/// `GHOST_SOURCES` records it: its path in the vault, with its `.md`
+/// (`Notes/Groceries.md`). One argument that is no option and stays in the
+/// vault: no `.` or `..` step, no hidden name, one line. What `open` hands
+/// the window is held to this, by the command and by the window again.
+pub fn note_id(id: &str) -> bool {
+    id.len() <= 4096
+        && id.len() > ".md".len()
+        && id.ends_with(".md")
+        && !id.starts_with('-')
+        && !id.chars().any(char::is_control)
+        && id.split('/').all(|step| !step.is_empty() && !step.starts_with('.'))
+}
+
+/// What follows `open` (`argv` from that word on): nothing, which is the
+/// window as it is, or one note's id ([`note_id`]) of a note that is in the
+/// vault, which is the window at that note. Anything else opens nothing: it
+/// is reported here, as a command's failure is, and this is its exit code.
+/// The output flags are no id and are left out, as before.
+pub fn open_request(argv: &[String]) -> Result<Option<String>, u8> {
+    let mode = scan_output_flags(argv).mode();
+    let rest: Vec<&String> = argv
+        .iter()
+        .skip(1)
+        .filter(|arg| !OUTPUT_FLAGS.contains(&arg.as_str()))
+        .collect();
+    let id = match rest.as_slice() {
+        [] => return Ok(None),
+        [id] if note_id(id) => id.as_str(),
+        [id] => {
+            let f = failure("usage", EXIT_ERROR, format!("{id:?} is not a note's id"))
+                .hint("open takes a note's path in the vault as `icloud-notes list` gives it: Notes/Groceries.md");
+            return Err(report(&f, mode));
+        }
+        _ => return Err(report(&usage_error("open takes one note's id, or nothing"), mode)),
+    };
+    if !Vault::locate(None).path().join(id).is_file() {
+        let f = failure("not_found", EXIT_ERROR, format!("no note {id}"))
+            .hint("`icloud-notes list` gives the notes' paths");
+        return Err(report(&f, mode));
+    }
+    Ok(Some(id.to_owned()))
+}
+
 /// Runs the command line on `argv` (without the program's name).
 /// `export-pdf` is not run here ([`Ran::NeedsApp`]).
 pub fn run(argv: &[String]) -> Ran {
@@ -2013,4 +2057,41 @@ pub fn run_background_sync() -> u8 {
     };
     out(&said);
     if failed { EXIT_ERROR } else { EXIT_OK }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::note_id;
+
+    /// What `open` hands the window is a note's path in the vault, with its `.md`, and never an option or a
+    /// path out of the vault.
+    #[test]
+    fn a_note_s_id_is_its_path_in_the_vault() {
+        for id in [
+            "Plan.md",
+            "Notes/Groceries.md",
+            "Notes/Trips/Kyoto in spring.md",
+            "Büro/Tee.md",
+        ] {
+            assert!(note_id(id), "{id}");
+        }
+        for id in [
+            "",
+            ".md",
+            "Groceries",
+            "Notes/Groceries",
+            "-x.md",
+            "--help",
+            "/etc/passwd.md",
+            "../outside.md",
+            "Notes/../../outside.md",
+            "./Plan.md",
+            "Notes//Plan.md",
+            ".icloud-notes/state.md",
+            "Notes/.hidden.md",
+            "Notes/Pl\nan.md",
+        ] {
+            assert!(!note_id(id), "{id:?}");
+        }
+    }
 }

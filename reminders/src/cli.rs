@@ -1,8 +1,10 @@
 //! The command line: `icloud-reminders sync` syncs with iCloud and applies
 //! the edits made to the Markdown files in `~/Documents/Reminders` at once
 //! (the folder's code is [`folder`]; reading and changing reminders is done
-//! in those files), `icloud-reminders background` is what the systemd timer
-//! runs, `icloud-reminders leave` hands the folder to Omacloud for good
+//! in those files), `icloud-reminders list` and `show` print the reminders
+//! this computer holds, each with the id `open` takes ([`crate::shown`];
+//! they read only, and sync nothing), `icloud-reminders background` is what
+//! the systemd timer runs, `icloud-reminders leave` hands the folder to Omacloud for good
 //! (after which `sync` refuses and `background` notifies from the files
 //! alone, [`crate::files`]), and with no command it opens the app. Output
 //! follows the shared product contract ([`icloud_session::output`]): text
@@ -22,8 +24,9 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use icloud_app::cli::{no_data_dir, other, session_failure, warn, warning};
+use icloud_app::cli::{no_data_dir, other, session_failure, usage, warn, warning};
 use icloud_app::leave::{self, Left};
+use icloud_app::sources::{self, How};
 use icloud_session::cli::EXIT_ERROR;
 use icloud_session::output::{self, CliError, Mode, OutputFlags, Response};
 use jiff::tz::TimeZone;
@@ -35,6 +38,7 @@ use crate::files;
 use crate::folder;
 use crate::notify;
 use crate::service::{self, Service};
+use crate::shown::{self, Filter, Shown, Which};
 use crate::store::{Cache, Store};
 use crate::watch;
 
@@ -63,6 +67,11 @@ theirs and is written back (mark a line [-] to delete its reminder).
 The timer applies a changed file within a minute; sync applies it now and
 reports what it did.
 
+list and show print the reminders this computer holds (as last synced; a
+file changed in the last minute may not be in yet), each with an id, and
+change nothing: for finding one without reading every file, and for
+`icloud-reminders open ID`, which shows that reminder in the window.
+
 A record this version cannot read is skipped, named on stderr (and as
 warning in sync's and background's data), and kept as last synced; the
 rest syncs.
@@ -70,8 +79,9 @@ rest syncs.
 Output: human-readable text on a terminal, a JSON envelope
 {\"ok\":true,\"data\",\"summary\",\"meta\"?} when piped. --json forces the
 envelope, --styled text, --quiet prints only the data, --ids-only the ids
-(background: the notified reminders'), --count the number of results
-(changed records for sync; notified for background). Flags combine:
+(background: the notified reminders'; list, show: the reminders'), --count
+the number of results (changed records for sync; notified for background;
+reminders for list). Flags combine:
 ids-only > count > quiet > json > styled. A failure prints nothing on stdout: it is
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
 stderr, or error:/hint: lines on stderr in text mode.
@@ -113,14 +123,91 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Open the Reminders window (what running with no command does too).
+    /// Open the Reminders window; with a reminder's id, at that reminder
     ///
-    /// Runs icloud-reminders-app in this process's place, from
+    /// With no id it is what running with no command does too. Runs
+    /// icloud-reminders-app in this process's place, from
     /// /usr/lib/icloud-reminders/ (or beside this command in a build, or
     /// $ICLOUD_REMINDERS_APP); the desktop entry and a click on a due
     /// reminder's notification run this. Prints nothing; fails, exit 1, only
     /// when the window cannot be started.
-    Open,
+    ///
+    /// With ID (as list and show give it) the window opens, or the one
+    /// already open comes forward, on that reminder's list with the
+    /// reminder focused (Show Completed turned on for a completed one). An
+    /// ID not written as one is refused (usage) and one no reminder has is
+    /// not_found: neither opens a window. Once the reminders left iCloud
+    /// the window only says where the files are, and opens as that.
+    ///
+    /// Examples:
+    ///   icloud-reminders open
+    ///   icloud-reminders open 1F2E3D4C-0000-4000-8000-000000000000
+    #[command(verbatim_doc_comment)]
+    Open {
+        /// The reminder to show, by the id list and show give.
+        #[arg(value_name = "ID")]
+        id: Option<String>,
+    },
+    /// The open reminders this computer holds, soonest due first (undated last)
+    ///
+    /// Read from what the timer keeps in step with iCloud (the files, once
+    /// the reminders left iCloud): no sync, no network, nothing changed.
+    /// Subtasks are listed too, each naming its parent. WHEN is a due date
+    /// as the files take one (2026-10-10, "2026-10-10 17:30", today,
+    /// "tomorrow 9:00", +3d); a reminder with no due date is neither before
+    /// nor after one.
+    ///
+    /// JSON: [{id, title, list, due ("2026-10-10" or "2026-10-10 17:30") |
+    /// null, due_at (Unix ms) | null, all_day, priority ("high", "medium",
+    /// "low") | null, flagged, tags: [name], notes, subtasks: [{id, title,
+    /// done}], parent (id) | null, done}]
+    ///
+    /// Examples:
+    ///   icloud-reminders list
+    ///   icloud-reminders list --list Groceries --all
+    ///   icloud-reminders list --due-after today --due-before tomorrow
+    ///   icloud-reminders list --query "dentist call" --limit 5
+    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
+    List {
+        /// Only the reminders of this list (its name, case aside).
+        #[arg(long, value_name = "NAME")]
+        list: Option<String>,
+        /// Only completed reminders.
+        #[arg(long, conflicts_with = "all")]
+        done: bool,
+        /// Open and completed reminders.
+        #[arg(long)]
+        all: bool,
+        /// Only reminders due before WHEN.
+        #[arg(long, value_name = "WHEN")]
+        due_before: Option<String>,
+        /// Only reminders due at WHEN or after it.
+        #[arg(long, value_name = "WHEN")]
+        due_after: Option<String>,
+        /// Only flagged reminders.
+        #[arg(long)]
+        flagged: bool,
+        /// Only reminders with each of these words in the title, the notes or a tag.
+        #[arg(long, value_name = "WORDS")]
+        query: Option<String>,
+        /// At most this many.
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
+    /// One reminder in full, by the id list gives
+    ///
+    /// Read as list reads: no sync, nothing changed.
+    ///
+    /// JSON: the reminder, as in list.
+    ///
+    /// Examples:
+    ///   icloud-reminders show 1F2E3D4C-0000-4000-8000-000000000000
+    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
+    Show {
+        /// The reminder, by the id list gives.
+        #[arg(value_name = "ID")]
+        id: String,
+    },
     /// Sync with iCloud and apply the files' edits now.
     ///
     /// Fetches what changed in iCloud, then runs the folder step the timer
@@ -203,6 +290,12 @@ enum Command {
     },
 }
 
+/// The command's own name: what its lines of `GHOST_SOURCES` say, and the app `open` runs.
+const NAME: &str = "icloud-reminders";
+
+/// Where a reminder's id comes from.
+const ID_HINT: &str = "run `icloud-reminders list` for the ids";
+
 /// A failure: the contract's error object; its process exits 1.
 type Failure = CliError;
 
@@ -233,8 +326,8 @@ pub fn run() -> u8 {
     };
     let mode = args.out.mode();
     // Needs no data directory or time zone: the window finds its own.
-    if let Command::Open = args.command {
-        return icloud_app::cli::open_app("icloud-reminders").report(mode);
+    if let Command::Open { id: None } = args.command {
+        return icloud_app::cli::open_app(NAME).report(mode);
     }
     let transport = SessionTransport::default();
     let result = (|| {
@@ -269,7 +362,45 @@ impl Cli<'_> {
         let left = self.svc.store.left().map_err(file)?;
         match (command, left) {
             // Run before a `Cli` is made (`run`).
-            (Command::Open, _) => Err(icloud_app::cli::open_app("icloud-reminders")),
+            (Command::Open { id: None }, _) => Err(icloud_app::cli::open_app(NAME)),
+            (Command::Open { id: Some(id) }, left) => self.open(&id, left.as_ref()),
+            (
+                Command::List {
+                    list,
+                    done,
+                    all,
+                    due_before,
+                    due_after,
+                    flagged,
+                    query,
+                    limit,
+                },
+                left,
+            ) => {
+                let now = folder::clock().to_zoned(self.local.clone());
+                let when = |flag: &str, text: Option<String>| {
+                    text.map(|text| {
+                        due::parse_when(&text, &now)
+                            .map(|d| d.instant(&self.local).as_millisecond())
+                            .map_err(|e| usage(format!("--{flag} {e}")))
+                    })
+                    .transpose()
+                };
+                let filter = Filter {
+                    which: match (done, all) {
+                        (_, true) => Which::All,
+                        (true, false) => Which::Done,
+                        (false, false) => Which::Open,
+                    },
+                    list,
+                    due_before: when("due-before", due_before)?,
+                    due_after: when("due-after", due_after)?,
+                    flagged,
+                    query,
+                };
+                self.list(&filter, limit, left.as_ref())
+            }
+            (Command::Show { id }, left) => self.show(&id, left.as_ref()),
             (Command::Leave { yes }, left) => self.leave(yes, left),
             (Command::Sync { .. }, Some(left)) => Err(leave::left_error("Reminders", &left)),
             (Command::Background { .. }, Some(left)) => self.background_files(&left.folder),
@@ -284,6 +415,135 @@ impl Cli<'_> {
                 _,
             ) => self.watch(since, interval, max_polls),
         }
+    }
+
+    /// Every reminder this computer holds: the cache's, or the files' once
+    /// the reminders left iCloud. Read only: no sync, no lock taken for long.
+    fn held(&self, left: Option<&Left>) -> Result<Vec<Shown>, Failure> {
+        match left {
+            Some(left) => {
+                let now = folder::clock().to_zoned(self.local.clone());
+                shown::from_files(&left.folder, &now).map_err(file)
+            }
+            None => Ok(shown::from_cache(&self.svc.store.cache().map_err(file)?, &self.local)),
+        }
+    }
+
+    /// The reminder `id` names, or why none: an id not written as one is a
+    /// usage error, one no reminder has is `not_found`.
+    fn held_one(&self, id: &str, left: Option<&Left>) -> Result<Shown, Failure> {
+        let written = if left.is_some() {
+            shown::valid_file_id(id)
+        } else {
+            shown::valid_id(id)
+        };
+        if !written {
+            return Err(usage(format!("{id:?} is not a reminder's id")).hint(ID_HINT));
+        }
+        self.held(left)?
+            .into_iter()
+            .find(|r| r.id == id)
+            .ok_or_else(|| CliError::new("not_found", EXIT_ERROR, format!("no reminder {id}")).hint(ID_HINT))
+    }
+
+    /// `list`: see [`Command::List`].
+    fn list(&self, filter: &Filter, limit: Option<usize>, left: Option<&Left>) -> Outcome {
+        let all = self.held(left)?;
+        if let Some(name) = &filter.list
+            && !all
+                .iter()
+                .any(|r| icloud_app::cli::fold(&r.list) == icloud_app::cli::fold(name))
+            && !self.has_list(name, left)?
+        {
+            return Err(
+                CliError::new("not_found", EXIT_ERROR, format!("no list named {name:?}"))
+                    .hint("the lists are the files in ~/Documents/Reminders, each named after its list"),
+            );
+        }
+        let kept: Vec<&Shown> = all.iter().filter(|r| filter.keeps(r)).collect();
+        let total = kept.len();
+        let rows: Vec<&Shown> = kept.into_iter().take(limit.unwrap_or(usize::MAX)).collect();
+        sources::say(NAME, How::Listed, rows.iter().map(|r| r.source()));
+        let summary = if rows.len() < total {
+            format!("{} of {total} reminders", rows.len())
+        } else if total == 1 {
+            "1 reminder".to_owned()
+        } else {
+            format!("{total} reminders")
+        };
+        let human = rows.iter().map(|r| r.line()).collect::<Vec<_>>().join("\n");
+        Ok(Response::new(&rows, summary)
+            .human(human)
+            .ids(rows.iter().map(|r| r.id.clone()).collect()))
+    }
+
+    /// Whether there is a list named `name` (case aside) that holds no reminder to show it by.
+    fn has_list(&self, name: &str, left: Option<&Left>) -> Result<bool, Failure> {
+        let name = icloud_app::cli::fold(name);
+        Ok(match left {
+            Some(left) => files::list_files(&left.folder)
+                .map_err(file)?
+                .iter()
+                .any(|f| icloud_app::cli::fold(f.strip_suffix(".md").unwrap_or(f)) == name),
+            None => {
+                let cache = self.svc.store.cache().map_err(file)?;
+                cache.lists.iter().any(|l| icloud_app::cli::fold(&l.name) == name)
+            }
+        })
+    }
+
+    /// `show`: see [`Command::Show`].
+    fn show(&self, id: &str, left: Option<&Left>) -> Outcome {
+        let r = self.held_one(id, left)?;
+        sources::say(NAME, How::Read, [r.source()]);
+        let mut text = vec![
+            format!("{} {}", if r.done { "[x]" } else { "[ ]" }, r.title),
+            format!("  list:      {}", r.list),
+            format!("  id:        {}", r.id),
+        ];
+        if let Some(due) = &r.due {
+            text.push(format!("  due:       {due}"));
+        }
+        if let Some(priority) = r.priority {
+            text.push(format!("  priority:  {priority}"));
+        }
+        if r.flagged {
+            text.push("  flagged".to_owned());
+        }
+        if !r.tags.is_empty() {
+            let tags: Vec<String> = r.tags.iter().map(|t| format!("#{t}")).collect();
+            text.push(format!("  tags:      {}", tags.join(" ")));
+        }
+        if let Some(parent) = &r.parent {
+            text.push(format!("  under:     {parent}"));
+        }
+        for s in &r.subtasks {
+            text.push(format!(
+                "  {} {}  ({})",
+                if s.done { "[x]" } else { "[ ]" },
+                s.title,
+                s.id
+            ));
+        }
+        if !r.notes.is_empty() {
+            text.push(String::new());
+            text.extend(r.notes.lines().map(|l| format!("  {l}")));
+        }
+        Ok(Response::new(&r, format!("{} ({})", r.title, r.list))
+            .human(text.join("\n"))
+            .ids(vec![r.id.clone()]))
+    }
+
+    /// `open ID`: the window at that reminder, in this process's place
+    /// ([`Command::Open`]). Returns only to say why not: an id that is none,
+    /// a reminder that is gone, or a window that cannot be started.
+    fn open(&self, id: &str, left: Option<&Left>) -> Outcome {
+        self.held_one(id, left)?;
+        Err(match left {
+            // The window is then where the files are, and no reminder's.
+            Some(_) => icloud_app::cli::open_app(NAME),
+            None => icloud_app::cli::open_app_at(NAME, id),
+        })
     }
 
     /// `watch`: each look reads what waits (the files once the reminders

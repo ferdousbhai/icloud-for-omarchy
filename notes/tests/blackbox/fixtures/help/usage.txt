@@ -1,4 +1,5 @@
 Usage: icloud-notes [open]          open the app
+       icloud-notes open ID         open the app at a note (ID: its path in the vault, as list gives it)
        icloud-notes <command> [options]
 
 Commands:

@@ -70,7 +70,7 @@ pub struct Waiting {
 }
 
 /// The list files of the folder: `*.md`, not hidden, not a conflict copy.
-fn list_files(dir: &Path) -> io::Result<Vec<String>> {
+pub fn list_files(dir: &Path) -> io::Result<Vec<String>> {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),

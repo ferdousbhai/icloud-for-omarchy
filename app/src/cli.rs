@@ -56,9 +56,28 @@ fn app_binary_from(name: &str, dir: Option<&Path>) -> PathBuf {
 /// this process's place, with no arguments. Only returns when it could not,
 /// with why, for the caller to report as it reports its other failures.
 pub fn open_app(name: &str) -> CliError {
+    become_app(name, None)
+}
+
+/// [`open_app`] at one of the app's items: the window's binary is given
+/// `open` and `id`, as one argument, and shows that item, in the window
+/// already open when there is one. It is what `<name> open ID` runs once the
+/// command has found `id` to be one of the app's (Ghost runs that for a card
+/// of the item, its CONTRACTS.md, "Sources"); the window checks what it is
+/// handed again.
+pub fn open_app_at(name: &str, id: &str) -> CliError {
+    become_app(name, Some(id))
+}
+
+fn become_app(name: &str, id: Option<&str>) -> CliError {
     let app = app_binary(name);
+    let mut command = Command::new(&app);
+    command.arg0(format!("{name}-app"));
+    if let Some(id) = id {
+        command.args(["open", id]);
+    }
     // On success the window replaces this process.
-    let err = Command::new(&app).arg0(format!("{name}-app")).exec();
+    let err = command.exec();
     other(format!("cannot open the app ({}: {err})", app.display()))
 }
 

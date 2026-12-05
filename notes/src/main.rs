@@ -38,8 +38,12 @@ fn main() {
     let args: Vec<String> = std::env::args_os().skip(1).map(|arg| cli::argument(&arg)).collect();
     let code = match args.first().map(String::as_str) {
         Some("--sync") => cli::run_background_sync(),
-        // The window, with nothing after the word for it to take.
-        Some("open") => no_window(&icloud_app::cli::open_app(NAME).message),
+        // The window: as it is, or at the note whose id follows the word.
+        Some("open") => match cli::open_request(&args) {
+            Ok(None) => no_window(&icloud_app::cli::open_app(NAME).message),
+            Ok(Some(id)) => no_window(&icloud_app::cli::open_app_at(NAME, &id).message),
+            Err(code) => code,
+        },
         Some(first) if cli::is_cli_invocation(first) => match cli::run(&args) {
             Ran::Exit(code) => code,
             Ran::NeedsApp => {

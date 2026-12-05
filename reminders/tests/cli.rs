@@ -1704,7 +1704,15 @@ fn background_without_a_session_still_notifies_from_the_cache() {
 #[test]
 fn usage_is_coded() {
     let env = start();
-    for args in [&["frobnicate"][..], &["list"], &["add", "x"], &["sync", "--bogus"]] {
+    for args in [
+        &["frobnicate"][..],
+        &["lists"],
+        &["add", "x"],
+        &["sync", "--bogus"],
+        &["list", "--done", "--all"],
+        &["list", "--due-before", "someday"],
+        &["show"],
+    ] {
         let (exit, err) = env.fails(args);
         assert_eq!((exit, &err["code"]), (1, &json!("usage")), "{args:?}: {err}");
         // Text mode: clap's message on stderr, the same exit code.
@@ -3252,4 +3260,296 @@ fn after_leaving_the_files_notify_when_due() {
     assert_eq!(out["notified"], json!([]));
     // as the timer runs it: nothing to say, nothing printed
     assert_eq!(stdout(&env.run_with(&["background", "--styled"], &later)), "");
+}
+
+/// What a command said where `GHOST_SOURCES` names a file: one JSON object a line.
+fn said(file: &Path) -> Vec<Value> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// `list` and `show` print the reminders the cache holds, each with the id
+/// `show` and `open` take, and say them where `GHOST_SOURCES` names a file.
+/// They read only: nothing is asked of iCloud and no file is written.
+#[test]
+fn list_and_show_read_what_is_held_and_say_what_they_showed() {
+    let env = start();
+    let now = now_ms();
+    let mut flagged = fake::reminder(
+        "REM-TEA",
+        "List/LIST-GROCERIES",
+        "Tea",
+        "Green, loose",
+        Some(now + 2 * 24 * 60 * MINUTE),
+        now - 10 * MINUTE,
+    );
+    flagged["fields"]["Flagged"] = json!({ "type": "INT64", "value": 1 });
+    flagged["fields"]["Priority"] = json!({ "type": "INT64", "value": 1 });
+    env.state.put(flagged);
+    let mut sub = fake::reminder("REM-BAGS", "List/LIST-GROCERIES", "Bags", "", None, now - 10 * MINUTE);
+    sub["fields"]["ParentReminder"] = json!({
+        "type": "REFERENCE",
+        "value": { "recordName": "Reminder/REM-TEA", "action": "VALIDATE" }
+    });
+    env.state.put(sub);
+    // Before any sync there is nothing held, and that is an empty list, not a failure.
+    assert_eq!(env.json(&["list"]), json!([]));
+    env.json(&["sync"]);
+    let asked = env.ops().len();
+    let home = env.dir.path().join("home");
+    let before = std::fs::read_dir(home.join("Documents/Reminders")).map_or(0, Iterator::count);
+
+    let ids = |args: &[&str]| -> Vec<String> {
+        let data = env.json(args);
+        data.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Open ones, the due by due time, then the undated in their list's order.
+    assert_eq!(
+        ids(&["list"]),
+        [
+            "REM-MILK",
+            "REM-CALL",
+            "REM-TEA",
+            "REM-PASSPORT",
+            "REM-EGGS",
+            "REM-BAGS"
+        ]
+    );
+    assert_eq!(ids(&["list", "--done"]), ["REM-PAINT"]);
+    assert_eq!(ids(&["list", "--all"]).len(), 7);
+    assert_eq!(
+        ids(&["list", "--list", "groceries"]),
+        ["REM-MILK", "REM-TEA", "REM-EGGS", "REM-BAGS"]
+    );
+    assert_eq!(ids(&["list", "--flagged"]), ["REM-TEA"]);
+    assert_eq!(ids(&["list", "--query", "LOOSE green"]), ["REM-TEA"]);
+    assert_eq!(ids(&["list", "--query", "passport photos"]), ["REM-PASSPORT"]);
+    assert_eq!(ids(&["list", "--limit", "2"]), ["REM-MILK", "REM-CALL"]);
+    // Due before a time, and at or after one; what has no due date is in neither.
+    assert_eq!(ids(&["list", "--due-before", "+1h"]), ["REM-MILK"]);
+    assert_eq!(
+        ids(&["list", "--due-after", "+1h"]),
+        ["REM-CALL", "REM-TEA", "REM-PASSPORT"]
+    );
+    assert_eq!(
+        ids(&["list", "--due-after", "+1h", "--due-before", "+1d"]),
+        ["REM-CALL"]
+    );
+    assert_eq!(
+        env.ok(&["list", "--list", "Reminders", "--ids-only"]),
+        "REM-CALL\nREM-PASSPORT\n"
+    );
+    assert_eq!(env.ok(&["list", "--count"]).trim(), "6");
+    let text = env.ok(&["list", "--styled", "--flagged"]);
+    assert!(
+        text.starts_with("REM-TEA\t[ ]\tTea\tGroceries\tdue ") && text.contains("high priority, flagged"),
+        "{text}"
+    );
+    let (_, e) = env.fails(&["list", "--list", "Nowhere"]);
+    assert_eq!(e["code"], "not_found", "{e}");
+
+    // One reminder in full.
+    let tea = env.json(&["show", "REM-TEA"]);
+    for (field, value) in [
+        ("id", json!("REM-TEA")),
+        ("title", json!("Tea")),
+        ("list", json!("Groceries")),
+        ("all_day", json!(false)),
+        ("priority", json!("high")),
+        ("flagged", json!(true)),
+        ("tags", json!([])),
+        ("notes", json!("Green, loose")),
+        (
+            "subtasks",
+            json!([{ "id": "REM-BAGS", "title": "Bags", "done": false }]),
+        ),
+        ("parent", Value::Null),
+        ("done", json!(false)),
+    ] {
+        assert_eq!(tea[field], value, "{field} of {tea}");
+    }
+    let due_at = tea["due_at"].as_i64().unwrap();
+    assert!((due_at - (now + 2 * 24 * 60 * MINUTE)).abs() < MINUTE, "{tea}");
+    assert_eq!(tea["due"].as_str().unwrap().len(), "2026-10-10 17:30".len(), "{tea}");
+    assert_eq!(env.json(&["show", "REM-BAGS"])["parent"], "REM-TEA");
+    assert_eq!(env.json(&["show", "REM-PAINT"])["done"], true);
+    assert_eq!(env.ok(&["show", "REM-TEA", "--ids-only"]), "REM-TEA\n");
+    let text = env.ok(&["show", "REM-TEA", "--styled"]);
+    assert!(
+        text.starts_with("[ ] Tea\n  list:      Groceries\n  id:        REM-TEA\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  [ ] Bags  (REM-BAGS)") && text.contains("\n  Green, loose"),
+        "{text}"
+    );
+    let (_, e) = env.fails(&["show", "REM-NONE"]);
+    assert_eq!(
+        (&e["code"], &e["hint"]),
+        (&json!("not_found"), &json!("run `icloud-reminders list` for the ids"))
+    );
+    for id in ["Reminder/REM-TEA", "two words", ""] {
+        let (_, e) = env.fails(&["show", id]);
+        assert_eq!(e["code"], "usage", "{id:?}: {e}");
+    }
+
+    // Where a harness asked: a line an item, the id the one `show` and `open` take.
+    let file = env.dir.path().join("sources.jsonl");
+    let sources = [("GHOST_SOURCES", file.to_str().unwrap())];
+    let out = env.run_with(&["list", "--list", "Groceries", "--limit", "2"], &sources);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let out = env.run_with(&["show", "REM-MILK", "--ids-only"], &sources);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    // A failure shows nothing, and a command that shows no reminder says nothing.
+    env.run_with(&["show", "REM-NONE"], &sources);
+    // Read only, all of it: iCloud was asked nothing since the sync, and the folder is as it was.
+    assert_eq!(env.ops().len(), asked, "{:?}", env.ops());
+    assert_eq!(
+        std::fs::read_dir(home.join("Documents/Reminders")).map_or(0, Iterator::count),
+        before
+    );
+    env.run_with(&["sync"], &sources);
+    let lines = said(&file);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(
+        lines[0],
+        json!({
+            "app": "icloud-reminders", "id": "REM-MILK", "how": "listed", "title": "Milk",
+            "from": "Groceries", "at": lines[0]["at"], "text": "Oat, 2 cartons"
+        })
+    );
+    assert!(
+        (lines[0]["at"].as_i64().unwrap() - (now - MINUTE)).abs() < MINUTE,
+        "{lines:?}"
+    );
+    assert_eq!(
+        (&lines[1]["id"], &lines[1]["how"], &lines[1]["at"]),
+        (&json!("REM-TEA"), &json!("listed"), &json!(due_at))
+    );
+    assert_eq!(
+        (&lines[2]["id"], &lines[2]["how"]),
+        (&json!("REM-MILK"), &json!("read"))
+    );
+    // Every id a line records is one `show` takes.
+    for line in &lines {
+        assert_eq!(
+            env.json(&["show", line["id"].as_str().unwrap()])["title"],
+            line["title"]
+        );
+    }
+}
+
+/// Once the reminders left iCloud the files are what `list` and `show`
+/// read: a reminder's id is its list and title, and `open` with one opens
+/// the window as it is then (where the files are), with no id.
+#[test]
+fn after_leaving_list_and_show_read_the_files() {
+    let env = start();
+    let dir = folder(&env);
+    fake_omacloud(&env, &["Documents"]);
+    env.json(&["leave", "--yes"]);
+    std::fs::write(
+        dir.join("Work.md"),
+        "# Work\n\n- [ ] Send the quote #client 🚩 🔼 📅 2030-01-02 09:00\n    Ask for the PO.\n    - [ ] Find the PO\n",
+    )
+    .unwrap();
+    let asked = env.ops().len();
+    let work = env.json(&["list", "--list", "work"]);
+    let ids: Vec<&str> = work
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["Work/Send the quote", "Work/Find the PO"]);
+    let quote = env.json(&["show", "Work/Send the quote"]);
+    assert_eq!(
+        quote,
+        json!({
+            "id": "Work/Send the quote", "title": "Send the quote", "list": "Work",
+            "due": "2030-01-02 09:00", "due_at": 1_893_574_800_000i64, "all_day": false,
+            "priority": "medium", "flagged": true, "tags": ["client"], "notes": "Ask for the PO.",
+            "subtasks": [{ "id": "Work/Find the PO", "title": "Find the PO", "done": false }],
+            "parent": null, "done": false
+        })
+    );
+    assert!(
+        env.json(&["list"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["id"] == "Groceries/Eggs")
+    );
+    let (_, e) = env.fails(&["show", "Work/Nothing"]);
+    assert_eq!(e["code"], "not_found");
+    let (_, e) = env.fails(&["show", "REM-MILK"]);
+    assert_eq!(e["code"], "usage");
+    assert_eq!(env.ops().len(), asked, "{:?}", env.ops());
+
+    let app = env.dir.path().join("icloud-reminders-app");
+    let marker = env.dir.path().join("ran");
+    write_script(
+        &app,
+        &format!("#!/bin/sh\necho \"$#\" \"$@\" > '{}'\nexit 0\n", marker.display()),
+    );
+    let vars = [("ICLOUD_REMINDERS_APP", app.to_str().unwrap())];
+    let out = env.run_with(&["open", "Work/Send the quote"], &vars);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "0");
+    std::fs::remove_file(&marker).unwrap();
+    assert_eq!(
+        failure(&env.run_with(&["open", "Work/Nothing"], &vars))["error"]["code"],
+        "not_found"
+    );
+    assert!(!marker.exists());
+}
+
+/// `icloud-reminders open ID` becomes the window's binary with `open` and
+/// the id as one argument, for the ids `list` gives (the ones a line of
+/// `GHOST_SOURCES` records). Anything else after `open` opens nothing: an
+/// id not written as one is a usage error, one no reminder has not_found.
+#[test]
+fn open_with_an_id_runs_the_app_at_that_reminder() {
+    let env = start();
+    env.json(&["sync"]);
+    let asked = env.ops().len();
+    let app = env.dir.path().join("icloud-reminders-app");
+    let marker = env.dir.path().join("ran");
+    write_script(
+        &app,
+        &format!("#!/bin/sh\necho \"$#\" \"$@\" > '{}'\nexit 7\n", marker.display()),
+    );
+    let vars = [("ICLOUD_REMINDERS_APP", app.to_str().unwrap())];
+    let listed = env.ok(&["list", "--all", "--ids-only"]);
+    assert_eq!(listed.lines().count(), 5);
+    for id in listed.lines() {
+        let _ = std::fs::remove_file(&marker);
+        let out = env.run_with(&["open", id], &vars);
+        assert_eq!(code(&out), 7, "{id}: {}", stderr(&out));
+        assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), format!("2 open {id}"));
+    }
+    std::fs::remove_file(&marker).unwrap();
+    for (args, wanted) in [
+        (&["open", "REM-NONE"][..], "not_found"),
+        (&["open", "Reminder/REM-MILK"], "usage"),
+        (&["open", "rem-milk"], "not_found"),
+        (&["open", "two words"], "usage"),
+        (&["open", ""], "usage"),
+        (&["open", "REM-MILK", "REM-EGGS"], "usage"),
+        (&["open", "--", "-REM-MILK"], "usage"),
+        (&["open", "-REM-MILK"], "usage"),
+    ] {
+        let out = env.run_with(args, &vars);
+        assert_eq!(failure(&out)["error"]["code"], wanted, "{args:?}");
+        assert!(!marker.exists(), "{args:?} opened the window");
+    }
+    // Opening asks iCloud nothing.
+    assert_eq!(env.ops().len(), asked, "{:?}", env.ops());
 }

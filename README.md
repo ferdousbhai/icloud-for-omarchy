@@ -108,7 +108,8 @@ in [docs/CLI.md](docs/CLI.md#status-files-for-the-bar-widget), and
 Each app has one name, Omarchy's way: `icloud-photos`, `icloud-notes`,
 `icloud-findmy` and `icloud-reminders` are the command, the package, the
 desktop entry, the icon, and the window's Wayland app id (Hyprland's
-`class`); `<name> open` opens the window. The sign-in window is the browser's
+`class`); `<name> open` opens the window, and `icloud-notes open PATH` or
+`icloud-reminders open ID` opens it at one note or reminder. The sign-in window is the browser's
 (an app window, as Omarchy's web apps are), so its app id is the browser's
 own, not `icloud-session`. After upgrading from an earlier version: a Hyprland window rule
 that matched the old class (`com.ferdousbhai.IcloudPhotos` and the like)

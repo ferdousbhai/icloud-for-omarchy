@@ -1,6 +1,9 @@
 //! The command line. iCloud Drive is a folder, so there is nothing here for
-//! reading or writing files: only `status`, a sync on demand, and turning
-//! the background service on and off. Output follows the shared product
+//! reading or writing files: `status`, a sync on demand, turning the
+//! background service on and off, and `list`, `show` and `open`, which name
+//! the files by their paths below the folder ([`crate::shown`]), say what
+//! is here and what is still only in iCloud, and open one in the desktop's
+//! program for it. Output follows the shared product
 //! contract ([`icloud_session::output`]): text on a terminal, the JSON
 //! envelope when piped. Exit codes are Omarchy's, shared by every iCloud
 //! tool (docs/CLI.md): 0 ok and 1 any failure, the JSON `code` naming the
@@ -13,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Parser, Subcommand};
 use icloud_app::leave::{self, Left};
+use icloud_app::sources::{self, How};
 use icloud_session::cli::EXIT_ERROR;
 use icloud_session::output::{self, CliError, Mode, OutputFlags, Response};
 use icloud_session::time::rfc3339;
@@ -20,6 +24,7 @@ use serde_json::json;
 
 use crate::engine::{self, Engine, Outcome};
 use crate::remote::{self, DriveApi, ROOT_ID};
+use crate::shown::{self, Shown};
 use crate::state::State;
 
 const SERVICE: &str = "icloud-drive.service";
@@ -32,7 +37,11 @@ const SYNC_WAIT: Duration = Duration::from_secs(120);
 
 const AFTER_HELP: &str = "\
 iCloud Drive is the folder ~/iCloud Drive: read and write files there with
-anything. This command only reports on the sync and turns it on and off.
+anything. This command reports on the sync and turns it on and off; list
+and show name the files by their paths below the folder and say which are
+here and which are still only in iCloud (from the folder and the last
+listing of iCloud the sync kept: no network, nothing changed), and open
+opens one in the desktop's program for it.
 
 Conflicts keep both files: yours is renamed `name (conflicted copy <host>
 <date>).ext` and iCloud's version takes the name. A file removed in iCloud
@@ -47,7 +56,8 @@ moves the folder into one Omacloud already syncs instead.
 
 Output: text on a terminal, a JSON envelope {\"ok\":true,\"data\",\"summary\"}
 when piped. --json forces the envelope, --styled text, --quiet prints only
-the data, --ids-only one line per change a sync made, --count their number. A
+the data, --ids-only one line per change a sync made (list, show, open: the
+paths), --count their number. A
 failure prints nothing on stdout: it is
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
 stderr, or error:/hint: lines on stderr in text mode.
@@ -61,6 +71,8 @@ code says what failed:
   left_icloud (sync, start or leave after leaving); omacloud_missing,
     omacloud_not_set_up, omacloud_folder_off (leave: what Omacloud lacks)
   folder_missing
+  not_found (list, show, open: no such file or folder), not_downloaded
+    (open: the file is still only in iCloud after a sync)
   offline, network, session_service, keyring_unavailable, bad_response, http
   io, error, busy";
 
@@ -117,6 +129,70 @@ enum Cmd {
         #[arg(long)]
         yes: bool,
     },
+    /// The files and folders in iCloud Drive's folder, or in FOLDER of it
+    ///
+    /// Read from ~/iCloud Drive and the last listing of iCloud the sync
+    /// kept: no network, nothing changed. What is in iCloud and not here
+    /// (not yet downloaded, or left out by the sync, as a package is) is
+    /// listed with downloaded false. Hidden names and links are not listed.
+    ///
+    /// JSON: [{path, name, kind ("file", "folder"), size (bytes) | null,
+    /// modified (RFC 3339) | null, downloaded, local_path | null, reason?
+    /// (why the sync leaves it in iCloud)}]; path is the item's id, below
+    /// the folder (Docs/Plan.pdf)
+    ///
+    /// Examples:
+    ///   icloud-drive list
+    ///   icloud-drive list Docs --recursive
+    ///   icloud-drive list --recursive --query "plan pdf" --limit 10
+    #[command(verbatim_doc_comment)]
+    List {
+        /// A folder's path below ~/iCloud Drive (default: the folder itself).
+        #[arg(value_name = "FOLDER")]
+        folder: Option<String>,
+        /// Also what is in the folders below it.
+        #[arg(long)]
+        recursive: bool,
+        /// Only items with each of these words in the name.
+        #[arg(long, value_name = "WORDS")]
+        query: Option<String>,
+        /// At most this many.
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
+    /// One file's or folder's facts, by its path below the folder
+    ///
+    /// Its size, kind, when it was last changed, whether its content is on
+    /// this computer or still only in iCloud, and where it is here. Read as
+    /// list reads: no network, nothing changed, and never the content.
+    ///
+    /// JSON: the item, as in list.
+    ///
+    /// Examples:
+    ///   icloud-drive show Docs/Plan.pdf
+    #[command(verbatim_doc_comment)]
+    Show {
+        /// Its path below ~/iCloud Drive, as list gives it (Docs/Plan.pdf).
+        #[arg(value_name = "PATH")]
+        path: String,
+    },
+    /// Open a file or a folder in the desktop's program for it
+    ///
+    /// One that is still only in iCloud is downloaded first, by a sync
+    /// (`icloud-drive sync`, with all it does); if it is still not here
+    /// after it, nothing is opened (not_downloaded). A path that is none of
+    /// the folder's is refused (usage) and one nothing is at is not_found.
+    ///
+    /// JSON: {path, local_path, opened: true}
+    ///
+    /// Examples:
+    ///   icloud-drive open Docs/Plan.pdf
+    #[command(verbatim_doc_comment)]
+    Open {
+        /// Its path below ~/iCloud Drive, as list gives it (Docs/Plan.pdf).
+        #[arg(value_name = "PATH")]
+        path: String,
+    },
     /// Sync again and again (what the background service runs).
     #[command(hide = true)]
     Run,
@@ -156,6 +232,33 @@ pub fn run() -> u8 {
         )
         .hint("sync another folder by hand: `icloud-drive --dir DIR --state-dir DIR sync`")),
         Cmd::Status => status(&paths),
+        Cmd::List {
+            folder,
+            recursive,
+            query,
+            limit,
+        } => list(
+            &shown_paths(&paths, own_folder),
+            folder.as_deref(),
+            recursive,
+            query.as_deref(),
+            limit,
+        ),
+        Cmd::Show { path } => show(&shown_paths(&paths, own_folder), &path),
+        Cmd::Open { path } => {
+            let paths = shown_paths(&paths, own_folder);
+            open(
+                &paths,
+                &path,
+                || {
+                    if let Some(left) = left_here() {
+                        return Err(leave::left_error("iCloud Drive", &left));
+                    }
+                    sync_once(&paths, false, false, Mode::Json).map(|_| ())
+                },
+                xdg_open,
+            )
+        }
         Cmd::Sync { .. } | Cmd::Start if left_here().is_some() => {
             Err(leave::left_error("iCloud Drive", &left_here().expect("checked")))
         }
@@ -181,6 +284,193 @@ pub fn run() -> u8 {
         Ok(response) => response.print(mode),
         Err(e) => e.report(mode),
     }
+}
+
+/// Where `list`, `show` and `open` look: the folder the sync keeps, or,
+/// once iCloud Drive left iCloud here, the folder it left as (which `leave
+/// --to` may have moved), unless the command named its own.
+fn shown_paths(paths: &Paths, own_folder: bool) -> Paths {
+    let folder = match left_here().filter(|_| !own_folder) {
+        Some(left) => left.folder,
+        None => paths.folder.clone(),
+    };
+    Paths {
+        folder,
+        state_dir: paths.state_dir.clone(),
+        top: paths.top.clone(),
+    }
+}
+
+/// The sync's state, when there is one to read: `list` and `show` make none.
+fn state_there(paths: &Paths) -> Result<Option<State>, CliError> {
+    if !paths.state_dir.join("state.db").is_file() {
+        return Ok(None);
+    }
+    State::open(&paths.state_dir)
+        .map(Some)
+        .map_err(|e| failure(&engine::Error::Db(e)))
+}
+
+fn shown_failure(e: shown::Error) -> CliError {
+    match e {
+        shown::Error::Io(e) => failure(&engine::Error::Io(e)),
+        shown::Error::Db(e) => failure(&engine::Error::Db(e)),
+    }
+}
+
+fn not_found(message: String) -> CliError {
+    CliError::new("not_found", EXIT_ERROR, message).hint("run `icloud-drive list --recursive` for the paths")
+}
+
+/// A path as `list` gives one, or the usage error for what is none.
+fn item_path(path: &str) -> Result<String, CliError> {
+    shown::clean(path).ok_or_else(|| {
+        icloud_app::cli::usage(format!("{path:?} is not a path below iCloud Drive's folder"))
+            .hint("give it as `icloud-drive list` does: Docs/Plan.pdf")
+    })
+}
+
+fn folder_there(paths: &Paths) -> Result<(), CliError> {
+    if paths.folder.is_dir() {
+        Ok(())
+    } else {
+        Err(failure(&engine::Error::FolderMissing(paths.folder.clone())))
+    }
+}
+
+/// `list`: see [`Cmd::List`].
+fn list(
+    paths: &Paths,
+    folder: Option<&str>,
+    recursive: bool,
+    query: Option<&str>,
+    limit: Option<usize>,
+) -> Result<Response, CliError> {
+    let folder = folder.map(item_path).transpose()?.unwrap_or_default();
+    folder_there(paths)?;
+    let state = state_there(paths)?;
+    let items = shown::list(&paths.folder, state.as_ref(), &paths.top, &folder, recursive)
+        .map_err(shown_failure)?
+        .ok_or_else(|| not_found(format!("no folder {folder} in iCloud Drive")))?;
+    let kept: Vec<&Shown> = items
+        .iter()
+        .filter(|item| query.is_none_or(|words| shown::named(item.name(), words)))
+        .collect();
+    let total = kept.len();
+    let rows: Vec<&Shown> = kept.into_iter().take(limit.unwrap_or(usize::MAX)).collect();
+    sources::say(APP, How::Listed, rows.iter().map(|item| item.source(&paths.folder)));
+    let summary = if rows.len() < total {
+        format!("{} of {total} items", rows.len())
+    } else if total == 1 {
+        "1 item".to_string()
+    } else {
+        format!("{total} items")
+    };
+    let data: Vec<_> = rows.iter().map(|item| item.json()).collect();
+    Ok(Response::new(data, summary)
+        .human(rows.iter().map(|item| item.line()).collect::<Vec<_>>().join("\n"))
+        .ids(rows.iter().map(|item| item.path.clone()).collect()))
+}
+
+/// The item at `path`, or why none.
+fn item(paths: &Paths, path: &str) -> Result<Shown, CliError> {
+    let path = item_path(path)?;
+    folder_there(paths)?;
+    let state = state_there(paths)?;
+    shown::one(&paths.folder, state.as_ref(), &paths.top, &path)
+        .map_err(shown_failure)?
+        .ok_or_else(|| not_found(format!("no {path} in iCloud Drive")))
+}
+
+/// `show`: see [`Cmd::Show`].
+fn show(paths: &Paths, path: &str) -> Result<Response, CliError> {
+    let item = item(paths, path)?;
+    sources::say(APP, How::Read, [item.source(&paths.folder)]);
+    let mut text = vec![item.path.clone(), format!("  kind:      {}", item.kind())];
+    if let Some(size) = item.size {
+        text.push(format!("  size:      {size} bytes"));
+    }
+    if let Some(ms) = item.modified_ms {
+        text.push(format!("  modified:  {}", rfc3339(ms.div_euclid(1000))));
+    }
+    match (&item.local_path, &item.reason) {
+        (Some(local), _) => text.push(format!("  here:      {}", local.display())),
+        (None, Some(reason)) => text.push(format!("  in iCloud only: {reason}")),
+        (None, None) => text.push("  in iCloud only: not downloaded yet".to_string()),
+    }
+    let summary = format!(
+        "{} ({})",
+        item.path,
+        if item.downloaded {
+            "downloaded"
+        } else {
+            "in iCloud only"
+        }
+    );
+    Ok(Response::new(item.json(), summary)
+        .human(text.join("\n"))
+        .ids(vec![item.path.clone()]))
+}
+
+/// The desktop's program for `path` (`xdg-open`).
+fn xdg_open(path: &Path) -> Result<(), CliError> {
+    let opener = "xdg-open";
+    let status = Command::new(opener)
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .map_err(|e| CliError::new("error", EXIT_ERROR, format!("could not run {opener}: {e}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(CliError::new(
+            "error",
+            EXIT_ERROR,
+            format!("{opener} {} failed ({status})", path.display()),
+        ))
+    }
+}
+
+/// `open`: see [`Cmd::Open`]. `fetch` is the sync that brings a file that
+/// is still only in iCloud and `opener` the desktop's program for a file;
+/// both are passed in so tests run without iCloud or a desktop.
+fn open(
+    paths: &Paths,
+    path: &str,
+    fetch: impl FnOnce() -> Result<(), CliError>,
+    opener: impl FnOnce(&Path) -> Result<(), CliError>,
+) -> Result<Response, CliError> {
+    let mut found = item(paths, path)?;
+    if !found.downloaded {
+        // Set aside by the sync: another sync would leave it there too.
+        if found.reason.is_none() {
+            fetch()?;
+            found = item(paths, path)?;
+        }
+        if !found.downloaded {
+            let why = found.reason.as_deref().unwrap_or("the sync has not brought it yet");
+            return Err(CliError::new(
+                "not_downloaded",
+                EXIT_ERROR,
+                format!("{} is still only in iCloud: {why}", found.path),
+            )
+            .hint("see `icloud-drive status` for what the sync leaves out, and why"));
+        }
+    }
+    let local = found.local_path.clone().expect("a downloaded item is here");
+    // Nothing outside the folder is opened, whatever a folder on the way links to.
+    let inside = fs::canonicalize(&local)
+        .and_then(|real| Ok(real.starts_with(fs::canonicalize(&paths.folder)?)))
+        .unwrap_or(false);
+    if !inside {
+        return Err(not_found(format!("no {} in iCloud Drive", found.path)));
+    }
+    opener(&local)?;
+    Ok(Response::new(
+        json!({"path": found.path, "local_path": local, "opened": true}),
+        local.display().to_string(),
+    )
+    .ids(vec![found.path.clone()]))
 }
 
 fn failure(e: &engine::Error) -> CliError {
@@ -641,6 +931,119 @@ mod tests {
         assert_eq!(refused.code, "busy");
         drop(service);
         assert!(lock(&paths, Duration::ZERO).is_ok());
+    }
+
+    /// A folder with two files and a state whose last listing of iCloud
+    /// names one more, not here yet, and a package the sync leaves there.
+    fn drive() -> (tempfile::TempDir, Paths) {
+        use crate::remote::{Kind, Node};
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            folder: dir.path().join("iCloud Drive"),
+            state_dir: dir.path().join("state"),
+            top: ROOT_ID.to_string(),
+        };
+        fs::create_dir_all(paths.folder.join("Docs")).unwrap();
+        fs::write(paths.folder.join("Docs/Plan.pdf"), "plan").unwrap();
+        fs::write(paths.folder.join("Budget.numbers"), "12345").unwrap();
+        let node = |id: &str, parent: &str, name: &str, kind| Node {
+            id: id.into(),
+            docwsid: id.into(),
+            zone: "com.apple.CloudDocs".into(),
+            parent: parent.into(),
+            name: name.into(),
+            kind,
+            etag: "e".into(),
+            size: 7,
+            mtime_ms: 1_760_000_000_000,
+        };
+        let mut state = State::open(&paths.state_dir).unwrap();
+        let nodes = [
+            node("d", ROOT_ID, "Docs", Kind::Folder),
+            node("t", "d", "Taxes.pdf", Kind::File),
+            node("k", ROOT_ID, "Deck.key", Kind::File),
+        ];
+        state.store_remote(&nodes).unwrap();
+        state.ignore(&nodes[2], "Deck.key", "it is a package").unwrap();
+        (dir, paths)
+    }
+
+    /// `open` with a sync and a desktop of the test's own: what was opened, and how often a sync ran.
+    fn open_with(
+        paths: &Paths,
+        path: &str,
+        fetch: impl FnOnce() -> Result<(), CliError>,
+    ) -> (Result<Response, CliError>, Vec<PathBuf>) {
+        let opened = std::cell::RefCell::new(Vec::new());
+        let result = open(paths, path, fetch, |file| {
+            opened.borrow_mut().push(file.to_path_buf());
+            Ok(())
+        });
+        (result, opened.into_inner())
+    }
+
+    #[test]
+    fn open_opens_the_file_that_is_here_without_a_sync() {
+        let (_dir, paths) = drive();
+        let (result, opened) = open_with(&paths, "Docs/Plan.pdf", || panic!("a file that is here needs no sync"));
+        assert!(result.is_ok());
+        assert_eq!(opened, [paths.folder.join("Docs/Plan.pdf")]);
+        // A folder opens too, named with or without a slash after it.
+        let (result, opened) = open_with(&paths, "Docs/", || panic!("no sync"));
+        assert!(result.is_ok());
+        assert_eq!(opened, [paths.folder.join("Docs")]);
+    }
+
+    #[test]
+    fn open_downloads_a_file_that_is_only_in_icloud_first() {
+        let (_dir, paths) = drive();
+        let brought = paths.folder.join("Docs/Taxes.pdf");
+        let (result, opened) = open_with(&paths, "Docs/Taxes.pdf", || {
+            fs::write(&brought, "taxes").unwrap();
+            Ok(())
+        });
+        assert!(result.is_ok());
+        assert_eq!(opened, std::slice::from_ref(&brought));
+
+        // A sync that does not bring it, and one that fails: nothing is opened.
+        fs::remove_file(&brought).unwrap();
+        let (result, opened) = open_with(&paths, "Docs/Taxes.pdf", || Ok(()));
+        assert_eq!(result.unwrap_err().code, "not_downloaded");
+        assert!(opened.is_empty());
+        let (result, opened) = open_with(&paths, "Docs/Taxes.pdf", || {
+            Err(CliError::new("offline", EXIT_ERROR, "no network"))
+        });
+        assert_eq!(result.unwrap_err().code, "offline");
+        assert!(opened.is_empty());
+        // What the sync leaves in iCloud is not asked for again: it says why.
+        let (result, opened) = open_with(&paths, "Deck.key", || panic!("a sync would leave a package there too"));
+        let refused = result.unwrap_err();
+        assert_eq!(refused.code, "not_downloaded");
+        assert!(refused.message.ends_with("it is a package"), "{}", refused.message);
+        assert!(opened.is_empty());
+    }
+
+    #[test]
+    fn open_refuses_what_is_no_file_of_the_folder() {
+        let (dir, paths) = drive();
+        fs::write(dir.path().join("outside.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(dir.path(), paths.folder.join("Up")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("outside.txt"), paths.folder.join("link.txt")).unwrap();
+        for (path, code) in [
+            ("", "usage"),
+            ("/etc/passwd", "usage"),
+            ("../outside.txt", "usage"),
+            ("Docs/../../outside.txt", "usage"),
+            (".nosync", "usage"),
+            ("Docs/Nothing.pdf", "not_found"),
+            // A link is no item of the folder, and nothing is opened through one.
+            ("link.txt", "not_found"),
+            ("Up/outside.txt", "not_found"),
+        ] {
+            let (result, opened) = open_with(&paths, path, || panic!("{path}: no sync for what is not there"));
+            assert_eq!(result.unwrap_err().code, code, "{path:?}");
+            assert!(opened.is_empty(), "{path:?} was opened");
+        }
     }
 
     /// A home with `~/iCloud Drive` (a file and the marker) and its sync

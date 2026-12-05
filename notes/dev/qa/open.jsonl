@@ -1,0 +1,18 @@
+# `icloud-notes open ID` (open.args: the window started with `open Recipes/Pancakes.md`, as that command starts
+# it): the window comes up with that note open, in its folder.
+{"do":"wait","role":"label","name":"Ready.","visible":true}
+{"do":"wait","role":"text-box","name":"Note","text":"Pancakes\nflour, eggs, very hot pan\n"}
+{"do":"wait","role":"list-item","name":"Pancakes","visible":true}
+{"do":"shot","path":"open.png"}
+
+# A second `open ID` reaches the window already open as the application's action: it moves to that note.
+{"do":"action","name":"app.show-note","parameter":"'Work/Quarterly plan.md'"}
+{"do":"wait","role":"text-box","name":"Note","text":"Quarterly plan\nship the one-pane sidebar\n"}
+{"do":"wait","role":"list-item","name":"Quarterly plan","visible":true}
+
+# What is not written as a note's id, a path out of the vault and a note that is not there move nothing.
+{"do":"action","name":"app.show-note","parameter":"'--help'"}
+{"do":"action","name":"app.show-note","parameter":"'../outside.md'"}
+{"do":"action","name":"app.show-note","parameter":"'Work/Nothing.md'"}
+{"do":"wait","role":"text-box","name":"Note","text":"Quarterly plan\nship the one-pane sidebar\n"}
+{"do":"quit"}

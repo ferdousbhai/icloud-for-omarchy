@@ -117,7 +117,7 @@ fn a_command_stays_here_and_the_app_is_not_run() {
 
 #[test]
 fn open_runs_the_app_with_nothing_after_it() {
-    for args in [&["open"][..], &["open", "--json", "list"]] {
+    for args in [&["open"][..], &["open", "--json"]] {
         let (out, ran) = beside_an_app(args);
         assert_eq!(out.status.code(), Some(7), "{args:?}: {out:?}");
         assert_eq!(
@@ -126,6 +126,105 @@ fn open_runs_the_app_with_nothing_after_it() {
             "{args:?}: the app is given no arguments"
         );
     }
+}
+
+/// `icloud-notes open ID` hands the window `open` and the note's id, as one
+/// argument, for the id `list` gives and a line of `GHOST_SOURCES` records:
+/// the note's path in the vault. Anything else after `open` opens nothing:
+/// what is not written as an id is a usage error, an id no note has is
+/// not_found.
+#[test]
+fn open_with_a_note_s_id_runs_the_app_at_that_note() {
+    let tmp = tempfile::tempdir().unwrap();
+    let copy = tmp.path().join("icloud-notes");
+    fs::copy(CLI, &copy).unwrap();
+    let ran = tmp.path().join("ran");
+    write_script(
+        &tmp.path().join("icloud-notes-app"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\" > '{}'\nexit 7\n",
+            ran.display()
+        ),
+    );
+    let vault = tmp.path().join("no-vault");
+    fs::create_dir_all(vault.join("Notes/Trips")).unwrap();
+    fs::write(vault.join("Notes/Groceries.md"), "# Groceries\nmilk\n").unwrap();
+    fs::write(vault.join("Notes/Trips/Kyoto in spring.md"), "# Kyoto\n").unwrap();
+    fs::write(vault.join("Plan.md"), "# Plan\n").unwrap();
+    // A vault the engine has cloned, as `list` wants one.
+    fs::create_dir_all(vault.join(".icloud-notes")).unwrap();
+    fs::write(
+        vault.join(".icloud-notes/state.json"),
+        r#"{"layoutVersion":4,"titleMode":"in-body","notes":{}}"#,
+    )
+    .unwrap();
+    fs::write(tmp.path().join("outside.md"), "# Outside\n").unwrap();
+
+    // What `list` says a note's id is, a line of GHOST_SOURCES records, and `open` takes.
+    let sources = tmp.path().join("sources.jsonl");
+    let listed = scratch(Path::new(CLI), &["list", "--ids-only"], tmp.path())
+        .env("GHOST_SOURCES", &sources)
+        .output()
+        .unwrap();
+    let listed = String::from_utf8(listed.stdout).unwrap();
+    let mut ids: Vec<&str> = listed.lines().collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["Notes/Groceries.md", "Notes/Trips/Kyoto in spring.md", "Plan.md"]);
+    let said = fs::read_to_string(&sources).unwrap();
+    let mut recorded: Vec<String> = said
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    recorded.sort_unstable();
+    assert_eq!(recorded, ids);
+    for id in &recorded {
+        let _ = fs::remove_file(&ran);
+        let out = run(&copy, &["open", id], tmp.path());
+        assert_eq!(out.status.code(), Some(7), "{id}: {out:?}");
+        assert_eq!(fs::read_to_string(&ran).unwrap(), format!("2\nopen\n{id}\n"), "{id}");
+    }
+    fs::remove_file(&ran).unwrap();
+
+    let code_of = |out: &Output| {
+        icloud_session::output::error_line(&out.stderr)
+            .unwrap_or_else(|| panic!("no error object: {out:?}"))["error"]["code"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    for (args, code) in [
+        (&["open", "--json", "Notes/Nothing.md"][..], "not_found"),
+        // A title, and a path without its `.md`, are what `read` takes, not an id.
+        (&["open", "--json", "Groceries"], "usage"),
+        (&["open", "--json", "Notes/Groceries"], "usage"),
+        (&["open", "--json", "../outside.md"], "usage"),
+        (&["open", "--json", "Notes/../../outside.md"], "usage"),
+        (&["open", "--json", "/etc/passwd.md"], "usage"),
+        (&["open", "--json", "-x.md"], "usage"),
+        (&["open", "--json", ".icloud-notes/state.md"], "usage"),
+        (&["open", "--json", ""], "usage"),
+        (&["open", "--json", "Plan.md", "Notes/Groceries.md"], "usage"),
+        (&["open", "--json", "list"], "usage"),
+    ] {
+        let out = run(&copy, args, tmp.path());
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {out:?}");
+        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+        assert_eq!(code_of(&out), code, "{args:?}");
+        assert!(!ran.exists(), "{args:?} opened the window");
+    }
+    // In text mode the same refusal is error: and hint: lines.
+    let out = run(&copy, &["open", "--styled", "Groceries"], tmp.path());
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        said.starts_with("error: \"Groceries\" is not a note's id\nhint: "),
+        "{said}"
+    );
 }
 
 /// The package puts the window in /usr/lib/icloud-notes/, beside nothing on

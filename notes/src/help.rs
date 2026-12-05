@@ -405,7 +405,7 @@ pub fn find(name: &str) -> Option<&'static Spec> {
 /// `icloud-notes help`: every command's synopsis.
 pub fn usage_text() -> String {
     let mut out = String::from(
-        "Usage: icloud-notes [open]          open the app\n       icloud-notes <command> [options]\n\nCommands:\n",
+        "Usage: icloud-notes [open]          open the app\n       icloud-notes open ID         open the app at a note (ID: its path in the vault, as list gives it)\n       icloud-notes <command> [options]\n\nCommands:\n",
     );
     for spec in &SPECS {
         out += &format!("  {}\n", spec.synopsis);

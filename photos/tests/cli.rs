@@ -538,6 +538,23 @@ fn the_items_a_command_showed_are_said_where_ghost_sources_names_a_file() {
     // `download --all` fills the library folder: nothing is said of it.
     run(&["download", "--all"]);
     assert_eq!(said().len(), 6);
+
+    // Every id a line records is the one `open` takes, as one argument that is no option: the original, handed
+    // to the desktop's program for it (a stand-in for xdg-open here). Opening an item is no look at it: no line.
+    let opened = env.root.join("opened");
+    env.stub("xdg-open", &format!("echo \"$1\" >> '{}'", opened.display()));
+    let ids: std::collections::BTreeSet<&str> = all.iter().map(|line| line["id"].as_str().unwrap()).collect();
+    assert!(ids.len() >= 2, "{ids:?}");
+    for id in &ids {
+        assert!(!id.starts_with('-'), "{id}");
+        let v = run(&["open", id]);
+        assert_eq!(
+            (&v["id"], &v["opened"]),
+            (&serde_json::json!(id), &serde_json::json!(true))
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&opened).unwrap().lines().count(), ids.len());
+    assert_eq!(said().len(), 6);
 }
 
 #[test]

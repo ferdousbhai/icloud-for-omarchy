@@ -3,8 +3,9 @@
 `~/iCloud Drive` kept in sync with iCloud Drive, both ways, over the shared
 [icloud-session](../session/README.md) sign-in. There is no window and no
 file command: it is a folder, so the file manager, a terminal, an editor or
-an agent reads and writes it like any other. `icloud-drive` only reports on
-the sync and turns it on and off.
+an agent reads and writes it like any other. `icloud-drive` reports on
+the sync and turns it on and off, and names the files: what is in a folder,
+which of it is on this computer and which is still only in iCloud.
 
 ```sh
 icloud-drive start      # turn the sync on, now and at every login
@@ -12,7 +13,16 @@ icloud-drive status     # on or off, the last sync, problems, what is not synced
 icloud-drive sync       # sync once now (--dry-run says what it would do)
 icloud-drive stop       # turn it off; the folder and its files stay
 icloud-drive leave      # hand the folder to Omacloud for good (below)
+icloud-drive list [FOLDER] [--recursive] [--query WORDS] [--limit N]
+icloud-drive show Docs/Plan.pdf   # size, kind, modified, downloaded or in iCloud only, where it is here
+icloud-drive open Docs/Plan.pdf   # in your program for it, downloaded first (by a sync) if it is not here
 ```
+
+`list` and `show` read the folder and the last listing of iCloud the sync
+kept: no network, and nothing is changed. A file is named by its path below
+the folder, which is what `show` and `open` take. What is in iCloud and not
+here (not downloaded yet, or left out by the sync, as a package is) is
+listed with `downloaded` false.
 
 The first sync downloads your whole Drive and uploads whatever the folder
 already holds; files that are the same on both sides are left as they are.

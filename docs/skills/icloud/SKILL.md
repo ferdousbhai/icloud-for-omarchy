@@ -96,6 +96,8 @@ path (`Notes/Groceries.md`), apple-note-id, or a unique title.
   for the same reason: only when the user asked), `new-folder`,
   `rename-folder`, `delete-folder --yes`, `export-pdf NOTE`. Names starting with a dot (and
   folders named `attachments`) are never synced, so they are refused.
+- Show it to the user: `open PATH` opens the Notes window at that note
+  (PATH as `list` gives it, with `.md`). Only when they ask to see it.
 - Conflicts: `read` → `.conflicts[i].local|remote`; `resolve NOTE --choices
   local,remote,both,...` or `--all local`; if `.conflicts_unreadable`:
   `recover NOTE --strip|--synced` (backs up first). Ask the user which
@@ -151,7 +153,13 @@ asked; never Lost Mode without an explicit request.
 ## iCloud Drive: `icloud-drive`
 
 iCloud Drive is the folder `~/iCloud Drive`: read and write files there with
-ordinary file tools; there is no file command. `status` (`data.sync` on|off,
+ordinary file tools. To find one, `list [FOLDER] [--recursive] [--query
+WORDS] [--limit N]` and `show PATH` (no network, nothing changed): each
+item's `path` below the folder (its id), `kind`, `size`, `modified`,
+`downloaded` (false = still only in iCloud; `reason` when the sync leaves
+it there) and `local_path`. `open PATH` opens one in the user's program for
+it, after a sync if it is not here yet: only when they ask to see it.
+`status` (`data.sync` on|off,
 `problem`, `not_synced`) · `sync [--dry-run] [--yes]` · `start` ·
 `stop`. If `status` says off, ask before `icloud-drive start`: the first sync
 downloads the whole Drive. A file you write appears in iCloud within a
@@ -161,8 +169,16 @@ show the user `sync --dry-run`, and only with their yes run
 
 ## Reminders: `icloud-reminders`
 
-Read and edit the files in `~/Documents/Reminders`: there is no command per
-reminder. One file per list, named after it (`Groceries.md`):
+To find reminders, `list [--list NAME] [--done|--all] [--flagged] [--query
+WORDS] [--due-before WHEN] [--due-after WHEN] [--limit N]` (open ones by
+default, soonest due first) and `show ID`: `{id, title, list, due, due_at,
+all_day, priority, flagged, tags, notes, subtasks, parent, done}`, read
+from what this computer holds as last synced (no network, nothing changed;
+`--due-after today --due-before tomorrow` is today's). `open ID` shows that
+reminder in the Reminders window: only when the user asks to see it.
+
+To change one, edit the files in `~/Documents/Reminders`: no command adds,
+edits or deletes. One file per list, named after it (`Groceries.md`):
 
 ```markdown
 # Groceries
@@ -242,4 +258,6 @@ icloud-notes --quiet new "Meeting" --folder Work --body "- agenda" --push
 icloud-photos --quiet sync && icloud-photos --ids-only list --album "$ID" | xargs -r icloud-photos --quiet download --out ~/Downloads/album
 icloud-findmy --quiet locate "iPhone" && icloud-findmy --quiet play-sound "iPhone" --yes
 printf -- '- [ ] Call the dentist 📅 tomorrow 9:00\n' >> ~/Documents/Reminders/Reminders.md  # in iCloud within a minute
+icloud-reminders --quiet list --due-before tomorrow | jq -r '.[] | "\(.due)  \(.title)  (\(.list))"'  # due today or overdue
+icloud-drive --quiet list --recursive --query "plan pdf" | jq -r '.[].local_path'
 ```

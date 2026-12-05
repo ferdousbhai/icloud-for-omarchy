@@ -6,6 +6,7 @@
 //! - [`state`]: what was in step after the last sync (SQLite).
 //! - [`plan`]: the rules, as a pure function from the three views to operations.
 //! - [`engine`]: lists, scans, plans and carries the plan out.
+//! - [`shown`]: the files as `list` and `show` give them, read from the folder and the state.
 //! - [`cli`]: the `icloud-drive` command.
 
 pub mod cli;
@@ -15,4 +16,5 @@ pub mod engine;
 pub mod local;
 pub mod plan;
 pub mod remote;
+pub mod shown;
 pub mod state;

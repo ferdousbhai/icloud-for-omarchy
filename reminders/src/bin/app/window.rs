@@ -57,6 +57,9 @@ pub struct Window {
     last_error: RefCell<Option<String>>,
     /// A new reminder is being saved: a second Enter waits for it.
     adding: Cell<bool>,
+    /// The reminder `open ID` asked for that the cache does not hold yet:
+    /// shown once the sync under way has brought it.
+    wanted: RefCell<Option<String>>,
 }
 
 impl Window {
@@ -116,6 +119,41 @@ impl Window {
 
     pub fn present(&self) {
         self.window.present();
+    }
+
+    /// Shows the reminder `id` (its UUID, as `icloud-reminders list` gives
+    /// it): its list chosen in the sidebar, Show Completed turned on when
+    /// it is completed, and the keyboard on its row, which scrolls it into
+    /// view. While a sync is under way it is shown again when that ends,
+    /// once: the sync may be what brings it, and rebuilds the rows.
+    pub fn show_reminder(self: &Rc<Self>, id: &str) {
+        let record = format!("Reminder/{id}");
+        let found = self
+            .cache
+            .borrow()
+            .reminders
+            .get(&record)
+            .map(|r| (r.list_id.clone(), r.completed));
+        // The sync under way rebuilds the rows when it ends, and the
+        // keyboard would be on none: asked again then, once.
+        *self.wanted.borrow_mut() = self.syncing.get().then(|| id.to_owned());
+        let Some((list, completed)) = found else {
+            return;
+        };
+        *self.selected.borrow_mut() = list;
+        if completed {
+            self.show_completed.set_active(true);
+        }
+        self.show_lists();
+        self.split.set_show_content(true);
+        let mut index = 0;
+        while let Some(row) = self.rows.row_at_index(index) {
+            if row.widget_name() == record {
+                row.grab_focus();
+                break;
+            }
+            index += 1;
+        }
     }
 
     /// What is the window's own text and not a widget's bound text.
@@ -214,6 +252,11 @@ impl Window {
                         this.banner.hide();
                         *this.cache.borrow_mut() = cache;
                         this.show_lists();
+                        // What `open ID` asked for before this sync brought it.
+                        let wanted = this.wanted.borrow_mut().take();
+                        if let Some(id) = wanted {
+                            this.show_reminder(&id);
+                        }
                         // Skipped records: toasted once, like an error.
                         match warning {
                             Some(w) => this.error(&w),
@@ -934,6 +977,7 @@ fn build(app: &gtk::Application, banner: SignInBanner, local: TimeZone) -> Windo
         local,
         cache: RefCell::default(),
         selected: RefCell::new(UPCOMING.to_owned()),
+        wanted: RefCell::new(None),
         syncing: Cell::new(false),
         last_error: RefCell::default(),
         adding: Cell::default(),

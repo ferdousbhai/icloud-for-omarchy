@@ -48,7 +48,7 @@ Cargo workspace (`Cargo.toml`):
 - `app/` — `icloud-app`, what the GTK apps share (Notes, Photos, Find My, Reminders, and Cloud Contacts by git), with no GTK in it: the command lines'
   helpers on top of `icloud_session::output` (`cli.rs`: confirm, the "or Sign In in the app" hint,
   `session_failure`, warnings, name folding, the launcher that turns `icloud-<app> open` or no command
-  into `icloud-<app>-app`, found in `/usr/lib/icloud-<app>/` or beside the command), an app's data directory, its `flock` and JSON files replaced whole
+  into `icloud-<app>-app` (and `open ID` into `icloud-<app>-app open ID`), found in `/usr/lib/icloud-<app>/` or beside the command), an app's data directory, its `flock` and JSON files replaced whole
   (`store.rs`), the items a command showed, said to Ghost (`sources.rs`), the lazily connected `SessionTransport` (`transport.rs`), and what the apps'
   `tests/cli.rs` share (`testing.rs`, feature `testing`, dev-dependencies only). `app/ui/` —
   `icloud-app-ui`, the GTK half: `application`, omui's with the app's catalogs and app/ui's registered (omui
@@ -71,14 +71,14 @@ Cargo workspace (`Cargo.toml`):
   `_check_links` for the release binaries). Each app's `dev/preview.sh` takes pictures of its
   window on the fake, in a nested compositor, and its `dev/qa/*.jsonl` drive the window headless
   through omui's scripted QA (feature `qa`, which release builds leave off), run by `bin/qa`,
-  which says what they cannot reach. Each has a fake Apple server
+  which says what they cannot reach (a script's `<name>.args` are the arguments its window starts with). Each has a fake Apple server
   under `examples/` (selected with `ICLOUD_SESSION_MOCK=1 ICLOUD_SESSION_MOCK_URL=…`) and CLI
   tests in `tests/`.
 - `reminders/` — `icloud-reminders`, built like Photos and
   Find My: a library, a GTK-free CLI (`src/main.rs` + `cli.rs`) and the window as `*-app`
   (`src/bin/app/`), with a fake Apple server in `examples/`. It speaks CloudKit
   (`cloudkit.rs`, container `com.apple.reminders`) and has the systemd timer that syncs and sends
-  due-time notifications (`data/`, `notify.rs`; `watch.rs` is `icloud-reminders watch`, the same moment as JSON lines for a program, read-only), and `folder.rs` keeps the reminders as Markdown
+  due-time notifications (`data/`, `notify.rs`; `watch.rs` is `icloud-reminders watch`, the same moment as JSON lines for a program, read-only), `shown.rs` is `list` and `show` (the reminders the cache holds, or the files' once the reminders left iCloud, read only, with the ids `open` takes), and `folder.rs` keeps the reminders as Markdown
   checklists in `~/Documents/Reminders` for what only carries files (Syncthing to a phone), from
   the same timer with no command to turn it on: read its header before changing how lines are matched to
   reminders or what a file may delete. It was away from 2026-10-13 to 2026-11-13 as the iCloud half of
@@ -89,7 +89,9 @@ Cargo workspace (`Cargo.toml`):
   their APIs in mind when changing them.
 - `drive/` — `icloud-drive`: keeps `~/iCloud Drive` in sync both ways. No window: a library
   (`remote.rs` the Drive web API behind a trait, `plan.rs` the pure sync rules, `engine.rs`,
-  `state.rs`, `local.rs`), the `icloud-drive` command (`status`, `sync`, `start`, `stop`) and a
+  `state.rs`, `local.rs`; `shown.rs` the files as `list` and `show` give them, from the folder and the last listing of
+  iCloud in the state, read only), the `icloud-drive` command (`status`, `sync`, `start`, `stop`, `leave`, and `list`,
+  `show`, `open` by a file's path below the folder; `tests/cli.rs` runs the built command on a scratch home) and a
   systemd user service in `data/`, off until `icloud-drive start`. `tests/sync.rs` runs the engine
   against an in-memory Drive that mirrors what was measured of the real one; read the notes at the
   top of `remote.rs` before changing how changes are detected.
@@ -164,10 +166,18 @@ sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds th
   a TTY. New commands must follow this and be added to docs/CLI.md and the skill.
 - A command that shows items says so where `GHOST_SOURCES` names a file (`icloud_app::sources`, `app/src/sources.rs`):
   a line an item it listed or showed in full, appended, for Ghost to draw as cards under its answer (Ghost's
-  CONTRACTS.md, "Sources"). Today `icloud-notes` `list`, `search`, `read` and `icloud-photos` `list`, `info`, `thumb`,
-  `download ID`; Reminders and Drive have no such command. A new command that lists or shows a note, a photo, a
-  reminder or a Drive file calls `sources::say` with the id its own commands take; one that creates, changes, deletes,
-  uploads, syncs or reports a status does not. Shapes in docs/CLI.md, "Other conventions".
+  CONTRACTS.md, "Sources"). Today `icloud-notes` `list`, `search`, `read`, `icloud-photos` `list`, `info`, `thumb`,
+  `download ID`, `icloud-reminders` `list`, `show` and `icloud-drive` `list`, `show`. A new command that lists or shows
+  a note, a photo, a reminder or a Drive file calls `sources::say` with the id its own commands take; one that creates,
+  changes, deletes, uploads, syncs, opens or reports a status does not. Shapes in docs/CLI.md, "Other conventions".
+- The id a line records is the one `<command> open <id>` takes, as one argument: Ghost's bar runs exactly that for a
+  card of the item. Notes and Reminders show it in the window (`icloud_app::cli::open_app_at` hands the window's
+  binary `open` and the id; the window's `app.show-note` / `app.show-reminder` action is what a second launch sends
+  the one already open), Photos and Drive open the file in the desktop's program for it. The command checks the id
+  (not written as one: `usage`; none has it: `not_found`; neither opens anything) and the window checks what it is
+  handed again, with the same function (`icloud_notes::cli::note_id`, `icloud_reminders::shown::valid_id`), or
+  `icloud-reminders-app open X` would run the command line, which runs the app again. `open` alone stays the window.
+  Each window's `dev/qa/open.jsonl` starts it with `open.args` and sends the action.
 - No app signs in by itself: everything goes through icloud-sessiond. Tests never touch the real
   account; use the fakes.
 - The sign-in window holds the whole web session while it is open. Keep what `sessiond/src/signin/browser.rs`

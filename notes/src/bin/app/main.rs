@@ -2,7 +2,9 @@
 //! and Omarchy's current theme), on top of the `icloud_notes` library. The
 //! desktop entry runs `icloud-notes open`, which runs this binary in its
 //! place, as it does when given no command, and for `export-pdf`, which lays
-//! out a page.
+//! out a page. `icloud-notes open ID` runs it with `open` and the note's id,
+//! which opens that note, in the window already open on the vault when one
+//! is.
 //!
 //! The window's code lives in this binary, not in the library: the command
 //! line and the background timer link the library, and no GTK code may
@@ -23,6 +25,9 @@ mod settings;
 mod syncing;
 mod window;
 
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
 use gtk::{gio, prelude::*};
 use icloud_notes::lock::{Taken, VaultLock};
 
@@ -36,6 +41,10 @@ pub const NAME: &str = "icloud-notes";
 /// is the window's name on the session bus, what makes a second launch on a
 /// vault show the first window.
 pub const APP_ID: &str = "com.ferdousbhai.IcloudNotes";
+
+/// The application's action that opens one note, its id (its path in the vault) the parameter: what `open ID`
+/// activates.
+const SHOW_NOTE: &str = "show-note";
 
 /// The window's strings in English, the one language it ships for now; omui
 /// follows Omarchy's language and falls back to these.
@@ -54,9 +63,39 @@ fn main() -> gtk::glib::ExitCode {
     {
         std::process::exit(icloud_notes::cli::run_in_app(&args, &pdf::render).into());
     }
-    let app = icloud_app_ui::application(NAME, &application_id(), "Notes", CATALOGS, window::CSS, |app| {
-        window::Window::new(app).present();
+    // `icloud-notes open ID` runs this binary with `open` and the note's id (its path in the vault), written as
+    // one is: the window, at that note. Anything else after a word that is no command is the window as it is.
+    let note = match args.as_slice() {
+        [open, id] if open == "open" && icloud_notes::cli::note_id(id) => Some(id.clone()),
+        _ => None,
+    };
+    // The one window, for the action below: the application keeps it, and it is gone once closed.
+    let shown: Rc<RefCell<Weak<window::Ui>>> = Rc::default();
+    let keep = shown.clone();
+    let app = icloud_app_ui::application(NAME, &application_id(), "Notes", CATALOGS, window::CSS, move |app| {
+        let ui = window::Window::new(app);
+        *keep.borrow_mut() = Rc::downgrade(&ui);
+        ui.window.present();
     });
+    // `open ID`: an action of the application's, so that the launch that asks reaches the window already open on
+    // this vault (GApplication sends an action to the first instance) as it does its own. It makes or presents
+    // the window as a launch does, then opens the note. What arrives is checked again here: anything on the
+    // session bus can send it.
+    let show = gio::SimpleAction::new(SHOW_NOTE, Some(gtk::glib::VariantTy::STRING));
+    let weak = app.downgrade();
+    show.connect_activate(move |_, id| {
+        let (Some(app), Some(id)) = (weak.upgrade(), id.and_then(|id| id.str())) else {
+            return;
+        };
+        if !icloud_notes::cli::note_id(id) {
+            return;
+        }
+        app.activate();
+        if let Some(ui) = shown.borrow().upgrade() {
+            ui.show_note(id);
+        }
+    });
+    app.add_action(&show);
     // GApplication is one per id only on a session bus; without one, the
     // vault's own app lock still keeps a second window off it. (A launch
     // that reaches the first window through the bus shows it and ends.)
@@ -66,6 +105,12 @@ fn main() -> gtk::glib::ExitCode {
     if !app.is_remote() && instance.try_lock(&format!("Notes (pid {})", std::process::id())) == Taken::Busy {
         eprintln!("icloud-notes: Notes is open on this vault already.");
         return gtk::glib::ExitCode::SUCCESS;
+    }
+    // This instance's own action, or the first instance's (the window already open).
+    if let Some(id) = note
+        && app.is_registered()
+    {
+        app.activate_action(SHOW_NOTE, Some(&id.to_variant()));
     }
     // A word that is no command opens the window as no word does
     // (`icloud-notes bogus`): the arguments are not GApplication's.
