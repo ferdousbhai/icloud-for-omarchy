@@ -22,7 +22,7 @@ use icloud_session::output::{self, CliError, Mode, OutputFlags, Response};
 use icloud_session::time::rfc3339;
 use serde_json::json;
 
-use crate::engine::{self, Engine, Outcome};
+use crate::engine::{self, Engine, Fetched, Outcome};
 use crate::remote::{self, DriveApi, ROOT_ID};
 use crate::shown::{self, Shown};
 use crate::state::State;
@@ -72,8 +72,8 @@ code says what failed:
     omacloud_not_set_up, omacloud_folder_off (leave: what Omacloud lacks)
   folder_missing
   not_found (list, show, open: no such file or folder), not_downloaded
-    (open: the file is still only in iCloud: the background sync is off,
-    or a sync did not bring it)
+    (open: the file is still only in iCloud and stays there: the sync
+    leaves it, or something is in its way here)
   offline, network, session_service, keyring_unavailable, bad_response, http
   io, error, busy";
 
@@ -180,12 +180,15 @@ enum Cmd {
     },
     /// Open a file or a folder in the desktop's program for it
     ///
-    /// One that is still only in iCloud is downloaded first, by a sync
-    /// (`icloud-drive sync`, with all it does), where the background sync
-    /// is on; if it is off, or the file is still not here after the sync,
-    /// or the sync leaves it in iCloud, nothing is opened (not_downloaded).
-    /// A path that is none of the folder's is refused (usage) and one
-    /// nothing is at is not_found.
+    /// A file that is still only in iCloud is downloaded first: that one
+    /// file, as a sync would bring it, and nothing else (no sync runs,
+    /// nothing is sent or removed, and the background sync stays on or off
+    /// as it is; one that is running is waited for). What the sync leaves
+    /// in iCloud is not downloaded, and nothing is opened (not_downloaded,
+    /// which says why): a package, an app's folder, a file whose folder
+    /// here is a link. Signed out, nothing is opened (sign_in_required). A
+    /// path that is none of the folder's is refused (usage) and one nothing
+    /// is at is not_found.
     ///
     /// JSON: {path, local_path, opened: true}
     ///
@@ -258,19 +261,9 @@ pub fn run() -> u8 {
                     if let Some(left) = left_here() {
                         return Err(leave::left_error("iCloud Drive", &left));
                     }
-                    // A sync sends and removes as well as brings: a look at one
-                    // file starts none the owner has not turned on.
-                    if own_folder || !service_state("is-active") {
-                        return Err(CliError::new(
-                            "not_downloaded",
-                            EXIT_ERROR,
-                            format!("{path} is still only in iCloud, and the background sync is off"),
-                        )
-                        .hint(
-                            "`icloud-drive sync` brings it, with all else a sync does; `icloud-drive start` keeps the folder in step",
-                        ));
-                    }
-                    sync_once(&paths, false, false, Mode::Json).map(|_| ())
+                    // That one file, and no sync: a sync sends and removes as
+                    // well as brings, and is the owner's to turn on.
+                    fetch_one(&paths, &path)
                 },
                 xdg_open,
             )
@@ -447,8 +440,8 @@ fn xdg_open(path: &Path) -> Result<(), CliError> {
     }
 }
 
-/// `open`: see [`Cmd::Open`]. `fetch` is the sync that brings a file that
-/// is still only in iCloud and `opener` the desktop's program for a file;
+/// `open`: see [`Cmd::Open`]. `fetch` brings a file that is still only in
+/// iCloud ([`fetch_one`]) and `opener` is the desktop's program for a file;
 /// both are passed in so tests run without iCloud or a desktop.
 fn open(
     paths: &Paths,
@@ -549,6 +542,42 @@ fn hostname() -> String {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "this computer".to_string())
+}
+
+/// Brings the one file at `path` that is still only in iCloud
+/// ([`Engine::fetch_one`]), under the sync's own lock: a sync that is
+/// running, the background one or another command's, is waited for, and
+/// none starts while this holds it. The service is neither asked nor told.
+fn fetch_one(paths: &Paths, path: &str) -> Result<(), CliError> {
+    let path = item_path(path)?;
+    let _lock = lock(paths, SYNC_WAIT)?;
+    let fetched = (|| {
+        let api = DriveApi::connect()?;
+        let state = State::open(&paths.state_dir)?;
+        engine::bind(&state, api.dsid(), &paths.folder, &paths.top)?;
+        Engine {
+            remote: &api,
+            state,
+            root: paths.folder.clone(),
+            top: engine::top_node(&paths.top),
+            trash_dir: engine::default_trash_dir(),
+            host: hostname(),
+            progress: Box::new(|_| {}),
+        }
+        .fetch_one(&path)
+    })()
+    .map_err(|e: engine::Error| failure(&e))?;
+    match fetched {
+        // `open` looks again, and says why for what stayed in iCloud.
+        Fetched::Placed => Ok(()),
+        Fetched::Gone => Err(not_found(format!("no {path} in iCloud Drive any more"))),
+        Fetched::Left(why) => Err(CliError::new(
+            "not_downloaded",
+            EXIT_ERROR,
+            format!("{path} is still only in iCloud: {why}"),
+        )
+        .hint("see `icloud-drive status` for what the sync leaves out, and why")),
+    }
 }
 
 fn one_sync(
@@ -1031,6 +1060,23 @@ mod tests {
         });
         assert_eq!(result.unwrap_err().code, "offline");
         assert!(opened.is_empty());
+        // Signed out: nothing is opened, and the error is the sign-in's.
+        let (result, opened) = open_with(&paths, "Docs/Taxes.pdf", || {
+            Err(failure(&engine::Error::Remote(remote::Error::Session(
+                icloud_session::Error::SignInRequired,
+            ))))
+        });
+        assert_eq!(result.unwrap_err().code, "sign_in_required");
+        assert!(opened.is_empty());
+        // Once here it is opened as any file is: nothing is fetched a second time.
+        let (first, _) = open_with(&paths, "Docs/Taxes.pdf", || {
+            fs::write(&brought, "taxes").unwrap();
+            Ok(())
+        });
+        assert!(first.is_ok());
+        let (second, opened) = open_with(&paths, "Docs/Taxes.pdf", || panic!("it is here already"));
+        assert!(second.is_ok());
+        assert_eq!(opened, std::slice::from_ref(&brought));
         // What the sync leaves in iCloud is not asked for again: it says why.
         let (result, opened) = open_with(&paths, "Deck.key", || panic!("a sync would leave a package there too"));
         let refused = result.unwrap_err();

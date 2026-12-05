@@ -14,7 +14,7 @@ use icloud_session::time::{now_ms, rfc3339};
 
 use crate::plan::{self, Op, Plan, Snapshot, name_of, parent_of};
 use crate::remote::{self, Kind, Node, Remote};
-use crate::state::{Row, State};
+use crate::state::{self, Row, State};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -70,6 +70,18 @@ pub struct Outcome {
     /// Paths not synced, with the reason.
     pub skipped: Vec<String>,
     pub dry_run: bool,
+}
+
+/// What [`Engine::fetch_one`] came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fetched {
+    /// The file is in the folder now, recorded as in step.
+    Placed,
+    /// iCloud no longer has anything at that path.
+    Gone,
+    /// It stays in iCloud, and why: what a sync would leave there too, or
+    /// what only a sync can look at.
+    Left(String),
 }
 
 pub struct Engine<'a, R: Remote> {
@@ -431,6 +443,99 @@ impl<R: Remote> Engine<'_, R> {
         self.state.set_not_synced(&unseen)?;
         self.state.set_meta("last_sync_ms", &now_ms().to_string())?;
         Ok(outcome)
+    }
+
+    /// Brings the one file at `path` that is still only in iCloud, as a sync
+    /// would bring it, and nothing else: the listing is looked at again (so
+    /// the file comes as iCloud has it now, not as the last listing knew
+    /// it), then that file's download is carried out as a sync's is, by the
+    /// same steps: only where nothing is, into a temp file beside its name,
+    /// dated as in iCloud, renamed onto no other file, noted and recorded as
+    /// in step. Nothing is sent, moved or removed on either side, and the
+    /// next sync finds the file as one it brought itself.
+    ///
+    /// What a sync leaves in iCloud stays there (a package, an app's
+    /// folder, a name that cannot be a file here), as does anything whose
+    /// folder here is not a plain folder of this one: a link is never
+    /// written through. A folder on the way that is not here yet is made,
+    /// as a sync makes it.
+    ///
+    /// The caller holds the sync's lock, as for [`Engine::sync`].
+    pub fn fetch_one(&mut self, path: &str) -> Result<Fetched> {
+        if !self.root.is_dir() {
+            return Err(Error::FolderMissing(self.root.clone()));
+        }
+        let (nodes, capped) = self.crawl()?;
+        let snapshot = Snapshot::build_below(&self.top.id, &nodes);
+        let Some(id) = snapshot.by_path.get(path).cloned() else {
+            if let Some((_, why)) = snapshot
+                .skipped
+                .iter()
+                .find(|(skipped, _)| state::is_under(path, skipped))
+            {
+                return Ok(Fetched::Left(why.to_string()));
+            }
+            let short = capped.iter().find(|(id, _)| {
+                snapshot
+                    .paths
+                    .get(id)
+                    .is_some_and(|folder| state::is_under(path, folder))
+            });
+            return Ok(match short {
+                Some((_, why)) => Fetched::Left(why.clone()),
+                None => Fetched::Gone,
+            });
+        };
+        let node = &snapshot.nodes[&id];
+        if node.kind != Kind::File {
+            return Ok(Fetched::Left("it is a folder, which a sync brings".into()));
+        }
+        // Left out by a sync as it is now in iCloud: asking again would say the same.
+        if let Some(ignored) = self
+            .state
+            .ignored()?
+            .into_iter()
+            .find(|i| i.id == id && i.etag == node.etag)
+        {
+            return Ok(Fetched::Left(ignored.reason));
+        }
+        // Known here under another name: a move made in iCloud, which a sync follows.
+        if self.state.row(&id)?.is_some_and(|row| row.path != path) {
+            return Ok(Fetched::Left(
+                "it was moved in iCloud, which a sync follows first".into(),
+            ));
+        }
+        // The folders on the way: each a folder of this one, made if it is not here.
+        let mut at = self.root.clone();
+        let steps: Vec<&str> = path.split('/').collect();
+        for step in &steps[..steps.len() - 1] {
+            at.push(step);
+            match fs::symlink_metadata(&at) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => {
+                    return Ok(Fetched::Left(format!(
+                        "{} is no folder of iCloud Drive's here (a link, or a file)",
+                        at.display()
+                    )));
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(&at)?,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let op = Op::Download {
+            id: id.clone(),
+            path: path.to_string(),
+        };
+        (self.progress)(&describe(&op));
+        if self.apply_one(&op, &snapshot)? {
+            return Ok(Fetched::Placed);
+        }
+        Ok(Fetched::Left(
+            match self.state.ignored()?.into_iter().find(|i| i.id == id) {
+                Some(ignored) => ignored.reason,
+                None => "something else is at that name here, which a sync looks at first".into(),
+            },
+        ))
     }
 
     /// The moves in iCloud noted as not finished. A note whose item is

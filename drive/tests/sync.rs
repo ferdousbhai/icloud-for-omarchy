@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 
 use common::{Bed, MidOp};
-use icloud_drive::engine::Error;
+use icloud_drive::engine::{Error, Fetched};
 use icloud_drive::local;
 use icloud_drive::remote::{self, ROOT_ID, Remote};
 use icloud_drive::state::State;
@@ -1656,4 +1656,134 @@ fn a_file_moved_here_into_a_new_folder_named_as_a_file_in_icloud_is_kept_once() 
     let mut texts: Vec<String> = bed.local_tree().into_values().flatten().collect();
     texts.sort();
     assert_eq!(texts, ["mine", "theirs"]);
+}
+
+/// What iCloud holds and this computer does not yet, as the background sync
+/// being off leaves it: a sync brought `a.txt`, then other devices added the
+/// rest, and a file made here was never sent.
+fn only_in_icloud(bed: &Bed) {
+    bed.cloud.file(ROOT_ID, "a.txt", "one", bed.time());
+    bed.settle();
+    let docs = bed.cloud.folder(ROOT_ID, "Docs");
+    bed.cloud.file(&docs.id, "Taxes.pdf", "taxes", 1_700_000_000_000);
+    bed.cloud.file(&docs.id, "Other.pdf", "other", bed.time());
+    bed.cloud.file(ROOT_ID, "b.txt", "two", bed.time());
+    bed.write("mine.txt", "not sent yet");
+}
+
+#[test]
+fn one_file_is_fetched_as_a_sync_would_bring_it_and_nothing_else_is_done() {
+    let bed = Bed::new();
+    only_in_icloud(&bed);
+    let uploads = bed.cloud.0.borrow().uploads;
+    assert_eq!(bed.fetch_one("Docs/Taxes.pdf").unwrap(), Fetched::Placed);
+    // The file, dated as in iCloud, in a folder made for it; no temp file left, nothing else brought or sent.
+    assert_eq!(bed.read("Docs/Taxes.pdf").as_deref(), Some("taxes"));
+    let entry = local::stat(&bed.root().join("Docs/Taxes.pdf")).unwrap().unwrap();
+    assert_eq!(entry.mtime_ns, 1_700_000_000_000 * 1_000_000);
+    let here: Vec<String> = bed.local_tree().into_keys().collect();
+    assert_eq!(here, ["Docs", "Docs/Taxes.pdf", "a.txt", "mine.txt"]);
+    assert_eq!(bed.cloud.0.borrow().downloads, 2, "a.txt by the sync, and this one");
+    assert_eq!(bed.cloud.0.borrow().uploads, uploads);
+    assert_eq!(*bed.started.borrow().last().unwrap(), "download Docs/Taxes.pdf");
+    // The sync that follows finds it as one it brought itself: it brings and sends the rest, and that file not again.
+    let outcome = bed.sync();
+    assert!(
+        !outcome.done.iter().any(|line| line.contains("Taxes")),
+        "{:?}",
+        outcome.done
+    );
+    assert!(
+        !outcome.done.iter().any(|line| line.contains("conflict")),
+        "{:?}",
+        outcome.done
+    );
+    bed.settle();
+    assert_eq!(bed.cloud.0.borrow().downloads, 4, "Other.pdf and b.txt");
+    assert_eq!(
+        bed.cloud.paths(),
+        ["Docs", "Docs/Other.pdf", "Docs/Taxes.pdf", "a.txt", "b.txt", "mine.txt"]
+    );
+    assert!(bed.trashed_here().is_empty() && bed.cloud.trashed_texts().is_empty());
+}
+
+#[test]
+fn a_file_changed_in_icloud_since_the_last_listing_is_fetched_as_it_is_now() {
+    let bed = Bed::new();
+    bed.cloud.file(ROOT_ID, "a.txt", "one", bed.time());
+    bed.settle();
+    let taxes = bed.cloud.file(ROOT_ID, "Taxes.pdf", "as first listed", bed.time());
+    // The last listing knows it as it was (a dry run lists and brings nothing).
+    bed.run(true, false).unwrap();
+    bed.cloud.edit(&taxes.id, "as it is now, and longer", 1_710_000_000_000);
+    assert_eq!(bed.fetch_one("Taxes.pdf").unwrap(), Fetched::Placed);
+    assert_eq!(bed.read("Taxes.pdf").as_deref(), Some("as it is now, and longer"));
+    let entry = local::stat(&bed.root().join("Taxes.pdf")).unwrap().unwrap();
+    assert_eq!(entry.mtime_ns, 1_710_000_000_000 * 1_000_000);
+    let again = bed.settle();
+    assert!(again.done.is_empty(), "{:?}", again.done);
+    // One that went from iCloud since is gone, and nothing is made here.
+    let old = bed.cloud.file(ROOT_ID, "Old.pdf", "old", bed.time());
+    bed.run(true, false).unwrap();
+    bed.cloud.remove(&old.id);
+    assert_eq!(bed.fetch_one("Old.pdf").unwrap(), Fetched::Gone);
+    assert_eq!(bed.fetch_one("Never/Was.pdf").unwrap(), Fetched::Gone);
+    assert!(!bed.root().join("Never").exists());
+}
+
+#[test]
+fn what_a_sync_leaves_in_icloud_is_not_fetched() {
+    let bed = Bed::new();
+    only_in_icloud(&bed);
+    let downloads = bed.cloud.0.borrow().downloads;
+    let left = |path: &str| match bed.fetch_one(path).unwrap() {
+        Fetched::Left(why) => why,
+        other => panic!("{path}: {other:?}"),
+    };
+    // A package: set aside, with the reason `status` gives, and not asked for twice.
+    let doc = bed.cloud.file(ROOT_ID, "letter.pages", "bundle", bed.time());
+    bed.cloud.0.borrow_mut().packages.push(doc.id.clone());
+    assert!(left("letter.pages").contains("a package"));
+    assert!(left("letter.pages").contains("a package"));
+    assert!(!bed.root().join("letter.pages").exists());
+    // A folder is a sync's to bring.
+    assert!(left("Docs").contains("a folder"));
+    assert!(!bed.root().join("Docs").exists());
+    // Nothing is written through a link, or below a file.
+    let outside = bed.dir.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, bed.root().join("Docs")).unwrap();
+    assert!(left("Docs/Taxes.pdf").contains("no folder of iCloud Drive's here"));
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    fs::remove_file(bed.root().join("Docs")).unwrap();
+    fs::write(bed.root().join("Docs"), "a file in the way").unwrap();
+    assert!(left("Docs/Taxes.pdf").contains("no folder of iCloud Drive's here"));
+    // Nor over a file put there meanwhile, which a sync looks at first.
+    fs::write(bed.root().join("b.txt"), "mine").unwrap();
+    assert!(left("b.txt").contains("something else is at that name"));
+    assert_eq!(bed.read("b.txt").as_deref(), Some("mine"));
+    assert_eq!(bed.cloud.0.borrow().downloads, downloads);
+    assert!(!bed.local_tree().keys().any(|name| name.contains(".part")));
+}
+
+#[test]
+fn signed_out_nothing_is_fetched() {
+    let bed = Bed::new();
+    only_in_icloud(&bed);
+    let before = bed.local_tree();
+    bed.cloud.0.borrow_mut().signed_out = true;
+    let failed = bed.fetch_one("Docs/Taxes.pdf").unwrap_err();
+    assert!(
+        matches!(
+            failed,
+            Error::Remote(remote::Error::Session(icloud_session::Error::SignInRequired))
+        ),
+        "{failed:?}"
+    );
+    assert_eq!(bed.local_tree(), before);
+    // And with the folder gone (a disk not mounted) nothing is made in its place.
+    bed.cloud.0.borrow_mut().signed_out = false;
+    fs::rename(bed.root(), bed.dir.path().join("away")).unwrap();
+    assert!(matches!(bed.fetch_one("Docs/Taxes.pdf"), Err(Error::FolderMissing(_))));
+    assert!(!bed.root().exists());
 }

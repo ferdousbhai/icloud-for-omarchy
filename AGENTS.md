@@ -99,7 +99,8 @@ Cargo workspace (`Cargo.toml`):
   (`remote.rs` the Drive web API behind a trait, `plan.rs` the pure sync rules, `engine.rs`,
   `state.rs`, `local.rs`; `shown.rs` the files as `list` and `show` give them, from the folder and the last listing of
   iCloud in the state, read only), the `icloud-drive` command (`status`, `sync`, `start`, `stop`, `leave`, and `list`,
-  `show`, `open` by a file's path below the folder; `tests/cli.rs` runs the built command on a scratch home) and a
+  `show`, `open` by a file's path below the folder; `open` brings a file that is only in iCloud with
+  `Engine::fetch_one`, one download carried out as a sync's is, under the sync's lock, and never a sync; `tests/cli.rs` runs the built command on a scratch home) and a
   systemd user service in `data/`, off until `icloud-drive start`. `tests/sync.rs` runs the engine
   against an in-memory Drive that mirrors what was measured of the real one; read the notes at the
   top of `remote.rs` before changing how changes are detected.

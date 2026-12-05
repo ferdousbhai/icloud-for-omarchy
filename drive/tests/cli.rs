@@ -342,18 +342,31 @@ fn a_listed_path_is_said_and_is_what_open_takes() {
     assert!(home.opened().is_empty(), "{:?}", home.opened());
 }
 
-/// The background sync as `systemctl --user is-active` says it is: on, with a stand-in that agrees.
-fn sync_is_on(home: &Home) {
+/// A stand-in `systemctl` that notes how it was called and says `answer`
+/// (0: the background sync is on).
+fn systemctl(home: &Home, answer: u8) -> PathBuf {
+    let log = home.path().join("systemctl.log");
     let systemctl = home.path().join("bin/systemctl");
-    fs::write(&systemctl, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::write(
+        &systemctl,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit {answer}\n",
+            log.display()
+        ),
+    )
+    .unwrap();
     fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+    log
 }
 
-/// `open` on a file that is still only in iCloud brings it by a sync, which
-/// also sends and removes: so only where the owner has the sync on, and
-/// never for what a sync would leave in iCloud anyway.
+/// `open` on a file that is still only in iCloud fetches that one file,
+/// whether the background sync is on or off, and neither asks the service
+/// nor tells it anything; never for what a sync would leave in iCloud.
+/// With nobody to ask iCloud as (no session here) nothing is opened and the
+/// state is as it was. The fetch itself is the engine's
+/// (`tests/sync.rs`, on the in-memory Drive).
 #[test]
-fn open_syncs_only_where_the_background_sync_is_on() {
+fn open_fetches_one_file_and_leaves_the_background_sync_alone() {
     let home = Home::new();
     let mut state = State::open(&home.state_dir()).unwrap();
     let mut nodes = state.cached_remote().unwrap();
@@ -366,46 +379,36 @@ fn open_syncs_only_where_the_background_sync_is_on() {
     let state_before = fs::read(home.state_dir().join("state.db")).unwrap();
     let error = |args: &[&str]| {
         let out = home.run(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
         assert!(out.stdout.is_empty(), "{args:?}");
         icloud_session::output::error_line(&out.stderr).unwrap()["error"].clone()
     };
 
-    // Off (no systemctl says otherwise): no sync is started, and the state is as it was.
-    let refused = error(&["open", "Docs/Taxes.pdf"]);
-    assert_eq!(refused["code"], "not_downloaded", "{refused}");
-    assert!(
-        refused["message"]
-            .as_str()
-            .unwrap()
-            .ends_with("the background sync is off"),
-        "{refused}"
-    );
-    assert!(
-        refused["hint"].as_str().unwrap().contains("icloud-drive sync"),
-        "{refused}"
-    );
-    assert_eq!(fs::read(home.state_dir().join("state.db")).unwrap(), state_before);
+    for answer in [3, 0] {
+        let log = systemctl(&home, answer);
+        // Not yet downloaded: the fetch is tried, and with no session to ask iCloud with nothing is opened.
+        let tried = error(&["open", "Docs/Taxes.pdf"]);
+        assert_eq!(tried["code"], "session_service", "{tried}");
+        // An app's own folder says why it is not here, as `show` does, and nothing is tried for it.
+        assert_eq!(home.json(&["show", "Pages"])["reason"], "an app's own folder");
+        let refused = error(&["open", "Pages"]);
+        assert_eq!(refused["code"], "not_downloaded", "{refused}");
+        assert!(
+            refused["message"].as_str().unwrap().ends_with("an app's own folder"),
+            "{refused}"
+        );
+        let refused = error(&["open", "Deck.key"]);
+        assert_eq!(refused["code"], "not_downloaded", "{refused}");
+        // A folder the command names is fetched into the same way.
+        let folder = home.folder();
+        let named = error(&["--dir", folder.to_str().unwrap(), "open", "Docs/Taxes.pdf"]);
+        assert_eq!(named["code"], "session_service", "{named}");
 
-    // On: an app's own folder says why it is not here, as `show` does, and no sync is tried for it.
-    sync_is_on(&home);
-    assert_eq!(home.json(&["show", "Pages"])["reason"], "an app's own folder");
-    let refused = error(&["open", "Pages"]);
-    assert_eq!(refused["code"], "not_downloaded", "{refused}");
-    assert!(
-        refused["message"].as_str().unwrap().ends_with("an app's own folder"),
-        "{refused}"
-    );
-    assert_eq!(fs::read(home.state_dir().join("state.db")).unwrap(), state_before);
-    // The sync keeps the default folder only: none for a folder the command names.
-    let folder = home.folder();
-    let named = error(&["--dir", folder.to_str().unwrap(), "open", "Docs/Taxes.pdf"]);
-    assert_eq!(named["code"], "not_downloaded", "{named}");
-    assert_eq!(fs::read(home.state_dir().join("state.db")).unwrap(), state_before);
-
-    // On, and not yet downloaded: the sync is tried, and with no session to sync with nothing is opened.
-    let tried = error(&["open", "Docs/Taxes.pdf"]);
-    assert_ne!(tried["code"], "not_downloaded", "{tried}");
-    assert!(home.opened().is_empty(), "{:?}", home.opened());
+        assert!(!log.exists(), "the service was asked: {:?}", fs::read_to_string(&log));
+        assert_eq!(fs::read(home.state_dir().join("state.db")).unwrap(), state_before);
+        assert!(!home.folder().join("Docs/Taxes.pdf").exists());
+        assert!(home.opened().is_empty(), "{:?}", home.opened());
+    }
 }
 
 /// A folder that is a link leads outside iCloud Drive: nothing is listed,

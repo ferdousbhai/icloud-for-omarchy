@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use icloud_drive::engine::{self, Engine, Error, Outcome};
+use icloud_drive::engine::{self, Engine, Error, Fetched, Outcome};
 use icloud_drive::local;
 use icloud_drive::remote::{self, Kind, Node, ROOT_ID, Remote};
 use icloud_drive::state::State;
@@ -40,6 +40,10 @@ pub struct Cloud {
     pub counter: u64,
     pub uploads: usize,
     pub listings: usize,
+    /// How many files were downloaded.
+    pub downloads: usize,
+    /// Nobody is signed in: iCloud is asked nothing.
+    pub signed_out: bool,
     /// The change feed: (is a folder, docwsid, parent docwsid).
     pub feed: Vec<(bool, String, String)>,
     pub feed_expired: bool,
@@ -420,6 +424,9 @@ impl Fake {
 impl Remote for Fake {
     fn changes(&self, token: Option<&str>) -> remote::Result<remote::Changes> {
         let mut c = self.0.borrow_mut();
+        if c.signed_out {
+            return Err(remote::Error::Session(icloud_session::Error::SignInRequired));
+        }
         if token.is_some() && c.feed_expired {
             c.feed_expired = false;
             return Err(remote::Error::FeedReset);
@@ -587,6 +594,7 @@ impl Remote for Fake {
         }
         fs::write(dest, &c.content[&node.id])?;
         drop(c);
+        self.0.borrow_mut().downloads += 1;
         // The person saves the file here while it comes down.
         let during = self.0.borrow_mut().during_download.take();
         if let Some((text, mtime_ms)) = during {
@@ -671,6 +679,19 @@ impl Bed {
             progress: Box::new(|line| self.started.borrow_mut().push(line.to_string())),
         };
         engine.sync(dry_run, allow_deletes)
+    }
+    /// Brings the one file at `path`, as `icloud-drive open` does.
+    pub fn fetch_one(&self, path: &str) -> Result<Fetched, Error> {
+        let mut engine = Engine {
+            remote: &self.cloud,
+            state: State::open(&self.dir.path().join("state")).unwrap(),
+            root: self.root(),
+            top: engine::top_node(ROOT_ID),
+            trash_dir: self.dir.path().join("Trash"),
+            host: "desk".into(),
+            progress: Box::new(|line| self.started.borrow_mut().push(line.to_string())),
+        };
+        engine.fetch_one(path)
     }
     pub fn not_synced(&self) -> Vec<String> {
         let state = State::open(&self.dir.path().join("state")).unwrap();

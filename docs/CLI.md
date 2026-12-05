@@ -168,7 +168,7 @@ files as a file manager's iCloud column does.
 |---|---|
 | What is in a folder, and which of it is here or still only in iCloud | `icloud-drive list [FOLDER] [--recursive] [--query WORDS] [--limit N]` |
 | One file's size, kind, date, downloaded or not, and where it is here | `icloud-drive show PATH` |
-| Open a file (downloaded first, by a sync, when it is still only in iCloud) | `icloud-drive open PATH` |
+| Open a file (that one file downloaded first when it is still only in iCloud; no sync) | `icloud-drive open PATH` |
 | Syncing or not, last sync, problems, what is left out | `icloud-drive status` |
 | Sync now | `icloud-drive sync` (`--dry-run` to look first) |
 | Turn syncing on or off | `icloud-drive start`, `icloud-drive stop` |
@@ -459,7 +459,7 @@ they are: their edits are sent by the next sync that works.
 | other | `busy` (the service stayed mid-sync for two minutes), `io`, `error`, `http` (a 4xx); a `sync` that left items for later (with data); `sync_incomplete` (`leave`: the last sync left items for later, so nothing was left); `omacloud` (`leave`: omacloud gave no answer) |
 | usage | `usage`, `too_many_deletions` (look with `sync --dry-run`, confirm with `sync --yes`), `other_account` (the folder was synced with another Apple ID), `other_folder` (`--dir` names a folder other than the one the sync state belongs to; give it its own with `--state-dir`), `other_top` (`--top` names a folder of iCloud Drive other than the one the sync state belongs to; give it its own `--dir` and `--state-dir`), `start`/`stop`/`leave` with `--dir` (`usage`: the background sync keeps `~/iCloud Drive` only), `list`, `show` or `open` with a path that is not below the folder (absolute, with a `..` or a hidden step), `exists` (`leave --to` a folder that is not empty); `leave` without `--yes` where nobody can be asked |
 | a person acts | `sign_in_required`, `session_rejected`, `drive_unavailable` (iCloud Drive is not on for this Apple ID); `status` while signed out (with data); `left_icloud` (`sync`, `start` or `leave` once iCloud Drive left iCloud on this computer); `omacloud_missing`, `omacloud_not_set_up`, `omacloud_folder_off` (`leave`: Omacloud is not installed, not set up, or does not sync the folder; the hint is the command that fixes it, and nothing changed) |
-| not found | `folder_missing` (the local folder is gone, so nothing is synced or listed; `leave --to` into a folder that is not there); `not_found` (`list`, `show`, `open`: no such folder or file, here or in the last listing of iCloud); `not_downloaded` (`open`: the file is still only in iCloud: the background sync is off, a sync did not bring it, or the sync leaves it there, as it does a package or an app's folder) |
+| not found | `folder_missing` (the local folder is gone, so nothing is synced or listed; `leave --to` into a folder that is not there); `not_found` (`list`, `show`, `open`: no such folder or file, here or in the last listing of iCloud); `not_downloaded` (`open`: the file is still only in iCloud and stays there: the sync leaves it, as it does a package or an app's folder, or it is a folder, or something is in its way here) |
 | unavailable | `offline`, `network`, `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx) |
 
 In mock mode (`ICLOUD_SESSION_MOCK=1`) there is no daemon to confirm a
@@ -771,13 +771,22 @@ $ icloud-drive --quiet sync --dry-run
    "modified":"2026-11-11T02:50:06Z","name":"Plan.pdf","path":"Docs/Plan.pdf","size":48213}
   ```
 - `open PATH` opens the file (or folder) in the desktop's program for it
-  (`xdg-open`). One that is still only in iCloud is downloaded first by a
-  sync, the same as `icloud-drive sync` with all it does, but only where
-  the background sync is on (`status`: `sync` `on`) and the folder is the
-  one it keeps: `open` starts no sync the owner turned off. If the sync is
-  off, the item has a `reason`, or it is not here after the sync, nothing is
-  opened (`not_downloaded`). There is no window, so `open` always takes a
-  path.
+  (`xdg-open`). A file that is still only in iCloud is downloaded first:
+  that one file and nothing else, whether the background sync is on or
+  off. It is brought as a sync brings it (the listing looked at again, so
+  it comes as iCloud has it now; a temp file beside its name, dated as in
+  iCloud, renamed onto no other file, recorded as in step), under the
+  sync's own lock: a sync that is running is waited for (two minutes at
+  most, then `busy`), none starts meanwhile, and the next one finds the
+  file as one it brought itself. Nothing is sent, moved or removed, and
+  the service is neither started, stopped nor asked. What a sync leaves in
+  iCloud is not downloaded and nothing is opened (`not_downloaded`, the
+  message saying why): an item with a `reason` (a package, an app's
+  folder), a folder, a file whose folder here is a link or a file, and a
+  name something else has taken here. Signed out it is
+  `sign_in_required`, and a file that went from iCloud since the last
+  listing `not_found`. A second `open` finds the file here and downloads
+  nothing. There is no window, so `open` always takes a path.
 - `start` turns the background service on, now and at login; the first sync
   downloads the whole Drive. `stop` turns it off.
 - A file written into the folder reaches iCloud within about a minute.
