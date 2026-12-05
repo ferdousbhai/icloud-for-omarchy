@@ -125,7 +125,7 @@ status`, `icloud-notes --quiet status`, `icloud-findmy --quiet devices
 --cached`, `icloud-notes --quiet list --limit 3` and `icloud-photos --quiet
 list --limit 5`; none of the seven reaches the network. The boxes, the
 devices, the notes, the photos and a click that opens one item need the
-packages that come after 0.15.5; with older ones the card shows the titles
+packages of 0.16.0 or later; with older ones the card shows the titles
 and the apps as before. The files' shapes are
 in [docs/CLI.md](docs/CLI.md#status-files-for-the-bar-widget), and
 `tests/plugin_test.sh` runs the widget with no display on made-up data.
