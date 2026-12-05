@@ -1,20 +1,30 @@
 // iCloud in the bar: a cloud that is lit when the sign-in has to be made again or reminders are due today
 // (with their count beside it), plain while all is well, and dimmed where nothing is installed or nobody
-// has signed in. A click drops a card (Card.qml) that says the same in a line, then the reminders due today
-// and a row for each app that is installed, with a dot for its health.
+// has signed in. A click drops a card (Card.qml) that says the same in a line, then the reminders due today,
+// each with a box that completes it, the devices Find My last heard of, the notes changed last, the newest
+// photos, and a row for each app that is installed, with a dot for its health and a fact beside a green one.
 //
 // Where it reads from, none of it over the network:
 //   - $XDG_RUNTIME_DIR/icloud/session.json, which icloud-sessiond writes whenever the sign-in changes, and
 //     reminders.json, which Reminders' timer writes each minute. Both are watched, never polled.
 //   - `icloud-session --quiet status` once as the widget starts, and when the card opens while no
 //     session.json has been read: the file goes with the login session, and a daemon before 0.15.0 writes none.
-//   - `icloud-drive --quiet status`, `icloud-photos --quiet status` and `icloud-notes --quiet status` each
-//     time the card opens: none is shown in the bar, and none of the three writes a file for it.
-// No timer here repeats. Everything read is taken as untrusted: numbers are clamped, the titles of the
-// reminders are cut and shown as plain text, and nothing read is ever part of a command.
+//   - each time the card opens, and at no other time, what the apps keep on this computer: `icloud-drive`,
+//     `icloud-photos` and `icloud-notes` `--quiet status`, `icloud-findmy --quiet devices --cached` (the devices
+//     as Find My last heard of them, no device woken), `icloud-notes --quiet list --limit 3` and
+//     `icloud-photos --quiet list --limit 5`. None is shown in the bar.
+// What goes to iCloud, and only because of the card:
+//   - a click on a due reminder's box: `icloud-reminders done ID`, and `undone ID` for the Undo that follows;
+//   - a thumbnail one of the five newest photos lacks: `icloud-photos thumb ID`, once for an item, in a round
+//     that starts as the card opens and no sooner than ten minutes after the last one, and never while the
+//     sign-in is not known to be made.
+// No timer here repeats. Everything read is taken as untrusted: numbers are clamped, names and titles are cut
+// to a line and shown as plain text, an id is used only if it is written as its app's ids are, a picture only
+// if it is a file of Photos' own preview cache, and nothing read is ever part of a command line: an id is one
+// argument of a program started without a shell.
 //
-// The card shows the titles of reminders due today, at most five. Never a note's text, a photo, a place
-// or a file's name.
+// The card shows reminders' and notes' titles, devices' names and batteries, and photos' previews. Never a
+// note's text, a place or a file's name.
 import QtQuick
 import Quickshell
 import Quickshell.Io
@@ -35,6 +45,15 @@ BarWidget {
   // What the card names of the reminders at most, and how long a title may be.
   readonly property int titlesShown: 5
   readonly property int titleLength: 80
+  // The devices, notes and photos the card shows at most, and how long a device's name may be.
+  readonly property int devicesShown: 5
+  readonly property int notesShown: 3
+  readonly property int photosShown: 5
+  readonly property int nameLength: 40
+  // A round of thumbnails is fetched no sooner than this many seconds after the last one.
+  readonly property int thumbsEvery: 600
+  // How long the line under the reminders says what a box did, with its Undo, in milliseconds.
+  readonly property int receiptFor: 6000
   // The most a status command may print and still be read.
   readonly property int answerLength: 65536
   // iCloud Drive syncs every half minute: a last sync older than this, in seconds, is one still under way.
@@ -58,6 +77,36 @@ BarWidget {
   function seconds(value) {
     var n = Number(value)
     return n > 0 && n < 1e11 ? n : 0
+  }
+  // An answer that is a list: [] for anything else, or one too long to be read.
+  function listed(text) {
+    var said = []
+    if (String(text).length <= root.answerLength) {
+      try { said = JSON.parse(text) } catch (e) { said = [] }
+    }
+    return Array.isArray(said) ? said : []
+  }
+  // How many of something an app holds, for the fact beside its dot: -1 when it does not say.
+  function amount(value) {
+    var n = Math.floor(Number(value))
+    return typeof value === "number" && n >= 0 ? Math.min(n, 99999999) : -1
+  }
+  // Any text as one line of at most so many characters.
+  function line(text, length) {
+    return typeof text === "string" ? text.replace(/\s+/g, " ").trim().slice(0, length) : ""
+  }
+
+  // ---- ids ----------------------------------------------------------------------------------------------------
+
+  // An id is used only if it is written as its app writes one, which open.sh checks again. Each is then one
+  // argument of a program, never part of a line a shell reads.
+  function reminderId(id) { return typeof id === "string" && /^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(id) }
+  function deviceId(id) { return typeof id === "string" && /^[A-Za-z0-9+\/=_~.:][A-Za-z0-9+\/=_~.:-]{0,255}$/.test(id) }
+  function photoId(id) { return typeof id === "string" && /^[A-Za-z0-9+\/=_~.:][A-Za-z0-9+\/=_~.:-]{0,127}$/.test(id) }
+  // A note's is its path in the vault: no step up or hidden, one line, and no option.
+  function noteId(id) {
+    return typeof id === "string" && id.length > 3 && id.length <= 1024 && /\.md$/.test(id) && id[0] !== "-"
+      && !/[\u0000-\u001f\u007f]/.test(id) && id.split("/").every(function(step) { return step !== "" && step[0] !== "." })
   }
 
   // ---- what is installed ------------------------------------------------------------------------------------
@@ -163,7 +212,7 @@ BarWidget {
 
   // ---- Reminders --------------------------------------------------------------------------------------------
 
-  // { at, due, titles: [title] } as the timer last wrote it.
+  // { at, due, open, items: [{ id, title }] } as the timer last wrote it (and `done` and `undone`, at once).
   property var reminders: ({})
   property bool remindersFresh: false
   function remindersSaid(said) {
@@ -195,29 +244,228 @@ BarWidget {
     onTriggered: remindersFile.reload()
   }
   readonly property bool remindersKnown: remindersFresh && has("icloud-reminders")
-  readonly property int due: remindersKnown ? count(reminders.due) : 0
-  readonly property var titles: {
+  // What the file names of the due reminders: { id, title }, the id "" where it has none that `open` and
+  // `done` take (a file of 0.15.5 or before, which named titles alone, and one written once the reminders left
+  // iCloud): such a title opens the app, and has no box.
+  readonly property var named: {
     var out = []
-    var named = remindersKnown && Array.isArray(reminders.titles) ? reminders.titles : []
-    for (let i = 0; i < named.length && out.length < titlesShown; i++) {
-      const title = typeof named[i] === "string" ? named[i].replace(/\s+/g, " ").trim().slice(0, titleLength) : ""
-      if (title !== "") out.push(title)
+    var said = !remindersKnown ? [] : Array.isArray(reminders.items) ? reminders.items : Array.isArray(reminders.titles) ? reminders.titles : []
+    for (let i = 0; i < said.length && i < 50 && out.length < titlesShown; i++) {
+      const item = said[i]
+      const whole = item && typeof item === "object"
+      const title = root.line(whole ? item.title : item, titleLength)
+      if (title !== "") out.push({ id: whole && root.reminderId(item.id) ? item.id : "", title: title })
     }
-    return due > 0 ? out : []
+    return out
   }
-  readonly property int more: titles.length > 0 ? Math.max(0, due - titles.length) : 0
+  // The reminders a box completed here, by id, until the file agrees: they are off the card at once.
+  property var ticked: ({})
+  readonly property int tickedDue: named.filter(function(item) { return item.id !== "" && root.ticked[item.id] === true }).length
+  readonly property int due: remindersKnown ? Math.max(0, count(reminders.due) - tickedDue) : 0
+  readonly property var dueItems: due > 0 ? named.filter(function(item) { return item.id === "" || root.ticked[item.id] !== true }) : []
+  readonly property int more: dueItems.length > 0 ? Math.max(0, due - dueItems.length) : 0
+  // Every open reminder, due or not: -1 where the file does not say.
+  readonly property int openReminders: {
+    var n = remindersKnown ? amount(reminders.open) : -1
+    return n < 0 ? -1 : Math.max(0, n - tickedDue)
+  }
 
-  // ---- iCloud Drive, Photos and Notes, asked as the card opens -----------------------------------------------------
+  // A box in the card completes its reminder: `icloud-reminders done ID`, one write to iCloud. The row goes at
+  // once; the line under the reminders then says so for a few seconds, with the way back (`undone ID`), or says
+  // that it failed, and the row is back. One write at a time: a box clicked meanwhile does nothing.
+  // { id, title, back }: what is being written now, back being the undo.
+  property var ticking: null
+  // { kind: "done" | "failed" | "unfailed", id, title }: what the line under the reminders says.
+  property var receipt: null
+  function setTicked(id, on) {
+    var next = Object.assign({}, root.ticked)
+    if (on) next[id] = true
+    else delete next[id]
+    root.ticked = next
+  }
+  function complete(id, title) {
+    if (!root.reminderId(id) || root.ticking || !root.has("icloud-reminders")) return
+    receiptGone.stop()
+    root.receipt = null
+    root.setTicked(id, true)
+    root.ticking = { id: id, title: root.line(title, root.titleLength), back: false }
+    ticker.running = true
+  }
+  function reopen() {
+    if (!root.receipt || root.receipt.kind !== "done" || root.ticking) return
+    receiptGone.stop()
+    root.ticking = { id: root.receipt.id, title: root.receipt.title, back: true }
+    root.receipt = null
+    ticker.running = true
+  }
+  function written(worked) {
+    var was = root.ticking
+    if (!was) return
+    root.ticking = null
+    if (was.back) {
+      // Reopened, the file names it again; not reopened, it is still completed, and the file still lacks it.
+      root.setTicked(was.id, false)
+      root.receipt = worked ? null : { kind: "unfailed", id: was.id, title: was.title }
+    } else if (worked) {
+      root.receipt = { kind: "done", id: was.id, title: was.title }
+    } else {
+      root.setTicked(was.id, false)
+      root.receipt = { kind: "failed", id: was.id, title: was.title }
+    }
+    if (root.receipt) receiptGone.restart()
+  }
+  Process {
+    id: ticker
+    command: ["icloud-reminders", "--quiet", root.ticking && root.ticking.back ? "undone" : "done", root.ticking ? root.ticking.id : ""]
+    onExited: function(exitCode) { root.written(exitCode === 0) }
+    // One that could not be started ends without an exit.
+    onRunningChanged: if (!running) Qt.callLater(function() { if (!ticker.running) root.written(false) })
+  }
+  // The line goes after a few seconds, and with it what was kept off the card: `done` has left the file
+  // without the reminder by then, and a file that still names it is the one to believe.
+  Timer {
+    id: receiptGone
+    interval: root.receiptFor
+    onTriggered: {
+      if (root.receipt && root.receipt.kind === "done") root.setTicked(root.receipt.id, false)
+      root.receipt = null
+    }
+  }
+
+  // ---- iCloud Drive, Photos, Notes and Find My, asked as the card opens ------------------------------------------
 
   property var drive: ({ asked: false })
   property var photos: ({ asked: false })
-  // { asked, answered, left, cloned, tool, conflicts }: the vault is set up, its sync engine is there, and how
-  // many notes hold a conflict to settle. Only that count is read of the notes, never a path.
+  // { asked, answered, left, cloned, tool, conflicts, held }: the vault is set up, its sync engine is there, how
+  // many notes hold a conflict to settle, and how many notes there are. Of the conflicts only the count is read.
   property var notes: ({ asked: false })
+  // { devices: [{ id, name, battery, charging, online }], total, at }: the devices as Find My last heard of
+  // them on this computer, and when that was. Nothing here asks Find My to ask Apple.
+  property var findmy: ({ devices: [], total: 0, at: 0 })
+  // [{ id, title, at }]: the notes changed last, from the vault's files.
+  property var recentNotes: []
+  // [{ id, thumb }]: the newest photos of the catalog, thumb the preview in Photos' cache or "".
+  property var recentPhotos: []
   function askApps() {
     if (has("icloud-drive")) askingDrive.running = true
-    if (has("icloud-photos")) askingPhotos.running = true
-    if (has("icloud-notes")) askingNotes.running = true
+    if (has("icloud-photos")) { askingPhotos.running = true; listingPhotos.running = true }
+    else root.recentPhotos = []
+    if (has("icloud-notes")) { askingNotes.running = true; listingNotes.running = true }
+    else root.recentNotes = []
+    if (has("icloud-findmy")) askingFindmy.running = true
+    else root.findmy = { devices: [], total: 0, at: 0 }
+  }
+  Process {
+    id: askingFindmy
+    command: ["icloud-findmy", "--quiet", "devices", "--cached"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var said = root.listed(text)
+        var out = []
+        var total = 0
+        var at = 0
+        for (let i = 0; i < said.length && i < 100; i++) {
+          const d = said[i]
+          const name = d && typeof d === "object" ? root.line(d.name, root.nameLength) : ""
+          if (name === "") continue
+          total++
+          if (at === 0) at = root.seconds(d.as_of_unix)
+          if (out.length >= root.devicesShown) continue
+          const level = Math.round(Number(d.battery_percent))
+          out.push({
+            id: root.deviceId(d.id) ? d.id : "",
+            name: name,
+            battery: typeof d.battery_percent === "number" && level >= 0 && level <= 100 ? level : -1,
+            charging: d.charging === true,
+            online: d.online === true
+          })
+        }
+        root.tick()
+        root.findmy = { devices: out, total: total, at: at }
+      }
+    }
+  }
+  Process {
+    id: listingNotes
+    command: ["icloud-notes", "--quiet", "list", "--limit", "3"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var said = root.listed(text)
+        var out = []
+        for (let i = 0; i < said.length && i < 20 && out.length < root.notesShown; i++) {
+          const n = said[i]
+          const title = n && typeof n === "object" ? root.line(n.title, root.titleLength) : ""
+          if (title !== "") out.push({ id: root.noteId(n.path) ? n.path : "", title: title, at: root.seconds(Number(n.modified_ms) / 1000) })
+        }
+        root.tick()
+        root.recentNotes = out
+      }
+    }
+  }
+
+  // Photos' own preview cache: a picture is drawn only from a file straight in it.
+  readonly property string thumbsFolder: {
+    var cache = String(Quickshell.env("XDG_CACHE_HOME") || "")
+    if (cache[0] !== "/") cache = String(Quickshell.env("HOME") || "") + "/.cache"
+    return cache + "/icloud-photos/thumbs/"
+  }
+  function thumbFile(path) {
+    if (typeof path !== "string" || path.length > 1024 || path.indexOf(root.thumbsFolder) !== 0) return ""
+    return /^[^\/.?#%\u0000-\u001f\u007f][^\/?#%\u0000-\u001f\u007f]{0,200}\.(jpg|jpeg|png)$/.test(path.slice(root.thumbsFolder.length)) ? path : ""
+  }
+  Process {
+    id: listingPhotos
+    command: ["icloud-photos", "--quiet", "list", "--limit", "5"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        var said = root.listed(text)
+        var out = []
+        for (let i = 0; i < said.length && i < 20 && out.length < root.photosShown; i++) {
+          const item = said[i]
+          if (item && typeof item === "object" && root.photoId(item.id)) out.push({ id: item.id, thumb: root.thumbFile(item.thumb_path) })
+        }
+        root.recentPhotos = out
+        root.wantThumbs()
+      }
+    }
+  }
+
+  // The previews the newest photos lack come from iCloud, by Photos' own `thumb`: one item after another, each
+  // asked for once and never again while this shell runs, in a round that starts only as the card's photos are
+  // read, no sooner than ten minutes after the last round started, and only while the sign-in is known to be
+  // made and Photos has not left iCloud. Once a round is through the catalog is read once more, to draw them.
+  property real thumbsAt: 0
+  property var thumbsTried: ({})
+  property var thumbsWaiting: []
+  property string thumbing: ""
+  function wantThumbs() {
+    if (root.signIn !== "in" || !root.has("icloud-photos") || !root.photos.asked || !root.photos.answered || root.photos.left) return
+    if (root.thumbing !== "" || root.now - root.thumbsAt < root.thumbsEvery) return
+    var wanted = []
+    for (let i = 0; i < root.recentPhotos.length; i++) {
+      const item = root.recentPhotos[i]
+      if (item.thumb === "" && root.thumbsTried[item.id] !== true && Object.keys(root.thumbsTried).length + wanted.length < 500) wanted.push(item.id)
+    }
+    if (wanted.length === 0) return
+    for (let i = 0; i < wanted.length; i++) root.thumbsTried[wanted[i]] = true
+    root.thumbsAt = root.now
+    root.thumbsWaiting = wanted
+    root.nextThumb()
+  }
+  function nextThumb() {
+    if (root.thumbsWaiting.length === 0) {
+      root.thumbing = ""
+      if (root.has("icloud-photos")) listingPhotos.running = true
+      return
+    }
+    root.thumbing = root.thumbsWaiting[0]
+    root.thumbsWaiting = root.thumbsWaiting.slice(1)
+    thumber.running = true
+  }
+  Process {
+    id: thumber
+    command: ["icloud-photos", "--quiet", "thumb", root.thumbing]
+    onRunningChanged: if (!running && root.thumbing !== "") Qt.callLater(function() { if (!thumber.running && root.thumbing !== "") root.nextThumb() })
   }
   Process {
     id: askingNotes
@@ -233,7 +481,8 @@ BarWidget {
           left: said.left_icloud === true,
           cloned: said.cloned === true,
           tool: said.sync_tool !== false,
-          conflicts: Array.isArray(flagged) ? root.count(flagged.length) : 0
+          conflicts: Array.isArray(flagged) ? root.count(flagged.length) : 0,
+          held: root.amount(said.notes)
         }
       }
     }
@@ -253,7 +502,8 @@ BarWidget {
           on: said.sync === "on",
           left: !!said.left,
           problem: problem,
-          synced: root.seconds(synced)
+          synced: root.seconds(synced),
+          held: root.amount(said.files)
         }
       }
     }
@@ -269,8 +519,10 @@ BarWidget {
           asked: true,
           answered: said.last_sync_unix !== undefined || said.signed_in !== undefined,
           left: !!said.left,
-          synced: root.seconds(said.last_sync_unix)
+          synced: root.seconds(said.last_sync_unix),
+          held: root.amount(said.assets)
         }
+        root.wantThumbs()
       }
     }
   }
@@ -357,23 +609,40 @@ BarWidget {
   // should, yellow not there yet (syncing, offline, never synced, not set up, nobody signed in), red not working
   // (a problem, sync turned off, a timer that stopped, a sign-in that ended), and none until the app has been
   // asked. Beside a yellow or a red one are the words for it, but for the sign-in, which the card's first line
-  // tells of.
+  // tells of; beside a green one, a fact the app's own answer holds (how many files, items, notes, open
+  // reminders, devices), where it says one.
+  function fact(key, n) {
+    return n >= 0 ? strings.tn(key, n).arg(Commons.I18n.formatNumber(n)) : ""
+  }
   readonly property var apps: {
     var out = []
     // The sign-in every app needs: gone, it is every row's dot.
     var held = signIn === "again" ? "red" : signIn === "out" ? "yellow" : ""
-    function row(key, there, dot, words, note) {
+    function row(key, there, dot, words, note, fact) {
       if (root.has("icloud-" + key) && there)
-        out.push({ key: key, name: strings.t("app." + key), words: held !== "" ? "" : words, dot: held !== "" ? held : dot, note: note })
+        out.push({ key: key, name: strings.t("app." + key), words: held !== "" ? "" : words !== "" || dot !== "green" ? words : fact, dot: held !== "" ? held : dot, note: note })
     }
-    row("reminders", true, remindersKnown ? "green" : "red", remindersKnown ? "" : strings.t("reminders.stopped"), "")
-    row("drive", !drive.left, driveDot, driveWords, driveNote)
-    row("photos", !photos.left, !photos.asked ? "" : !photos.answered ? "red" : photos.synced > 0 ? "green" : "yellow", photosWords, "")
-    row("notes", !notes.left, notesDot, notesWords, "")
+    row("reminders", true, remindersKnown ? "green" : "red", remindersKnown ? "" : strings.t("reminders.stopped"), "", fact("fact.reminders", openReminders))
+    row("drive", !drive.left, driveDot, driveWords, driveNote, drive.asked ? fact("fact.drive", drive.held) : "")
+    row("photos", !photos.left, !photos.asked ? "" : !photos.answered ? "red" : photos.synced > 0 ? "green" : "yellow", photosWords, "", photos.asked ? fact("fact.photos", photos.held) : "")
+    row("notes", !notes.left, notesDot, notesWords, "", notes.asked ? fact("fact.notes", notes.held) : "")
     // Find My keeps nothing in step: with the sign-in it works.
-    row("findmy", true, signIn === "in" ? "green" : "", "", "")
+    row("findmy", true, signIn === "in" ? "green" : "", "", "", findmy.total > 0 ? fact("fact.findmy", findmy.total) : "")
     return out
   }
+  // What the apps keep on this computer is the owner's while the sign-in stands: with nobody signed in, or a
+  // sign-in to make again, the card is about that and shows none of it.
+  readonly property bool shows: any && signIn !== "out" && signIn !== "again"
+  readonly property var devices: shows && has("icloud-findmy") ? findmy.devices : []
+  readonly property int devicesMore: devices.length > 0 ? Math.max(0, Math.min(findmy.total, 99) - devices.length) : 0
+  readonly property string devicesAge: devices.length > 0 && findmy.at > 0 ? ago(findmy.at) : ""
+  readonly property var noteRows: {
+    var out = []
+    var held = shows && has("icloud-notes") && notes.asked && !notes.left ? recentNotes : []
+    for (let i = 0; i < held.length; i++) out.push({ id: held[i].id, title: held[i].title, age: held[i].at > 0 ? root.ago(held[i].at) : "" })
+    return out
+  }
+  readonly property var photoTiles: shows && has("icloud-photos") && photos.asked && !photos.left ? recentPhotos : []
   readonly property bool offersSignIn: has("icloud-session") && (signIn === "again" || signIn === "out")
 
   // ---- the card ---------------------------------------------------------------------------------------------
@@ -388,8 +657,9 @@ BarWidget {
     return "'" + String(text).replace(/'/g, "'\\''") + "'"
   }
 
-  // What a click in the card runs. Nothing read from a file or a command is ever part of one: an app goes by
-  // its own fixed word, checked here and again in open.sh.
+  // What a click in the card runs. Nothing read from a file or a command is ever part of a line a shell
+  // reads: an app goes by its own fixed word, checked here and again in open.sh, and an item's id is one
+  // argument of open.sh, started with no shell between (launch).
   readonly property string here: decodeURIComponent(Qt.resolvedUrl(".").toString().replace(/^file:\/\//, "").replace(/\/+$/, ""))
   function run(command) {
     popupOpen = false
@@ -398,6 +668,18 @@ BarWidget {
   // The app's own window, or for iCloud Drive its folder (open.sh).
   function openApp(key) {
     if (["reminders", "drive", "photos", "notes", "findmy"].indexOf(key) >= 0) run("bash " + quoted(here + "/open.sh") + " " + key)
+  }
+  // A program and its arguments, as they are: no shell reads them.
+  function launch(argv) {
+    popupOpen = false
+    if (root.bar) Quickshell.execDetached(argv)
+  }
+  // One item in its app (`icloud-<app> open ID`, through open.sh): a reminder, a note or a device in its
+  // window, a photo in the desktop's viewer. An id not written as its app's are opens the app.
+  function openItem(key, id) {
+    var known = key === "reminders" ? reminderId(id) : key === "notes" ? noteId(id) : key === "photos" ? photoId(id) : key === "findmy" ? deviceId(id) : false
+    if (known) launch(["bash", here + "/open.sh", key, id])
+    else openApp(key)
   }
   // Apple's sign-in window, started from a terminal that says how it went (signin.sh). The widget never asks
   // for a password itself.

@@ -253,6 +253,8 @@ $ icloud-reminders list [--list NAME] [--done | --all] [--flagged] [--query WORD
                         [--due-before WHEN] [--due-after WHEN] [--limit N]
 $ icloud-reminders show ID                    # one reminder in full: notes, tags, subtasks
 $ icloud-reminders open ID                    # the window at that reminder
+$ icloud-reminders done ID                    # complete that one reminder in iCloud now
+$ icloud-reminders undone ID                  # and reopen it
 $ icloud-reminders sync [--full]              # sync now and apply the files' edits
 $ icloud-reminders background                 # what the timer runs
 $ icloud-reminders watch                      # stays running: a JSON line as each reminder falls due, for a program

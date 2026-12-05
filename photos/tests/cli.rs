@@ -855,9 +855,22 @@ fn thumb_and_download() {
     let live = env.ids(&["--kind", "live", "--limit", "1"]).remove(0);
     let photo = env.ids(&["--kind", "photo", "--limit", "1"]).remove(0);
 
+    // Before it is fetched a row has no preview to show, and `list` fetches none.
+    let row = |id: &str| {
+        let rows = env.json(&["list"]);
+        rows.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone()
+    };
+    assert!(row(&live)["thumb_path"].is_null());
     let t = env.json(&["thumb", &live]);
     let cached = PathBuf::from(t["path"].as_str().unwrap());
     assert!(cached.starts_with(env.data().join("cache/thumbs")) && is_jpeg(&cached));
+    // Now `list` names the cached preview, and only that item's: what the bar widget's card draws from.
+    assert_eq!(
+        row(&live)["thumb_path"].as_str().map(PathBuf::from),
+        Some(cached.clone())
+    );
+    assert!(row(&photo)["thumb_path"].is_null());
+    assert_eq!(env.json(&["info", &live])["thumb_path"], row(&live)["thumb_path"]);
     let out = env.root.join("exports/t.jpg");
     let r = env.styled(&["thumb", &live, "--out", out.to_str().unwrap()]);
     assert_eq!((r.code, r.stdout.trim()), (0, out.to_str().unwrap()));

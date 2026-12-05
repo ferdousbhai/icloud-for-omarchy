@@ -330,7 +330,7 @@ COMMAND --help` describes one, with its JSON.
 icloud-notes open                         # the window
 icloud-notes open Notes/Groceries.md      # the window at that note (its path, as list gives it)
 icloud-notes status                       # vault, sign-in, lock holder, flagged notes
-icloud-notes list [--folder F] [--flag conflict]
+icloud-notes list [--folder F] [--flag conflict] [--limit N]   # --limit: the N changed last
 icloud-notes read "Groceries"             # a path in the vault, an apple-note-id, or a unique title
 icloud-notes search milk
 icloud-notes new "Groceries" --body "bread" [--folder Notes] [--push]

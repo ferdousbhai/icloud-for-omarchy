@@ -2,14 +2,16 @@
 # The bar widget (manifest.json, plugin/) is linted, then run in a Quickshell of its own, with no display, on
 # stand-ins for the types it takes from the Omarchy shell (tests/plugin/qs/Ui) and the ones it reads its words and
 # sizes through (tests/plugin/qs/Commons). It is handed the status files as icloud-sessiond and Reminders' timer
-# write them, and stand-ins for the three status commands it runs, and every state has to read as it should: in
-# the bar (lit, dimmed, the count, the tooltip) and in the card a click drops from it, whose every text is read
-# back, with what its buttons run.
+# write them, and stand-ins for the commands it runs, and every state has to read as it should: in the bar (lit,
+# dimmed, the count, the tooltip) and in the card a click drops from it, whose every text, box and picture is read
+# back, with what its rows, its boxes and its buttons run.
 #
-# What it reads is not trusted: a reminder's title shaped like markup has to stay the text it is, a long one is
-# cut, a list is capped, a number is clamped, and nothing read may reach a command. The only commands it runs are
-# the three status ones, each with the same fixed arguments; the sign-in is only ever started by its button, in a
-# terminal.
+# What it reads is not trusted: a title or a name shaped like markup has to stay the text it is, a long one is
+# cut, a list is capped, a number is clamped, an id not written as one is not used, a picture is drawn only from
+# Photos' own cache, and nothing read may reach a line a shell reads. The commands it runs by itself are the ones
+# that read what the apps keep on this computer, each with the same fixed arguments; what goes to iCloud is a
+# reminder's box (done, undone) and a missing preview (thumb), each with an id as one argument; the sign-in is
+# only ever started by its button, in a terminal.
 #
 #   tests/plugin_test.sh
 #
@@ -49,6 +51,9 @@ done
 {
   grep -ohE '(strings|words)\.tn?\("[^"]*"' "$plugin"/*.qml | sed 's/.*("//; s/"$//' | grep -v '\.$'
   printf 'app.%s\n' reminders drive photos notes findmy
+  printf 'fact.%s\n' reminders drive photos notes findmy
+  printf 'tick.%s\n' done failed unfailed
+  printf 'device.%s\n' online offline battery charging
 } | sort -u | while IFS= read -r key; do
   jq -e --arg k "$key" 'has($k)' "$plugin/i18n/en.json" >/dev/null || fail "en.json lacks '$key'"
 done
@@ -78,13 +83,31 @@ if grep -nE 'XMLHttpRequest|WebSocket|fetch\(|curl|wget' "$plugin"/*.qml "$plugi
 fi
 urls=$(grep -ohE 'https?://[^" ]+' "$plugin"/*.qml "$plugin"/*.sh | sort -u)
 [ "$urls" = "https://github.com/ferdousbhai/icloud-for-omarchy#install" ] || fail "an address that is not the install page: $urls"
-# The only programs the widget starts by itself, with these arguments and no others.
-commands=$(grep -ohE 'command: \[[^]]*\]' "$plugin/Widget.qml" | sort)
-expected='command: ["icloud-drive", "--quiet", "status"]
+# The only programs the widget starts by itself, with these arguments and no others: the ones that read what the
+# apps keep here, then the two that go to iCloud, each with one id that the widget has checked.
+commands=$(grep -ohE 'command: \[[^]]*\]' "$plugin/Widget.qml" | LC_ALL=C sort)
+expected=$(LC_ALL=C sort <<'EOF'
+command: ["icloud-drive", "--quiet", "status"]
+command: ["icloud-findmy", "--quiet", "devices", "--cached"]
+command: ["icloud-notes", "--quiet", "list", "--limit", "3"]
 command: ["icloud-notes", "--quiet", "status"]
+command: ["icloud-photos", "--quiet", "list", "--limit", "5"]
 command: ["icloud-photos", "--quiet", "status"]
-command: ["icloud-session", "--quiet", "status"]'
+command: ["icloud-photos", "--quiet", "thumb", root.thumbing]
+command: ["icloud-reminders", "--quiet", root.ticking && root.ticking.back ? "undone" : "done", root.ticking ? root.ticking.id : ""]
+command: ["icloud-session", "--quiet", "status"]
+EOF
+)
 [ "$commands" = "$expected" ] || fail "the widget runs something else: $commands"
+# No command is set anywhere else, and the one program started with no shell between is open.sh, with an app's
+# fixed word and one id.
+if grep -nE '\.command *=|\.exec\(' "$plugin"/*.qml; then
+  fail "a command that is not written where the list above reads it"
+fi
+detached=$(grep -ohE '(execDetached|launch)\(.*' "$plugin"/*.qml | LC_ALL=C sort)
+[ "$detached" = 'execDetached(argv)
+launch(["bash", here + "/open.sh", key, id])
+launch(argv) {' ] || fail "the widget starts something else: $detached"
 
 # Short: Quickshell puts a socket under the runtime directory, and a socket's path has little room.
 work=$(mktemp -d /tmp/icloud-bar.XXXXXX)
@@ -112,6 +135,8 @@ for stub in omarchy-launch-or-focus uwsm-app xdg-open setsid icloud-reminders ic
   printf '#!/bin/sh\necho "%s $*"\n' "$stub" >"$work/stubs/$stub"
   chmod +x "$work/stubs/$stub"
 done
+# One that says each argument apart, to tell one id from two words.
+printf '#!/bin/sh\nprintf "uwsm-app"; for a in "$@"; do printf " <%%s>" "$a"; done; echo\n' >"$work/stubs/uwsm-app"
 opens() { # path home expected-output arguments...
   local path=$1 home=$2 expected=$3 got
   shift 3
@@ -123,6 +148,27 @@ for tool in setsid icloud-notes xdg-open; do ln -s "$work/stubs/$tool" "$work/ba
 for app in reminders photos notes findmy; do
   opens "$work/stubs" "$work/home" "omarchy-launch-or-focus icloud-$app uwsm-app -- icloud-$app open" "$app"
 done
+# With an id: the app's own `open ID`, the id one argument whatever is in it, for an id written as that app's are.
+opens "$work/stubs" "$work/home" 'uwsm-app <--> <icloud-reminders> <open> <1F2E3D4C-0000-4000-8000-000000000000>' reminders 1F2E3D4C-0000-4000-8000-000000000000
+opens "$work/stubs" "$work/home" 'uwsm-app <--> <icloud-findmy> <open> <aVBo+/x_y~z.w:v-u==>' findmy 'aVBo+/x_y~z.w:v-u=='
+opens "$work/stubs" "$work/home" 'uwsm-app <--> <icloud-photos> <open> <AB12-CD34>' photos AB12-CD34
+tricky="Notes/It's \$(touch $work/pwned) \`touch $work/pwned\`; touch $work/pwned.md"
+opens "$work/stubs" "$work/home" "uwsm-app <--> <icloud-notes> <open> <$tricky>" notes "$tricky"
+opens "$work/bare" "$work/home" 'setsid icloud-notes open Notes/Groceries.md' notes Notes/Groceries.md
+# What is not written as an id of that app's opens nothing: no option, no second line, no step up or hidden, no
+# other characters, nothing empty and nothing beyond one id.
+refused() { # app id...
+  local app=$1
+  shift
+  opens "$work/stubs" "$work/home" "open.sh: that is no id of icloud-$app's" "$app" "$@"
+}
+for id in '' '-REM' '--help' 'two words' 'REM;x' "REM'x" 'Reminder/REM' "$(printf 'x%.0s' $(seq 65))"; do refused reminders "$id"; done
+for id in '' '-x' 'two words' 'a;b' 'a$b' "$(printf 'x%.0s' $(seq 257))"; do refused findmy "$id"; done
+for id in '' '-x' 'two words' 'a;b' "$(printf 'x%.0s' $(seq 129))"; do refused photos "$id"; done
+for id in '' '.md' '-x.md' 'Notes/x' 'Notes/x.txt' '../x.md' 'Notes/../x.md' 'Notes/.git/x.md' '.hidden.md' '/x.md' 'Notes//x.md' 'Notes/x.md/' "$(printf 'a\nb.md')" "$(printf 'x%.0s' $(seq 1030)).md"; do
+  refused notes "$id"
+done
+opens "$work/stubs" "$work/home" 'open.sh: one id, not 2' reminders REM-1 REM-2
 # Without Omarchy's launcher: the app's own command.
 opens "$work/bare" "$work/home" 'setsid icloud-notes open' notes
 opens "$work/bare" "$work/home" 'open.sh: icloud-photos is not installed' photos
@@ -154,18 +200,39 @@ rm "$work/stubs/icloud-session"
 # The widget asks which apps are installed by their names on the path: the path it runs with here holds what it
 # needs for that and, in bin, only the stand-ins the test puts there. A stand-in that answers a status command
 # says what the test left for it in said/, and notes how it was called.
-for tool in sh mkdir cat; do ln -s "$(command -v "$tool")" "$work/sys/$tool"; done
+# open.sh runs there too, for an item the card opens: with bash and setsid, and no Omarchy launcher.
+for tool in sh mkdir cat bash setsid; do ln -s "$(command -v "$tool")" "$work/sys/$tool"; done
+# A stand-in answers `status` with said/<tool>, `list --limit N` with said/<tool>.list and `devices --cached` with
+# said/<tool>.devices, and fails a `done` or an `undone` while said/<tool>.fails is there.
 install() { # tool...
   local tool
   for tool in "$@"; do
-    printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\n[ "$*" = "--quiet status" ] && cat "%s/said/%s" 2>/dev/null\nexit 0\n' \
-      "$tool" "$work" "$work" "$tool" >"$work/bin/$tool"
+    {
+      printf '#!/bin/sh\necho "%s $*" >>"%s/calls"\n' "$tool" "$work"
+      printf 'case "$*" in\n'
+      printf '  "--quiet status") cat "%s/said/%s" 2>/dev/null ;;\n' "$work" "$tool"
+      printf '  "--quiet list --limit "*) cat "%s/said/%s.list" 2>/dev/null ;;\n' "$work" "$tool"
+      printf '  "--quiet devices --cached") cat "%s/said/%s.devices" 2>/dev/null ;;\n' "$work" "$tool"
+      printf '  "--quiet done "* | "--quiet undone "*) [ ! -e "%s/said/%s.fails" ] || exit 1 ;;\n' "$work" "$tool"
+      printf 'esac\nexit 0\n'
+    } >"$work/bin/$tool"
     chmod +x "$work/bin/$tool"
   done
 }
 uninstall() { local tool; for tool in "$@"; do rm -f "$work/bin/$tool"; done; }
-answers() { printf '%s' "$2" >"$work/said/$1"; } # tool what-its-status-prints
+answers() { printf '%s' "$2" >"$work/said/$1"; } # tool[.list|.devices] what-it-prints
 called() { grep -c "^$1 " "$work/calls" 2>/dev/null || true; }
+# A program the widget started with no shell between has to have been called so, within the seconds given.
+calls() { # seconds line
+  for _ in $(seq $(($1 * 10))); do
+    grep -qxF -- "$2" "$work/calls" 2>/dev/null && return
+    sleep 0.1
+  done
+  echo "plugin: nothing called '$2'; the calls were:" >&2
+  cat "$work/calls" >&2
+  cat "$work/log" >&2
+  exit 1
+}
 
 # A Quickshell built with GTK (Omarchy's, from 0.3.2.r7) exits where GTK finds no display, offscreen or not: it
 # gets a broadway display of its own, which nothing shows.
@@ -258,8 +325,8 @@ answers icloud-notes "$(notes true)"
 answers icloud-session "$signed_in"
 open_card
 shows 5 'well | iCloud: signed in'
-# Notes says nothing of itself here: its row is its name.
-reads 5 'iCloud | SIGNED IN | Notes | (green)'
+# In step, Notes says how many notes it holds, beside its dot.
+reads 5 'iCloud | SIGNED IN | Notes | (green) | 97 notes'
 ask 'click Notes'
 ran 5 "bash '$there/open.sh' notes"
 # Notes' own health: a vault not set up yet, notes with a conflict to settle (their count, never their names), no
@@ -278,7 +345,7 @@ open_card
 reads 5 'iCloud | SIGNED IN'
 answers icloud-notes "$(notes true)"
 open_card
-reads 5 'iCloud | SIGNED IN | Notes | (green)'
+reads 5 'iCloud | SIGNED IN | Notes | (green) | 97 notes'
 # Nobody has signed in yet: quiet, with the way to.
 answers icloud-session "$(signed_out '')"
 open_card
@@ -310,7 +377,7 @@ reads 5 'iCloud | SIGN IN AGAIN | Notes | (red) | Sign in'
 # The window is open.
 answers icloud-session "$(jq -c '.signing_in = true' <<<"$(signed_out '')")"
 open_card
-reads 5 'iCloud | SIGNING IN | Notes | (green)'
+reads 5 'iCloud | SIGNING IN | Notes | (green) | 97 notes'
 # No answer (the daemon cannot be reached), or one that is no status: unknown, quiet, and nothing to click that
 # would not help.
 for answer in '' 'half a li' '[1,2]' '{"signed_in":"<b>yes</b>"}' "{\"signed_in\":true,\"pad\":\"$(head -c 70000 /dev/zero | tr '\0' x)\"}"; do
@@ -320,7 +387,7 @@ for answer in '' 'half a li' '[1,2]' '{"signed_in":"<b>yes</b>"}' "{\"signed_in\
   answers icloud-session "$answer"
   open_card
   shows 5 'unknown dim | iCloud: sign-in unknown'
-  reads 5 'iCloud | SIGN-IN UNKNOWN | Notes | (green)'
+  reads 5 'iCloud | SIGN-IN UNKNOWN | Notes | (green) | 97 notes'
 done
 
 # ---- the sign-in, as icloud-sessiond writes it ----------------------------------------------------------------
@@ -362,29 +429,29 @@ shows 5 'well | iCloud: signed in'
 install icloud-reminders
 open_card
 shows 5 'due lit [2] | iCloud: 2 reminders due today'
-reads 5 'iCloud | 2 REMINDERS DUE TODAY | Call Dana | Water the plants | Reminders | (green) | Notes | (green)'
+reads 5 'iCloud | 2 REMINDERS DUE TODAY | Call Dana | Water the plants | Reminders | (green) | Notes | (green) | 97 notes'
 # A click on a title opens Reminders, and no title is part of what runs.
 ask 'click Water the plants'
 ran 5 "bash '$there/open.sh' reminders"
 # Nothing due reads as that, not as nothing known.
 say reminders '{"due":0,"titles":[]}'
 shows 5 'well | iCloud: no reminders due today'
-reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | Notes | (green)'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | Notes | (green) | 97 notes'
 say reminders '{"due":1,"titles":["Renew the passport"]}'
 shows 5 'due lit [1] | iCloud: 1 reminder due today'
 # More than the card names: the first five, and how many more.
 say reminders "$(jq -cn '{due: 12, titles: [range(1;9) | "Errand \(.)"]}')"
 shows 5 'due lit [12] | iCloud: 12 reminders due today'
-reads 5 'iCloud | 12 REMINDERS DUE TODAY | Errand 1 | Errand 2 | Errand 3 | Errand 4 | Errand 5 | and 7 more | Reminders | (green) | Notes | (green)'
+reads 5 'iCloud | 12 REMINDERS DUE TODAY | Errand 1 | Errand 2 | Errand 3 | Errand 4 | Errand 5 | and 7 more | Reminders | (green) | Notes | (green) | 97 notes'
 # A count alone, from a file that names none.
 say reminders '{"due":3}'
-reads 5 'iCloud | 3 REMINDERS DUE TODAY | Reminders | (green) | Notes | (green)'
+reads 5 'iCloud | 3 REMINDERS DUE TODAY | Reminders | (green) | Notes | (green) | 97 notes'
 # A title is anything that was typed: markup stays the text it is, a quote ends nothing, a long one is cut, one
 # of several lines is one line, and what is no title is passed over. Clicking one runs what any other does.
 long=$(printf 'x%.0s' $(seq 300))
 say reminders "$(jq -cn --arg long "$long" --arg quote "'; touch $work/pwned; '" \
   '{due: 4, titles: ["<b>Bold</b> <img src=\"file:///etc/passwd\">", null, 7, {name: "x"}, "", $quote, $long, "two\nlines"]}')"
-reads 5 "iCloud | 4 REMINDERS DUE TODAY | <b>Bold</b> <img src=\"file:///etc/passwd\"> | '; touch $work/pwned; ' | ${long:0:80} | two lines | Reminders | (green) | Notes | (green)"
+reads 5 "iCloud | 4 REMINDERS DUE TODAY | <b>Bold</b> <img src=\"file:///etc/passwd\"> | '; touch $work/pwned; ' | ${long:0:80} | two lines | Reminders | (green) | Notes | (green) | 97 notes"
 ask "click '; touch $work/pwned; '"
 ran 5 "bash '$there/open.sh' reminders"
 ask 'click <b>Bold</b> <img src="file:///etc/passwd">'
@@ -394,10 +461,10 @@ plain
 say reminders '{"due":"<b>9</b>","titles":["Call Dana"]}'
 shows 5 'well | iCloud: no reminders due today'
 say reminders '{"due":-4,"titles":"Call Dana"}'
-reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | Notes | (green)'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | Notes | (green) | 97 notes'
 say reminders '{"due":123456789012,"titles":["Call Dana"]}'
 shows 5 'due lit [9999] | iCloud: 9999 reminders due today'
-reads 5 'iCloud | 9999 REMINDERS DUE TODAY | Call Dana | and 9998 more | Reminders | (green) | Notes | (green)'
+reads 5 'iCloud | 9999 REMINDERS DUE TODAY | Call Dana | and 9998 more | Reminders | (green) | Notes | (green) | 97 notes'
 # The sign-in comes first, and the reminders still count.
 say reminders '{"due":2,"titles":["Call Dana","Water the plants"]}'
 say session '{"signed_in":false,"signing_in":false,"expires_at":0,"signed_out":true}'
@@ -410,12 +477,76 @@ shows 5 'due lit [2] | iCloud: 2 reminders due today'
 say reminders '{"due":2,"titles":["Call Dana","Water the plants"]}' 298
 shows 5 'due lit [2] | iCloud: 2 reminders due today'
 shows 6 'well | iCloud: signed in'
-reads 5 'iCloud | SIGNED IN | Reminders | (red) | not running | Notes | (green)'
+reads 5 'iCloud | SIGNED IN | Reminders | (red) | not running | Notes | (green) | 97 notes'
 # One that comes back is believed at once, and a line that is no JSON reads as no line.
 say reminders '{"due":1,"titles":["Call Dana"]}'
 shows 5 'due lit [1] | iCloud: 1 reminder due today'
 printf 'half a li' >"$work/run/icloud/reminders.json"
 shows 5 'well | iCloud: signed in'
+say reminders '{"due":0,"titles":[]}'
+shows 5 'well | iCloud: no reminders due today'
+
+# ---- a due reminder with its id: opened, completed, and that taken back ---------------------------------------
+# The file as Reminders writes it now: each due reminder's id beside its title, and how many are open at all,
+# which the row says beside its dot. Each has a box.
+say reminders '{"due":2,"open":12,"items":[{"id":"REM-1","title":"Call Dana"},{"id":"REM-2","title":"Water the plants"}]}'
+shows 5 'due lit [2] | iCloud: 2 reminders due today'
+reads 5 'iCloud | 2 REMINDERS DUE TODAY | Call Dana | [ ] | Water the plants | [ ] | Reminders | (green) | 12 open | Notes | (green) | 97 notes'
+# A click on the title opens that reminder: the app's own `open ID`, started with no shell between.
+ask 'click Water the plants'
+calls 5 'icloud-reminders open REM-2'
+open_card
+# The box completes it: off the card and out of the bar's count at once, with one command and the way back.
+ask 'tick Call Dana'
+calls 5 'icloud-reminders --quiet done REM-1'
+shows 5 'due lit [1] | iCloud: 1 reminder due today'
+reads 5 'iCloud | 1 REMINDER DUE TODAY | Water the plants | [ ] | Done: Call Dana | Undo | Reminders | (green) | 11 open | Notes | (green) | 97 notes'
+# The command leaves the file without it; the line goes after a few seconds, and nothing comes back.
+say reminders '{"due":1,"open":11,"items":[{"id":"REM-2","title":"Water the plants"}]}'
+reads 9 'iCloud | 1 REMINDER DUE TODAY | Water the plants | [ ] | Reminders | (green) | 11 open | Notes | (green) | 97 notes'
+[ "$(called icloud-reminders)" = 2 ] || fail "the widget ran Reminders more than asked: $(grep '^icloud-reminders ' "$work/calls")"
+# The last one: the section stays for its line, and Undo reopens it by the same id.
+ask 'tick Water the plants'
+calls 5 'icloud-reminders --quiet done REM-2'
+shows 5 'well | iCloud: no reminders due today'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Done: Water the plants | Undo | Reminders | (green) | 10 open | Notes | (green) | 97 notes'
+say reminders '{"due":0,"open":10,"items":[]}'
+ask 'click Undo'
+calls 5 'icloud-reminders --quiet undone REM-2'
+say reminders '{"due":1,"open":11,"items":[{"id":"REM-2","title":"Water the plants"}]}'
+shows 5 'due lit [1] | iCloud: 1 reminder due today'
+reads 5 'iCloud | 1 REMINDER DUE TODAY | Water the plants | [ ] | Reminders | (green) | 11 open | Notes | (green) | 97 notes'
+# A command that fails: the row is back, and the card says so until the line goes.
+: >"$work/said/icloud-reminders.fails"
+ask 'tick Water the plants'
+reads 5 'iCloud | 1 REMINDER DUE TODAY | Water the plants | [ ] | Not completed, try again: Water the plants | Reminders | (green) | 11 open | Notes | (green) | 97 notes'
+reads 9 'iCloud | 1 REMINDER DUE TODAY | Water the plants | [ ] | Reminders | (green) | 11 open | Notes | (green) | 97 notes'
+# An undo that fails: the reminder is still completed, and that is said.
+rm "$work/said/icloud-reminders.fails"
+ask 'tick Water the plants'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Done: Water the plants | Undo | Reminders | (green) | 10 open | Notes | (green) | 97 notes'
+say reminders '{"due":0,"open":10,"items":[]}'
+: >"$work/said/icloud-reminders.fails"
+ask 'click Undo'
+reads 5 'iCloud | NO REMINDERS DUE TODAY | Still completed, could not undo: Water the plants | Reminders | (green) | 10 open | Notes | (green) | 97 notes'
+reads 9 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | 10 open | Notes | (green) | 97 notes'
+rm "$work/said/icloud-reminders.fails"
+# An id is anything a file holds: one not written as a reminder's is not used. Its title has no box and opens the
+# app, as a title from a file of before does, and nothing of it is run.
+ran_reminders=$(called icloud-reminders)
+say reminders "$(jq -cn --arg bad "x; touch $work/pwned" --arg long "$(printf 'x%.0s' $(seq 65))" \
+  '{due: 6, open: "<b>many</b>", items: [{id: $bad, title: "Shell"}, {id: "-rf", title: "Option"}, {id: $long, title: "Long"}, {id: 7, title: "Number"}, {title: "<b>None</b>"}, {id: "REM-9", title: "Good"}, {id: "REM-10", title: "Sixth"}]}')"
+reads 5 'iCloud | 6 REMINDERS DUE TODAY | Shell | Option | Long | Number | <b>None</b> | and 1 more | Reminders | (green) | Notes | (green) | 97 notes'
+ask 'tick Shell'
+ran 5 'no box beside Shell'
+ask 'click Shell'
+ran 5 "bash '$there/open.sh' reminders"
+open_card
+ask 'click Option'
+ran 5 "bash '$there/open.sh' reminders"
+[ "$(called icloud-reminders)" = "$ran_reminders" ] || fail "an id that is none reached Reminders: $(grep '^icloud-reminders ' "$work/calls")"
+[ ! -e "$work/pwned" ] || fail "a reminder's id was run"
+plain
 say reminders '{"due":0,"titles":[]}'
 shows 5 'well | iCloud: no reminders due today'
 
@@ -426,16 +557,16 @@ drive() { # sync last-sync-or-null problem-or-null
     '{sync: $sync, starts_at_login: true, signed_in: true, folder: "/home/alex/<b>iCloud Drive</b>", files: 93, folders: 19, last_sync: $last, problem: $problem, not_synced: [{path: "Taxes/<i>2025</i>.pdf", reason: "a name iCloud does not take"}]}'
 }
 photos() { # last-sync-unix-or-null
-  jq -cn --argjson last "$1" '{signed_in: true, sign_in_error: null, assets: 1200, albums: 4, last_sync_unix: $last, library_dir: "/home/alex/Pictures/<b>iCloud</b>", left: null}'
+  jq -cn --argjson last "$1" '{signed_in: true, sign_in_error: null, assets: 412, albums: 4, last_sync_unix: $last, library_dir: "/home/alex/Pictures/<b>iCloud</b>", left: null}'
 }
 head='iCloud | NO REMINDERS DUE TODAY | Reminders | (green)'
-tail='Notes | (green) | Find My | (green)'
+tail='Notes | (green) | 97 notes | Find My | (green)'
 install icloud-drive icloud-photos icloud-findmy
 # The sync ran a moment ago: in step, which needs no word. Nor does when Photos, which syncs when it is opened, last did.
 answers icloud-drive "$(drive on "\"$(ago 10)\"" null)"
 answers icloud-photos "$(photos $(($(now) - 7300)))"
 open_card
-reads 5 "$head | iCloud Drive | (green) | Photos | (green) | $tail"
+reads 5 "$head | iCloud Drive | (green) | 93 files | Photos | (green) | 412 items | $tail"
 ask 'click iCloud Drive'
 ran 5 "bash '$there/open.sh' drive"
 ask 'click Photos'
@@ -450,26 +581,26 @@ reads 5 "$head | iCloud Drive | (yellow) | syncing | Photos | (yellow) | not syn
 answers icloud-drive "$(drive on null null)"
 answers icloud-photos "$(photos $(($(now) - 30)))"
 open_card
-reads 5 "$head | iCloud Drive | (yellow) | syncing | Photos | (green) | $tail"
+reads 5 "$head | iCloud Drive | (yellow) | syncing | Photos | (green) | 412 items | $tail"
 # Off, with when it last was in step.
 answers icloud-drive "$(drive off "\"$(ago 11000)\"" null)"
 answers icloud-photos "$(photos $(($(now) - 3 * 86400 - 60)))"
 open_card
-reads 5 "$head | iCloud Drive | (red) | sync is off | last synced 3 hours ago | Photos | (green) | $tail"
+reads 5 "$head | iCloud Drive | (red) | sync is off | last synced 3 hours ago | Photos | (green) | 412 items | $tail"
 answers icloud-drive "$(drive off null null)"
 answers icloud-photos "$(photos $(($(now) - 2705)))"
 open_card
-reads 5 "$head | iCloud Drive | (red) | sync is off | Photos | (green) | $tail"
+reads 5 "$head | iCloud Drive | (red) | sync is off | Photos | (green) | 412 items | $tail"
 # What holds it up, in a word; the message, which may name a file, is never shown.
 answers icloud-drive "$(drive on "\"$(ago 3700)\"" '{"code":"sign_in_required","message":"sign in to iCloud required","hint":null}')"
 open_card
-reads 5 "$head | iCloud Drive | (yellow) | waiting for sign-in | last synced 1 hour ago | Photos | (green) | $tail"
+reads 5 "$head | iCloud Drive | (yellow) | waiting for sign-in | last synced 1 hour ago | Photos | (green) | 412 items | $tail"
 answers icloud-drive "$(drive on "\"$(ago 200000)\"" '{"code":"offline","message":"no network","hint":null}')"
 open_card
-reads 5 "$head | iCloud Drive | (yellow) | offline | last synced 2 days ago | Photos | (green) | $tail"
+reads 5 "$head | iCloud Drive | (yellow) | offline | last synced 2 days ago | Photos | (green) | 412 items | $tail"
 answers icloud-drive "$(drive on "\"$(ago 120)\"" '{"code":"too_many_deletions","message":"<b>Taxes</b> and 40 more would be deleted","hint":"<img src=x>"}')"
 open_card
-reads 5 "$head | iCloud Drive | (red) | a problem | last synced 2 minutes ago | Photos | (green) | $tail"
+reads 5 "$head | iCloud Drive | (red) | a problem | last synced 2 minutes ago | Photos | (green) | 412 items | $tail"
 # Left iCloud for Omacloud on this computer: no longer needed here, and off the card.
 answers icloud-drive '{"sync":"off","left":{"at":"2026-10-01T00:00:00Z","folder":"/home/alex/iCloud Drive"},"folder":"/home/alex/iCloud Drive"}'
 answers icloud-photos "$(jq -c '.left = {at: 1, folder: "/home/alex/Pictures"}' <<<"$(photos null)")"
@@ -488,11 +619,122 @@ for answer in '' 'half a li' '"on"' "{\"sync\":\"on\",\"pad\":\"$(head -c 70000 
 done
 plain
 
+# ---- the devices, the notes changed last and the newest photos --------------------------------------------------
+# Read as the card opens from what the apps keep on this computer, and shown between the reminders and the apps.
+answers icloud-drive "$(drive on "\"$(ago 10)\"" null)"
+answers icloud-photos "$(photos $(($(now) - 30)))"
+top='iCloud | NO REMINDERS DUE TODAY'
+apps="Reminders | (green) | iCloud Drive | (green) | 93 files | Photos | (green) | 412 items | Notes | (green) | 97 notes"
+device() { # id name battery-or-null charging online
+  jq -cn --arg id "$1" --arg name "$2" --argjson battery "$3" --argjson charging "$4" --argjson online "$5" --argjson then $(($(now) - 7300)) \
+    '{id: $id, name: $name, model: "<b>Model</b>", class: "iphone", battery_percent: $battery, charging: $charging, online: $online, lost_mode: false, last_fix: {timestamp_ms: 1, lat: 60.17, lon: 24.94}, as_of: "<i>then</i>", as_of_unix: $then}'
+}
+# Find My as it last heard: a name, whether it was online, the battery, marked under a fifth unless it charges,
+# and how long ago that was. Five at most, then how many more. The row's fact is how many there are.
+answers icloud-findmy.devices "[$(device aVBo+/x== "Alex's iPhone" 82 false true),$(device TWFj== 'Alex <b>MacBook</b>' 100 true true),$(device V2F0== 'Watch' 12 false false),$(device QWly== 'AirPods' null false false),$(device aVBh== 'iPad' 9 true true),$(device a== 'Sixth' 50 false true),$(device b== 'Seventh' 50 false true)]"
+open_card
+devices="Devices | 2 hours ago | Alex's iPhone | online · 82% | Alex <b>MacBook</b> | online · 100%, charging | Watch | offline | 12% | (low) | AirPods | offline | iPad | online · 9%, charging | and 2 more"
+reads 5 "$top | $devices | $apps | Find My | (green) | 7 devices"
+# A click opens Find My at that device, by its id as one argument.
+ask "click Alex's iPhone"
+calls 5 'icloud-findmy open aVBo+/x=='
+# What is no list of devices, or holds none with a name, shows none; an id that is none opens the app; a battery
+# beyond belief is not said; a name is one short line of plain text.
+long_name=$(printf 'n%.0s' $(seq 90))
+answers icloud-findmy.devices "$(jq -cn --arg long "$long_name" --arg bad "x; touch $work/pwned" \
+  '[null, 7, "x", {id: "a=="}, {id: "a==", name: ""}, {id: $bad, name: "Bad\nid", battery_percent: 400, online: "yes"}, {id: "ok==", name: $long, battery_percent: "<b>9</b>", charging: 1, online: true, as_of_unix: "<b>now</b>"}]')"
+open_card
+reads 5 "$top | Devices | Bad id | offline | ${long_name:0:40} | online | $apps | Find My | (green) | 2 devices"
+ask 'click Bad id'
+ran 5 "bash '$there/open.sh' findmy"
+for answer in '' 'half a li' '{"id":"a==","name":"One"}' '[]'; do
+  answers icloud-findmy.devices "$answer"
+  open_card
+  reads 5 "$top | $apps | Find My | (green)"
+done
+[ ! -e "$work/pwned" ] || fail "a device's id was run"
+
+# The three notes changed last, by title, with how long ago; a click opens Notes at that note, whose id is its
+# path in the vault: any characters, one argument.
+note() { # path title seconds-ago
+  jq -cn --arg path "$1" --arg title "$2" --argjson ms $((($(now) - $3) * 1000)) \
+    '{path: $path, folder: "Notes", file: "x.md", title: $title, snippet: "<b>the note itself, which the card never shows</b>", modified: "x", modified_ms: $ms, id: "abc", flags: []}'
+}
+tricky="Notes/It's \$(touch $work/pwned) \`touch $work/pwned\`; touch $work/pwned.md"
+answers icloud-notes.list "[$(note "$tricky" 'Groceries <b>list</b>' 400),$(note Work/Plan.md 'Quarterly plan' 7300),$(note '../../etc/passwd.md' 'Up and away' 200000),$(note Notes/Fourth.md 'Fourth' 300000)]"
+open_card
+notes="Recent notes | Groceries <b>list</b> | 6 minutes ago | Quarterly plan | 2 hours ago | Up and away | 2 days ago"
+reads 5 "$top | $notes | $apps | Find My | (green)"
+ask 'click Groceries <b>list</b>'
+calls 5 "icloud-notes open $tricky"
+open_card
+# A path that leaves the vault is no note's id: the title opens Notes.
+ask 'click Up and away'
+ran 5 "bash '$there/open.sh' notes"
+[ "$(grep -c '^icloud-notes open ' "$work/calls")" = 1 ] || fail "a path out of the vault reached Notes"
+[ ! -e "$work/pwned" ] || fail "a note's path was run"
+
+# The newest photos, five at most: each one's preview where Photos' cache has it, a plain tile where not. A
+# preview is a file straight in that cache and nothing else; an id that is none is no photo.
+thumbs=$work/home/cache/icloud-photos/thumbs
+mkdir -p "$thumbs"
+photo() { # id thumb-path-or-empty
+  jq -cn --arg id "$1" --arg thumb "$2" \
+    '{id: $id, filename: "<b>IMG</b>.HEIC", created_unix: 1, kind: "photo", local_path: null, thumb_path: (if $thumb == "" then null else $thumb end), latitude: 60.17, longitude: 24.94}'
+}
+answers icloud-photos.list "[$(photo P-1 "$thumbs/P-1.jpg"),$(photo P-2 ''),$(photo 'x; touch pwned' "$thumbs/x.jpg"),$(photo P-3 /etc/passwd),$(photo P-4 "$thumbs/../../../../etc/passwd.jpg"),$(photo P-5 "$thumbs/sub/P-5.jpg"),$(photo P-6 "$thumbs/P-6.jpg"),$(photo P-7 "$thumbs/P-7.jpg")]"
+thumbed=$(called 'icloud-photos --quiet thumb')
+listed=$(called 'icloud-photos --quiet list')
+open_card
+reads 5 "$top | $notes | Recent photos | [photo] | [tile] | [tile] | [tile] | [tile] | $apps | Find My | (green)"
+# The four without a preview are fetched in the background, one after another, each once; then the catalog is
+# read once more.
+for id in P-2 P-3 P-4 P-5; do calls 8 "icloud-photos --quiet thumb $id"; done
+for _ in $(seq 50); do
+  [ "$(called 'icloud-photos --quiet list')" -ge $((listed + 2)) ] && break
+  sleep 0.1
+done
+[ "$(called 'icloud-photos --quiet list')" = $((listed + 2)) ] || fail "the catalog was not read once more after the previews: $(grep -c '^icloud-photos --quiet list' "$work/calls")"
+[ "$(called 'icloud-photos --quiet thumb')" = $((thumbed + 4)) ] || fail "the previews fetched: $(grep '^icloud-photos --quiet thumb' "$work/calls")"
+# A click opens the photo in the desktop's viewer, by Photos' own command.
+ask 'photo 2'
+calls 5 'icloud-photos open P-2'
+# Another photo without a preview, moments later: no round starts within ten minutes of the last, and none is
+# ever asked for twice.
+answers icloud-photos.list "[$(photo P-9 ''),$(photo P-2 '')]"
+open_card
+reads 5 "$top | $notes | Recent photos | [tile] | [tile] | $apps | Find My | (green)"
+sleep 1
+[ "$(called 'icloud-photos --quiet thumb')" = $((thumbed + 4)) ] || fail "previews fetched again within ten minutes: $(grep '^icloud-photos --quiet thumb' "$work/calls")"
+plain
+
+# With the sign-in to make again, or nobody signed in, the card is about that: none of the three is shown, and
+# no preview is fetched. They are back with the sign-in.
+say session '{"signed_in":false,"signing_in":false,"expires_at":0,"signed_out":true}'
+open_card
+reads 5 'iCloud | SIGN IN AGAIN | Reminders | (red) | iCloud Drive | (red) | Photos | (red) | Notes | (red) | Find My | (red) | Sign in'
+say session '{"signed_in":false,"signing_in":false,"expires_at":0,"signed_out":false}'
+reads 5 'iCloud | NOT SIGNED IN | Reminders | (yellow) | iCloud Drive | (yellow) | Photos | (yellow) | Notes | (yellow) | Find My | (yellow) | Sign in'
+say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$in_a_month,\"signed_out\":false}"
+reads 5 "$top | $notes | Recent photos | [tile] | [tile] | $apps | Find My | (green)"
+[ "$(called 'icloud-photos --quiet thumb')" = $((thumbed + 4)) ] || fail "previews fetched while signed out"
+# An app that left iCloud for Omacloud shows nothing of its own here.
+answers icloud-photos "$(jq -c '.left = {at: 1, folder: "/home/alex/Pictures"}' <<<"$(photos null)")"
+answers icloud-notes "$(notes true | jq -c '.left_icloud = true')"
+open_card
+reads 5 "$top | Reminders | (green) | iCloud Drive | (green) | 93 files | Find My | (green)"
+answers icloud-photos "$(photos $(($(now) - 30)))"
+answers icloud-notes "$(notes true)"
+answers icloud-notes.list ''
+answers icloud-photos.list ''
+open_card
+reads 5 "$top | $apps | Find My | (green)"
+
 # ---- any subset of the apps -----------------------------------------------------------------------------------
 uninstall icloud-reminders icloud-photos icloud-notes
 answers icloud-drive "$(drive on "\"$(ago 10)\"" null)"
 open_card
-reads 5 'iCloud | SIGNED IN | iCloud Drive | (green) | Find My | (green)'
+reads 5 'iCloud | SIGNED IN | iCloud Drive | (green) | 93 files | Find My | (green)'
 uninstall icloud-drive icloud-findmy icloud-session
 open_card
 shows 5 'none dim | iCloud: not installed'
@@ -502,14 +744,33 @@ say reminders '{"due":1,"titles":["Call Dana"]}'
 open_card
 shows 5 'due lit [1] | iCloud: 1 reminder due today'
 
-# Everything the widget ran by itself, from the first moment: the four status commands, each with its fixed
-# arguments, and never the sign-in.
-ran_all=$(sort -u "$work/calls")
-[ "$ran_all" = 'icloud-drive --quiet status
+# Everything that ran, from the first moment: the commands that read what the apps keep here, each with its fixed
+# arguments, then only what a click or a missing preview asked for above, each with an id the widget took. Never
+# the sign-in, and never a refresh of anything.
+ran_all=$(LC_ALL=C sort -u "$work/calls")
+expected=$(LC_ALL=C sort <<EOF
+icloud-drive --quiet status
+icloud-findmy --quiet devices --cached
+icloud-findmy open aVBo+/x==
+icloud-notes --quiet list --limit 3
 icloud-notes --quiet status
+icloud-notes open $tricky
+icloud-photos --quiet list --limit 5
 icloud-photos --quiet status
-icloud-session --quiet status' ] || fail "the widget ran: $ran_all"
-[ ! -e "$work/pwned" ] || fail "a reminder's title was run"
+icloud-photos --quiet thumb P-2
+icloud-photos --quiet thumb P-3
+icloud-photos --quiet thumb P-4
+icloud-photos --quiet thumb P-5
+icloud-photos open P-2
+icloud-reminders --quiet done REM-1
+icloud-reminders --quiet done REM-2
+icloud-reminders --quiet undone REM-2
+icloud-reminders open REM-2
+icloud-session --quiet status
+EOF
+)
+[ "$ran_all" = "$expected" ] || fail "the widget ran: $ran_all"
+[ ! -e "$work/pwned" ] || fail "something read was run"
 
 # The words come from the catalog, and follow it as it changes.
 jq '.["summary.in"] = "all is well" | .tooltip = "iCloud says: %1"' "$plugin/i18n/en.json" \
@@ -559,7 +820,7 @@ if [ -d "$real/Ui" ] && [ -d "$real/Commons" ]; then
   shows 8 'due lit [7] | iCloud: 7 reminders due today'
   say reminders '{"due":0,"titles":[]}'
   shows 8 'well | iCloud: no reminders due today'
-  reads 8 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | iCloud Drive | (green) | Photos | (green) | Notes | (green) | Find My | (green)'
+  reads 8 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | iCloud Drive | (green) | 93 files | Photos | (green) | 412 items | Notes | (green) | 97 notes | Find My | (green)'
   plain
   if grep -E 'Failed to load|is not installed|unavailable|TypeError|ReferenceError|is not a type|Unable to assign|non-existent property' "$work/log"; then
     fail "the widget did not load cleanly on the Omarchy shell at $real"

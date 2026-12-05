@@ -117,8 +117,13 @@ Cargo workspace (`Cargo.toml`):
   repository with `omarchy plugin add`, in no package: `Widget.qml` (what it reads and runs, at its top), `Card.qml`,
   `open.sh`, `signin.sh`, `i18n/en.json`. It watches the two status files the background processes leave through
   `icloud_app::bar` (`app/src/bar.rs`; written in `sessiond/src/daemon.rs` `announce` and `reminders/src/bar.rs`,
-  shapes in docs/CLI.md): keep those to counts, flags, times and a few short one-line strings. Everything it reads is
-  untrusted: plain text only, bounded, and never part of a command. `tests/plugin_test.sh` runs it with no display
+  shapes in docs/CLI.md): keep those to counts, flags, times, ids and a few short one-line strings. As its card opens
+  it reads what the apps keep on this computer (`status`, `icloud-findmy devices --cached` from
+  `findmy/src/seen.rs`'s `devices.json`, `icloud-notes list --limit 3`, `icloud-photos list --limit 5`); what it
+  sends to iCloud is a ticked reminder (`icloud-reminders done|undone ID`) and a missing preview
+  (`icloud-photos thumb ID`, each once, a round no more often than every ten minutes). An item is opened by
+  `open.sh <app> <id>`, which runs the app's own `open ID`. Everything it reads is untrusted: plain text only,
+  bounded, an id checked for its shape in the widget and again in `open.sh`, and never part of a line a shell reads. `tests/plugin_test.sh` runs it with no display
   on stand-ins (`tests/plugin/`) and made-up data, then on the Omarchy shell's own components where there is one;
   `tests/plugin/preview.sh` draws a picture of it the same way; `preview.png` at the root is that picture, the one
   the README shows and the plugin marketplace reads (a file, never a link; made-up data only).

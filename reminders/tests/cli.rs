@@ -1635,42 +1635,78 @@ fn background_leaves_the_bar_widget_its_line() {
     let line = env.dir.path().join("run/icloud/reminders.json");
     assert!(!line.exists(), "--data-dir is not the timer's run");
 
-    let tmp = env.dir.path();
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_icloud-reminders"))
-        .args(["background", "--sync", "--json"])
-        .env("ICLOUD_SESSION_MOCK", "1")
-        .env("ICLOUD_SESSION_MOCK_URL", &env.base)
-        .env("HOME", tmp.join("home"))
-        .env("XDG_DATA_HOME", tmp.join("xdg"))
-        .env("XDG_RUNTIME_DIR", tmp.join("run"))
-        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
-        .env("TZ", "UTC")
-        .env("PATH", tmp.join("bin"))
-        .env_remove("OMARCHY_PATH")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+    let out = env.as_the_timer(&["background", "--sync", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let text = std::fs::read_to_string(&line).unwrap();
     let said: Value = serde_json::from_str(&text).unwrap();
     let mut keys: Vec<&str> = said.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["at", "due", "titles"]);
-    let titles: Vec<&str> = said["titles"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t.as_str().unwrap())
-        .collect();
-    // One line each, markup left as the text it is for the widget to show plain.
-    assert!(titles.contains(&"Bread <b>and</b> butter"), "{titles:?}");
-    assert!(titles.contains(&"Milk"), "{titles:?}");
+    assert_eq!(keys, ["at", "due", "items", "open", "titles"]);
+    assert_eq!(
+        said["titles"].as_array().unwrap().len(),
+        said["items"].as_array().unwrap().len()
+    );
+    let items = said["items"].as_array().unwrap();
+    // One line each, markup left as the text it is for the widget to show plain, and each with the id
+    // `open`, `done` and `undone` take.
     assert!(
-        titles.len() <= 5 && said["due"].as_u64().unwrap() >= titles.len() as u64,
+        items.contains(&json!({"id": "REM-NOW", "title": "Bread <b>and</b> butter"})),
+        "{items:?}"
+    );
+    assert!(items.contains(&json!({"id": "REM-MILK", "title": "Milk"})), "{items:?}");
+    assert!(
+        items.len() <= 5 && said["due"].as_u64().unwrap() >= items.len() as u64,
         "{said}"
     );
+    // Every open reminder, dated or not: the four seeded ones that are open, and this one.
+    let open = env.as_the_timer(&["list", "--count"]);
+    assert_eq!(said["open"].to_string(), stdout(&open).trim(), "{said}");
+    assert!(said["open"].as_u64().unwrap() > said["due"].as_u64().unwrap(), "{said}");
     assert!(!text.contains("a note the bar never sees"), "{text}");
     assert_eq!(std::fs::metadata(&line).unwrap().permissions().mode() & 0o777, 0o600);
+
+    // Ticked off from the card: the line is left again at once, without it, and comes back with `undone`.
+    let named = |line: &Path| -> Vec<String> {
+        let said: Value = serde_json::from_str(&std::fs::read_to_string(line).unwrap()).unwrap();
+        said["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let due = said["due"].as_u64().unwrap();
+    let out = env.as_the_timer(&["done", "REM-MILK", "--quiet"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(!named(&line).contains(&"REM-MILK".to_owned()));
+    let after: Value = serde_json::from_str(&std::fs::read_to_string(&line).unwrap()).unwrap();
+    assert_eq!(after["due"], due - 1);
+    assert_eq!(after["open"], said["open"].as_u64().unwrap() - 1);
+    let out = env.as_the_timer(&["undone", "REM-MILK", "--quiet"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(named(&line).contains(&"REM-MILK".to_owned()));
+}
+
+impl Env {
+    /// A run on the default data directory, as the timer's: the one that speaks for the bar widget.
+    fn as_the_timer(&self, args: &[&str]) -> Output {
+        let tmp = self.dir.path();
+        std::process::Command::new(env!("CARGO_BIN_EXE_icloud-reminders"))
+            .args(args)
+            .env("ICLOUD_SESSION_MOCK", "1")
+            .env("ICLOUD_SESSION_MOCK_URL", &self.base)
+            .env("HOME", tmp.join("home"))
+            .env("XDG_DATA_HOME", tmp.join("xdg"))
+            .env("XDG_RUNTIME_DIR", tmp.join("run"))
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+            .env("TZ", "UTC")
+            .env("PATH", tmp.join("bin"))
+            .env_remove("OMARCHY_PATH")
+            .env_remove("GHOST_SOURCES")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    }
 }
 
 #[test]
@@ -3552,4 +3588,112 @@ fn open_with_an_id_runs_the_app_at_that_reminder() {
     }
     // Opening asks iCloud nothing.
     assert_eq!(env.ops().len(), asked, "{:?}", env.ops());
+}
+
+/// `done` completes one reminder in iCloud with one write and `undone` reopens it: what the bar widget's card
+/// runs for a due reminder's box. One that is as asked already sends nothing, the folder's file follows without
+/// undoing it, an id that is none changes nothing, and neither says anything where `GHOST_SOURCES` names a file.
+#[test]
+fn done_completes_one_reminder_and_undone_reopens_it() {
+    let env = start();
+    let dir = folder(&env);
+    let file = env.dir.path().join("sources.jsonl");
+    let sources = [("GHOST_SOURCES", file.to_str().unwrap())];
+    let writes = modifies(&env);
+
+    let out = env.run_with(&["done", "REM-MILK"], &sources);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let v = envelope(&out.stdout);
+    assert_eq!(
+        v["data"],
+        json!({"id": "REM-MILK", "title": "Milk", "list": "Groceries", "done": true, "changed": true})
+    );
+    assert_eq!(v["summary"], "Completed \"Milk\"");
+    assert!(reminder(&env, "REM-MILK").completed);
+    assert_eq!(modifies(&env), writes + 1);
+    assert_eq!(env.ok(&["done", "REM-EGGS", "--ids-only"]).trim(), "REM-EGGS");
+    assert_eq!(modifies(&env), writes + 2);
+    // Held here at once: no sync is needed for `list` to agree.
+    let open = env.ok(&["list", "--ids-only"]);
+    assert!(!open.contains("REM-MILK") && !open.contains("REM-EGGS"), "{open}");
+    assert!(env.ok(&["list", "--done", "--ids-only"]).contains("REM-MILK"));
+
+    // Completed already: said, and nothing is sent.
+    let again = env.json(&["done", "REM-MILK"]);
+    assert_eq!((&again["done"], &again["changed"]), (&json!(true), &json!(false)));
+    assert_eq!(env.ok(&["done", "REM-MILK", "--count"]).trim(), "0");
+    assert_eq!(modifies(&env), writes + 2);
+
+    // The timer's folder run ticks the lines, and takes the unticked ones it wrote before for no edit.
+    env.json(&["background", "--sync"]);
+    let groceries = std::fs::read_to_string(dir.join("Groceries.md")).unwrap();
+    assert!(groceries.contains("- [x] Milk"), "{groceries}");
+    assert!(groceries.contains("- [x] Eggs"), "{groceries}");
+    assert!(reminder(&env, "REM-MILK").completed);
+    assert_eq!(modifies(&env), writes + 2);
+
+    // The way back, by the same id.
+    let back = env.run_with(&["undone", "REM-MILK"], &sources);
+    assert_eq!(code(&back), 0, "{}", stderr(&back));
+    let v = envelope(&back.stdout);
+    assert_eq!(
+        v["data"],
+        json!({"id": "REM-MILK", "title": "Milk", "list": "Groceries", "done": false, "changed": true})
+    );
+    assert_eq!(v["summary"], "Reopened \"Milk\"");
+    assert!(!reminder(&env, "REM-MILK").completed);
+    assert_eq!(modifies(&env), writes + 3);
+    let again = env.json(&["undone", "REM-MILK"]);
+    assert_eq!((&again["done"], &again["changed"]), (&json!(false), &json!(false)));
+    assert_eq!(modifies(&env), writes + 3);
+    env.json(&["background", "--sync"]);
+    let groceries = std::fs::read_to_string(dir.join("Groceries.md")).unwrap();
+    assert!(groceries.contains("- [ ] Milk"), "{groceries}");
+    assert!(reminder(&env, "REM-EGGS").completed);
+
+    // An id that is none: refused before anything is asked of iCloud.
+    let asked = env.ops().len();
+    for command in ["done", "undone"] {
+        for (args, wanted) in [
+            (&[command, "REM-NONE"][..], "not_found"),
+            (&[command, "Reminder/REM-MILK"], "usage"),
+            (&[command, "two words"], "usage"),
+            (&[command, ""], "usage"),
+            (&[command], "usage"),
+            (&[command, "REM-MILK", "REM-EGGS"], "usage"),
+            (&[command, "--", "-REM-MILK"], "usage"),
+        ] {
+            let (exit, error) = env.fails(args);
+            assert_eq!((exit, error["code"].as_str()), (1, Some(wanted)), "{args:?}");
+        }
+    }
+    assert_eq!(env.ops().len(), asked, "{:?}", env.ops());
+    // Signed out: the write fails as every command's does, and nothing is taken as done.
+    *env.state.signed_out.lock().unwrap() = true;
+    let (_, error) = env.fails(&["done", "REM-MILK"]);
+    assert_eq!(error["code"], "sign_in_required");
+    *env.state.signed_out.lock().unwrap() = false;
+    assert!(!reminder(&env, "REM-MILK").completed);
+    // A change says nothing of what a command showed.
+    assert!(!file.exists(), "{:?}", said(&file));
+}
+
+/// Once the reminders left iCloud the files are the reminders: `done` and `undone` refuse, as `sync` does.
+#[test]
+fn after_leaving_done_and_undone_are_refused() {
+    let env = start();
+    env.json(&["sync"]);
+    std::fs::create_dir_all(env.data()).unwrap();
+    let folder = env.dir.path().join("home/Documents/Reminders");
+    std::fs::write(
+        env.left_file(),
+        json!({"version": 1, "at": 1, "folder": folder}).to_string(),
+    )
+    .unwrap();
+    let writes = modifies(&env);
+    for command in ["done", "undone"] {
+        let (_, error) = env.fails(&[command, "REM-MILK"]);
+        assert_eq!(error["code"], "left_icloud", "{command}");
+    }
+    assert_eq!(modifies(&env), writes);
 }

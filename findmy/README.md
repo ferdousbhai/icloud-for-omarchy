@@ -102,7 +102,9 @@ app, `icloud-findmy-app`, which the package keeps in
 
 ```console
 $ icloud-findmy open                     # the window
+$ icloud-findmy open ID                  # the window at that device (an id as devices prints it)
 $ icloud-findmy devices                  # name, model, battery, online, last fix
+$ icloud-findmy devices --cached         # the same as last heard here: no request, nothing woken
 $ icloud-findmy devices --locate --coords
 $ icloud-findmy locate "Dous iPhone 15 Pro" --wait 60
 $ icloud-findmy play-sound iphone        # asks first; --yes to skip

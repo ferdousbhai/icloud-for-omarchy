@@ -1,6 +1,6 @@
 // The shell tests/plugin/preview.sh draws the widget in: a strip of bar with the widget at its right, and under
-// it the card as a click would drop it, on the Omarchy shell's own components and theme. It asks iCloud Drive and
-// Photos how they stand, as opening the card does, then saves the picture and quits.
+// it the card as a click would drop it, on the Omarchy shell's own components and theme. It asks the apps how
+// they stand and what they hold, as opening the card does, then saves the picture and quits.
 import QtQuick
 import Quickshell
 import qs.Commons
@@ -13,7 +13,7 @@ ShellRoot {
 
   FloatingWindow {
     implicitWidth: 420
-    implicitHeight: 760
+    implicitHeight: 1100
     color: Commons.Color.background
 
     Rectangle {
@@ -64,7 +64,7 @@ ShellRoot {
     running: true
     onTriggered: {
       if (shell.step === 1) widget.askApps()
-      if (shell.step === 3) frame.grabToImage(function(result) {
+      if (shell.step === 4) frame.grabToImage(function(result) {
         result.saveToFile(Quickshell.env("ICLOUD_PREVIEW_OUT"))
         console.log("PREVIEW_SAVED")
         Qt.quit()

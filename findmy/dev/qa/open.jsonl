@@ -1,0 +1,16 @@
+# `icloud-findmy open ID` (open.args: the window started with `open` and the MacBook's id, as that command starts
+# it), before any device has arrived: the devices come up with that one selected, not the first located one.
+{"do":"wait","role":"list-item","name":"Test's MacBook Air","visible":true,"selected":true,"timeout_ms":15000}
+{"do":"wait","role":"list-item","name":"Test's iPhone","selected":false}
+{"do":"shot","path":"open.png"}
+
+# A second `open ID` reaches the window already open as the application's action: it selects that device.
+{"do":"action","name":"app.show-device","parameter":"'aVBob25lMTUtZml4dHVyZS1kZXZpY2UtaWQ='"}
+{"do":"wait","role":"list-item","name":"Test's iPhone","selected":true}
+{"do":"wait","role":"list-item","name":"Test's MacBook Air","selected":false}
+
+# What is not written as an id, and an id no device has, select nothing else.
+{"do":"action","name":"app.show-device","parameter":"'--help'"}
+{"do":"action","name":"app.show-device","parameter":"'Tm8tc3VjaC1kZXZpY2U='"}
+{"do":"wait","role":"list-item","name":"Test's iPhone","selected":true}
+{"do":"quit"}

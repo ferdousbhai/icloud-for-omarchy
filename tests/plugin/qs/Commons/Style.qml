@@ -8,6 +8,7 @@ QtObject {
   readonly property color hoverFill: "#22ffffff"
   readonly property var font: ({
     family: "monospace",
+    caption: 10,
     bodySmall: 11,
     body: 12,
     display: 24

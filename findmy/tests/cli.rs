@@ -613,6 +613,129 @@ fn no_command_runs_the_app_beside_it() {
     assert_no_command_runs_the_app(env!("CARGO_BIN_EXE_icloud-findmy"), "icloud-findmy");
 }
 
+/// `devices --cached` prints the devices as this computer last heard of them, with when that was, and asks
+/// Apple nothing: what the bar widget's card shows. The file it reads holds no position.
+#[test]
+fn devices_cached_reads_what_was_last_heard_and_asks_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = start();
+    // Nothing heard of yet: said, not an empty list.
+    let out = env.run(&["devices", "--cached", "--json"]);
+    assert_eq!(failure_code(&out), "not_cached");
+    assert!(
+        failure(&out)["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("icloud-findmy devices")
+    );
+    let live = env.json(&["devices", "--json"]);
+    let file = env.data().join("devices.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("latitude") && !text.contains("\"lat\""), "{text}");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    let stored: Value = serde_json::from_str(&text).unwrap();
+    let at = stored["at"].as_i64().unwrap();
+
+    // With the server gone it reads the same devices.
+    let gone = "http://127.0.0.1:9";
+    let out = run_at(gone, env.dir.path(), &["devices", "--cached", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let v = envelope(&out.stdout);
+    let cached = v["data"].as_array().unwrap();
+    assert_eq!(cached.len(), 4);
+    assert!(v["summary"].as_str().unwrap().starts_with("4 devices, as of "), "{v}");
+    for (was, is) in live.as_array().unwrap().iter().zip(cached) {
+        for field in [
+            "id",
+            "name",
+            "model",
+            "class",
+            "battery_percent",
+            "charging",
+            "online",
+            "lost_mode",
+            "can_play_sound",
+            "can_lost_mode",
+        ] {
+            assert_eq!(was[field], is[field], "{field}");
+        }
+        assert_eq!(was["last_fix"]["timestamp_ms"], is["last_fix"]["timestamp_ms"]);
+        assert!(is["last_fix"].get("lat").is_none());
+        assert_eq!(is["as_of_unix"], at);
+        assert!(is["as_of"].as_str().unwrap().ends_with('Z'));
+        assert!(was.get("as_of").is_none());
+    }
+    let out = run_at(gone, env.dir.path(), &["devices", "--cached", "--ids-only"]);
+    assert_eq!(stdout(&out).lines().next(), Some(IPHONE));
+    let out = styled_at(gone, env.dir.path(), &["devices", "--cached"]);
+    let text = stdout(&out);
+    assert!(text.contains("Test's iPhone\t82%\tonline"), "{text}");
+    assert!(text.lines().last().unwrap().starts_with("as of "), "{text}");
+    // It is one thing or the other.
+    for args in [
+        &["devices", "--cached", "--locate"][..],
+        &["devices", "--cached", "--coords"],
+    ] {
+        assert_eq!(failure_code(&env.run(args)), "usage", "{args:?}");
+    }
+    // A file that does not read is none, and the next refresh writes it again.
+    std::fs::write(&file, "half a li").unwrap();
+    assert_eq!(failure_code(&env.run(&["devices", "--cached"])), "not_cached");
+    env.json(&["devices", "--json"]);
+    assert_eq!(
+        env.json(&["devices", "--cached", "--json"]).as_array().unwrap().len(),
+        4
+    );
+}
+
+/// `icloud-findmy open ID` runs the window's binary with `open` and the id, as one argument, for a device this
+/// computer has heard of. Anything else after `open` opens nothing, and nothing of it asks Apple.
+#[test]
+fn open_with_an_id_runs_the_app_at_that_device() {
+    let env = start();
+    let app = env.dir.path().join("icloud-findmy-app");
+    let marker = env.dir.path().join("ran");
+    icloud_app::testing::write_script(
+        &app,
+        &format!("#!/bin/sh\necho \"$#\" \"$@\" > '{}'\nexit 7\n", marker.display()),
+    );
+    let run = |args: &[&str]| {
+        command(
+            env!("CARGO_BIN_EXE_icloud-findmy"),
+            "http://127.0.0.1:9",
+            env.dir.path(),
+        )
+        .args(args)
+        .env("ICLOUD_FINDMY_APP", &app)
+        .output()
+        .unwrap()
+    };
+    // Before any device was heard of, none is known.
+    assert_eq!(failure_code(&run(&["open", MAC])), "not_found");
+    env.json(&["devices", "--json"]);
+    for id in [IPHONE, MAC] {
+        let _ = std::fs::remove_file(&marker);
+        let out = run(&["open", id]);
+        assert_eq!(code(&out), 7, "{id}: {}", stderr(&out));
+        assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), format!("2 open {id}"));
+    }
+    std::fs::remove_file(&marker).unwrap();
+    for (args, wanted) in [
+        (&["open", "Tm8tc3VjaC1kZXZpY2U="][..], "not_found"),
+        (&["open", "Test's iPhone"], "usage"),
+        (&["open", "two words"], "usage"),
+        (&["open", "a;b"], "usage"),
+        (&["open", ""], "usage"),
+        (&["open", IPHONE, MAC], "usage"),
+        (&["open", "--", "-x"], "usage"),
+        (&["open", "-x"], "usage"),
+    ] {
+        let out = run(args);
+        assert_eq!(failure_code(&out), wanted, "{args:?}");
+        assert!(!marker.exists(), "{args:?} opened the window");
+    }
+}
+
 /// `icloud-findmy open` is what the desktop entry runs: it becomes the
 /// window's binary (`$ICLOUD_FINDMY_APP` here, standing in for
 /// /usr/lib/icloud-findmy/icloud-findmy-app), with no arguments, and its

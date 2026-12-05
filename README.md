@@ -63,24 +63,47 @@ the bar's active colour when the Apple sign-in has to be made again (Apple
 ended it, or it ran out) or reminders are due today, with their count beside
 it; plain while all is well; dimmed where nobody has signed in yet.
 
-![The widget in the bar and its card: seven reminders due today](preview.png)
+![The widget in the bar and its card: reminders due today, devices, recent notes and photos, and the apps](preview.png)
 
 A click drops a card from the bar, as Omarchy's own widgets do. Its first
 line says the same: the sign-in when it needs you, and how many reminders
-are due today (the overdue ones among them). Under it are the titles of the
-first five, then a row for each app that is installed (Reminders, iCloud
-Drive, Photos, Notes, Find My): a click opens the app, or for iCloud Drive
-its folder. A dot at the end of a row is the app's health: green working as
-it should, yellow not there yet (syncing, offline, never synced, not set
-up, nobody signed in), red not working (a problem, sync turned off, a
-conflict in a note, a sign-in that ended), with a word for it beside a
-yellow or red one. An app that left iCloud for Omacloud is no longer on the
-card. "Sign in" appears when the sign-in needs it, and opens Apple's own
-sign-in window from a terminal.
+are due today (the overdue ones among them). Under it, each part only when
+there is something for it:
 
-The card shows reminder titles and nothing else of yours: no note, photo,
-place or file name. It never asks for a password, changes nothing, and makes
-no network request of its own.
+- **The first five reminders due.** A click on a title opens that reminder
+  in Reminders. The box before it completes it: the row goes at once, and
+  for a few seconds a line says so with **Undo**; if iCloud could not be
+  told, the row is back and the line says that.
+- **Devices**, as Find My last heard of them, with how long ago that was:
+  each one's name, whether it was online, and its battery, marked when it
+  is under 20% and not charging. Five at most, then how many more. A click
+  opens Find My at that device. The card wakes no device and asks Apple
+  nothing: open Find My for a fresh look.
+- **Recent notes**: the three changed last, by title, with how long ago. A
+  click opens Notes at that note.
+- **Recent photos**: the five newest, as small pictures. A click opens one
+  in your image viewer. A photo whose preview is not on this computer yet
+  is a plain tile until it has been fetched.
+- **A row for each app that is installed** (Reminders, iCloud Drive, Photos,
+  Notes, Find My): a click opens the app, or for iCloud Drive its folder. A
+  dot at the end of a row is the app's health: green working as it should,
+  with what it holds beside it (12 open, 90 files, 1563 items, 99 notes, 4
+  devices); yellow not there yet (syncing, offline, never synced, not set
+  up, nobody signed in); red not working (a problem, sync turned off, a
+  conflict in a note, a sign-in that ended), with a word for it beside a
+  yellow or red one. An app that left iCloud for Omacloud is no longer on
+  the card.
+
+"Sign in" appears when the sign-in needs it, and opens Apple's own sign-in
+window from a terminal; until then the card shows no device, note or photo.
+
+The card shows titles of reminders and notes, names of devices and previews
+of photos, and nothing else of yours: no note's text, no place, no file
+name. It never asks for a password. It changes one thing, a reminder you
+tick, and makes two kinds of network request: that tick (and its undo), and
+the preview of a newest photo that is not on this computer yet (each photo
+once, a round of them no more often than every ten minutes, and only while
+signed in).
 
 ```bash
 omarchy plugin add https://github.com/ferdousbhai/icloud-for-omarchy.git --enable   # add it to the bar
@@ -96,10 +119,14 @@ apps leave in `$XDG_RUNTIME_DIR/icloud/` and watches them, with no timer:
 `session.json`, written by the sign-in daemon whenever the sign-in changes,
 and `reminders.json`, written by Reminders' timer each minute (both from
 version 0.15.0 on; with older packages the reminders are not counted).
-It runs `icloud-session --quiet status` once as it starts, and
-`icloud-drive --quiet status`, `icloud-photos --quiet status` and
-`icloud-notes --quiet status` each time the card opens; none of the four
-reaches the network. The files' shapes are
+It runs `icloud-session --quiet status` once as it starts, and each time
+the card opens `icloud-drive --quiet status`, `icloud-photos --quiet
+status`, `icloud-notes --quiet status`, `icloud-findmy --quiet devices
+--cached`, `icloud-notes --quiet list --limit 3` and `icloud-photos --quiet
+list --limit 5`; none of the seven reaches the network. The boxes, the
+devices, the notes, the photos and a click that opens one item need the
+packages that come after 0.15.5; with older ones the card shows the titles
+and the apps as before. The files' shapes are
 in [docs/CLI.md](docs/CLI.md#status-files-for-the-bar-widget), and
 `tests/plugin_test.sh` runs the widget with no display on made-up data.
 

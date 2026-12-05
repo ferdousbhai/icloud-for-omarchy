@@ -98,6 +98,8 @@ pub struct Window {
     history: SharedHistory,
     devices: RefCell<Vec<Device>>,
     selected: RefCell<Option<String>>,
+    /// The device `open ID` asked for before the first devices arrived.
+    asked: RefCell<Option<String>>,
     /// The selected device's name, shown while it is unavailable.
     selected_name: RefCell<String>,
     /// A refresh is in flight.
@@ -297,6 +299,12 @@ impl Window {
                 {
                     eprintln!("icloud-findmy: could not save history: {e}");
                 }
+                // The devices as heard of now, for `devices --cached` and the bar widget's card.
+                if let Some(path) = icloud_findmy::seen::default_path()
+                    && let Err(e) = icloud_findmy::seen::save(&path, &devices, icloud_session::time::now_ms() / 1000)
+                {
+                    eprintln!("icloud-findmy: could not save the devices: {e}");
+                }
                 Ok::<_, findme::Error>(devices)
             },
             move |result| {
@@ -374,6 +382,9 @@ impl Window {
         // Keep the selection even if the device left the list (it shows as
         // unavailable, and comes back if the device does); with nothing
         // selected yet, pick the first located device.
+        if let Some(asked) = self.asked.take().filter(|id| devices.iter().any(|d| &d.id == id)) {
+            *self.selected.borrow_mut() = Some(asked);
+        }
         let kept = self.selected.borrow().clone();
         let vanished = kept.as_ref().is_some_and(|id| {
             self.devices.borrow().iter().any(|d| &d.id == id) && !devices.iter().any(|d| &d.id == id)
@@ -444,6 +455,19 @@ impl Window {
         }
         self.load_trail_if_needed(&d);
         self.update_actions();
+    }
+
+    /// `icloud-findmy open ID`: the device selected, as a click on its row
+    /// selects it. Before the first answer the list is empty: the id is
+    /// kept, and the devices that arrive are shown with it selected and the
+    /// map on it ([`Window::show_devices`]). One no device has selects
+    /// nothing.
+    pub fn show_device(self: &Rc<Self>, id: &str) {
+        if self.devices.borrow().iter().any(|d| d.id == id) {
+            self.select(id);
+        } else if self.devices.borrow().is_empty() {
+            *self.asked.borrow_mut() = Some(id.to_owned());
+        }
     }
 
     /// A list row was clicked or had Enter pressed: it is already selected
@@ -779,6 +803,7 @@ fn build(app: &gtk::Application, list: Rc<DeviceList>, map: Rc<DeviceMap>, banne
         history: Arc::default(),
         devices: RefCell::default(),
         selected: RefCell::default(),
+        asked: RefCell::default(),
         selected_name: RefCell::default(),
         busy: Cell::new(false),
         refresh_queued: Cell::new(None),

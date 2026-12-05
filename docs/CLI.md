@@ -14,8 +14,8 @@ is the short version for an agent.
 | `icloud-notes <command>` | icloud-notes | the Notes app: the vault `~/Documents/Notes`, its rules and its lock |
 | (`icloud-notes-sync`) | icloud-notes | the sync engine under Notes, installed off PATH at `/usr/lib/icloud-notes/icloud-notes-sync`; reached through `icloud-notes`, run directly only for development |
 | `icloud-photos <command>` | icloud-photos | the Photos app: catalog, downloads, uploads, deletes; `leave` hands the library folder to Omacloud for good |
-| `icloud-findmy <command>` | icloud-findmy | the Find My app: devices, locate, sound, Lost Mode, history |
-| `icloud-reminders <command>` | icloud-reminders | the Reminders app: `list` and `show` (the reminders this computer holds, read only), `sync` (iCloud and the Markdown lists in `~/Documents/Reminders`, where reminders are changed); `background` is its notification timer; `leave` hands the folder to Omacloud for good |
+| `icloud-findmy <command>` | icloud-findmy | the Find My app: devices (also as last heard, with no request), locate, sound, Lost Mode, history |
+| `icloud-reminders <command>` | icloud-reminders | the Reminders app: `list` and `show` (the reminders this computer holds, read only), `done` and `undone` (one reminder's check box), `sync` (iCloud and the Markdown lists in `~/Documents/Reminders`, where reminders are otherwise changed); `background` is its notification timer; `leave` hands the folder to Omacloud for good |
 | `icloud-drive <command>` | icloud-drive | the sync of the folder `~/iCloud Drive`: status, a sync now, on and off; `list`, `show` and `open` name its files and open one (no window) |
 
 `icloud-notes`, `icloud-photos`, `icloud-findmy` and `icloud-reminders`
@@ -27,13 +27,14 @@ id, Hyprland's `class`). The CLIs link no GTK; the windows are separate
 binaries the package installs off `PATH`, as
 `/usr/lib/<name>/<name>-app` (`/usr/bin/<name>-app` is kept as a link to
 it). `open` with an item's id opens that item, and is what a card of the
-item runs (Ghost, as `<command> open <id>`, the id one argument): `icloud-notes
-open Notes/Groceries.md` and `icloud-reminders open ID` show the note or the
-reminder in the window, which comes forward and moves to it when it is open
-already; `icloud-photos open <id>` opens one photo in the default app
+item runs (Ghost, and the bar widget's card, as `<command> open <id>`, the id
+one argument): `icloud-notes open Notes/Groceries.md`, `icloud-reminders open
+ID` and `icloud-findmy open ID` show the note, the reminder or the device in
+the window, which comes forward and moves to it when it is open already; `icloud-photos open <id>` opens one photo in the default app
 (`--medium` without an id is a `usage` error), and `icloud-drive open PATH`
 one file, iCloud Drive having no window. The id is the one the command's `list` prints and its
-line of `GHOST_SOURCES` records. What is not written as an id is a `usage`
+line of `GHOST_SOURCES` records (Find My's is the one `devices` prints, and
+`open ID` knows the devices `devices --cached` does). What is not written as an id is a `usage`
 error and an id nothing has is `not_found`; both exit 1 and open nothing.
 Contacts is
 [Cloud Contacts](https://github.com/ferdousbhai/cloud-contacts) now
@@ -55,7 +56,7 @@ timer's sync). All of it is new, in the app binary: see
 | In the window | Command | |
 |---|---|---|
 | Folder list with recursive note counts | `icloud-notes folders` | added |
-| Note list: title, preview, date, badges (new, conflict, read-only, ...) | `icloud-notes list [--folder F] [--flag FLAG]` | added |
+| Note list: title, preview, date, badges (new, conflict, read-only, ...) | `icloud-notes list [--folder F] [--flag FLAG] [--limit N]` | added |
 | Search box (text matches; the window adds Recall's related notes, not the CLI, and reads only the first 2000 notes, where the CLI reads them all) | `icloud-notes search QUERY` | added |
 | Open a note: text, attachments, read-only reason | `icloud-notes read NOTE [--raw]` | added |
 | The window at one note | `icloud-notes open PATH` (the note's path in the vault with its `.md`, as `list` gives it: the window opens, or the one open on the vault comes forward, with that note open) | added |
@@ -118,7 +119,8 @@ timer's sync). All of it is new, in the app binary: see
 
 | In the window | Command | |
 |---|---|---|
-| Device list: model, battery, online, Lost Mode | `icloud-findmy devices` | existed |
+| Device list: model, battery, online, Lost Mode | `icloud-findmy devices`; `icloud-findmy devices --cached` for the list as last heard, with no request to Apple | existed |
+| The window at one device | `icloud-findmy open ID`: that device chosen in the list | added |
 | Map pins | `icloud-findmy devices --coords` | existed |
 | Refresh (Ctrl+R; every 60 s while shown) | `icloud-findmy devices --locate`; the cadence is the caller's | existed |
 | Select a device for a fresh fix | `icloud-findmy locate NAME\|ID [--wait SECS]` | existed |
@@ -134,7 +136,9 @@ timer's sync). All of it is new, in the app binary: see
 Reminders are changed as Markdown files, one per list, in
 `~/Documents/Reminders` (the format is in [icloud-reminders](#icloud-reminders)
 below); `sync` applies the files' edits at once. `list` and `show` print the
-reminders this computer holds, with the ids `open` takes, and change nothing.
+reminders this computer holds, with the ids `open`, `done` and `undone` take,
+and change nothing. `done ID` and `undone ID` are the check box alone, for
+what has a reminder's id and no file open (the bar widget's card).
 
 | In the window | Command |
 |---|---|
@@ -142,7 +146,7 @@ reminders this computer holds, with the ids `open` takes, and change nothing.
 | The window at one reminder | `icloud-reminders open ID`: its list chosen, Show Completed on for a completed one, the keyboard on its row |
 | New reminder line (title, due) | add a line `- [ ] TITLE 📅 WHEN` to the list's file |
 | Edit dialog: title, due date, notes | change the line, its `📅 WHEN`, the indented lines under it |
-| Check box | `- [ ]` ↔ `- [x]` |
+| Check box | `- [ ]` ↔ `- [x]`; or `icloud-reminders done ID` / `icloud-reminders undone ID` |
 | Edit dialog: Delete | remove the line |
 | Sync (Ctrl+R; every 60 s while shown) | `icloud-reminders sync [--full]` (also sends the files' edits now; otherwise the timer does within a minute) |
 | What falls due, for a program that reads a pipe | `icloud-reminders watch`: stays running and prints one JSON object a line, `{source: "reminders", id, at, from, title, text, all_day}` (`at` in Unix ms, `from` the list), as each open reminder falls due; `--since <unix ms>` also prints what fell due since then (12 hours back at most). It only reads what the timer keeps: no sync, no notification, nothing saved |
@@ -355,7 +359,7 @@ are for people. Remediation commands (`run icloud-session sign-in`) are in
 | icloud-notes-sync | `status`, `push` (and `--dry-run`): entry files; `restore`: the file; `history`: epoch or snapshot ids | `status`, `push`: entries; `pull`: changes; `history`: rows; `vault-info`: tracked notes |
 | icloud-photos | `albums`: album ids; `list`, `search`, `info`, `thumb`, `open`, `copy`, `wallpaper`: item ids; `download`, `delete`, `restore`: the ids that succeeded; `upload`: the new asset ids (duplicates included) | the same ids, counted; `prune-cache`: files removed |
 | icloud-findmy | `devices`, `locate`, `play-sound`, `lost-mode`: device ids | `devices`: devices; `history`: positions; `prune-history`: positions deleted |
-| icloud-reminders | `list`, `show`: reminder ids; `background`: the reminders it notified about | `list`: reminders; `sync`: records changed; `background`: notifications sent |
+| icloud-reminders | `list`, `show`, `done`, `undone`: reminder ids; `background`: the reminders it notified about | `list`: reminders; `done`, `undone`: reminders changed (0 when it was so already); `sync`: records changed; `background`: notifications sent |
 | icloud-drive | `list`, `show`, `open`: item paths; `sync`: one line per change made (or planned) | `list`: items; `sync`: changes made (or planned) |
 
 ### Exit codes
@@ -428,9 +432,9 @@ they fail with the engine's codes, below.
 | Kind | Codes |
 |---|---|
 | other | `unsupported`, `no_fix` (no fresh fix in time), `cancelled`, `io`, `error`, `http` (a 4xx) |
-| usage | `usage` (also `play-sound`/`lost-mode` without `--yes` when nobody can be asked), `ambiguous` (the hint lists the matches: use the ID) |
+| usage | `usage` (also `play-sound`/`lost-mode` without `--yes` when nobody can be asked; `open` with what is not written as a device's id), `ambiguous` (the hint lists the matches: use the ID) |
 | a person acts | `sign_in_required`, `find_my_auth_required` (`icloud-session authorize-find-my`, or `set-password` once), `find_my_unavailable` (Find My is not on for this Apple ID), `session_rejected` |
-| not found | `not_found` (no device matches; the hint lists them) |
+| not found | `not_found` (no device matches; the hint lists them; also `open` with an id of no device heard of here), `not_cached` (`devices --cached` before any device was heard of on this computer: run `icloud-findmy devices` once) |
 | unavailable | `offline`, `network`, `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx) |
 
 **icloud-reminders**
@@ -438,9 +442,9 @@ they fail with the engine's codes, below.
 | Kind | Codes |
 |---|---|
 | other | `io`, `error` (also a record or zone CloudKit refused), `read_only` (someone else's, shared with you: their list to rename or delete, or one they shared view-only), `http` (a 4xx), `folder_unsettled` (`leave` found the folder not in step with iCloud: nothing was left), `omacloud`/`omacloud_<code>` (`leave`: Omacloud failed, with its own code); also `sync` with its data when the folder step reported a problem (`folder.restored` or `folder.warnings` not empty) |
-| usage | `usage` (also `leave` without `--yes` where nobody can be asked; `show` or `open` with what is not written as a reminder's id) |
-| a person acts | `sign_in_required`, `session_rejected`; `left_icloud` (`sync` once the reminders left iCloud on this computer); `leave`'s `omacloud_missing` (install Omacloud), `omacloud_not_set_up` (`omacloud init`), `omacloud_folder_off` (Omacloud does not sync `~/Documents` here: `omacloud folders add ~/Documents`) |
-| not found | `not_found` (also `show` or `open` with an id no reminder has, and `list --list` with a name no list has) |
+| usage | `usage` (also `leave` without `--yes` where nobody can be asked; `show`, `open`, `done` or `undone` with what is not written as a reminder's id) |
+| a person acts | `sign_in_required`, `session_rejected`; `left_icloud` (`sync`, `done` or `undone` once the reminders left iCloud on this computer: tick the line in the file); `leave`'s `omacloud_missing` (install Omacloud), `omacloud_not_set_up` (`omacloud init`), `omacloud_folder_off` (Omacloud does not sync `~/Documents` here: `omacloud folders add ~/Documents`) |
+| not found | `not_found` (also `show`, `open`, `done` or `undone` with an id no reminder has, and `list --list` with a name no list has) |
 | unavailable | `offline` (no network), `network` (a connection that failed), `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx) |
 
 `background` exits 0 when its sync fails and says so in `sync_error`: a
@@ -694,6 +698,8 @@ $ icloud-findmy --quiet locate "iphone" --wait 30
 {"id":"aVBo...","name":"Dous's iPhone",...,"last_fix":{...,"lat":60.17,"lon":24.94}}
 $ icloud-findmy --quiet play-sound "iphone" --yes
 {"action":"play_sound","device":{"id":"aVBo...","name":"Dous's iPhone"}}
+$ icloud-findmy --quiet devices --cached
+[{"id":"aVBo...","name":"Dous's iPhone",...,"as_of":"2026-09-30T09:59:37Z","as_of_unix":1790762377}]
 ```
 
 - A device is named by its ID or its name, ignoring case; a unique part of
@@ -701,6 +707,14 @@ $ icloud-findmy --quiet play-sound "iphone" --yes
 - `devices` shows what Apple last heard; `--locate` asks every device to
   report first (it wakes them). Coordinates are printed only with
   `--coords`. Positions are stored in the history as the app stores them.
+- `devices --cached` asks Apple nothing: it prints the devices of the last
+  refresh on this computer, the window's or a command's, each with `as_of`
+  and `as_of_unix`, when that was. They are kept beside the history, in
+  `devices.json` (private as the history is: name, model, battery, online,
+  when the last fix was; never where). Before any refresh it is
+  `not_cached`. It takes neither `--locate` nor `--coords`.
+- `open ID` opens the window at that device (see the top of this page);
+  the id is checked against the same file, with no request.
 - `locate` asks for fresh fixes (the request goes to every device, as
   `--locate` does, and wakes them) and waits (30 s unless `--wait SECS`)
   until one from the named device newer than its last arrives, then prints
@@ -783,6 +797,8 @@ $ icloud-reminders --quiet list --list Groceries
 [{"id":"1F2E3D4C-0000-4000-8000-000000000000","title":"Milk","list":"Groceries","due":"2026-11-18 09:00",
   "due_at":1794992400000,"all_day":false,"priority":"high","flagged":true,"tags":["dairy"],
   "notes":"Oat, 2 cartons","subtasks":[],"parent":null,"done":false}]
+$ icloud-reminders --quiet done 1F2E3D4C-0000-4000-8000-000000000000
+{"id":"1F2E3D4C-0000-4000-8000-000000000000","title":"Milk","list":"Groceries","done":true,"changed":true}
 ```
 
 - `list` prints the open reminders, the due ones soonest first, then the
@@ -801,6 +817,13 @@ $ icloud-reminders --quiet list --list Groceries
 - `open ID` opens the window at that reminder (see the top of this page).
   Once the reminders left iCloud the window only says where the files are,
   and `open ID` opens it as that.
+- `done ID` completes that one reminder in iCloud at once, and `undone ID`
+  reopens it: one write, no sync of anything else, and no file edited (the
+  timer writes the list's file within a minute). One that is so already is
+  left as it is, with `changed: false` and exit 0. Both rewrite the bar
+  widget's status file, so its card agrees at once. Neither records
+  anything in `GHOST_SOURCES`. Once the reminders left iCloud both are
+  `left_icloud`: tick the line in the file.
 
 Reminders are changed in `~/Documents/Reminders`: one Markdown
 file per list, named after it (`Groceries.md`; a `/` in the name becomes
@@ -1065,9 +1088,9 @@ mode progress goes to stderr as `icloud-notes:progress:...` lines.
 | `status` | `{signed_in, sign_in_error, mock, catalog, catalog_exists, assets, albums, downloaded, last_sync, last_sync_unix, incremental_sync_ready, library_dir, cache_dir, settings, download_mode, left}`: `left` is `{at, folder}` once Photos left iCloud here, else null |
 | `sync` | `{mode:"full"\|"incremental", assets, removed, albums, fell_back}` |
 | `albums` | `[{id, name, count}]` |
-| `list` | `[{id, filename, created, created_unix, kind:"photo"\|"video"\|"live"\|"screenshot", size, width, height, local_path, live_path, favorite, duration, title, caption, keywords:[word], latitude, longitude}]`: `duration` a video's seconds, else null; `title` (the title Photos on a Mac gives) and `caption` null when there is none; `latitude` and `longitude` in degrees, null for an item that does not say where it was taken |
+| `list` | `[{id, filename, created, created_unix, kind:"photo"\|"video"\|"live"\|"screenshot", size, width, height, local_path, live_path, thumb_path, favorite, duration, title, caption, keywords:[word], latitude, longitude}]`: `duration` a video's seconds, else null; `title` (the title Photos on a Mac gives) and `caption` null when there is none; `latitude` and `longitude` in degrees, null for an item that does not say where it was taken; `thumb_path` the item's preview in the cache, null until `thumb` or the window fetched it |
 | `search` | `list`'s rows; with `--near` each also has `distance_km` |
-| `info` | a `list` row plus `{master_id, deleted, change_tag, original_type, live_type, thumb_path, medium_path, albums:[{id, name}]}` |
+| `info` | a `list` row plus `{master_id, deleted, change_tag, original_type, live_type, medium_path, albums:[{id, name}]}` |
 | `thumb` | `{id, path, cache_path}` |
 | `download` | `[{id, path, live_path, live_error} \| {id, error}]`, one per id asked for, in order |
 | `open` | `{id, path, opened}` |
@@ -1086,6 +1109,7 @@ mode progress goes to stderr as `icloud-notes:progress:...` lines.
 | Command | `data` |
 |---|---|
 | `devices`, `locate` | `[{id, name, model, class, battery_percent, charging, online, lost_mode, can_play_sound, can_lost_mode, last_fix:{time, timestamp_ms, age_secs, accuracy_m, is_old, lat?, lon?} \| null}]` (`last_fix` is `null` for a device with no fix; `locate`: one object, with coordinates) |
+| `devices --cached` | the same rows, never with `lat` or `lon`, each with `{as_of, as_of_unix}`: when Apple was last asked, in RFC 3339 and in Unix seconds |
 | `play-sound`, `lost-mode` | `{action:"play_sound"\|"lost_mode", device:{id, name}}` |
 | `history` | `{device:{id, name}, since, points:[{time, timestamp, lat, lon, accuracy_m, battery_percent}]}` |
 | `prune-history` | `{deleted, remaining, retention_days}` |
@@ -1111,6 +1135,7 @@ Its error codes are in the table under [Error codes](#error-codes).
 |---|---|
 | `list` | `[reminder]`; a reminder is `{id, title, list, due \| null, due_at \| null, all_day, priority \| null, flagged, tags:[name], notes, subtasks:[{id, title, done}], parent \| null, done}`: `list` the list's name, `due` a date or a date and time here (`2026-10-10`, `2026-10-10 17:30`), `due_at` that instant in Unix milliseconds (an all-day one's day start), `priority` `high`, `medium` or `low`, `parent` the id of the reminder it is a subtask of |
 | `show` | the reminder |
+| `done`, `undone` | `{id, title, list, done, changed}`: `done` as it now is, `changed` false when it was so already; `warning` when the status file for the bar could not be rewritten |
 | `sync` | `{lists, shared_lists, reminders, changed, full, folder}` (`lists` counts every list; `shared_lists` those of them someone else shared with you, whose files never delete): `folder` is `{added, edited, deleted, written:[file], restored:[{list, file, kept}], warnings:[text], lists_created:[name], lists_renamed:[{from, to}], lists_deleted:[{list, file, reminders}], lists_kept:[{list, file, why}]}`, what the files in `~/Documents/Reminders` changed in iCloud, the files written, the files put back because they no longer listed `kept` reminders that were most of their list, each problem (a list whose run failed, a conflict copy removed unread or left, a file of a deleted list left, a new file not made into a list or still settling, a removed list file written back), the lists made from new files, renamed after their files, and deleted with their removed files (`reminders`: how many went with it), and the lists whose removed file was written back instead (`why`); or null with no home directory. Exit 1 with the data when `restored` or `warnings` is not empty |
 | `background` | `{synced, sync_error, notified:[{id, title}], folder}`; exit 0 also when the sync failed (`sync_error` says why). `folder` as for `sync` (null when changed files are waiting for a sync; a new file still settling is not named here); a folder run that failed is one entry in its `warnings` |
 | `background` (after `leave`) | `{synced: false, sync_error: null, notified:[{list, title}], folder: null, left: true, pinned:[file]}`: no request to iCloud; `pinned` names the files whose relative due dates were written as dates |
@@ -1129,12 +1154,18 @@ are added, never renamed.
 | File | Written by | Shape |
 |---|---|---|
 | `session.json` | icloud-sessiond, as it starts and whenever one of these changes | `{signed_in, signing_in, expires_at, signed_out, at}`: `expires_at` in Unix seconds, 0 when unknown or signed out; `signed_out` is true when the sign-in ended without `icloud-session sign-out` (Apple ended the session, the keyring lost it), false before anyone signed in and after a sign-out that was asked for |
-| `reminders.json` | `icloud-reminders background` (the timer, each minute), on the default data directory only: a run with `--data-dir` writes none | `{due, titles, at}`: `due` counts the open reminders due by the end of today, the overdue ones among them; `titles` are the first 5 of them, soonest first, each one line of at most 80 characters. Also written once the reminders left iCloud, from the files |
+| `reminders.json` | `icloud-reminders background` (the timer, each minute) and `done` / `undone` as they change one, on the default data directory only: a run with `--data-dir` writes none | `{due, titles, items, open, at}`: `due` counts the open reminders due by the end of today, the overdue ones among them; `titles` are the first 5 of them, soonest first, each one line of at most 80 characters; `items` are the same five as `{id, title}`, `id` the one `open`, `done` and `undone` take, left out where the reminder has none; `open` counts every open reminder. Also written once the reminders left iCloud, from the files: then no item has an id and there is no `open` |
 
 A `reminders.json` older than five minutes is one whose timer stopped. There
 is none for Notes, Photos, Find My or iCloud Drive: the widget asks
-`icloud-drive --quiet status`, `icloud-photos --quiet status` and
-`icloud-notes --quiet status` when its card opens.
+`icloud-drive --quiet status`, `icloud-photos --quiet status`,
+`icloud-notes --quiet status`, `icloud-findmy --quiet devices --cached`,
+`icloud-notes --quiet list --limit 3` and `icloud-photos --quiet list
+--limit 5` when its card opens, none of which reaches the network. What it
+runs that does: `icloud-reminders --quiet done ID` and `undone ID` for a
+box ticked on the card, and `icloud-photos --quiet thumb ID` for a newest
+photo with no preview in the cache yet, each photo once and a round of them
+no more often than every ten minutes, only while signed in.
 
 ## Recipes
 

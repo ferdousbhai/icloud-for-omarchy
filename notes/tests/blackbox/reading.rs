@@ -320,6 +320,32 @@ fn list_describes_every_note_newest_first() {
     assert_eq!(lines[4].split('\t').collect::<Vec<_>>()[3], "read-only");
 }
 
+/// `--limit N` is the first N of what `list` would print: at the root, the notes changed last, which is what
+/// the bar widget's card asks for.
+#[test]
+fn list_stops_at_a_limit() {
+    let Some(w) = World::seeded() else { return };
+    let recent = w.json(["list", "--limit", "3"]);
+    assert_eq!(column(&recent.ok(), "path"), &World::SEEDED[..3]);
+    assert_eq!(recent.summary(), "3 notes");
+    assert_eq!(w.run(["list", "--limit", "3", "--count"]).out, "3\n");
+    assert_eq!(
+        w.run(["list", "--limit", "2", "--ids-only"]).out,
+        format!("{}\n{}\n", World::SEEDED[0], World::SEEDED[1])
+    );
+    // With the other two: the first of what they leave.
+    assert_eq!(
+        column(&w.json(["list", "--flag", "conflict", "--limit", "1"]).ok(), "path"),
+        ["Work/Tangle.md"]
+    );
+    // More than there are is all of them, and none is none.
+    assert_eq!(w.json(["list", "--limit", "99"]).ok().as_array().unwrap().len(), 7);
+    assert_eq!(w.json(["list", "--limit", "0"]).ok(), json!([]));
+    for bad in ["-1", "three", "1.5", ""] {
+        w.run(["list", "--limit", bad]).fails("usage");
+    }
+}
+
 #[test]
 fn list_takes_a_folder_with_what_is_below_it() {
     let Some(w) = World::seeded() else { return };

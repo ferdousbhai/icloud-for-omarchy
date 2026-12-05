@@ -136,9 +136,9 @@ enum Command {
     ///
     /// JSON: the items as `list` gives them: [{id, filename, created,
     /// created_unix, kind ("photo", "video", "live", "screenshot"), size,
-    /// width, height, local_path, live_path, favorite, duration (a video's
-    /// seconds) | null, title | null, caption | null, keywords: [word],
-    /// latitude | null, longitude | null, distance_km (with --near)}]
+    /// width, height, local_path, live_path, thumb_path, favorite, duration
+    /// (a video's seconds) | null, title | null, caption | null, keywords:
+    /// [word], latitude | null, longitude | null, distance_km (with --near)}]
     ///
     /// Examples:
     ///   icloud-photos search --favorite --limit 20
@@ -775,6 +775,8 @@ fn row_json(r: &Row) -> Value {
         "height": r.h,
         "local_path": existing(&r.local_path),
         "live_path": existing(&r.live_path),
+        // The preview already in the cache, if any: `thumb` fetches one.
+        "thumb_path": existing(&r.thumb_path),
         "favorite": r.details.favorite,
         "duration": seconds(r),
         "title": r.details.title,
@@ -1003,7 +1005,6 @@ fn info(ctx: &Ctx, id: &str) -> Res<Response> {
     v["change_tag"] = json!(r.change_tag);
     v["original_type"] = json!(r.orig_type);
     v["live_type"] = json!(r.live_type);
-    v["thumb_path"] = json!(existing(&r.thumb_path));
     v["medium_path"] = json!(existing(&r.medium_path));
     v["albums"] = albums
         .iter()

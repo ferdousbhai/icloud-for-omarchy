@@ -153,7 +153,7 @@ fn usage_errors_name_what_is_wrong() {
         (&["status", "--folder", "Notes"], "status does not take --folder"),
         (
             &["list", "extra"],
-            "usage: icloud-notes list [--folder F] [--flag FLAG]",
+            "usage: icloud-notes list [--folder F] [--flag FLAG] [--limit N]",
         ),
         (&["read"], "usage: icloud-notes read NOTE [--raw]"),
         (&["attach", "alpha"], "usage: icloud-notes attach NOTE FILE [--push]"),

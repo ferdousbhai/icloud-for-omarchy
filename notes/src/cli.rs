@@ -92,9 +92,10 @@ fn error(message: impl Into<String>) -> CliError {
 /// The five global output flags, strongest first: they combine, and the
 /// strongest wins (then text on a terminal, the envelope when piped).
 const OUTPUT_FLAGS: [&str; 5] = ["--ids-only", "--count", "--quiet", "--json", "--styled"];
-const VALUED: [&str; 9] = [
+const VALUED: [&str; 10] = [
     "--folder",
     "--flag",
+    "--limit",
     "--body",
     "--file",
     "--in",
@@ -1154,6 +1155,12 @@ fn list(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
         None => String::new(),
     };
     let flag = a.value("--flag");
+    let limit = match a.value("--limit") {
+        Some(given) => to_int(given)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| usage_error(format!("--limit wants a whole number, not \"{given}\"")))?,
+        None => usize::MAX,
+    };
     let mut items = Vec::new();
     let mut lines = Vec::new();
     let mut ids = Vec::new();
@@ -1161,6 +1168,9 @@ fn list(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     for note in scan_notes(b, &folder) {
         if flag.is_some_and(|flag| !note.flags.contains(&flag)) {
             continue;
+        }
+        if shown.len() >= limit {
+            break;
         }
         items.push(note.json());
         ids.push(note.path());

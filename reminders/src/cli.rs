@@ -3,7 +3,9 @@
 //! (the folder's code is [`folder`]; reading and changing reminders is done
 //! in those files), `icloud-reminders list` and `show` print the reminders
 //! this computer holds, each with the id `open` takes ([`crate::shown`];
-//! they read only, and sync nothing), `icloud-reminders background` is what
+//! they read only, and sync nothing), `icloud-reminders done` and `undone`
+//! complete and reopen one by that id (the one change made here and not in a
+//! file: what the bar widget's card runs), `icloud-reminders background` is what
 //! the systemd timer runs, `icloud-reminders leave` hands the folder to Omacloud for good
 //! (after which `sync` refuses and `background` notifies from the files
 //! alone, [`crate::files`]), and with no command it opens the app. Output
@@ -71,6 +73,8 @@ list and show print the reminders this computer holds (as last synced; a
 file changed in the last minute may not be in yet), each with an id, and
 change nothing: for finding one without reading every file, and for
 `icloud-reminders open ID`, which shows that reminder in the window.
+done ID completes that reminder in iCloud at once and undone ID reopens
+it, without a file being edited; the timer brings the file in step.
 
 A record this version cannot read is skipped, named on stderr (and as
 warning in sync's and background's data), and kept as last synced; the
@@ -79,9 +83,10 @@ rest syncs.
 Output: human-readable text on a terminal, a JSON envelope
 {\"ok\":true,\"data\",\"summary\",\"meta\"?} when piped. --json forces the
 envelope, --styled text, --quiet prints only the data, --ids-only the ids
-(background: the notified reminders'; list, show: the reminders'), --count
-the number of results (changed records for sync; notified for background;
-reminders for list). Flags combine:
+(background: the notified reminders'; list, show, done, undone: the
+reminders'), --count the number of results (changed records for sync;
+notified for background; reminders for list; 1 or 0 changed for done and
+undone). Flags combine:
 ids-only > count > quiet > json > styled. A failure prints nothing on stdout: it is
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
 stderr, or error:/hint: lines on stderr in text mode.
@@ -204,6 +209,41 @@ enum Command {
     ///   icloud-reminders show 1F2E3D4C-0000-4000-8000-000000000000
     #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
     Show {
+        /// The reminder, by the id list gives.
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+    /// Complete one reminder, by the id list gives
+    ///
+    /// What ticking its box in the window does: one write to iCloud, now.
+    /// Its line in ~/Documents/Reminders is ticked by the timer within a
+    /// minute. A reminder completed already is left as it is (changed:
+    /// false, nothing sent). `undone ID` is the way back. The bar widget's
+    /// card runs this for the box beside a due reminder. Once the reminders
+    /// left iCloud it is refused (left_icloud): tick the line in the file.
+    ///
+    /// JSON: {id, title, list, done: true, changed, warning?}
+    ///
+    /// Examples:
+    ///   icloud-reminders done 1F2E3D4C-0000-4000-8000-000000000000
+    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
+    Done {
+        /// The reminder, by the id list gives.
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+    /// Reopen one completed reminder, by the id list gives
+    ///
+    /// The way back from done: one write to iCloud, now, and none for a
+    /// reminder that is open already (changed: false). Its id is the same
+    /// as before it was completed; `list --done` names the completed ones.
+    ///
+    /// JSON: {id, title, list, done: false, changed, warning?}
+    ///
+    /// Examples:
+    ///   icloud-reminders undone 1F2E3D4C-0000-4000-8000-000000000000
+    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
+    Undone {
         /// The reminder, by the id list gives.
         #[arg(value_name = "ID")]
         id: String,
@@ -401,6 +441,9 @@ impl Cli<'_> {
                 self.list(&filter, limit, left.as_ref())
             }
             (Command::Show { id }, left) => self.show(&id, left.as_ref()),
+            (Command::Done { .. } | Command::Undone { .. }, Some(left)) => Err(leave::left_error("Reminders", &left)),
+            (Command::Done { id }, None) => self.tick(&id, true),
+            (Command::Undone { id }, None) => self.tick(&id, false),
             (Command::Leave { yes }, left) => self.leave(yes, left),
             (Command::Sync { .. }, Some(left)) => Err(leave::left_error("Reminders", &left)),
             (Command::Background { .. }, Some(left)) => self.background_files(&left.folder),
@@ -752,7 +795,8 @@ impl Cli<'_> {
             files::pin_folder(dir, &now).map_err(file)?
         };
         let items = files::open_due(dir, &now).map_err(file)?;
-        self.tell_bar(items.iter().map(|r| (r.title.as_str(), r.at)), &now);
+        // A file's line has no id a command takes: its title opens the app.
+        self.tell_bar(items.iter().map(|r| (None, r.title.as_str(), r.at)), None, &now);
         let _lock = store.lock().map_err(file)?;
         let previous = store.waiting().map_err(file)?;
         let (fire, mut next) = files::due_now(items, &previous, now.timestamp().as_millisecond());
@@ -794,10 +838,66 @@ impl Cli<'_> {
 
     /// What the bar widget shows of the reminders, left each minute.
     /// Never worth failing the timer for.
-    fn tell_bar<'r>(&self, open: impl Iterator<Item = (&'r str, i64)>, now: &jiff::Zoned) {
+    fn tell_bar<'r>(&self, dated: impl Iterator<Item = crate::bar::Due<'r>>, open: Option<usize>, now: &jiff::Zoned) {
         if self.bar {
-            let _ = icloud_app::bar::write("reminders", crate::bar::line(open, now));
+            let _ = icloud_app::bar::write("reminders", crate::bar::line(dated, open, now));
         }
+    }
+
+    /// [`Cli::tell_bar`] of the cache's open reminders: the timer's line, and `done`'s and `undone`'s.
+    fn tell_bar_of(&self, cache: &Cache) {
+        let open: Vec<&crate::model::Reminder> = cache.reminders.values().filter(|r| !r.completed).collect();
+        self.tell_bar(
+            open.iter().filter_map(|r| {
+                Some((
+                    Some(r.uuid()),
+                    r.title.as_str(),
+                    r.due.as_ref()?.instant(&self.local).as_millisecond(),
+                ))
+            }),
+            Some(open.len()),
+            &jiff::Timestamp::now().to_zoned(self.local.clone()),
+        );
+    }
+
+    /// `done ID` and `undone ID`: see [`Command::Done`]. One write to iCloud,
+    /// as the window's checkbox makes it, and none when the reminder is as
+    /// asked already.
+    fn tick(&self, id: &str, done: bool) -> Outcome {
+        if !shown::valid_id(id) {
+            return Err(usage(format!("{id:?} is not a reminder's id")).hint(ID_HINT));
+        }
+        let cache = self.svc.cache().map_err(cloud_error)?;
+        let record = format!("Reminder/{id}");
+        let Some(r) = cache.reminders.get(&record) else {
+            return Err(CliError::new("not_found", EXIT_ERROR, format!("no reminder {id}")).hint(ID_HINT));
+        };
+        let list = cache.list(&r.list_id).map(|l| l.name.clone()).unwrap_or_default();
+        let (title, changed, warned) = if r.completed == done {
+            (r.title.clone(), false, None)
+        } else {
+            let saved = self
+                .svc
+                .update(r, &[crate::model::Change::Completed(done)])
+                .map_err(cloud_error)?;
+            let title = saved.value.map_or_else(|| r.title.clone(), |live| live.title);
+            (title, true, saved.warning)
+        };
+        // The card's line, now: the next minute's would show it due for that long.
+        if let Ok(cache) = self.svc.cache() {
+            self.tell_bar_of(&cache);
+        }
+        let mut out = json!({ "id": id, "title": title, "list": list, "done": done, "changed": changed });
+        warn(&mut out, warned);
+        let text = match (done, changed) {
+            (true, true) => format!("Completed \"{title}\""),
+            (true, false) => format!("\"{title}\" is completed already"),
+            (false, true) => format!("Reopened \"{title}\""),
+            (false, false) => format!("\"{title}\" is open already"),
+        };
+        Ok(Response::new(out, text)
+            .ids(vec![id.to_owned()])
+            .count(usize::from(changed)))
     }
 
     fn sync(&self, full: bool) -> Outcome {
@@ -889,11 +989,7 @@ impl Cli<'_> {
         let cache = store.cache().map_err(file)?;
         let previous = store.notified().map_err(file)?;
         let now = jiff::Timestamp::now();
-        let open = cache.reminders.values().filter(|r| !r.completed);
-        self.tell_bar(
-            open.filter_map(|r| Some((r.title.as_str(), r.due.as_ref()?.instant(&self.local).as_millisecond()))),
-            &now.to_zoned(self.local.clone()),
-        );
+        self.tell_bar_of(&cache);
         let (fire, mut state) = notify::due_now(&cache, &previous, now, &self.local);
         state.sync_attempt_ms = attempted.or(state.sync_attempt_ms);
         let mut notified = Vec::new();

@@ -5,7 +5,7 @@ Usage: icloud-notes [open]          open the app
 Commands:
   status
   folders
-  list [--folder F] [--flag FLAG]
+  list [--folder F] [--flag FLAG] [--limit N]
   read NOTE [--raw]
   search QUERY
   new TITLE [--folder F] [--body TEXT | --file PATH | --stdin] [--push]

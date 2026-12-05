@@ -85,7 +85,7 @@ user a few days before `expires_at` (Unix seconds).
 Go through `icloud-notes`, not the files or its sync engine. NOTE = vault
 path (`Notes/Groceries.md`), apple-note-id, or a unique title.
 
-- Read: `status`, `folders`, `list [--folder F] [--flag conflict]`,
+- Read: `status`, `folders`, `list [--folder F] [--flag conflict] [--limit N]`,
   `read NOTE` (`.body`; first line is the title), `search QUERY`.
 - Change: `new TITLE [--folder F] [--body T|--file P|--stdin]`,
   `write NOTE --body T [--append] [--yes]`, `rename NOTE TITLE`, `move NOTE FOLDER`,
@@ -156,7 +156,9 @@ candidates with `thumb ID`.
 
 ## Find My: `icloud-findmy`
 
-`devices [--locate] [--coords]` · `locate NAME|ID [--wait 30]` ·
+`devices [--locate] [--coords]` (`devices --cached`: as last heard, no
+request, each with `as_of`) · `open ID` (the window at that device: only
+when the user asks to see it) · `locate NAME|ID [--wait 30]` ·
 `play-sound NAME|ID --yes` · `lost-mode NAME|ID --phone P --message M --yes` ·
 `history NAME|ID [--since 24h]`. NAME: case-insensitive, a unique part is
 enough (`ambiguous` → use the ID from `hint`). Show coordinates only when
@@ -190,7 +192,8 @@ from what this computer holds as last synced (no network, nothing changed;
 `--due-after today --due-before tomorrow` is today's). `open ID` shows that
 reminder in the Reminders window: only when the user asks to see it.
 
-To change one, edit the files in `~/Documents/Reminders`: no command adds,
+`done ID` completes one in iCloud at once and `undone ID` reopens it. For
+any other change, edit the files in `~/Documents/Reminders`: no command adds,
 edits or deletes. One file per list, named after it (`Groceries.md`):
 
 ```markdown

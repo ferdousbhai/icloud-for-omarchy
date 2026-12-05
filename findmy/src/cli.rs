@@ -30,6 +30,10 @@ use serde_json::{Value, json};
 use crate::findme::{self, FindMe, SessionTransport, Transport};
 use crate::history::{self, History, Point};
 use crate::models::{self, Device, Fix};
+use crate::seen::{self, Seen, SeenDevice};
+
+/// The command's own name, and the app `open` runs.
+const NAME: &str = "icloud-findmy";
 
 /// How long `locate` waits for a fresh fix unless `--wait` says otherwise.
 const DEFAULT_WAIT_SECS: u64 = 30;
@@ -53,7 +57,8 @@ results.
 Exit codes: 0 ok, 1 any failure. The error code tells failures apart:
   unsupported, no_fix, cancelled, io, error, http (a 5xx with a hint);
   usage (also play-sound/lost-mode without --yes when nobody can be asked),
-    ambiguous, not_found;
+    ambiguous, not_found, not_cached (devices --cached before any device
+    was heard of on this computer);
   sign_in_required (icloud-session sign-in), find_my_auth_required
     (icloud-session authorize-find-my), find_my_unavailable (Find My is not
     on for this Apple ID), session_rejected (iCloud keeps refusing the
@@ -80,14 +85,30 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Open the Find My window (as running icloud-findmy with no command does).
+    /// Open the Find My window; with a device's id, at that device
     ///
-    /// Runs the window, icloud-findmy-app, in this command's place: what
-    /// the desktop entry and the app launcher run. It prints nothing and
+    /// With no id it is what running icloud-findmy with no command does:
+    /// the window, icloud-findmy-app, in this command's place, as the
+    /// desktop entry and the app launcher run it. It prints nothing and
     /// exits with the window; when the window cannot be started, the
     /// failure is reported as for any command (code error).
-    #[command(after_help = AFTER_HELP)]
-    Open,
+    ///
+    /// With ID (as devices gives it) the window opens, or the one already
+    /// open comes forward, with that device selected and the map on it.
+    /// The id is checked against the devices last heard of
+    /// (devices --cached), with no request to Apple: one not written as an
+    /// id is refused (usage) and one no device heard of has is not_found;
+    /// neither opens a window.
+    ///
+    /// Examples:
+    ///   icloud-findmy open
+    ///   icloud-findmy open aVBob25lMTUtZml4dHVyZS1kZXZpY2UtaWQ=
+    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
+    Open {
+        /// The device to show, by the id devices gives.
+        #[arg(value_name = "ID")]
+        id: Option<String>,
+    },
     /// List devices: model, battery, online, last fix.
     ///
     /// Every device on the Apple ID, as Apple last heard from it: name,
@@ -95,9 +116,14 @@ enum Command {
     /// (time, age, accuracy; coordinates only with --coords). Moved
     /// positions are stored in the history.
     ///
+    /// With --cached nothing is asked of Apple: the devices are the ones
+    /// last heard of on this computer (by this command or the window),
+    /// each with as_of, when that was. None heard of yet is not_cached.
+    ///
     /// JSON: [{id, name, model, class, battery_percent, charging, online,
     /// lost_mode, can_play_sound, can_lost_mode, last_fix: {time,
-    /// timestamp_ms, age_secs, accuracy_m, is_old, lat?, lon?} | null}]
+    /// timestamp_ms, age_secs, accuracy_m, is_old, lat?, lon?} | null,
+    /// as_of?, as_of_unix?}] (as_of and as_of_unix with --cached only)
     #[command(after_help = AFTER_HELP)]
     Devices {
         /// Ask every device for a fresh fix first (wakes them, like Refresh in the app).
@@ -106,6 +132,9 @@ enum Command {
         /// Include coordinates.
         #[arg(long)]
         coords: bool,
+        /// The devices as last heard of, from this computer alone: no request to Apple.
+        #[arg(long, conflicts_with_all = ["locate", "coords"])]
+        cached: bool,
     },
     /// Wait for one device's fresh fix and print it.
     ///
@@ -244,7 +273,8 @@ pub fn run() -> u8 {
         history: None,
     };
     let result = match args.command {
-        Command::Devices { locate, coords } => cli.devices(locate, coords),
+        Command::Devices { cached: true, .. } => cli.devices_cached(),
+        Command::Devices { locate, coords, .. } => cli.devices(locate, coords),
         Command::Locate { device, wait } => cli.locate(&device, Duration::from_secs(wait)),
         Command::PlaySound { device, yes } => cli.play_sound(&device, yes),
         Command::LostMode {
@@ -256,7 +286,8 @@ pub fn run() -> u8 {
         Command::History { device, since } => cli.history(&device, since),
         Command::PruneHistory => cli.prune_history(),
         // Only returns when the window could not be started.
-        Command::Open => return icloud_app::cli::open_app("icloud-findmy").report(mode),
+        Command::Open { id: None } => return icloud_app::cli::open_app(NAME).report(mode),
+        Command::Open { id: Some(id) } => cli.open(&id),
     };
     match result {
         Ok(resp) => resp.print(mode),
@@ -288,9 +319,68 @@ impl<T: Transport> Cli<T> {
         Ok(self.history.as_ref().expect("just opened"))
     }
 
-    /// Stores moved positions, as the app does after every refresh. A
-    /// history that cannot be written is a warning, not a failure.
+    /// The devices last heard of on this computer ([`seen`]), beside the history.
+    fn seen(&self) -> Result<Seen, Failure> {
+        let path = seen::path_beside(&self.history_path()?);
+        seen::load(&path)
+            .map_err(|e| other(format!("cannot read {}: {e}", path.display())))?
+            .ok_or_else(|| {
+                CliError::new("not_cached", EXIT_ERROR, "no devices heard of on this computer yet")
+                    .hint("run `icloud-findmy devices` once, or open Find My")
+            })
+    }
+
+    /// `devices --cached`: see [`Command::Devices`].
+    fn devices_cached(&self) -> Outcome {
+        let seen = self.seen()?;
+        let now = icloud_session::time::now_ms();
+        let data: Vec<Value> = seen.devices.iter().map(|d| seen_json(d, seen.at, now)).collect();
+        let ids: Vec<String> = seen.devices.iter().map(|d| d.id.clone()).collect();
+        let as_of = format!(
+            "as of {} ({})",
+            rfc3339(seen.at),
+            models::last_seen(now, seen.at * 1000)
+        );
+        let human = if seen.devices.is_empty() {
+            format!("No devices, {as_of}.")
+        } else {
+            let mut lines: Vec<String> = seen.devices.iter().map(seen_text).collect();
+            lines.push(as_of.clone());
+            lines.join("\n")
+        };
+        let summary = match seen.devices.len() {
+            1 => format!("1 device, {as_of}"),
+            n => format!("{n} devices, {as_of}"),
+        };
+        Ok(Response::new(data, summary).human(human).ids(ids))
+    }
+
+    /// `open ID`: the window at that device, in this process's place
+    /// ([`Command::Open`]). Returns only to say why not: an id that is none,
+    /// a device not heard of, or a window that cannot be started.
+    fn open(&self, id: &str) -> Outcome {
+        const HINT: &str = "run `icloud-findmy devices` for the ids";
+        if !seen::valid_id(id) {
+            return Err(usage(format!("{id:?} is not a device's id")).hint(HINT));
+        }
+        let known = self.seen().is_ok_and(|seen| seen.devices.iter().any(|d| d.id == id));
+        if !known {
+            return Err(CliError::new("not_found", EXIT_ERROR, format!("no device {id} heard of")).hint(HINT));
+        }
+        Err(icloud_app::cli::open_app_at(NAME, id))
+    }
+
+    /// Stores moved positions, as the app does after every refresh, and the
+    /// devices as they were heard of ([`seen`]). Neither that cannot be
+    /// written is a failure: a warning.
     fn record(&mut self, devices: &[Device]) {
+        let now = icloud_session::time::now_ms() / 1000;
+        let kept = self.history_path().and_then(|history| {
+            seen::save(&seen::path_beside(&history), devices, now).map_err(|e| other(e.to_string()))
+        });
+        if let Err(e) = kept {
+            warning(&format!("could not save the devices: {}", e.message));
+        }
         let result = self.open_history().and_then(|h| {
             h.record_devices(devices, icloud_session::time::now_ms() / 1000)
                 .map_err(|e| other(e.to_string()))
@@ -571,6 +661,50 @@ fn device_json(d: &Device, coords: bool, now_ms: i64) -> Value {
         "can_lost_mode": d.can_lost_mode,
         "last_fix": fix,
     })
+}
+
+/// A device last heard of at `at` (Unix seconds), as `devices` prints one,
+/// with when that was; its fix's age is as of now.
+fn seen_json(d: &SeenDevice, at: i64, now_ms: i64) -> Value {
+    let fix = d.last_fix.map(|f| {
+        json!({
+            "time": rfc3339(f.timestamp_ms / 1000),
+            "timestamp_ms": f.timestamp_ms,
+            "age_secs": (now_ms - f.timestamp_ms).max(0) / 1000,
+            "accuracy_m": f.accuracy_m,
+            "is_old": f.is_old,
+        })
+    });
+    json!({
+        "id": d.id,
+        "name": d.name,
+        "model": d.model,
+        "class": d.class,
+        "battery_percent": d.battery_percent,
+        "charging": d.charging,
+        "online": d.online,
+        "lost_mode": d.lost_mode,
+        "can_play_sound": d.can_play_sound,
+        "can_lost_mode": d.can_lost_mode,
+        "last_fix": fix,
+        "as_of": rfc3339(at),
+        "as_of_unix": at,
+    })
+}
+
+/// One line for a terminal: the id, the name, the battery, whether it was online.
+fn seen_text(d: &SeenDevice) -> String {
+    let battery = match d.battery_percent {
+        Some(b) if d.charging => format!("{b}%, charging"),
+        Some(b) => format!("{b}%"),
+        None => "battery unknown".into(),
+    };
+    format!(
+        "{}\t{}\t{battery}\t{}",
+        d.id,
+        d.name,
+        if d.online { "online" } else { "offline" }
+    )
 }
 
 fn device_text(d: &Device, coords: bool, now_ms: i64) -> String {
