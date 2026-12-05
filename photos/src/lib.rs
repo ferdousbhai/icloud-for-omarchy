@@ -7,6 +7,7 @@ pub mod config;
 pub mod crash;
 pub mod migrate;
 pub mod place;
+pub mod recall;
 pub mod session;
 pub mod still;
 pub mod sync;

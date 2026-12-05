@@ -121,6 +121,8 @@ $ icloud-photos albums
 $ icloud-photos list --album ID --since 2026-08-01 --limit 20
 $ icloud-photos search --favorite --kind video --since 2026-07-01
 $ icloud-photos search harbour --near 38.72,-9.14 --radius 25   # words of the caption, 25 km around a point
+$ icloud-photos search --like "red bicycle" --limit 10          # by what is in the picture (asks Recall)
+$ icloud-photos previews                 # fetch the previews the cache lacks, so --like covers every item
 $ icloud-photos download ID... --out ~/Downloads/holiday
 $ icloud-photos upload IMG_0001.HEIC --album ID
 $ icloud-photos delete ID --yes          # to Recently Deleted
@@ -135,11 +137,14 @@ $ icloud-photos restore ID
 where it is installed, the summary saying which place it used) and the
 words of their file name, title, caption and keywords. It reads the catalog,
 so `sync` first for what is new; the first sync after an update that brought
-`search` lists the whole library once. The command does not know what a
-picture shows or who is in it, and knows no place by name itself: iCloud's
-web service sends coordinates and no name, and no index of what pictures show. (The
-window's search field can ask [Recall](../README.md#optional-recall-search)
-about the thumbnails already cached.)
+`search` lists the whole library once. iCloud's web service sends
+coordinates and no place's name, and no index of what pictures show or who
+is in them. For what a picture shows, `--like "red bicycle"` asks
+[Recall](../README.md#optional-recall-search), where it is installed and
+running, which of the previews already in the cache look like the words,
+as the window's search field does; the summary says how many items that
+covered, and `icloud-photos previews` fetches the previews the cache lacks
+when you want them all covered.
 
 `icloud-photos COMMAND --help` describes one command and its JSON. Every
 command, the output modes (text on a terminal, JSON when piped), the exit

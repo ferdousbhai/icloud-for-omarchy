@@ -437,7 +437,7 @@ the current key, and it is idempotent.
 When Recall (Recall for Omarchy) is installed, search also finds things by meaning, with no extra syntax:
 
 - **Notes:** text matches show as you type; once typing pauses, Recall ranks up to 2,000 local notes and the ones it adds appear below under "Related by meaning".
-- **Photos:** on Enter, filename matches come first, then Recall's matches by meaning among the selected album's already cached thumbnails. Originals are never fetched for this.
+- **Photos:** on Enter, filename matches come first, then Recall's matches by meaning among the selected album's already cached thumbnails. Originals are never fetched for this. On the command line, `icloud-photos search --like "red bicycle"` asks the same of the whole library's cached thumbnails, and `icloud-photos previews` fetches the ones the cache lacks, when you ask it to.
 - **Find My** does not use Recall.
 
 Start a search with `~` (`~ trip to bali`) for matches by meaning alone. Without Recall (missing, incompatible, busy or warming up) search is plain text in Notes and filenames in Photos. Typing a search is the only thing that contacts Recall; requests run in the background with a bounded wait. This project does not install Recall, download embedding weights, or start its own model runtime; Recall's own service keeps one shared model cache and inference worker, and records stay on this machine.

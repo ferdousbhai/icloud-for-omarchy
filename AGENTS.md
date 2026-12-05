@@ -80,8 +80,10 @@ Cargo workspace (`Cargo.toml`):
   (`Catalog::search` is `list` and `search`; a column added later goes in `DETAIL_COLUMNS`, which makes the next
   sync a full listing so that items already here gain it). The `search` command goes only by what iCloud sends
   (`--near NAME` asks Lastbook's `lastbook place` where a named place is, `place.rs`: no list of places here); the
-  window's search field also asks Recall, where it runs, about the cached thumbnails (`recall_client.rs`, the window's
-  alone). No model, OCR, geocoder or list of places belongs in this crate.
+  window's search field (`recall_client.rs`, the window's, a shared-support copy that stays byte for byte) and
+  `search --like` (`recall.rs`, in the library) also ask Recall, where it runs, about the cached thumbnails: both
+  hand it the same records (`recall::record`) under one collection over its socket, and Recall is never told a
+  folder, started or configured from here; `previews` fills the cache when the owner asks. No model, OCR, geocoder or list of places belongs in this crate.
 - `reminders/` — `icloud-reminders`, built like Photos and
   Find My: a library, a GTK-free CLI (`src/main.rs` + `cli.rs`) and the window as `*-app`
   (`src/bin/app/`), with a fake Apple server in `examples/`. It speaks CloudKit

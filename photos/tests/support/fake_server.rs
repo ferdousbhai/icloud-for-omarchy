@@ -144,6 +144,8 @@ struct State {
     /// Changed records, in order; the sync token is "tok-<len>".
     log: Vec<Value>,
     signed_out: bool,
+    /// Answer 403 to every download: the signed addresses handed out have run out.
+    content_expired: bool,
     /// Sign out once this many more `records/modify` requests were answered.
     sign_out_after_modifies: Option<usize>,
     /// The same, counting `putAsset` requests.
@@ -251,6 +253,12 @@ impl FakeServer {
     /// Answer 421 to every Apple call until `/mock/reauthenticate`.
     pub fn sign_out(&self) {
         self.state.lock().unwrap().signed_out = true;
+    }
+
+    /// The signed download addresses handed out so far have run out: a
+    /// download answers 403, as Apple's do, until the item is looked up again.
+    pub fn expire_downloads(&self) {
+        self.state.lock().unwrap().content_expired = true;
     }
 
     /// Answer `n` more `records/modify` requests, then sign out.
@@ -416,6 +424,7 @@ impl State {
             members,
             log: Vec::new(),
             signed_out: false,
+            content_expired: false,
             sign_out_after_modifies: None,
             sign_out_after_uploads: None,
             listings_down: false,
@@ -794,6 +803,9 @@ fn handle(state: &Mutex<State>, method: &str, url: &str, body: &[u8]) -> (u16, &
     if path == "/mock/reauthenticate" {
         s.signed_out = false;
         return json_ok(json!({ "ok": true }));
+    }
+    if path.starts_with("/content/") && s.content_expired {
+        return (403, "text/plain", b"expired".to_vec());
     }
     if path.starts_with("/content/") {
         let mut parts = path.trim_start_matches("/content/").split('/');

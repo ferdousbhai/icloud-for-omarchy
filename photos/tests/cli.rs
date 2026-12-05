@@ -10,7 +10,8 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
 use support::fake_server::FakeServer;
 use support::temp_dir;
 
@@ -85,6 +86,8 @@ impl Env {
             .args(args)
             // A harness the tests may run under is not told what they list.
             .env_remove("GHOST_SOURCES")
+            // Where Recall's socket would be: the test's own, never the one of whoever runs the tests.
+            .env("XDG_RUNTIME_DIR", self.root.join("run"))
             .envs(vars.iter().map(|(k, v)| (*k, *v)))
             .env("ICLOUD_SESSION_MOCK", "1")
             .env("ICLOUD_SESSION_MOCK_URL", url)
@@ -1962,5 +1965,276 @@ fn errors_go_where_the_mode_says() {
             .starts_with("error: no item NOPE in the catalog\nhint: run `icloud-photos sync`"),
         "{}",
         r.stderr
+    );
+}
+
+/// A stand-in for Recall's service at the socket the command looks for
+/// (`<root>/run/recall-for-omarchy.sock`): it answers each `records.search`
+/// with what `answer` makes of the request, and keeps the requests.
+struct FakeRecall {
+    asked: Arc<Mutex<Vec<Value>>>,
+    socket: PathBuf,
+}
+
+impl FakeRecall {
+    fn start(env: &Env, answer: impl Fn(&Value) -> Value + Send + 'static) -> FakeRecall {
+        use std::io::{BufRead, BufReader, Write};
+        let run = env.root.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let socket = run.join("recall-for-omarchy.sock");
+        let _ = std::fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let heard = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut line = String::new();
+                if BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .is_err()
+                {
+                    continue;
+                }
+                let Ok(request) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let reply = answer(&request);
+                heard.lock().unwrap().push(request);
+                let _ = writeln!(stream, "{reply}");
+            }
+        });
+        FakeRecall { asked, socket }
+    }
+
+    fn asked(&self) -> Vec<Value> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    fn stop(self) {
+        std::fs::remove_file(&self.socket).unwrap();
+    }
+}
+
+/// A ranking as Recall gives one: each record scored by `score` of its id, the best first.
+fn ranked(request: &Value, score: impl Fn(&str) -> f64) -> Value {
+    let mut hits: Vec<(String, f64)> = request["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .map(|id| (score(&id), id))
+        .map(|(score, id)| (id, score))
+        .collect();
+    hits.sort_by(|a, b| b.1.total_cmp(&a.1));
+    json!({"api": 1, "meaning": true, "source": "fake", "hits": hits
+        .into_iter().map(|(id, score)| json!({"id": id, "score": score})).collect::<Vec<_>>()})
+}
+
+/// `previews` fetches the previews the cache lacks, when asked and only
+/// then, and says how many items have one; `search --like` asks Recall
+/// which of the cached previews look like the words, each as the record the
+/// window hands it, and gives the best first with how many were covered.
+#[test]
+fn search_like_asks_recall_about_the_cached_previews_and_previews_fetches_the_rest() {
+    let env = Env::synced("like", 40);
+    let all = env.ids(&[]);
+    assert_eq!(all.len(), 40);
+    let code = |args: &[&str]| {
+        let r = env.run(args);
+        let e = error_doc(&r);
+        (e["error"]["code"].as_str().unwrap().to_owned(), e["error"].to_string())
+    };
+
+    // Recall not installed, then installed and not running: each says what to do, and nothing starts it.
+    let (kind, said) = code(&["--json", "search", "--like", "red bicycle"]);
+    assert_eq!(kind, "recall_unavailable");
+    assert!(said.contains("not installed"), "{said}");
+    let started = env.root.join("recall-was-run");
+    env.stub("recall", &format!(": > '{}'", started.display()));
+    env.stub("systemctl", &format!(": > '{}'", started.display()));
+    let (kind, said) = code(&["--json", "search", "--like", "red bicycle"]);
+    assert_eq!(kind, "recall_unavailable");
+    assert!(
+        said.contains("not running") && said.contains("systemctl --user start"),
+        "{said}"
+    );
+    assert!(!started.exists(), "Recall was started, or asked, by the command");
+    for bad in [&["search", "--like", ""][..], &["search", "--like", "  "]] {
+        assert_eq!(code(bad).0, "usage", "{bad:?}");
+    }
+
+    // Three previews are in the cache (the bar's card and the window fetch them as they show them).
+    for id in &all[..3] {
+        env.json(&["thumb", id]);
+    }
+    // The fake likes the oldest best: the reverse of the catalog's order.
+    let order = all.clone();
+    let liking = move |id: &str| order.iter().position(|known| known == id).unwrap() as f64 / 100.0;
+    let recall = FakeRecall::start(&env, {
+        let liking = liking.clone();
+        move |request| ranked(request, &liking)
+    });
+    let r = env.run(&["--json", "search", "--like", "red   bicycle"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let doc = r.doc();
+    assert_eq!(
+        doc["summary"],
+        "3 items most like \"red bicycle\"; searched 3 of 40 items; run `icloud-photos previews` to cover the rest"
+    );
+    let rows = doc["data"].as_array().unwrap();
+    let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, [&all[2], &all[1], &all[0]]);
+    assert_eq!(rows[0]["score"], 0.02);
+    assert!(rows[0]["thumb_path"].is_string() && rows[0]["filename"].is_string());
+    // What Recall was handed: one request, the words, and each preview as the window writes its record.
+    let asked = recall.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        (
+            &asked[0]["api"],
+            &asked[0]["op"],
+            &asked[0]["collection"],
+            &asked[0]["query"]
+        ),
+        (
+            &json!(1),
+            &json!("records.search"),
+            &json!("icloud-photos"),
+            &json!("red bicycle")
+        )
+    );
+    let records = asked[0]["records"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    for record in records {
+        let row = rows.iter().find(|r| r["id"] == record["id"]).unwrap();
+        assert_eq!(
+            record,
+            &json!({"id": row["id"], "title": row["filename"], "text": "", "kind": "image", "path": row["thumb_path"]})
+        );
+    }
+    // The other refinements narrow what Recall is asked about; --limit keeps the best.
+    let r = env.run(&[
+        "--quiet",
+        "--ids-only",
+        "search",
+        "--like",
+        "red bicycle",
+        "--limit",
+        "1",
+    ]);
+    assert_eq!(r.stdout.trim(), all[2]);
+    let before = recall.asked().len();
+    let kind_of = |id: &str| env.json(&["info", id])["kind"].as_str().unwrap().to_owned();
+    let kind = kind_of(&all[1]);
+    let r = env.run(&["--json", "search", "--like", "red bicycle", "--kind", &kind]);
+    let doc = r.doc();
+    let of_kind: Vec<&String> = all[..3].iter().filter(|id| kind_of(id) == kind).collect();
+    let expected: Vec<&String> = of_kind.iter().rev().copied().collect();
+    let got: Vec<&str> = doc["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(got, expected);
+    let sent: Vec<Value> = recall.asked()[before..]
+        .iter()
+        .flat_map(|a| a["records"].as_array().unwrap().clone())
+        .collect();
+    assert_eq!(sent.len(), of_kind.len());
+    // In text, a line an item with its score, the best first.
+    let text = env.styled(&["search", "--like", "red bicycle", "--limit", "2"]);
+    let lines: Vec<&str> = text.stdout.lines().collect();
+    assert!(
+        lines[0].starts_with(all[2].as_str()) && lines[0].ends_with("\t0.020"),
+        "{}",
+        text.stdout
+    );
+    recall.stop();
+
+    // `previews` fetches what the cache lacks, the newest first, as many as asked for.
+    let some = env.json(&["previews", "--limit", "5"]);
+    assert_eq!(
+        some,
+        json!({"fetched": 5, "failed": 0, "missing": 37, "remaining": 32, "covered": 8, "total": 40})
+    );
+    let cached = |id: &str| !env.json(&["info", id])["thumb_path"].is_null();
+    assert!(all[..8].iter().all(|id| cached(id)) && !cached(&all[8]));
+    let r = env.styled(&["previews"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stderr.contains("25 of 32 previews") && r.stderr.contains("32 of 32 previews"),
+        "{}",
+        r.stderr
+    );
+    assert_eq!(r.stdout.trim(), "Fetched 32 previews; 40 of 40 items have one");
+    let r = env.run(&["--json", "previews"]);
+    assert_eq!(r.doc()["summary"], "Each of the 40 items has its preview");
+    assert_eq!(r.json()["fetched"], 0);
+
+    // Everything covered: two requests of 32 at most, their rankings merged, the best 20 unless told.
+    let recall = FakeRecall::start(&env, {
+        let liking = liking.clone();
+        move |request| ranked(request, &liking)
+    });
+    let r = env.run(&["--json", "search", "--like", "red bicycle"]);
+    let doc = r.doc();
+    assert_eq!(
+        doc["summary"],
+        "20 items most like \"red bicycle\"; searched 40 of 40 items"
+    );
+    let got: Vec<&str> = doc["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    let expected: Vec<&String> = all.iter().rev().take(20).collect();
+    assert_eq!(got, expected);
+    let sizes: Vec<usize> = recall
+        .asked()
+        .iter()
+        .map(|a| a["records"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(sizes, [32, 8]);
+    recall.stop();
+
+    // A Recall that says it cannot, one that names what it was not asked about, one of another version:
+    // an error that says so, and no items.
+    let stranger = json!({"api": 1, "meaning": true, "hits": [{"id": "not-asked", "score": 0.9}]});
+    for (reply, why) in [
+        (
+            json!({"api": 1, "error": "Shared inference queue is busy"}),
+            "it said: Shared inference queue is busy",
+        ),
+        (stranger, "not a ranking of what was asked"),
+        (json!({"api": 2, "meaning": true, "hits": []}), "another version"),
+    ] {
+        let recall = FakeRecall::start(&env, move |_| reply.clone());
+        let (kind, said) = code(&["--json", "search", "--like", "red bicycle"]);
+        assert_eq!(kind, "recall_unavailable");
+        assert!(said.contains(why), "{said}");
+        recall.stop();
+    }
+    assert!(!started.exists(), "Recall was started, or asked, by the command");
+}
+
+/// `previews` stops at once when the sign-in has lapsed: the first preview
+/// that needs iCloud asked ends it with the sign-in's own error.
+#[test]
+fn previews_stops_when_signed_out() {
+    let env = Env::synced("previews-out", 6);
+    // The addresses a sync brought have run out, so each preview needs iCloud asked again.
+    env.server.expire_downloads();
+    env.server.sign_out();
+    let r = env.run(&["--json", "previews"]);
+    assert_eq!(error_doc(&r)["error"]["code"], "sign_in_required");
+    assert!(
+        env.json(&["list"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["thumb_path"].is_null())
     );
 }

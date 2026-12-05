@@ -1108,7 +1108,7 @@ fn snapshot(cat: &Catalog, mut album: Option<String>, columns: usize) -> Snapsho
 /// Without Recall (or cached thumbnails) it is a filename search.
 fn filter_snapshot(snap: &mut Snapshot, query: &str) -> Notice {
     filter_snapshot_with(snap, query, |q, records| {
-        crate::recall_client::rank("icloud-photos", q, records, 100)
+        crate::recall_client::rank(icloud_photos::recall::COLLECTION, q, records, 100)
     })
 }
 
@@ -1127,7 +1127,7 @@ fn filter_snapshot_with(
         .iter()
         .filter_map(|tile| {
             let path = tile.thumb.as_ref().filter(|p| p.is_absolute() && p.is_file())?;
-            Some(serde_json::json!({"id":tile.id,"title":tile.filename,"text":"","kind":"image","path":path}))
+            Some(icloud_photos::recall::record(&tile.id, &tile.filename, path))
         })
         .collect();
     let ranked = if records.is_empty() { None } else { rank(q, &records) };

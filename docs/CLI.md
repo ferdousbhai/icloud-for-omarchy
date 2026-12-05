@@ -95,7 +95,8 @@ timer's sync). All of it is new, in the app binary: see
 | In the window | Command | |
 |---|---|---|
 | All Photos grid, by month; album sidebar | `icloud-photos list [--album ID] [--since DATE] [--kind K] [--limit N]`, `icloud-photos albums` | existed |
-| Search field (file names; with Recall, its matches by meaning among the cached thumbnails: the window only) | `icloud-photos search [WORDS...] [--since DATE] [--before DATE] [--kind K] [--favorite] [--album ID\|NAME] [--near LAT,LON\|PLACE [--radius KM]] [--limit N]`: by what iCloud says of an item (title, caption, keywords, dates, kind, favourite, album, place: the command line only) | added |
+| Search field (file names; with Recall, its matches by meaning among the cached thumbnails) | `icloud-photos search [WORDS...] [--since DATE] [--before DATE] [--kind K] [--favorite] [--album ID\|NAME] [--near LAT,LON\|PLACE [--radius KM]] [--like WORDS] [--limit N]`: by what iCloud says of an item (title, caption, keywords, dates, kind, favourite, album, place: the command line only), and with `--like` by what its cached preview looks like, as Recall sees it | added |
+| (the grid fetches a thumbnail as it shows it) | `icloud-photos previews [--limit N]`: fetch the previews the cache lacks, so that `search --like` covers every item | added |
 | Thumbnails | `icloud-photos thumb ID [--out PATH]` | existed |
 | Viewer: large preview | `icloud-photos download ID --medium [--out DIR]` | existed |
 | Viewer: info line | `icloud-photos info ID` | existed |
@@ -357,7 +358,7 @@ are for people. Remediation commands (`run icloud-session sign-in`) are in
 | icloud-session | `validate`: the webservice keys, sorted; `skill install`/`remove`: the paths | the same, counted |
 | icloud-notes | `list`, `search`: note paths; `read`: its path; `folders`: folder paths (not the vault root `""`); a change: the path it touched (`export-pdf`: the PDF); `history`, `push --dry-run`, `diff`, `restore`: the engine's | `list`, `search`: notes; `folders`: folders (not the root); `status`: notes; engine commands: the engine's |
 | icloud-notes-sync | `status`, `push` (and `--dry-run`): entry files; `restore`: the file; `history`: epoch or snapshot ids | `status`, `push`: entries; `pull`: changes; `history`: rows; `vault-info`: tracked notes |
-| icloud-photos | `albums`: album ids; `list`, `search`, `info`, `thumb`, `open`, `copy`, `wallpaper`: item ids; `download`, `delete`, `restore`: the ids that succeeded; `upload`: the new asset ids (duplicates included) | the same ids, counted; `prune-cache`: files removed |
+| icloud-photos | `albums`: album ids; `list`, `search`, `info`, `thumb`, `open`, `copy`, `wallpaper`: item ids; `previews`: none; `download`, `delete`, `restore`: the ids that succeeded; `upload`: the new asset ids (duplicates included) | the same ids, counted; `prune-cache`: files removed |
 | icloud-findmy | `devices`, `locate`, `play-sound`, `lost-mode`: device ids | `devices`: devices; `history`: positions; `prune-history`: positions deleted |
 | icloud-reminders | `list`, `show`, `done`, `undone`: reminder ids; `background`: the reminders it notified about | `list`: reminders; `done`, `undone`: reminders changed (0 when it was so already); `sync`: records changed; `background`: notifications sent |
 | icloud-drive | `list`, `show`, `open`: item paths; `sync`: one line per change made (or planned) | `list`: items; `sync`: changes made (or planned) |
@@ -425,7 +426,7 @@ they fail with the engine's codes, below.
 | usage | `usage` (also `delete` or `leave` without `--yes` when nobody can be asked) |
 | a person acts | `sign_in_required`, `photos_unavailable` (iCloud Photos is not on for this Apple ID), `session_rejected`; also `status` while signed out (the status is printed; not once Photos left iCloud); `left_icloud` (any command that would reach iCloud once Photos left it on this computer: everything but `status`, `albums`, `list`, `search`, `info`, `prune-cache`, `config`, `leave`); `leave`'s `omacloud_missing` (install Omacloud), `omacloud_not_set_up` (`omacloud init`), `omacloud_folder_off` (Omacloud does not sync the library folder here: `omacloud folders add ~/Pictures`) |
 | not found | `not_found` (no such item or album in the catalog: `sync` first; also `search --near NAME` with a name Lastbook knows no place of) |
-| unavailable | `offline`, `network`, `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx), `place_names_unavailable` (`search --near NAME`: Lastbook, which says where a named place is, is not installed or did not answer as it should: give `LAT,LON`) |
+| unavailable | `offline`, `network`, `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx), `place_names_unavailable` (`search --near NAME`: Lastbook, which says where a named place is, is not installed or did not answer as it should: give `LAT,LON`), `recall_unavailable` (`search --like`: Recall is not installed, its service is not running, or it did not rank the previews; the hint says which) |
 
 **icloud-findmy**
 
@@ -626,9 +627,34 @@ $ icloud-photos --quiet download AQx... --out ~/Downloads/holiday
   Missouri"`). Without Lastbook, or when it does not answer as it should,
   the error is `place_names_unavailable`; a name it does not know is
   `not_found`; both say to give `LAT,LON`. What is written in numbers is
-  always coordinates, and a name starting with `-` is a `usage` error. (The window's search
-  field asks Recall, where it is installed, about the thumbnails already
-  cached; no command does.) Hidden items are in neither `list` nor `search`.
+  always coordinates, and a name starting with `-` is a `usage` error.
+  Hidden items are in neither `list` nor `search`.
+- `--like WORDS` (`--like "red bicycle"`) finds items by what is in the
+  picture. Photos looks at no picture itself: it asks Recall, where it is
+  installed and its service runs, which of the previews in the cache look
+  like the words, as the window's search field does (the same records
+  under the same collection, `icloud-photos`, over Recall's socket, so a
+  preview either has asked about is not looked at twice). The other
+  options narrow first; of what they leave, the items with a cached
+  preview are ranked, and the best come first, 20 unless `--limit` says,
+  each with its `score`. An item whose preview is not in the cache cannot
+  be found, and the summary says how far the search reached: `20 items
+  most like "red bicycle"; searched 812 of 1563 items; run
+  `icloud-photos previews` to cover the rest`. Every covered item is
+  ranked, so the last of a long list are not alike at all: read the
+  scores, or keep `--limit` small. The first search has Recall look at
+  each preview it has not seen, which takes it minutes for a large
+  library (progress on stderr in text mode); later ones take a second or
+  two. Without Recall it is `recall_unavailable`, whose hint says whether
+  to install it or start its service; nothing here starts Recall or
+  changes its settings. No network.
+- `previews [--limit N]` fetches iCloud's small preview of each item that
+  has none in the cache, the newest first, four at a time, with progress on
+  stderr in text mode. It is the only thing that fetches previews nobody
+  looked at: it runs when asked and never in the background. A lapsed
+  sign-in stops it at once (`sign_in_required`); a preview that fails is
+  counted, the rest go on, and it exits 1 with the data. It can be stopped
+  and run again.
 - A catalog an earlier release made has every item and none of what
   `search` goes by until the next `sync`, which lists the whole library once
   for it; until then `list` and `search` say so (`warning:` on stderr,
@@ -1110,9 +1136,10 @@ mode progress goes to stderr as `icloud-notes:progress:...` lines.
 | `sync` | `{mode:"full"\|"incremental", assets, removed, albums, fell_back}` |
 | `albums` | `[{id, name, count}]` |
 | `list` | `[{id, filename, created, created_unix, kind:"photo"\|"video"\|"live"\|"screenshot", size, width, height, local_path, live_path, thumb_path, favorite, duration, title, caption, keywords:[word], latitude, longitude}]`: `duration` a video's seconds, else null; `title` (the title Photos on a Mac gives) and `caption` null when there is none; `latitude` and `longitude` in degrees, null for an item that does not say where it was taken; `thumb_path` the item's preview in the cache, null until `thumb` or the window fetched it |
-| `search` | `list`'s rows; with `--near` each also has `distance_km` |
+| `search` | `list`'s rows; with `--near` each also has `distance_km`, with `--like` its `score` (Recall's: higher is more like the words) |
 | `info` | a `list` row plus `{master_id, deleted, change_tag, original_type, live_type, medium_path, albums:[{id, name}]}` |
 | `thumb` | `{id, path, cache_path}` |
+| `previews` | `{fetched, failed, missing, remaining, covered, total}`: `missing` items had no preview before it ran, `remaining` have none now, `covered` of the `total` items have one; exit 1 with the data when `failed` is not 0 |
 | `download` | `[{id, path, live_path, live_error} \| {id, error}]`, one per id asked for, in order |
 | `open` | `{id, path, opened}` |
 | `copy` | `{id, path, type:"image/jpeg"\|"image/png"}` |

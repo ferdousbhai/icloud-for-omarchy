@@ -35,6 +35,7 @@ use icloud_photos::cloudkit::{CloudKit, Kind, Modified, sanitize};
 use icloud_photos::config::{Dirs, DownloadMode, Settings};
 use icloud_photos::crash;
 use icloud_photos::place;
+use icloud_photos::recall;
 use icloud_photos::session;
 use icloud_photos::still;
 use icloud_photos::sync::{self, Mode, Progress, Report};
@@ -56,14 +57,14 @@ Output: human-readable text on a terminal, a JSON envelope
 (albums: album ids; list, search, info, thumb, open, copy, wallpaper: item ids;
 download, delete, restore: the items that succeeded; upload: the new asset
 ids), --count the number of results (list, search, albums; the ids above;
-prune-cache: files removed). Flags
+prune-cache: files removed; previews: previews fetched). Flags
 combine: ids-only > count > quiet > json > styled. A failure is
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
 stderr, or error:/hint: lines on stderr in text mode; stdout holds only
 results. Progress goes to stderr.
 
-Exit codes: 0 ok, 1 any failure. Some items of download, upload, delete or
-restore failing also exits 1 (the data lists each item with its error), and
+Exit codes: 0 ok, 1 any failure. Some items of download, upload, delete,
+restore or previews failing also exits 1 (the data lists each item with its error), and
 so does status while signed out. The error code tells failures apart:
   usage (also delete without --yes when nobody can be asked), not_found,
   cancelled, error, io, http (a 5xx with a hint);
@@ -72,7 +73,10 @@ so does status while signed out. The error code tells failures apart:
     refusing the session although icloud-sessiond still holds it: sign in
     again);
   offline, network, session_service (icloud-sessiond unreachable),
-    keyring_unavailable, bad_response
+    keyring_unavailable, bad_response;
+  place_names_unavailable (search --near NAME without Lastbook: give
+    LAT,LON), recall_unavailable (search --like without Recall installed
+    and running)
 
 ICLOUD_SESSION_MOCK=1 with ICLOUD_SESSION_MOCK_URL talks to the fake CloudKit server instead of Apple.";
 
@@ -130,8 +134,13 @@ enum Command {
     /// WORDS must all be in an item's file name, title, caption or keywords
     /// (case ignored); each option narrows further, and all must hold. Reads
     /// the catalog only: no network, nothing changed; run `sync` first for
-    /// what changed in iCloud. What a picture shows is not known here: there
-    /// is no search by what is in it or by person. iCloud says where an item
+    /// what changed in iCloud. iCloud says nothing of what a picture shows
+    /// or who is in it; --like asks Recall, where it is installed and
+    /// running, which of the previews in the cache look like some words
+    /// ("red bicycle"), and gives those most like them, the best first
+    /// (20 unless --limit says). A preview that is not cached cannot be
+    /// found so: the summary says how many items were covered, and
+    /// `icloud-photos previews` fetches the rest. iCloud says where an item
     /// was taken as coordinates alone, so --near takes coordinates, or a
     /// place's name where Lastbook is installed: its offline index of places
     /// (`lastbook place NAME`, no network) says where that is, and the
@@ -143,7 +152,8 @@ enum Command {
     /// created_unix, kind ("photo", "video", "live", "screenshot"), size,
     /// width, height, local_path, live_path, thumb_path, favorite, duration
     /// (a video's seconds) | null, title | null, caption | null, keywords:
-    /// [word], latitude | null, longitude | null, distance_km (with --near)}]
+    /// [word], latitude | null, longitude | null, distance_km (with --near),
+    /// score (with --like: higher is more like the words)}]
     ///
     /// Examples:
     ///   icloud-photos search --favorite --limit 20
@@ -151,6 +161,7 @@ enum Command {
     ///   icloud-photos search --since 2026-07-01 --before 2026-08-01 --kind video
     ///   icloud-photos search --near 38.72,-9.14 --radius 25 --album Trips
     ///   icloud-photos search --near "Ubud, Bali" --since 2026-01-01
+    ///   icloud-photos search --like "red bicycle" --since 2026-06-01 --limit 10
     ///   icloud-photos search harbour dinner
     #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
     Search {
@@ -178,7 +189,31 @@ enum Command {
         /// How far from --near, in kilometres.
         #[arg(long, value_name = "KM", requires = "near", default_value = "10", value_parser = parse_radius)]
         radius: f64,
+        /// Only the items whose preview looks most like these words, the best first (asks Recall).
+        #[arg(long, value_name = "WORDS", value_parser = parse_like)]
+        like: Option<String>,
         /// At most N items.
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
+    /// Fetch the previews the cache lacks, so that `search --like` covers every item
+    ///
+    /// `search --like` finds an item by its preview in the cache, and the
+    /// cache holds the previews something has shown so far. This fetches
+    /// iCloud's small preview of each item that has none here, the newest
+    /// first, a few at a time, saying how far it is; it stops at once when
+    /// the sign-in has lapsed, and can be stopped and run again. It runs
+    /// only when asked: nothing fetches them in the background.
+    ///
+    /// JSON: {fetched, failed, missing (before it ran), remaining, covered,
+    /// total}; exit 1 with the data when some failed.
+    ///
+    /// Examples:
+    ///   icloud-photos previews
+    ///   icloud-photos previews --limit 200
+    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
+    Previews {
+        /// At most N previews, the newest items first.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
     },
@@ -529,6 +564,7 @@ fn run(cli: Cli, mode: OutMode) -> Res<Response> {
             favorite,
             near,
             radius,
+            like,
             limit,
         } => {
             let find = Find {
@@ -541,8 +577,9 @@ fn run(cli: Cli, mode: OutMode) -> Res<Response> {
             };
             // The place first: a name nobody knows fails before anything is read.
             let near = near.map(|near| around(near, radius)).transpose()?;
-            search(&ctx, &words, find, near, limit)
+            search(&ctx, &words, find, near, like.as_deref(), limit)
         }
+        Command::Previews { limit } => previews(&ctx, limit),
         Command::Info { id } => info(&ctx, &id),
         Command::Thumb { id, out } => thumb(&ctx, &id, out.as_deref()),
         Command::Download { ids, all, medium, out } => download(&ctx, ids, all, medium, out.as_deref()),
@@ -939,7 +976,14 @@ fn has_words(r: &Row, words: &[String]) -> bool {
     words.iter().all(|w| text.contains(w.as_str()))
 }
 
-fn search(ctx: &Ctx, words: &[String], mut find: Find, around: Option<Around>, limit: Option<usize>) -> Res<Response> {
+fn search(
+    ctx: &Ctx,
+    words: &[String],
+    mut find: Find,
+    around: Option<Around>,
+    like: Option<&str>,
+    limit: Option<usize>,
+) -> Res<Response> {
     let near = around.as_ref().map(|a| (a.point, a.radius));
     let cat = ctx.catalog()?;
     let album = find.album.take().map(|a| album_named(&cat, &a)).transpose()?;
@@ -953,17 +997,36 @@ fn search(ctx: &Ctx, words: &[String], mut find: Find, around: Option<Around>, l
     let rows = cat.search(
         &find,
         |r| has_words(r, &words) && within(r),
-        limit.unwrap_or(usize::MAX),
+        // By likeness the best of them all are kept, not the newest.
+        if like.is_some() {
+            usize::MAX
+        } else {
+            limit.unwrap_or(usize::MAX)
+        },
     )?;
+    let (rows, likeness) = match like {
+        Some(like) => {
+            let (rows, likeness) = alike(ctx, rows, like, limit.unwrap_or(LIKE_LIMIT))?;
+            (rows, Some(likeness))
+        }
+        None => (rows, None),
+    };
+    let score = |r: &Row| likeness.as_ref().and_then(|l| l.scores.get(&r.id).copied());
     let away = |r: &Row| {
         near.zip(r.details.place)
             .map(|((point, _), place)| distance_km(point, place))
     };
     let human = rows
         .iter()
-        .map(|r| match away(r) {
-            Some(km) => format!("{}\t{km:.1} km", row_line(r)),
-            None => row_line(r),
+        .map(|r| {
+            let mut line = row_line(r);
+            if let Some(km) = away(r) {
+                line.push_str(&format!("\t{km:.1} km"));
+            }
+            if let Some(score) = score(r) {
+                line.push_str(&format!("\t{score:.3}"));
+            }
+            line
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -973,6 +1036,9 @@ fn search(ctx: &Ctx, words: &[String], mut find: Find, around: Option<Around>, l
             let mut v = row_json(r);
             if let Some(km) = away(r) {
                 v["distance_km"] = json!((km * 1000.0).round() / 1000.0);
+            }
+            if let Some(score) = score(r) {
+                v["score"] = json!((score * 10_000.0).round() / 10_000.0);
             }
             v
         })
@@ -984,10 +1050,200 @@ fn search(ctx: &Ctx, words: &[String], mut find: Find, around: Option<Around>, l
         summary.push(' ');
         summary.push_str(said);
     }
+    if let Some(l) = &likeness {
+        summary.push_str(&format!(
+            " most like {:?}; searched {} of {}",
+            l.words,
+            l.covered,
+            plural(l.total, "item", "items")
+        ));
+        if l.covered < l.total {
+            summary.push_str("; run `icloud-photos previews` to cover the rest");
+        }
+    }
     let response = Response::new(data, summary)
         .human(human)
         .ids(rows.iter().map(|r| r.id.clone()).collect());
     with_stale_warning(&cat, response)
+}
+
+/// The items `search --like` gives unless `--limit` says.
+const LIKE_LIMIT: usize = 20;
+
+/// How long Recall has for one `search --like`, and for each request of it:
+/// a preview it has not seen yet is looked at then, which takes it a moment.
+const LIKE_PATIENCE: Duration = Duration::from_secs(1800);
+const LIKE_EACH: Duration = Duration::from_secs(150);
+
+/// What `search --like` came to, for the rows and the summary.
+struct Likeness {
+    words: String,
+    /// How like the words Recall finds each item kept.
+    scores: HashMap<String, f64>,
+    /// The items whose preview is in the cache, which is all Recall can look at.
+    covered: usize,
+    /// The items the rest of the search left.
+    total: usize,
+}
+
+/// The `limit` of `rows` whose cached preview Recall finds most like
+/// `words`, the best first. An item with no preview in the cache is not
+/// among them. Recall is asked and nothing else: it is neither started nor
+/// set up from here.
+fn alike(ctx: &Ctx, rows: Vec<Row>, words: &str, limit: usize) -> Res<(Vec<Row>, Likeness)> {
+    let total = rows.len();
+    let records: Vec<Value> = rows
+        .iter()
+        .filter_map(|r| {
+            let preview = existing(&r.thumb_path).filter(|p| p.is_absolute() && p.is_file())?;
+            Some(recall::record(&r.id, &r.filename, preview))
+        })
+        .collect();
+    let covered = records.len();
+    let text = ctx.text();
+    let unavailable = |message: String, hint: &str| CliError::new("recall_unavailable", EXIT_ERROR, message).hint(hint);
+    let socket = recall::socket();
+    let scored = if records.is_empty() && !recall::running(&socket) {
+        // Nothing to ask about yet: it is still said that Recall is not there to ask.
+        Err(recall::Failure::NotRunning)
+    } else {
+        recall::scores(
+            &socket,
+            recall::COLLECTION,
+            words,
+            &records,
+            LIKE_PATIENCE,
+            Some(LIKE_EACH),
+            |asked| {
+                if text && covered > recall::BATCH && asked < covered {
+                    warn(&format!("Recall has looked at {asked} of {covered} previews"));
+                }
+            },
+        )
+    }
+    .map_err(|failure| match failure {
+        recall::Failure::NotRunning if on_path("recall") => unavailable(
+            "Recall, which looks at the pictures for --like, is installed but its service is not running".into(),
+            "start it: systemctl --user start recall-for-omarchy.service (see `recall doctor`), then search again",
+        ),
+        recall::Failure::NotRunning => unavailable(
+            "--like needs Recall, which looks at the pictures, and Recall is not installed".into(),
+            "install Recall (recall-for-omarchy) and let it set itself up, then search again; without it, search \
+             by date, place, album or words",
+        ),
+        recall::Failure::Failed(why) => unavailable(
+            format!("Recall did not rank the previews: {why}"),
+            "see `recall status` and `recall doctor`; a first search looks at every preview, and one that ran \
+             out of time goes on from there when run again",
+        ),
+    })?;
+    let mut by_id: HashMap<String, Row> = rows.into_iter().map(|r| (r.id.clone(), r)).collect();
+    let mut kept = Vec::new();
+    let mut scores = HashMap::new();
+    for (id, score) in scored.into_iter().take(limit) {
+        if let Some(row) = by_id.remove(&id) {
+            scores.insert(id, score);
+            kept.push(row);
+        }
+    }
+    Ok((
+        kept,
+        Likeness {
+            words: words.to_owned(),
+            scores,
+            covered,
+            total,
+        },
+    ))
+}
+
+/// Whether a program of this name is on `PATH`.
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+}
+
+/// `previews`: see [`Command::Previews`].
+fn previews(ctx: &Ctx, limit: Option<usize>) -> Res<Response> {
+    let cat = ctx.catalog()?;
+    let total = cat.count()?.max(0) as usize;
+    let lacking = cat.search(&Find::default(), |r| existing(&r.thumb_path).is_none(), usize::MAX)?;
+    let missing = lacking.len();
+    let ids: Vec<String> = lacking
+        .into_iter()
+        .take(limit.unwrap_or(usize::MAX))
+        .map(|r| r.id)
+        .collect();
+    let report = |fetched: usize, failed: usize| {
+        let remaining = missing - fetched;
+        let covered = total.saturating_sub(remaining);
+        let items = plural(total, "item", "items");
+        let summary = match (fetched, failed) {
+            (0, 0) if missing == 0 => format!("Each of the {items} has its preview"),
+            (n, 0) => format!(
+                "Fetched {}; {covered} of {items} have one",
+                plural(n, "preview", "previews")
+            ),
+            (n, f) => format!(
+                "Fetched {}, {f} failed; {covered} of {items} have one",
+                plural(n, "preview", "previews")
+            ),
+        };
+        Response::new(
+            json!({
+                "fetched": fetched, "failed": failed, "missing": missing, "remaining": remaining,
+                "covered": covered, "total": total,
+            }),
+            summary,
+        )
+        .count(fetched)
+        .exit(if failed > 0 { EXIT_ERROR } else { 0 })
+    };
+    if ids.is_empty() {
+        return Ok(report(0, 0));
+    }
+    let t = ctx.transport()?;
+    // The app's download pool: a few threads, each with its own catalog connection.
+    let (tx, rx) = std::sync::mpsc::channel::<thumbs::Event>();
+    let pool = Downloader::start(
+        t,
+        ctx.targets(None),
+        thumbs::DOWNLOAD_WORKERS.min(ids.len()),
+        Box::new(move |e| {
+            let _ = tx.send(e);
+        }),
+    );
+    for id in &ids {
+        pool.enqueue(id, Job::Thumb, Priority::Background);
+    }
+    let (mut fetched, mut failed) = (0, 0);
+    while fetched + failed < ids.len() {
+        let e = rx.recv().map_err(|_| other("the download threads stopped"))?;
+        match e.result {
+            // A lapsed sign-in fails every other item too: stop.
+            Err(err) if err.is_sign_in() => {
+                pool.clear_background();
+                if ctx.text() && fetched > 0 {
+                    warn(&format!(
+                        "fetched {} before the sign-in lapsed",
+                        plural(fetched, "preview", "previews")
+                    ));
+                }
+                return Err(err.into());
+            }
+            Err(err) => {
+                failed += 1;
+                if ctx.text() {
+                    warn(&format!("error: {}: {err}", e.id));
+                }
+            }
+            Ok(_) => fetched += 1,
+        }
+        let done = fetched + failed;
+        if ctx.text() && (done % 25 == 0 || done == ids.len()) {
+            warn(&format!("{done} of {}", plural(ids.len(), "preview", "previews")));
+        }
+    }
+    Ok(report(fetched, failed))
 }
 
 /// What `--near` was given: a point, or a place's name for Lastbook to find.
@@ -1901,6 +2157,17 @@ fn parse_near(s: &str) -> std::result::Result<Near, String> {
         }
         _ => Err(bad()),
     }
+}
+
+/// The words of `--like`: some, on one line.
+fn parse_like(s: &str) -> std::result::Result<String, String> {
+    let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.is_empty() || words.chars().count() > 400 || words.chars().any(char::is_control) {
+        return Err(format!(
+            "{s:?} is not what a picture looks like in a few words, as \"red bicycle\""
+        ));
+    }
+    Ok(words)
 }
 
 /// A distance in kilometres, above zero.

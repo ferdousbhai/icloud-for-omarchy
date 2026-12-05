@@ -137,7 +137,7 @@ path (`Notes/Groceries.md`), apple-note-id, or a unique title.
 ## Photos: `icloud-photos`
 
 `sync` · `albums` · `list [--album ID] [--since DATE] [--kind photo|video|live|screenshot] [--limit N]`
-· `search [WORDS...] [--since DATE] [--before DATE] [--kind K] [--favorite] [--album ID|NAME] [--near LAT,LON|PLACE [--radius KM]] [--limit N]`
+· `search [WORDS...] [--since DATE] [--before DATE] [--kind K] [--favorite] [--album ID|NAME] [--near LAT,LON|PLACE [--radius KM]] [--like WORDS] [--limit N]`
 · `info ID` · `download ID...|--all [--medium] [--out DIR]` · `thumb ID` ·
 `open ID` · `upload FILE... [--album ID] [--no-sync]` · `delete ID... --yes` ·
 `restore ID...` (undoes `delete`) · `copy ID` (to the clipboard) ·
@@ -152,10 +152,15 @@ which Lastbook looks up offline where it is installed; the summary says
 which place was used and names others of that name, so check it and narrow
 with the region. `place_names_unavailable` or `not_found`: give coordinates.
 Each item has `favorite`, `caption`, `keywords`, `latitude`, `longitude`,
-`duration` (a video's seconds) beside its id, file name and date. The
-command does not know what a picture shows or who is in it: for "the photo
-of the red bicycle" say so, narrow by date and place instead, then look at
-candidates with `thumb ID`.
+`duration` (a video's seconds) beside its id, file name and date. For what a
+picture shows ("the photo of the red bicycle") add `--like "red bicycle"`:
+Recall ranks the cached previews, the best first (20 unless `--limit`), each
+with a `score`; everything covered is ranked, so judge by the scores and
+check candidates with `thumb ID`. The summary says how many items were
+searched; if it is not all of them, tell the user `icloud-photos previews`
+fetches the rest (their choice: it downloads every missing preview).
+`recall_unavailable`: say what the hint says; do not start or set up Recall.
+Nobody knows who is in a picture.
 
 ## Find My: `icloud-findmy`
 
