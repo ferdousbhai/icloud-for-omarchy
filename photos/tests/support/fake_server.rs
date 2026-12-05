@@ -40,6 +40,100 @@ struct FakeAsset {
     uploaded: Option<Arc<Vec<u8>>>,
     /// No resJPEGMedRes, as iCloud makes none for a small PNG or JPEG.
     no_preview: bool,
+    favorite: bool,
+    /// `assetSubtypeV2`: 3 a screenshot, 2 a Live Photo, 0 neither.
+    subtype: i64,
+    /// A video's milliseconds; 0 for a photo, a Live Photo too.
+    duration: i64,
+    /// `captionEnc`.
+    title: Option<String>,
+    /// `extendedDescEnc`.
+    caption: Option<String>,
+    keywords: Vec<String>,
+    /// Latitude and longitude.
+    place: Option<(f64, f64)>,
+}
+
+/// Where the fake's photos were taken, in turn: Lisbon, Sintra (some 23 km from it) and Tokyo.
+pub const PLACES: [(f64, f64); 3] = [(38.7223, -9.1393), (38.8029, -9.3817), (35.6762, 139.6503)];
+
+/// A binary property list as iCloud sends one in an `...Enc` field: a
+/// dictionary of reals (`locationEnc`) or an array of strings (`keywordsEnc`).
+enum Plist<'a> {
+    Reals(&'a [(&'a str, f64)]),
+    Strings(&'a [String]),
+}
+
+fn bplist(list: Plist) -> Value {
+    fn string(s: &str) -> Vec<u8> {
+        // ASCII as it is; anything else as UTF-16, as Apple writes it.
+        let (marker, bytes): (u8, Vec<u8>) = if s.is_ascii() {
+            (0x50, s.as_bytes().to_vec())
+        } else {
+            (0x60, s.encode_utf16().flat_map(u16::to_be_bytes).collect())
+        };
+        let n = if s.is_ascii() {
+            s.len()
+        } else {
+            s.encode_utf16().count()
+        };
+        assert!(n < 15, "a short string");
+        let mut out = vec![marker | n as u8];
+        out.extend(bytes);
+        out
+    }
+    let mut objects: Vec<Vec<u8>> = Vec::new();
+    match list {
+        Plist::Reals(entries) => {
+            let n = entries.len();
+            assert!(n < 15);
+            let mut top = vec![0xD0 | n as u8];
+            top.extend((1..=2 * n).map(|i| i as u8));
+            objects.push(top);
+            objects.extend(entries.iter().map(|(k, _)| string(k)));
+            objects.extend(entries.iter().map(|(_, v)| {
+                let mut real = vec![0x23];
+                real.extend(v.to_be_bytes());
+                real
+            }));
+        }
+        Plist::Strings(words) => {
+            assert!(words.len() < 15);
+            let mut top = vec![0xA0 | words.len() as u8];
+            top.extend((1..=words.len()).map(|i| i as u8));
+            objects.push(top);
+            objects.extend(words.iter().map(|w| string(w)));
+        }
+    }
+    let mut out = b"bplist00".to_vec();
+    let mut offsets = Vec::new();
+    for o in &objects {
+        offsets.push(out.len() as u8);
+        out.extend(o);
+    }
+    let table = out.len() as u64;
+    out.extend(&offsets);
+    out.extend([0u8; 6]);
+    out.extend([1u8, 1]);
+    out.extend((objects.len() as u64).to_be_bytes());
+    out.extend(0u64.to_be_bytes());
+    out.extend(table.to_be_bytes());
+    json!({ "value": base64::engine::general_purpose::STANDARD.encode(out), "type": "ENCRYPTED_BYTES" })
+}
+
+/// The records with only the fields the request's `desiredKeys` name, as
+/// CloudKit answers: a field the client does not ask for never reaches it.
+fn wanted(mut records: Vec<Value>, keys: Option<&Value>) -> Vec<Value> {
+    if let Some(keys) = keys.and_then(Value::as_array) {
+        for fields in records.iter_mut().filter_map(|r| r.get_mut("fields")?.as_object_mut()) {
+            fields.retain(|name, _| keys.iter().any(|k| k == name));
+        }
+    }
+    records
+}
+
+fn text(s: &str) -> Value {
+    json!({ "value": base64::engine::general_purpose::STANDARD.encode(s.as_bytes()), "type": "ENCRYPTED_BYTES" })
 }
 
 struct State {
@@ -196,6 +290,7 @@ impl FakeServer {
         if let Some(i) = s.assets.iter().position(|a| a.id == asset_id) {
             let a = &mut s.assets[i];
             (a.uti, a.no_preview, a.tag) = ("public.png", true, a.tag + 1);
+            a.subtype = 3;
             a.filename = a
                 .filename
                 .rsplit_once('.')
@@ -203,6 +298,19 @@ impl FakeServer {
             a.uploaded = Some(Arc::new(bytes.to_vec()));
             let (m, rec) = (s.master_record(i), s.asset_record(i));
             s.log.push(m);
+            s.log.push(rec);
+        }
+    }
+
+    /// Simulate a change made on another device, which reaches a sync as the
+    /// asset's record alone: the item made a favourite (or no longer one),
+    /// with a caption, at a place.
+    pub fn describe_elsewhere(&self, asset_id: &str, favorite: bool, caption: Option<&str>, place: Option<(f64, f64)>) {
+        let mut s = self.state.lock().unwrap();
+        if let Some(i) = s.assets.iter().position(|a| a.id == asset_id) {
+            let a = &mut s.assets[i];
+            (a.favorite, a.caption, a.place, a.tag) = (favorite, caption.map(str::to_owned), place, a.tag + 1);
+            let rec = s.asset_record(i);
             s.log.push(rec);
         }
     }
@@ -266,6 +374,25 @@ impl State {
                 tag: 1,
                 uploaded: None,
                 no_preview: false,
+                favorite: i % 6 == 0,
+                // A screenshot keeps its JPEG here, so that the window's scripts find the files they name.
+                subtype: if live {
+                    2
+                } else if i % 10 == 4 {
+                    3
+                } else {
+                    0
+                },
+                duration: if video { 12_500 + 1000 * i as i64 } else { 0 },
+                title: (i % 12 == 5).then(|| format!("Sunset {i}")),
+                caption: (i % 8 == 1).then(|| format!("Dinner at the Harbour, table {i}")),
+                keywords: if i % 9 == 3 {
+                    vec!["beach".to_owned(), "été".to_owned()]
+                } else {
+                    Vec::new()
+                },
+                // Two in three say where they were taken.
+                place: (i % 3 != 2).then(|| PLACES[(i / 3) % PLACES.len()]),
             });
         }
         let albums = vec![
@@ -322,14 +449,39 @@ impl State {
 
     fn asset_record(&self, i: usize) -> Value {
         let a = &self.assets[i];
+        // As the real service sends them: the flags and the keywords on every
+        // asset, a place, a title and a caption only where there is one.
+        let mut fields = json!({
+            "assetDate": { "value": a.date_ms, "type": "TIMESTAMP" },
+            "addedDate": { "value": a.date_ms + 60_000, "type": "TIMESTAMP" },
+            "masterRef": { "value": { "recordName": a.master, "action": "DELETE_SELF", "zoneID": Self::zone() }, "type": "REFERENCE" },
+            "isDeleted": { "value": a.deleted as i64, "type": "INT64" },
+            "isFavorite": { "value": a.favorite as i64, "type": "INT64" },
+            "assetSubtypeV2": { "value": a.subtype, "type": "INT64" },
+            "duration": { "value": a.duration, "type": "INT64" },
+            "keywordsEnc": bplist(Plist::Strings(&a.keywords)),
+        });
+        if let Some((lat, lon)) = a.place {
+            fields["locationEnc"] = bplist(Plist::Reals(&[
+                ("course", -1.0),
+                ("speed", 0.0),
+                ("alt", 12.5),
+                ("lon", lon),
+                ("vertAcc", 4.0),
+                ("lat", lat),
+                ("timestamp", 800_000_000.0),
+                ("horzAcc", 5.0),
+            ]));
+        }
+        if let Some(title) = &a.title {
+            fields["captionEnc"] = text(title);
+        }
+        if let Some(caption) = &a.caption {
+            fields["extendedDescEnc"] = text(caption);
+        }
         json!({
             "recordName": a.id, "recordType": "CPLAsset", "recordChangeTag": format!("tag-{}", a.tag),
-            "fields": {
-                "assetDate": { "value": a.date_ms, "type": "TIMESTAMP" },
-                "addedDate": { "value": a.date_ms + 60_000, "type": "TIMESTAMP" },
-                "masterRef": { "value": { "recordName": a.master, "action": "DELETE_SELF", "zoneID": Self::zone() }, "type": "REFERENCE" },
-                "isDeleted": { "value": a.deleted as i64, "type": "INT64" },
-            },
+            "fields": fields,
             "pluginFields": {}, "deleted": false, "zoneID": Self::zone(),
         })
     }
@@ -424,7 +576,7 @@ impl State {
             }
             _ => Vec::new(),
         };
-        json!({ "records": records, "syncToken": self.token() })
+        json!({ "records": wanted(records, body.get("desiredKeys")), "syncToken": self.token() })
     }
 
     fn changes(&self, body: &Value) -> Value {
@@ -443,8 +595,9 @@ impl State {
             },
         };
         let end = (from + 200).min(self.log.len());
+        let records = wanted(self.log[from..end].to_vec(), body.pointer("/zones/0/desiredKeys"));
         json!({ "zones": [{ "zoneID": Self::zone(), "syncToken": format!("tok-{end}"), "moreComing": end < self.log.len(),
-                            "records": self.log[from..end] }] })
+                            "records": records }] })
     }
 
     fn lookup(&self, body: &Value) -> Value {
@@ -468,7 +621,7 @@ impl State {
                 },
             )
             .collect();
-        json!({ "records": records })
+        json!({ "records": wanted(records, body.get("desiredKeys")) })
     }
 
     fn modify(&mut self, body: &Value) -> Value {
@@ -580,6 +733,13 @@ impl State {
                 tag: 1,
                 uploaded: Some(bytes),
                 no_preview: false,
+                favorite: false,
+                subtype: 0,
+                duration: 0,
+                title: None,
+                caption: None,
+                keywords: Vec::new(),
+                place: None,
             });
             let i = self.assets.len() - 1;
             let (a, m) = (self.asset_record(i), self.master_record(i));

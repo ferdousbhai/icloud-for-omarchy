@@ -40,11 +40,18 @@ pub enum Progress {
 }
 
 /// Sync once: incrementally when a token is stored and `force_full` is off
-/// (`icloud-photos sync --full` sets it), else a full listing.
+/// (`icloud-photos sync --full` sets it), else a full listing; a full
+/// listing too for a catalog made before it kept what a search goes by
+/// ([`Catalog::details_pending`]), once.
 /// `SignInRequired` always propagates; any other error on the incremental
 /// path falls back to a full listing.
 pub fn sync(ck: &CloudKit, cat: &mut Catalog, force_full: bool, progress: &dyn Fn(Progress)) -> Result<Report> {
-    let token = if force_full { None } else { cat.meta(SYNC_TOKEN_KEY)? };
+    // A catalog whose items do not say yet what a search goes by is listed whole.
+    let token = if force_full || cat.details_pending()? {
+        None
+    } else {
+        cat.meta(SYNC_TOKEN_KEY)?
+    };
     let fell_back = match token {
         Some(token) => match incremental(ck, cat, &token, progress) {
             Ok(report) => return finish(cat, report),
@@ -148,6 +155,7 @@ pub fn full(ck: &CloudKit, cat: &mut Catalog, progress: &dyn Fn(Progress)) -> Re
             cat.set_album_members(&album.id, rels)?;
         }
         cat.set_meta(SYNC_TOKEN_KEY, token.as_deref())?;
+        cat.details_listed()?;
         Ok(Report {
             mode: Mode::Full,
             assets: assets.len(),

@@ -1,5 +1,6 @@
 //! iCloud Photos for Omarchy: the non-UI half, testable without GTK or Apple.
 
+pub mod bplist;
 pub mod catalog;
 pub mod cloudkit;
 pub mod config;

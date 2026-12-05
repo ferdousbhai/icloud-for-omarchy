@@ -18,4 +18,19 @@ hand-built in the shapes pyicloud documents, with placeholder ids and URLs:
   `tests/fixtures/photos_upload/` (MIT), which states they matched a live
   account.
 
+What a CPLAsset says of an item beyond its date was looked at on the real
+service on 2026-12-05 (field names, types and shapes only; nothing was
+kept): `isFavorite`, `assetSubtypeV2` and `duration` are INT64 on every
+asset (`assetSubtypeV2` 3 on every item of the Screenshots index, 2 on
+every Live Photo, 0 otherwise; `duration` a video's milliseconds, 0 for a
+photo), `extendedDescEnc` is base64 UTF-8 and present only where a caption
+was written, `keywordsEnc` is a base64 binary property list holding an
+array (empty on every asset seen), and `locationEnc` one holding
+`{lat, lon, alt, horzAcc, vertAcc, course, speed, timestamp}`, all reals,
+absent where the item says no place. `captionEnc` (a title) is pyicloud's
+and was on no asset seen. The service sent no name of a place, an empty
+`people` list on every asset, and 100 assets a page. The fake
+(`tests/support/fake_server.rs`) sends these shapes, and only the fields a
+request's `desiredKeys` name.
+
 When real captures exist, replace these files; the tests say what changed.

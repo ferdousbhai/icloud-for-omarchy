@@ -28,6 +28,7 @@ fn asset(i: usize) -> Asset {
         change_tag: Some(format!("tag{i}")),
         created: 1_600_000_000 + i as i64 * 600,
         deleted: false,
+        details: Default::default(),
         master: MasterInfo {
             master_id: format!("MASTER-{i:08}"),
             filename: format!("IMG_{:04}.HEIC", i % 10_000),

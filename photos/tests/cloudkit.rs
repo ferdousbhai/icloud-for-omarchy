@@ -1,6 +1,6 @@
 mod support;
 
-use icloud_photos::cloudkit::{CloudKit, Kind, LIST_ALL, Record, pair_assets};
+use icloud_photos::cloudkit::{CloudKit, Details, Kind, LIST_ALL, Record, SUBTYPE_SCREENSHOT, pair_assets};
 use icloud_photos::transport::Error;
 use serde_json::{Value, json};
 use support::{CK_ROOT, FixtureTransport, fixture, library};
@@ -408,4 +408,73 @@ fn album_listing_rejects_repeated_continuation_instead_of_a_partial_list() {
             .contains("repeated an album continuation")
     );
     assert_eq!(t.ops().iter().filter(|op| op.as_str() == "records/query").count(), 2);
+}
+
+/// What a CPLAsset says of the item, in the shapes the real service sent on
+/// 2026-12-05: flags as INT64, a caption as base64 UTF-8, a place and the
+/// keywords as binary property lists (these written by Python's plistlib).
+#[test]
+fn an_asset_says_its_favourite_subtype_caption_keywords_and_place() {
+    let asset = |fields: Value| {
+        let mut fields = fields;
+        fields["masterRef"] = json!({ "value": { "recordName": "M1" } });
+        let record = Record::from_value(json!({ "recordName": "A1", "recordType": "CPLAsset", "fields": fields }));
+        icloud_photos::cloudkit::AssetPart::from_record(&record.unwrap())
+            .unwrap()
+            .details
+    };
+    let enc = |value: &str| json!({ "value": value, "type": "ENCRYPTED_BYTES" });
+    let said = asset(json!({
+        "isFavorite": { "value": 1, "type": "INT64" },
+        "assetSubtypeV2": { "value": 3, "type": "INT64" },
+        "duration": { "value": 14_250, "type": "INT64" },
+        "captionEnc": enc("UmVjZWlwdA=="),
+        "extendedDescEnc": enc("IFRoZSBmZXJyeSB0aWNrZXRzCg=="),
+        "keywordsEnc": enc("YnBsaXN0MDCkAQIDBFViZWFjaF4gIHR3byAgIHdvcmRzIFAQBwgNEyIjAAAAAAAAAQEAAAAAAAAABQAAAAAAAAAAAAAAAAAAACU="),
+        "locationEnc": enc("YnBsaXN0MDDYAQIDBAUGBwgJCgsMDQ4PEFZjb3Vyc2VVc3BlZWRTYWx0U2xvbld2ZXJ0QWNjU2xhdFl0aW1lc3RhbXBXaG9yekFjYyO/8AAAAAAAACMAAAAAAAAAACNAUdAAAAAAACPAIkdSVGCqZSNAEAAAAAAAACNAQ1x0U47zTSNBx9eEAAAAACNAFAAAAAAAAAgZICYqLjY6RExVXmdweYKLAAAAAAAAAQEAAAAAAAAAEQAAAAAAAAAAAAAAAAAAAJQ="),
+    }));
+    assert_eq!(
+        said,
+        Details {
+            favorite: true,
+            subtype: SUBTYPE_SCREENSHOT,
+            duration_ms: 14_250,
+            title: Some("Receipt".into()),
+            caption: Some("The ferry tickets".into()),
+            // A keyword is a string with something in it, its white space single.
+            keywords: vec!["beach".into(), "two words".into()],
+            place: Some((38.7223, -9.1393)),
+        }
+    );
+    // An asset that says none of it, as most do: no caption field at all, no keywords in the list, no place.
+    let plain = asset(json!({
+        "isFavorite": { "value": 0, "type": "INT64" },
+        "assetSubtypeV2": { "value": 0, "type": "INT64" },
+        "keywordsEnc": enc("YnBsaXN0MDCgCAAAAAAAAAEBAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAJ"),
+    }));
+    assert_eq!(plain, Details::default());
+    // No fix (0,0), a place off the globe, bytes that are no list: no place, and nothing else lost.
+    for location in [
+        "YnBsaXN0MDDSAQIDA1NsYXRTbG9uIwAAAAAAAAAACA0RFQAAAAAAAAEBAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAe",
+        "YnBsaXN0MDDSAQIDBFNsYXRTbG9uI0BewAAAAAAAI0AkAAAAAAAACA0RFR4AAAAAAAABAQAAAAAAAAAFAAAAAAAAAAAAAAAAAAAAJw==",
+        "bm90IGEgbGlzdA==",
+        "***",
+    ] {
+        let d = asset(json!({ "isFavorite": { "value": 1 }, "locationEnc": enc(location) }));
+        assert_eq!((d.place, d.favorite), (None, true), "{location}");
+    }
+    for key in [
+        "isFavorite",
+        "assetSubtypeV2",
+        "duration",
+        "captionEnc",
+        "extendedDescEnc",
+        "keywordsEnc",
+        "locationEnc",
+    ] {
+        assert!(
+            icloud_photos::cloudkit::DESIRED_KEYS.contains(&key),
+            "{key} is not asked for"
+        );
+    }
 }

@@ -27,10 +27,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use icloud_app::cli::{usage, with_sign_in_hint};
+use icloud_app::cli::{fold, usage, with_sign_in_hint};
 use icloud_app::leave::{self, Left};
 use icloud_app::sources::{self, How};
-use icloud_photos::catalog::{Catalog, LAST_SYNC_KEY, Row, SYNC_TOKEN_KEY};
+use icloud_photos::catalog::{Catalog, Find, LAST_SYNC_KEY, Row, SYNC_TOKEN_KEY, Shown};
 use icloud_photos::cloudkit::{CloudKit, Kind, Modified, sanitize};
 use icloud_photos::config::{Dirs, DownloadMode, Settings};
 use icloud_photos::crash;
@@ -52,9 +52,9 @@ const AFTER_HELP: &str = "\
 Output: human-readable text on a terminal, a JSON envelope
 {\"ok\":true,\"data\",\"summary\"} when piped. --json forces the envelope,
 --styled text, --quiet prints only the data, --ids-only one id per line
-(albums: album ids; list, info, thumb, open, copy, wallpaper: item ids;
+(albums: album ids; list, search, info, thumb, open, copy, wallpaper: item ids;
 download, delete, restore: the items that succeeded; upload: the new asset
-ids), --count the number of results (list, albums; the ids above;
+ids), --count the number of results (list, search, albums; the ids above;
 prune-cache: files removed). Flags
 combine: ids-only > count > quiet > json > styled. A failure is
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
@@ -123,6 +123,57 @@ enum Command {
         /// Only this kind.
         #[arg(long, value_enum)]
         kind: Option<KindFilter>,
+    },
+    /// Find photos and videos in the catalog by what iCloud says of them, newest first
+    ///
+    /// WORDS must all be in an item's file name, title, caption or keywords
+    /// (case ignored); each option narrows further, and all must hold. Reads
+    /// the catalog only: no network, nothing changed; run `sync` first for
+    /// what changed in iCloud. What a picture shows is not known here: there
+    /// is no search by what is in it, by person, or by the name of a place
+    /// (iCloud says where an item was taken as coordinates alone, so --near
+    /// takes coordinates).
+    ///
+    /// JSON: the items as `list` gives them: [{id, filename, created,
+    /// created_unix, kind ("photo", "video", "live", "screenshot"), size,
+    /// width, height, local_path, live_path, favorite, duration (a video's
+    /// seconds) | null, title | null, caption | null, keywords: [word],
+    /// latitude | null, longitude | null, distance_km (with --near)}]
+    ///
+    /// Examples:
+    ///   icloud-photos search --favorite --limit 20
+    ///   icloud-photos search --kind screenshot --since 2026-11-01
+    ///   icloud-photos search --since 2026-07-01 --before 2026-08-01 --kind video
+    ///   icloud-photos search --near 38.72,-9.14 --radius 25 --album Trips
+    ///   icloud-photos search harbour dinner
+    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
+    Search {
+        /// Words to find in the file name, title, caption or keywords.
+        words: Vec<String>,
+        /// Only this album: an id from `albums`, or its name.
+        #[arg(long, value_name = "ALBUM")]
+        album: Option<String>,
+        /// Only items taken at or after DATE (YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS[Z], UTC, or Unix seconds).
+        #[arg(long, value_name = "DATE", value_parser = parse_date)]
+        since: Option<i64>,
+        /// Only items taken before DATE (a day alone: before that day began).
+        #[arg(long, value_name = "DATE", value_parser = parse_date)]
+        before: Option<i64>,
+        /// Only this kind.
+        #[arg(long, value_enum)]
+        kind: Option<KindFilter>,
+        /// Only favourites.
+        #[arg(long, visible_alias = "favourite")]
+        favorite: bool,
+        /// Only items taken within --radius of this point, in degrees (38.72,-9.14).
+        #[arg(long, value_name = "LAT,LON", value_parser = parse_point, allow_hyphen_values = true)]
+        near: Option<(f64, f64)>,
+        /// How far from --near, in kilometres.
+        #[arg(long, value_name = "KM", requires = "near", default_value = "10", value_parser = parse_radius)]
+        radius: f64,
+        /// At most N items.
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
     },
     /// Everything the catalog knows about one item.
     #[command(after_help = AFTER_HELP)]
@@ -265,9 +316,23 @@ enum Command {
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum KindFilter {
+    /// A still that is neither a Live Photo nor a screenshot.
     Photo,
     Video,
+    /// A Live Photo.
     Live,
+    Screenshot,
+}
+
+impl KindFilter {
+    fn shown(self) -> Shown {
+        match self {
+            KindFilter::Photo => Shown::Photo,
+            KindFilter::Video => Shown::Video,
+            KindFilter::Live => Shown::Live,
+            KindFilter::Screenshot => Shown::Screenshot,
+        }
+    }
 }
 
 /// A failure: either already the contract's error object (usage, not
@@ -428,6 +493,7 @@ fn run(cli: Cli, mode: OutMode) -> Res<Response> {
             Command::Status
             | Command::Albums
             | Command::List { .. }
+            | Command::Search { .. }
             | Command::Info { .. }
             | Command::PruneCache
             | Command::Config { .. }
@@ -447,6 +513,27 @@ fn run(cli: Cli, mode: OutMode) -> Res<Response> {
             limit,
             kind,
         } => list(&ctx, album.as_deref(), since, limit, kind),
+        Command::Search {
+            words,
+            album,
+            since,
+            before,
+            kind,
+            favorite,
+            near,
+            radius,
+            limit,
+        } => {
+            let find = Find {
+                album,
+                since,
+                before,
+                kind: kind.map(KindFilter::shown),
+                favorite,
+                placed: near.is_some(),
+            };
+            search(&ctx, &words, find, near.map(|point| (point, radius)), limit)
+        }
         Command::Info { id } => info(&ctx, &id),
         Command::Thumb { id, out } => thumb(&ctx, &id, out.as_deref()),
         Command::Download { ids, all, medium, out } => download(&ctx, ids, all, medium, out.as_deref()),
@@ -486,7 +573,7 @@ fn status(ctx: &Ctx) -> Res<Response> {
             cat.albums()?.len(),
             downloaded,
             last,
-            cat.meta(SYNC_TOKEN_KEY)?.is_some(),
+            cat.meta(SYNC_TOKEN_KEY)?.is_some() && !cat.details_pending()?,
         )
     } else {
         (0, 0, 0, None, false)
@@ -664,11 +751,12 @@ fn config(mut ctx: Ctx, library_dir: Option<PathBuf>, download: Option<DownloadM
 // ---- reading the catalog ------------------------------------------------
 
 fn kind_of(r: &Row) -> &'static str {
-    match (r.kind, r.is_live) {
-        (Kind::Video, _) => "video",
-        (Kind::Photo, true) => "live",
-        (Kind::Photo, false) => "photo",
-    }
+    r.shown().as_str()
+}
+
+/// A video's length in seconds; none for a photo.
+fn seconds(r: &Row) -> Option<f64> {
+    (r.details.duration_ms > 0).then(|| r.details.duration_ms as f64 / 1000.0)
 }
 
 fn existing(p: &Option<PathBuf>) -> Option<&PathBuf> {
@@ -687,18 +775,41 @@ fn row_json(r: &Row) -> Value {
         "height": r.h,
         "local_path": existing(&r.local_path),
         "live_path": existing(&r.live_path),
+        "favorite": r.details.favorite,
+        "duration": seconds(r),
+        "title": r.details.title,
+        "caption": r.details.caption,
+        "keywords": r.details.keywords,
+        "latitude": r.details.place.map(|p| p.0),
+        "longitude": r.details.place.map(|p| p.1),
     })
 }
 
-/// An item as a line of what a command showed (`icloud_app::sources`): its file name, when it was taken, and
-/// the album where the command is about one.
+/// A row of `list` and `search` for a person: tab-separated, the path of a downloaded original last.
+fn row_line(r: &Row) -> String {
+    let local = existing(&r.local_path)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "-".into());
+    format!(
+        "{}\t{}\t{}\t{}\t{}\t{}",
+        r.id,
+        rfc3339(r.created),
+        kind_of(r),
+        r.size,
+        r.filename,
+        local
+    )
+}
+
+/// An item as a line of what a command showed (`icloud_app::sources`): its file name, when it was taken, its
+/// caption where it has one, and the album where the command is about one.
 fn source(r: &Row, album: Option<&str>) -> sources::Item {
     sources::Item {
         id: r.id.clone(),
         title: r.filename.clone(),
         from: album.unwrap_or_default().to_owned(),
         at: Some(r.created.saturating_mul(1000)),
-        text: String::new(),
+        text: r.details.caption.clone().unwrap_or_default(),
     }
 }
 
@@ -707,6 +818,19 @@ fn say_read(cat: &Catalog, id: &str) {
     if let Ok(Some(r)) = cat.asset(id) {
         sources::say(NAME, How::Read, [source(&r, None)]);
     }
+}
+
+/// `list` and `search` on a catalog made before it kept what a search goes
+/// by, not synced since: said on stderr and as the envelope's
+/// `meta.warning`, since an empty answer would read as "no such photo".
+fn with_stale_warning(cat: &Catalog, response: Response) -> Res<Response> {
+    if !cat.details_pending()? {
+        return Ok(response);
+    }
+    let warning = "this catalog was made before it kept favourites, screenshots, captions, keywords and places: \
+                   run `icloud-photos sync` once to fill them in";
+    icloud_app::cli::warning(warning);
+    Ok(response.meta("warning", warning))
 }
 
 fn albums(ctx: &Ctx) -> Res<Response> {
@@ -746,42 +870,113 @@ fn list(
     if let Some(a) = album {
         check_album(&cat, a)?;
     }
-    let want = kind.map(|k| match k {
-        KindFilter::Photo => "photo",
-        KindFilter::Video => "video",
-        KindFilter::Live => "live",
-    });
-    let rows: Vec<Row> = cat
-        .assets(album)?
-        .into_iter()
-        .filter(|r| since.is_none_or(|s| r.created >= s))
-        .filter(|r| want.is_none_or(|k| kind_of(r) == k))
-        .take(limit.unwrap_or(usize::MAX))
-        .collect();
-    let human = rows
-        .iter()
-        .map(|r| {
-            let local = existing(&r.local_path)
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "-".into());
-            format!(
-                "{}\t{}\t{}\t{}\t{}\t{}",
-                r.id,
-                rfc3339(r.created),
-                kind_of(r),
-                r.size,
-                r.filename,
-                local
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let find = Find {
+        album: album.map(str::to_owned),
+        since,
+        kind: kind.map(KindFilter::shown),
+        ..Find::default()
+    };
+    let rows = cat.search(&find, |_| true, limit.unwrap_or(usize::MAX))?;
+    let human = rows.iter().map(row_line).collect::<Vec<_>>().join("\n");
     let data: Vec<Value> = rows.iter().map(row_json).collect();
     let name = album.and_then(|id| cat.albums().ok()?.into_iter().find(|a| a.id == id).map(|a| a.name));
     sources::say(NAME, How::Listed, rows.iter().map(|r| source(r, name.as_deref())));
-    Ok(Response::new(data, plural(rows.len(), "item", "items"))
+    let response = Response::new(data, plural(rows.len(), "item", "items"))
         .human(human)
-        .ids(rows.iter().map(|r| r.id.clone()).collect()))
+        .ids(rows.iter().map(|r| r.id.clone()).collect());
+    with_stale_warning(&cat, response)
+}
+
+/// The album `--album` names: an id as `albums` prints it, or a name, its case ignored.
+fn album_named(cat: &Catalog, album: &str) -> Res<(String, String)> {
+    let albums = cat.albums()?;
+    if let Some(a) = albums.iter().find(|a| a.id == album) {
+        return Ok((a.id.clone(), a.name.clone()));
+    }
+    let wanted = fold(album.trim());
+    let mut named = albums.iter().filter(|a| fold(a.name.trim()) == wanted);
+    match (named.next(), named.next()) {
+        (Some(a), None) => Ok((a.id.clone(), a.name.clone())),
+        (Some(_), Some(_)) => Err(usage(format!("more than one album is named {album:?}"))
+            .hint("give the album's id, from `icloud-photos albums`")
+            .into()),
+        _ => Err(not_found(format!("no album {album} in the catalog"))
+            .hint("see `icloud-photos albums` (or run `icloud-photos sync` first)")
+            .into()),
+    }
+}
+
+/// Kilometres between two points in degrees, along the globe (haversine, a sphere of the Earth's mean radius).
+fn distance_km(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (lat1, lat2) = (a.0.to_radians(), b.0.to_radians());
+    let (dlat, dlon) = (lat2 - lat1, (b.1 - a.1).to_radians());
+    let h = (dlat / 2.0).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon / 2.0).sin().powi(2);
+    2.0 * 6371.0088 * h.sqrt().min(1.0).asin()
+}
+
+/// Whether every word is in what iCloud says of the item in words: its file name, title, caption and keywords.
+fn has_words(r: &Row, words: &[String]) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let d = &r.details;
+    let mut text = fold(&r.filename);
+    for part in d.title.iter().chain(&d.caption).chain(&d.keywords) {
+        text.push('\n');
+        text.push_str(&fold(part));
+    }
+    words.iter().all(|w| text.contains(w.as_str()))
+}
+
+fn search(
+    ctx: &Ctx,
+    words: &[String],
+    mut find: Find,
+    near: Option<((f64, f64), f64)>,
+    limit: Option<usize>,
+) -> Res<Response> {
+    let cat = ctx.catalog()?;
+    let album = find.album.take().map(|a| album_named(&cat, &a)).transpose()?;
+    find.album = album.as_ref().map(|(id, _)| id.clone());
+    let words: Vec<String> = words.iter().flat_map(|w| w.split_whitespace()).map(fold).collect();
+    let within = |r: &Row| match (near, r.details.place) {
+        (Some((point, radius)), Some(place)) => distance_km(point, place) <= radius,
+        (Some(_), None) => false,
+        (None, _) => true,
+    };
+    let rows = cat.search(
+        &find,
+        |r| has_words(r, &words) && within(r),
+        limit.unwrap_or(usize::MAX),
+    )?;
+    let away = |r: &Row| {
+        near.zip(r.details.place)
+            .map(|((point, _), place)| distance_km(point, place))
+    };
+    let human = rows
+        .iter()
+        .map(|r| match away(r) {
+            Some(km) => format!("{}\t{km:.1} km", row_line(r)),
+            None => row_line(r),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let data: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let mut v = row_json(r);
+            if let Some(km) = away(r) {
+                v["distance_km"] = json!((km * 1000.0).round() / 1000.0);
+            }
+            v
+        })
+        .collect();
+    let name = album.as_ref().map(|(_, name)| name.as_str());
+    sources::say(NAME, How::Listed, rows.iter().map(|r| source(r, name)));
+    let response = Response::new(data, plural(rows.len(), "item", "items"))
+        .human(human)
+        .ids(rows.iter().map(|r| r.id.clone()).collect());
+    with_stale_warning(&cat, response)
 }
 
 /// The ids in the order given, each once: an id named twice is acted on once.
@@ -821,6 +1016,30 @@ fn info(ctx: &Ctx, id: &str) -> Res<Response> {
         format!("Taken:     {}", rfc3339(r.created)),
         format!("Kind:      {}", kind_of(&r)),
         format!("Size:      {} bytes, {}x{}", r.size, r.w, r.h),
+        format!(
+            "Length:    {}",
+            match seconds(&r) {
+                Some(s) => format!("{s:.1} seconds"),
+                None => "-".to_owned(),
+            }
+        ),
+        format!("Favourite: {}", if r.details.favorite { "yes" } else { "no" }),
+        format!(
+            "Place:     {}",
+            r.details
+                .place
+                .map_or_else(|| "-".to_owned(), |(lat, lon)| format!("{lat:.5},{lon:.5}"))
+        ),
+        format!("Title:     {}", r.details.title.as_deref().unwrap_or("-")),
+        format!("Caption:   {}", r.details.caption.as_deref().unwrap_or("-")),
+        format!(
+            "Keywords:  {}",
+            if r.details.keywords.is_empty() {
+                "-".to_owned()
+            } else {
+                r.details.keywords.join(", ")
+            }
+        ),
         format!(
             "Albums:    {}",
             if albums.is_empty() {
@@ -1563,6 +1782,30 @@ fn parse_date(s: &str) -> std::result::Result<i64, String> {
         secs = h * 3600 + mi * 60 + se;
     }
     Ok(days_from_civil(y, m as u32, d as u32) * 86_400 + secs)
+}
+
+/// `LAT,LON` in degrees. A name is refused here, where the reason can be said.
+fn parse_point(s: &str) -> std::result::Result<(f64, f64), String> {
+    let bad = || {
+        format!(
+            "{s:?} is not LAT,LON in degrees, as 38.72,-9.14 (iCloud says where a photo was taken as \
+             coordinates and names no place, so a place is asked for by its coordinates)"
+        )
+    };
+    let (lat, lon) = s.split_once(',').ok_or_else(bad)?;
+    let degrees = |part: &str| part.trim().parse::<f64>().ok().filter(|d| d.is_finite());
+    match (degrees(lat), degrees(lon)) {
+        (Some(lat), Some(lon)) if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) => Ok((lat, lon)),
+        _ => Err(bad()),
+    }
+}
+
+/// A distance in kilometres, above zero.
+fn parse_radius(s: &str) -> std::result::Result<f64, String> {
+    match s.trim().parse::<f64>() {
+        Ok(km) if km.is_finite() && km > 0.0 => Ok(km),
+        _ => Err(format!("{s:?} is not a distance in kilometres, as 10 or 0.5")),
+    }
 }
 
 // ---- leaving iCloud -----------------------------------------------------

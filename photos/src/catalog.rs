@@ -8,11 +8,15 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::cloudkit::{Album, Asset, AssetPart, Kind, MasterInfo, Relation, Resource};
+use crate::cloudkit::{Album, Asset, AssetPart, Details, Kind, MasterInfo, Relation, Resource, SUBTYPE_SCREENSHOT};
 use crate::transport::Result;
 
 pub const SYNC_TOKEN_KEY: &str = "zone_sync_token";
 pub const LAST_SYNC_KEY: &str = "last_sync";
+/// Set while the items of a catalog made before the search columns have not
+/// been listed again: what they say of themselves is not here yet, and the
+/// next sync is a full listing whatever change token is kept.
+const DETAILS_PENDING_KEY: &str = "details_pending";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS assets(
@@ -33,7 +37,15 @@ CREATE TABLE IF NOT EXISTS assets(
   change_tag TEXT NULL,
   orig_url TEXT NULL, orig_type TEXT NULL,
   thumb_url TEXT NULL, medium_url TEXT NULL, live_url TEXT NULL, live_type TEXT NULL,
-  live_size INTEGER NOT NULL DEFAULT 0
+  live_size INTEGER NOT NULL DEFAULT 0,
+  favorite INTEGER NOT NULL DEFAULT 0,
+  subtype INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  title TEXT NULL,
+  caption TEXT NULL,
+  keywords TEXT NULL,
+  lat REAL NULL,
+  lon REAL NULL
 );
 CREATE INDEX IF NOT EXISTS assets_by_date ON assets(deleted, created DESC);
 CREATE INDEX IF NOT EXISTS assets_by_master ON assets(master_id);
@@ -59,31 +71,65 @@ CREATE INDEX IF NOT EXISTS assets_by_live_path ON assets(live_path) WHERE live_p
 CREATE INDEX IF NOT EXISTS assets_by_medium_path ON assets(medium_path) WHERE medium_path IS NOT NULL;
 ";
 
+/// What a search goes by ([`Details`]), which came after the table: the
+/// columns an older catalog gains, each with its declaration.
+const DETAIL_COLUMNS: &[(&str, &str)] = &[
+    ("favorite", "INTEGER NOT NULL DEFAULT 0"),
+    ("subtype", "INTEGER NOT NULL DEFAULT 0"),
+    ("duration_ms", "INTEGER NOT NULL DEFAULT 0"),
+    ("title", "TEXT NULL"),
+    ("caption", "TEXT NULL"),
+    ("keywords", "TEXT NULL"),
+    ("lat", "REAL NULL"),
+    ("lon", "REAL NULL"),
+];
+
+/// Add `column` to the assets of a catalog made before it. Whether this connection added it.
+fn add_column(conn: &Connection, column: &str, declaration: &str) -> rusqlite::Result<bool> {
+    let has = || {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('assets') WHERE name = ?1)",
+            [column],
+            |r| r.get::<_, bool>(0),
+        )
+    };
+    if has()? {
+        return Ok(false);
+    }
+    match conn.execute(&format!("ALTER TABLE assets ADD COLUMN {column} {declaration}"), []) {
+        Ok(_) => Ok(true),
+        // Another connection may have added it meanwhile.
+        Err(_) if has()? => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Create the tables and indexes; an older catalog gains what it lacks.
 fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA)?;
     // The Live Photo video's size came later; 0 (not known) until a sync
     // brings the master again.
-    let has_live_size = || {
-        conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('assets') WHERE name = 'live_size')",
-            [],
-            |r| r.get::<_, bool>(0),
-        )
-    };
-    if !has_live_size()?
-        && let Err(e) = conn.execute("ALTER TABLE assets ADD COLUMN live_size INTEGER NOT NULL DEFAULT 0", [])
-        // Another connection may have added it meanwhile.
-        && !has_live_size()?
-    {
-        return Err(e);
+    add_column(conn, "live_size", "INTEGER NOT NULL DEFAULT 0")?;
+    let mut gained = false;
+    for (column, declaration) in DETAIL_COLUMNS {
+        gained |= add_column(conn, column, declaration)?;
+    }
+    if gained {
+        // An incremental sync brings only what changed, so the assets already
+        // here would never say whether they are a favourite or where they
+        // were taken: marked, and the next sync lists all (`details_pending`).
+        conn.execute(
+            "INSERT INTO meta(key, value) SELECT ?1, '1' WHERE EXISTS(SELECT 1 FROM assets)
+             ON CONFLICT(key) DO NOTHING",
+            [DETAILS_PENDING_KEY],
+        )?;
     }
     conn.set_prepared_statement_cache_capacity(32);
     Ok(())
 }
 
 /// A catalog row, as the UI and downloaders see it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub id: String,
     pub master_id: String,
@@ -109,9 +155,52 @@ pub struct Row {
     /// The Live Photo video's size in bytes as iCloud reports it; 0 when
     /// not known.
     pub live_size: i64,
+    /// What a search goes by: favourite, subtype, length, title, caption, keywords, place.
+    pub details: Details,
+}
+
+/// The kind an item is shown and asked for as: one of four.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// A still that is neither of the two below.
+    Photo,
+    Video,
+    /// A Live Photo: a still with its few seconds of video.
+    Live,
+    Screenshot,
+}
+
+impl Shown {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Shown::Photo => "photo",
+            Shown::Video => "video",
+            Shown::Live => "live",
+            Shown::Screenshot => "screenshot",
+        }
+    }
+
+    /// The same sorting as [`Row::shown`], for a query.
+    fn sql(self) -> String {
+        match self {
+            Shown::Video => "kind = 'video'".into(),
+            Shown::Screenshot => format!("kind != 'video' AND subtype = {SUBTYPE_SCREENSHOT}"),
+            Shown::Live => format!("kind != 'video' AND subtype != {SUBTYPE_SCREENSHOT} AND is_live = 1"),
+            Shown::Photo => format!("kind != 'video' AND subtype != {SUBTYPE_SCREENSHOT} AND is_live = 0"),
+        }
+    }
 }
 
 impl Row {
+    pub fn shown(&self) -> Shown {
+        match (self.kind, self.details.subtype, self.is_live) {
+            (Kind::Video, ..) => Shown::Video,
+            (Kind::Photo, SUBTYPE_SCREENSHOT, _) => Shown::Screenshot,
+            (Kind::Photo, _, true) => Shown::Live,
+            (Kind::Photo, _, false) => Shown::Photo,
+        }
+    }
+
     /// Whether the original is a format the viewer shows as is (JPEG, PNG).
     pub fn viewable_original(&self) -> bool {
         matches!(self.orig_type.as_deref(), Some("public.jpeg" | "public.png"))
@@ -120,7 +209,12 @@ impl Row {
 
 const ROW_COLUMNS: &str = "id, master_id, filename, created, size, w, h, kind, is_live, local_path, live_path, \
     thumb_path, medium_path, deleted, change_tag, orig_url, orig_type, thumb_url, medium_url, live_url, live_type, \
-    live_size";
+    live_size, favorite, subtype, duration_ms, title, caption, keywords, lat, lon";
+
+/// Keywords are kept one a line.
+fn keywords_text(d: &Details) -> Option<String> {
+    (!d.keywords.is_empty()).then(|| d.keywords.join("\n"))
+}
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     let path = |i: usize| r.get::<_, Option<String>>(i).map(|p| p.map(PathBuf::from));
@@ -147,6 +241,18 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         live_url: r.get(19)?,
         live_type: r.get(20)?,
         live_size: r.get(21)?,
+        details: Details {
+            favorite: r.get::<_, i64>(22)? != 0,
+            subtype: r.get(23)?,
+            duration_ms: r.get(24)?,
+            title: r.get(25)?,
+            caption: r.get(26)?,
+            keywords: r
+                .get::<_, Option<String>>(27)?
+                .map(|k| k.lines().map(str::to_owned).collect())
+                .unwrap_or_default(),
+            place: r.get::<_, Option<f64>>(28)?.zip(r.get::<_, Option<f64>>(29)?),
+        },
     })
 }
 
@@ -166,6 +272,22 @@ pub struct AlbumRow {
     pub id: String,
     pub name: String,
     pub count: i64,
+}
+
+/// What [`Catalog::search`] narrows by in the query itself.
+#[derive(Debug, Clone, Default)]
+pub struct Find {
+    /// Only this album, by id.
+    pub album: Option<String>,
+    /// Taken at or after (Unix seconds).
+    pub since: Option<i64>,
+    /// Taken before (Unix seconds).
+    pub before: Option<i64>,
+    pub kind: Option<Shown>,
+    /// Only favourites.
+    pub favorite: bool,
+    /// Only items that say where they were taken.
+    pub placed: bool,
 }
 
 pub struct Catalog {
@@ -226,20 +348,39 @@ impl Catalog {
         Ok(())
     }
 
+    /// Whether this catalog was made before the columns a search goes by and
+    /// no full listing has filled them since: its items are all here, and
+    /// none says yet whether it is a favourite, a screenshot, or where it
+    /// was taken.
+    pub fn details_pending(&self) -> Result<bool> {
+        Ok(self.meta(DETAILS_PENDING_KEY)?.is_some())
+    }
+
+    /// A full listing was written: every item says what iCloud says of it.
+    pub fn details_listed(&self) -> Result<()> {
+        self.set_meta(DETAILS_PENDING_KEY, None)
+    }
+
     /// Insert or refresh an asset from CloudKit, keeping local paths.
     pub fn upsert_asset(&self, a: &Asset) -> Result<()> {
         let m = &a.master;
         self.conn
             .prepare_cached(
                 "INSERT INTO assets(id, master_id, filename, created, size, w, h, kind, is_live, deleted, change_tag,
-                                orig_url, orig_type, thumb_url, medium_url, live_url, live_type, live_size)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                                orig_url, orig_type, thumb_url, medium_url, live_url, live_type, live_size,
+                                favorite, subtype, duration_ms, title, caption, keywords, lat, lon)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                    ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
              ON CONFLICT(id) DO UPDATE SET master_id = excluded.master_id, filename = excluded.filename,
                created = excluded.created, size = excluded.size, w = excluded.w, h = excluded.h,
                kind = excluded.kind, is_live = excluded.is_live, deleted = excluded.deleted,
                change_tag = excluded.change_tag, orig_url = excluded.orig_url, orig_type = excluded.orig_type,
                thumb_url = excluded.thumb_url, medium_url = excluded.medium_url,
-               live_url = excluded.live_url, live_type = excluded.live_type, live_size = excluded.live_size",
+               live_url = excluded.live_url, live_type = excluded.live_type, live_size = excluded.live_size,
+               favorite = excluded.favorite, subtype = excluded.subtype,
+               duration_ms = excluded.duration_ms,
+               title = excluded.title, caption = excluded.caption, keywords = excluded.keywords,
+               lat = excluded.lat, lon = excluded.lon",
             )?
             .execute(params![
                 a.id,
@@ -260,6 +401,14 @@ impl Catalog {
                 url(&m.live),
                 file_type(&m.live),
                 size(&m.live),
+                a.details.favorite as i64,
+                a.details.subtype,
+                a.details.duration_ms,
+                a.details.title,
+                a.details.caption,
+                keywords_text(&a.details),
+                a.details.place.map(|p| p.0),
+                a.details.place.map(|p| p.1),
             ])?;
         Ok(())
     }
@@ -270,9 +419,25 @@ impl Catalog {
         let n = self
             .conn
             .prepare_cached(
-                "UPDATE assets SET master_id = ?2, created = ?3, deleted = ?4, change_tag = ?5 WHERE id = ?1",
+                "UPDATE assets SET master_id = ?2, created = ?3, deleted = ?4, change_tag = ?5, favorite = ?6,
+                   subtype = ?7, duration_ms = ?8, title = ?9, caption = ?10, keywords = ?11, lat = ?12, lon = ?13
+                 WHERE id = ?1",
             )?
-            .execute(params![p.id, p.master_id, p.created, p.deleted as i64, p.change_tag])?;
+            .execute(params![
+                p.id,
+                p.master_id,
+                p.created,
+                p.deleted as i64,
+                p.change_tag,
+                p.details.favorite as i64,
+                p.details.subtype,
+                p.details.duration_ms,
+                p.details.title,
+                p.details.caption,
+                keywords_text(&p.details),
+                p.details.place.map(|x| x.0),
+                p.details.place.map(|x| x.1),
+            ])?;
         Ok(n > 0)
     }
 
@@ -495,6 +660,53 @@ impl Catalog {
         ))?;
         let rows = st.query_map(rusqlite::params_from_iter(album), map)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The visible assets `find` asks for, newest first, as far as SQL tells
+    /// (album, dates, kind, favourite, a place at all), then those `keep`
+    /// lets through (words, distance), at most `limit` of them.
+    pub fn search(&self, find: &Find, mut keep: impl FnMut(&Row) -> bool, limit: usize) -> Result<Vec<Row>> {
+        let mut sql = format!("SELECT {ROW_COLUMNS} FROM assets WHERE deleted = 0");
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        let mut and = |condition: &str, value: Option<rusqlite::types::Value>| {
+            values.extend(value);
+            sql.push_str(" AND ");
+            sql.push_str(&condition.replace("?", &format!("?{}", values.len())));
+        };
+        if let Some(album) = &find.album {
+            and(
+                "id IN (SELECT asset_id FROM album_assets WHERE album_id = ?)",
+                Some(album.clone().into()),
+            );
+        }
+        if let Some(since) = find.since {
+            and("created >= ?", Some(since.into()));
+        }
+        if let Some(before) = find.before {
+            and("created < ?", Some(before.into()));
+        }
+        if let Some(kind) = find.kind {
+            and(&kind.sql(), None);
+        }
+        if find.favorite {
+            and("favorite = 1", None);
+        }
+        if find.placed {
+            and("lat IS NOT NULL AND lon IS NOT NULL", None);
+        }
+        sql.push_str(" ORDER BY created DESC, id");
+        let mut st = self.conn.prepare(&sql)?;
+        let mut rows = st.query(rusqlite::params_from_iter(values))?;
+        let mut out = Vec::new();
+        while out.len() < limit
+            && let Some(r) = rows.next()?
+        {
+            let r = row(r)?;
+            if keep(&r) {
+                out.push(r);
+            }
+        }
+        Ok(out)
     }
 
     pub fn asset(&self, id: &str) -> Result<Option<Row>> {

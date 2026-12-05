@@ -449,7 +449,21 @@ fn albums_list_and_info() {
     assert_eq!(all.len(), 30);
     let created: Vec<i64> = all.iter().map(|r| r["created_unix"].as_i64().unwrap()).collect();
     assert!(created.windows(2).all(|w| w[0] >= w[1]), "newest first");
-    for key in ["id", "filename", "created", "kind", "size", "local_path"] {
+    for key in [
+        "id",
+        "filename",
+        "created",
+        "kind",
+        "size",
+        "local_path",
+        "favorite",
+        "duration",
+        "title",
+        "caption",
+        "keywords",
+        "latitude",
+        "longitude",
+    ] {
         assert!(all[0].get(key).is_some(), "list has {key}");
     }
 
@@ -458,7 +472,9 @@ fn albums_list_and_info() {
     // The fake library: every 10th item from #7 is a video, from #2 a Live Photo.
     assert_eq!(env.ids(&["--kind", "video"]).len(), 3);
     assert_eq!(env.ids(&["--kind", "live"]).len(), 3);
-    assert_eq!(env.ids(&["--kind", "photo"]).len(), 24);
+    // And from #4 a screenshot, which is none of the other three.
+    assert_eq!(env.ids(&["--kind", "screenshot"]).len(), 3);
+    assert_eq!(env.ids(&["--kind", "photo"]).len(), 21);
     let cutoff = all[9]["created"].as_str().unwrap();
     assert_eq!(env.ids(&["--since", cutoff]).len(), 10);
     let day = &cutoff[..10];
@@ -483,6 +499,269 @@ fn albums_list_and_info() {
         .collect();
     assert_eq!(in_albums, vec!["Trips", "Family"], "item #0 is in both albums");
     assert!(env.styled(&["info", id]).stdout.contains("Albums:    Trips, Family"));
+}
+
+/// The ids `search` gives for these arguments, in its order.
+fn found(env: &Env, args: &[&str]) -> Vec<String> {
+    let mut all = vec!["search"];
+    all.extend_from_slice(args);
+    let rows = env.json(&all);
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// `search` narrows by everything iCloud says of an item, which the sync
+/// keeps: the fake's item #i is a favourite when i % 6 == 0, a screenshot
+/// when i % 10 == 4, has a title ("Sunset i") when i % 12 == 5, a caption
+/// ("Dinner at the Harbour, table i") when i % 8 == 1 and the keywords
+/// beach and été when i % 9 == 3; two in three say where they were taken,
+/// in Lisbon, in Sintra (23 km from it) or in Tokyo. #0 is the newest, two
+/// days between one and the next.
+#[test]
+fn search_finds_items_by_what_icloud_says_of_them() {
+    let env = Env::synced("search", 30);
+    let all = env.ids(&[]);
+    let at = |indexes: &[usize]| -> Vec<String> { indexes.iter().map(|&i| all[i].clone()).collect() };
+    let lisbon = "38.7223,-9.1393";
+
+    // No argument: everything, newest first, as `list` gives it.
+    assert_eq!(found(&env, &[]), all);
+    assert_eq!(found(&env, &["--limit", "3"]), at(&[0, 1, 2]));
+
+    // The kinds told apart, and favourites (either spelling).
+    assert_eq!(found(&env, &["--kind", "screenshot"]), at(&[4, 14, 24]));
+    assert_eq!(found(&env, &["--kind", "video"]), at(&[7, 17, 27]));
+    assert_eq!(found(&env, &["--kind", "live"]), at(&[2, 12, 22]));
+    assert_eq!(found(&env, &["--kind", "photo"]).len(), 21);
+    assert_eq!(found(&env, &["--favorite"]), at(&[0, 6, 12, 18, 24]));
+    assert_eq!(found(&env, &["--favourite", "--kind", "screenshot"]), at(&[24]));
+
+    // Dates: --since takes the moment in, --before leaves it out.
+    assert_eq!(found(&env, &["--since", "2026-09-10"]), at(&[0, 1, 2, 3, 4, 5]));
+    assert_eq!(found(&env, &["--before", "2026-09-10"]).len(), 24);
+    assert_eq!(
+        found(&env, &["--since", "2026-09-10", "--before", "2026-09-15"]),
+        at(&[3, 4, 5])
+    );
+    assert_eq!(
+        found(&env, &["--since", "2026-09-15", "--before", "2026-09-10"]),
+        at(&[])
+    );
+
+    // An album by its id or by its name, whatever its case.
+    assert_eq!(found(&env, &["--album", "ALBUM-FAMILY"]), at(&[0, 5, 10, 15, 20, 25]));
+    assert_eq!(found(&env, &["--album", "family"]), at(&[0, 5, 10, 15, 20, 25]));
+    assert_eq!(found(&env, &["--album", "Trips", "--kind", "video"]), at(&[27]));
+
+    // A place by its coordinates: ten kilometres around unless --radius says, the nearest not first but newest.
+    assert_eq!(found(&env, &["--near", lisbon]), at(&[0, 1, 9, 10, 18, 19, 27, 28]));
+    assert_eq!(
+        found(&env, &["--near", lisbon, "--radius", "30"]),
+        at(&[0, 1, 3, 4, 9, 10, 12, 13, 18, 19, 21, 22, 27, 28])
+    );
+    assert_eq!(found(&env, &["--near", "35.68,139.65", "--favorite"]), at(&[6, 24]));
+    assert_eq!(found(&env, &["--near", "-33.87,151.21", "--radius", "500"]), at(&[]));
+    let near = env.json(&["search", "--near", "38.8,-9.38", "--radius", "1", "--limit", "1"]);
+    assert_eq!(near[0]["id"], all[3]);
+    let km = near[0]["distance_km"].as_f64().unwrap();
+    assert!((0.2..0.5).contains(&km), "{km} km from the point asked for");
+    assert!(env.json(&["search", "--limit", "1"])[0].get("distance_km").is_none());
+
+    // Words: every one of them, in the file name, the title, the caption or a keyword, case aside.
+    assert_eq!(found(&env, &["dinner", "HARBOUR"]), at(&[1, 9, 17, 25]));
+    assert_eq!(found(&env, &["dinner harbour", "25"]), at(&[25]));
+    assert_eq!(found(&env, &["sunset"]), at(&[5, 17, 29]));
+    assert_eq!(found(&env, &["ÉTÉ"]), at(&[3, 12, 21]));
+    assert_eq!(found(&env, &["beach", "--kind", "live"]), at(&[12]));
+    assert_eq!(found(&env, &["img_1030"]), at(&[0]));
+    assert_eq!(found(&env, &["dinner", "beach"]), at(&[]));
+
+    // The items are `list`'s, with what was searched by.
+    let row = &env.json(&["search", "sunset", "dinner"])[0];
+    assert_eq!(row["id"], all[17]);
+    assert_eq!(
+        (&row["kind"], &row["duration"], &row["favorite"]),
+        (
+            &serde_json::json!("video"),
+            &serde_json::json!(29.5),
+            &serde_json::json!(false)
+        )
+    );
+    assert_eq!(row["title"], "Sunset 17");
+    assert_eq!(row["caption"], "Dinner at the Harbour, table 17");
+    assert_eq!(row["keywords"], serde_json::json!([]));
+    assert_eq!(row["latitude"], Value::Null);
+    let placed = &env.json(&["search", "beach", "--limit", "1"])[0];
+    assert_eq!(placed["keywords"], serde_json::json!(["beach", "été"]));
+    assert_eq!(
+        (placed["latitude"].as_f64(), placed["longitude"].as_f64()),
+        (Some(38.8029), Some(-9.3817))
+    );
+    assert_eq!(placed, &env.json(&["list"])[3], "list gives the same item");
+
+    // `info` says the same of one item, to a person too.
+    let info = env.json(&["info", &all[12]]);
+    assert_eq!(
+        (&info["favorite"], &info["kind"], &info["duration"]),
+        (&serde_json::json!(true), &serde_json::json!("live"), &Value::Null)
+    );
+    assert!(
+        env.styled(&["info", &all[17]])
+            .stdout
+            .contains("Length:    29.5 seconds")
+    );
+    let text = env.styled(&["info", &all[12]]).stdout;
+    for line in [
+        "Length:    -",
+        "Favourite: yes",
+        "Place:     38.80290,-9.38170",
+        "Keywords:  beach, été",
+    ] {
+        assert!(text.contains(line), "no {line:?} in:\n{text}");
+    }
+
+    // The output modes, as `list` has them.
+    let text = env.styled(&["search", "--near", lisbon, "--limit", "2"]).stdout;
+    let cols: Vec<&str> = text.lines().next().unwrap().split('\t').collect();
+    assert_eq!((cols.len(), cols[0], cols[6]), (7, all[0].as_str(), "0.0 km"), "{text}");
+    assert_eq!(
+        env.styled(&["search", "--limit", "1"])
+            .stdout
+            .trim_end()
+            .split('\t')
+            .count(),
+        6
+    );
+    assert_eq!(env.run(&["search", "--favorite", "--count"]).stdout.trim(), "5");
+    let ids = env.run(&["search", "--kind", "screenshot", "--ids-only"]).stdout;
+    assert_eq!(ids.lines().collect::<Vec<_>>(), at(&[4, 14, 24]));
+    let envelope = env.run(&["search", "nothing-is-called-this"]);
+    assert_eq!(envelope.code, 0, "finding nothing is no failure");
+    assert_eq!(envelope.doc()["summary"], "0 items");
+
+    // What cannot be asked is a usage error that says why, and an album nothing has is not found.
+    let code = |args: &[&str]| {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let r = env.run(&all);
+        assert_eq!((r.code, r.stdout.as_str()), (1, ""), "{args:?}");
+        let e = icloud_session::output::error_line(r.stderr.as_bytes()).unwrap_or_else(|| panic!("{}", r.stderr));
+        (
+            e["error"]["code"].as_str().unwrap().to_owned(),
+            e["error"]["message"].to_string(),
+        )
+    };
+    let (kind, message) = code(&["search", "--near", "Lisbon"]);
+    assert_eq!(kind, "usage");
+    assert!(message.contains("names no place"), "{message}");
+    for bad in [
+        &["search", "--near", "91,0"][..],
+        &["search", "--near", "38.7"],
+        &["search", "--near", lisbon, "--radius", "0"],
+        &["search", "--radius", "5"],
+        &["search", "--kind", "panorama"],
+        &["search", "--since", "last week"],
+    ] {
+        assert_eq!(code(bad).0, "usage", "{bad:?}");
+    }
+    assert_eq!(code(&["search", "--album", "Nowhere"]).0, "not_found");
+}
+
+/// A catalog an earlier release made knows its items and nothing a search
+/// goes by: `search` says so rather than answer "none" in silence, the next
+/// sync lists everything although a change token was kept, and then it knows.
+#[test]
+fn a_catalog_from_before_search_says_so_until_a_sync_has_filled_it() {
+    let env = Env::synced("search-old", 30);
+    assert_eq!(found(&env, &["--favorite"]).len(), 5);
+    {
+        let conn = rusqlite::Connection::open(env.data().join("data/catalog.db")).unwrap();
+        for column in [
+            "favorite",
+            "subtype",
+            "duration_ms",
+            "title",
+            "caption",
+            "keywords",
+            "lat",
+            "lon",
+        ] {
+            conn.execute(&format!("ALTER TABLE assets DROP COLUMN {column}"), [])
+                .unwrap();
+        }
+    }
+    let r = env.run(&["--json", "search", "--favorite"]);
+    assert_eq!(r.code, 0);
+    let v = r.doc();
+    assert_eq!(
+        (v["data"].as_array().unwrap().len(), &v["summary"]),
+        (0, &serde_json::json!("0 items"))
+    );
+    assert!(
+        v["meta"]["warning"].as_str().unwrap().contains("icloud-photos sync"),
+        "{v}"
+    );
+    assert!(
+        r.stderr.starts_with("warning: this catalog was made before"),
+        "{}",
+        r.stderr
+    );
+    // `list` gives every item as before, with the same word about what it cannot say of them.
+    let r = env.run(&["--json", "list"]);
+    assert_eq!(r.json().as_array().unwrap().len(), 30);
+    assert!(r.stderr.starts_with("warning: "), "{}", r.stderr);
+
+    assert_eq!(env.json(&["status"])["incremental_sync_ready"], false);
+    assert_eq!(env.json(&["sync"])["mode"], "full");
+    assert_eq!(env.json(&["status"])["incremental_sync_ready"], true);
+    let r = env.run(&["--json", "search", "--favorite"]);
+    assert_eq!((r.json().as_array().unwrap().len(), r.stderr.as_str()), (5, ""));
+    assert!(r.doc().get("meta").is_none());
+    assert_eq!(env.json(&["sync"])["mode"], "incremental");
+}
+
+/// A change made on another device reaches an incremental sync as the
+/// asset's record alone, and what it says is kept: the item is found by it.
+#[test]
+fn search_follows_what_an_incremental_sync_brings() {
+    let env = Env::synced("search-sync", 30);
+    let all = env.ids(&[]);
+    let tokyo = "35.6762,139.6503";
+    assert_eq!(found(&env, &["ferry"]), Vec::<String>::new());
+    assert_eq!(found(&env, &["--near", tokyo]).len(), 6);
+
+    // #2 said nothing of itself: no favourite, no caption, no place.
+    env.server
+        .describe_elsewhere(&all[2], true, Some("Ferry to the island"), Some((35.6762, 139.6503)));
+    // #0 was a favourite in Lisbon, and is neither any more.
+    env.server.describe_elsewhere(&all[0], false, None, None);
+    assert_eq!(
+        found(&env, &["ferry"]),
+        Vec::<String>::new(),
+        "search reads the catalog, not iCloud"
+    );
+    assert_eq!(env.json(&["sync"])["mode"], "incremental");
+
+    assert_eq!(found(&env, &["ferry"]), vec![all[2].clone()]);
+    assert_eq!(
+        found(&env, &["--favorite", "--limit", "2"]),
+        vec![all[2].clone(), all[6].clone()]
+    );
+    assert_eq!(found(&env, &["--near", tokyo]).len(), 7);
+    let first = &env.json(&["search", "--limit", "1"])[0];
+    assert_eq!(
+        (&first["id"], &first["favorite"], &first["latitude"]),
+        (&serde_json::json!(all[0]), &serde_json::json!(false), &Value::Null)
+    );
+    // What the master says stayed: the kind and the file's name.
+    let ferry = &env.json(&["search", "ferry"])[0];
+    assert_eq!(
+        (ferry["kind"].as_str(), ferry["filename"].as_str()),
+        (Some("live"), Some("IMG_1028.HEIC"))
+    );
 }
 
 #[test]
@@ -555,6 +834,19 @@ fn the_items_a_command_showed_are_said_where_ghost_sources_names_a_file() {
     }
     assert_eq!(std::fs::read_to_string(&opened).unwrap().lines().count(), ids.len());
     assert_eq!(said().len(), 6);
+
+    // A search says what it found as a list does, with an item's caption as its first words.
+    let found = run(&["search", "dinner", "--album", "Family", "--limit", "1"]);
+    assert_eq!(
+        said()[6..],
+        [
+            serde_json::json!({"app": "icloud-photos", "id": found[0]["id"], "how": "listed",
+            "title": found[0]["filename"], "from": "Family", "at": found[0]["created_unix"].as_i64().unwrap() * 1000,
+            "text": "Dinner at the Harbour, table 25"})
+        ]
+    );
+    // And its id is one `open` takes.
+    assert_eq!(run(&["open", found[0]["id"].as_str().unwrap()])["opened"], true);
 }
 
 #[test]

@@ -119,11 +119,25 @@ $ icloud-photos status
 $ icloud-photos sync
 $ icloud-photos albums
 $ icloud-photos list --album ID --since 2026-08-01 --limit 20
+$ icloud-photos search --favorite --kind video --since 2026-07-01
+$ icloud-photos search harbour --near 38.72,-9.14 --radius 25   # words of the caption, 25 km around a point
 $ icloud-photos download ID... --out ~/Downloads/holiday
 $ icloud-photos upload IMG_0001.HEIC --album ID
 $ icloud-photos delete ID --yes          # to Recently Deleted
 $ icloud-photos restore ID
 ```
+
+`search` finds items by what iCloud says of them: when they were taken
+(`--since`, `--before`), their kind (`--kind photo|video|live|screenshot`),
+`--favorite`, an album (`--album`, by id or name), where they were taken
+(`--near LAT,LON`, within `--radius` kilometres, 10 unless given) and the
+words of their file name, title, caption and keywords. It reads the catalog,
+so `sync` first for what is new; the first sync after an update that brought
+`search` lists the whole library once. The command does not know what a
+picture shows, who is in it, or the name of a place: iCloud's web service
+sends coordinates and no name, and no index of what pictures show. (The
+window's search field can ask [Recall](../README.md#optional-recall-search)
+about the thumbnails already cached.)
 
 `icloud-photos COMMAND --help` describes one command and its JSON. Every
 command, the output modes (text on a terminal, JSON when piped), the exit

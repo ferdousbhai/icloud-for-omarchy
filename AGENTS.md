@@ -74,6 +74,13 @@ Cargo workspace (`Cargo.toml`):
   which says what they cannot reach (a script's `<name>.args` are the arguments its window starts with). Each has a fake Apple server
   under `examples/` (selected with `ICLOUD_SESSION_MOCK=1 ICLOUD_SESSION_MOCK_URL=…`) and CLI
   tests in `tests/`.
+- `photos/` — besides the above: `cloudkit.rs` is the web service (its header says where each shape comes from;
+  `Details` is what a CPLAsset says of an item beyond its date, each field verified on the real service or marked
+  not), `bplist.rs` reads the binary property lists two of those fields are, `catalog.rs` keeps it all in SQLite
+  (`Catalog::search` is `list` and `search`; a column added later goes in `DETAIL_COLUMNS`, which makes the next
+  sync a full listing so that items already here gain it). The `search` command goes only by what iCloud sends; the
+  window's search field also asks Recall, where it runs, about the cached thumbnails (`recall_client.rs`, the window's
+  alone). No model, OCR or geocoder belongs in this crate.
 - `reminders/` — `icloud-reminders`, built like Photos and
   Find My: a library, a GTK-free CLI (`src/main.rs` + `cli.rs`) and the window as `*-app`
   (`src/bin/app/`), with a fake Apple server in `examples/`. It speaks CloudKit
@@ -166,7 +173,7 @@ sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds th
   a TTY. New commands must follow this and be added to docs/CLI.md and the skill.
 - A command that shows items says so where `GHOST_SOURCES` names a file (`icloud_app::sources`, `app/src/sources.rs`):
   a line an item it listed or showed in full, appended, for Ghost to draw as cards under its answer (Ghost's
-  CONTRACTS.md, "Sources"). Today `icloud-notes` `list`, `search`, `read`, `icloud-photos` `list`, `info`, `thumb`,
+  CONTRACTS.md, "Sources"). Today `icloud-notes` `list`, `search`, `read`, `icloud-photos` `list`, `search`, `info`, `thumb`,
   `download ID`, `icloud-reminders` `list`, `show` and `icloud-drive` `list`, `show`. A new command that lists or shows
   a note, a photo, a reminder or a Drive file calls `sources::say` with the id its own commands take; one that creates,
   changes, deletes, uploads, syncs, opens or reports a status does not. Shapes in docs/CLI.md, "Other conventions".

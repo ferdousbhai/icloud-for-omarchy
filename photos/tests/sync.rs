@@ -178,6 +178,7 @@ fn full_sync_marks_assets_gone_from_icloud() {
         change_tag: None,
         created: stale.created,
         deleted: false,
+        details: Default::default(),
         master: icloud_photos::cloudkit::MasterInfo {
             master_id: "AX/stale".into(),
             filename: "old.jpg".into(),

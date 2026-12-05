@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use base64::Engine;
 use serde_json::{Value, json};
 
+use crate::bplist::{self, Plist};
 use crate::transport::{Error, Result, Transport};
 
 pub const ZONE: &str = "PrimarySync";
@@ -60,6 +61,12 @@ pub const DESIRED_KEYS: &[&str] = &[
     "resVidMedRes",
     "resVidMedFileType",
     "duration",
+    "isFavorite",
+    "assetSubtypeV2",
+    "captionEnc",
+    "extendedDescEnc",
+    "keywordsEnc",
+    "locationEnc",
     "albumNameEnc",
     "albumType",
     "position",
@@ -117,6 +124,12 @@ impl Record {
             Ok(bytes) => String::from_utf8(bytes).ok(),
             Err(_) => Some(raw.to_owned()),
         }
+    }
+
+    /// A field that carries a binary property list, base64 (`locationEnc`, `keywordsEnc`).
+    fn plist(&self, key: &str) -> Option<Plist> {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(self.str(key)?).ok()?;
+        bplist::parse(&bytes)
     }
 
     fn reference(&self, key: &str) -> Option<&str> {
@@ -220,8 +233,72 @@ impl MasterInfo {
     }
 }
 
+/// `assetSubtypeV2` of a screenshot. Seen on the real service on 2026-12-05:
+/// every asset of the Screenshots index (`smartAlbum` SCREENSHOT) carries 3,
+/// every one of the Live index 2, and a plain photo or video 0. Panoramas,
+/// slow motion and time-lapse have values too, which no library looked at
+/// had, so nothing here names them: the number is kept as it came.
+pub const SUBTYPE_SCREENSHOT: i64 = 3;
+
+/// What a CPLAsset says of the item beyond its date: the fields a search
+/// goes by. All verified on the real service on 2026-12-05 but `title`,
+/// which pyicloud documents and no asset looked at carried.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Details {
+    /// `isFavorite`.
+    pub favorite: bool,
+    /// `assetSubtypeV2`, as it came ([`SUBTYPE_SCREENSHOT`]).
+    pub subtype: i64,
+    /// `duration`: a video's length in milliseconds; 0 for a photo, a Live
+    /// Photo too. The unit is not documented: over the 435 videos of a real
+    /// library it gave 12.7 Mbit/s on average, what a phone records.
+    pub duration_ms: i64,
+    /// `captionEnc`: the title Photos on a Mac gives an item.
+    pub title: Option<String>,
+    /// `extendedDescEnc`: the caption written under a photo.
+    pub caption: Option<String>,
+    /// `keywordsEnc`: a binary property list, an array of strings.
+    pub keywords: Vec<String>,
+    /// `locationEnc`: latitude and longitude in degrees, from a binary
+    /// property list `{lat, lon, alt, horzAcc, vertAcc, course, speed,
+    /// timestamp}`. iCloud sends no name of the place.
+    pub place: Option<(f64, f64)>,
+}
+
+impl Details {
+    pub fn from_record(a: &Record) -> Details {
+        let text = |key: &str| a.decoded(key).map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        let keywords = match a.plist("keywordsEnc") {
+            Some(Plist::Array(words)) => words
+                .into_iter()
+                .filter_map(|w| match w {
+                    Plist::String(w) => Some(w.split_whitespace().collect::<Vec<_>>().join(" ")),
+                    _ => None,
+                })
+                .filter(|w| !w.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let place = a.plist("locationEnc").and_then(|p| {
+            let (lat, lon) = (p.get("lat")?.number()?, p.get("lon")?.number()?);
+            // A place off the globe is no place, and neither is 0,0: what a device with no fix wrote.
+            let real = (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) && (lat, lon) != (0.0, 0.0);
+            real.then_some((lat, lon))
+        });
+        Details {
+            favorite: a.int("isFavorite") == Some(1),
+            subtype: a.int("assetSubtypeV2").unwrap_or(0),
+            duration_ms: a.int("duration").unwrap_or(0).max(0),
+            title: text("captionEnc"),
+            caption: text("extendedDescEnc"),
+            keywords,
+            place,
+        }
+    }
+}
+
 /// One photo or video: a CPLAsset (date, deleted flag) joined to its CPLMaster.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Asset {
     /// CPLAsset recordName; what delete and album membership refer to.
     pub id: String,
@@ -229,6 +306,7 @@ pub struct Asset {
     /// Unix seconds, from `assetDate` (falls back to `addedDate`).
     pub created: i64,
     pub deleted: bool,
+    pub details: Details,
     pub master: MasterInfo,
 }
 
@@ -246,6 +324,7 @@ pub struct AssetPart {
     pub change_tag: Option<String>,
     pub created: i64,
     pub deleted: bool,
+    pub details: Details,
 }
 
 impl AssetPart {
@@ -263,6 +342,7 @@ impl AssetPart {
             // Hidden assets leave All Photos and albums exactly like deleted
             // ones (downloaded files stay); unhiding brings them back.
             deleted: a.is_deleted() || a.is_hidden(),
+            details: Details::from_record(a),
         })
     }
 
@@ -272,6 +352,7 @@ impl AssetPart {
             change_tag: self.change_tag,
             created: self.created,
             deleted: self.deleted,
+            details: self.details,
             master,
         }
     }

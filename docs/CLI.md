@@ -94,6 +94,7 @@ timer's sync). All of it is new, in the app binary: see
 | In the window | Command | |
 |---|---|---|
 | All Photos grid, by month; album sidebar | `icloud-photos list [--album ID] [--since DATE] [--kind K] [--limit N]`, `icloud-photos albums` | existed |
+| Search field (file names; with Recall, its matches by meaning among the cached thumbnails: the window only) | `icloud-photos search [WORDS...] [--since DATE] [--before DATE] [--kind K] [--favorite] [--album ID\|NAME] [--near LAT,LON [--radius KM]] [--limit N]`: by what iCloud says of an item (title, caption, keywords, dates, kind, favourite, album, place: the command line only) | added |
 | Thumbnails | `icloud-photos thumb ID [--out PATH]` | existed |
 | Viewer: large preview | `icloud-photos download ID --medium [--out DIR]` | existed |
 | Viewer: info line | `icloud-photos info ID` | existed |
@@ -325,9 +326,10 @@ are for people. Remediation commands (`run icloud-session sign-in`) are in
   as cards under its answer. `icloud-notes`: `list` and `search` (`how`
   `listed`) and `read` (`read`), `id` the note's vault path, `from` its
   folder, `at` its last change in Unix milliseconds, `text` its first
-  words. `icloud-photos`: `list` (`listed`) and `info`, `thumb` and
-  `download ID…` (`read`), `id` the item's id, `title` its file name,
-  `from` the album `list --album` named, `at` when it was taken.
+  words. `icloud-photos`: `list` and `search` (`listed`) and `info`,
+  `thumb` and `download ID…` (`read`), `id` the item's id, `title` its file
+  name, `from` the album `--album` named, `at` when it was taken, `text`
+  its caption.
   `icloud-reminders`: `list` (`listed`) and `show` (`read`), `id` the
   reminder's id, `from` its list, `at` its due time, `text` its notes.
   `icloud-drive`: `list` (`listed`) and `show` (`read`), `id` the item's
@@ -349,7 +351,7 @@ are for people. Remediation commands (`run icloud-session sign-in`) are in
 | icloud-session | `validate`: the webservice keys, sorted; `skill install`/`remove`: the paths | the same, counted |
 | icloud-notes | `list`, `search`: note paths; `read`: its path; `folders`: folder paths (not the vault root `""`); a change: the path it touched (`export-pdf`: the PDF); `history`, `push --dry-run`, `diff`, `restore`: the engine's | `list`, `search`: notes; `folders`: folders (not the root); `status`: notes; engine commands: the engine's |
 | icloud-notes-sync | `status`, `push` (and `--dry-run`): entry files; `restore`: the file; `history`: epoch or snapshot ids | `status`, `push`: entries; `pull`: changes; `history`: rows; `vault-info`: tracked notes |
-| icloud-photos | `albums`: album ids; `list`, `info`, `thumb`, `open`, `copy`, `wallpaper`: item ids; `download`, `delete`, `restore`: the ids that succeeded; `upload`: the new asset ids (duplicates included) | the same ids, counted; `prune-cache`: files removed |
+| icloud-photos | `albums`: album ids; `list`, `search`, `info`, `thumb`, `open`, `copy`, `wallpaper`: item ids; `download`, `delete`, `restore`: the ids that succeeded; `upload`: the new asset ids (duplicates included) | the same ids, counted; `prune-cache`: files removed |
 | icloud-findmy | `devices`, `locate`, `play-sound`, `lost-mode`: device ids | `devices`: devices; `history`: positions; `prune-history`: positions deleted |
 | icloud-reminders | `list`, `show`: reminder ids; `background`: the reminders it notified about | `list`: reminders; `sync`: records changed; `background`: notifications sent |
 | icloud-drive | `list`, `show`, `open`: item paths; `sync`: one line per change made (or planned) | `list`: items; `sync`: changes made (or planned) |
@@ -415,7 +417,7 @@ they fail with the engine's codes, below.
 |---|---|
 | other | `cancelled`, `io`, `error` (also a signed download URL Apple refused even after a fresh lookup: not the session), `http` (a 4xx); a batch with failed items (the data lists them); `download_incomplete` (`leave`: some originals did not download, so nothing was left; run it again to resume), `omacloud`/`omacloud_<code>` (`leave`: Omacloud failed, with its own code) |
 | usage | `usage` (also `delete` or `leave` without `--yes` when nobody can be asked) |
-| a person acts | `sign_in_required`, `photos_unavailable` (iCloud Photos is not on for this Apple ID), `session_rejected`; also `status` while signed out (the status is printed; not once Photos left iCloud); `left_icloud` (any command that would reach iCloud once Photos left it on this computer: everything but `status`, `albums`, `list`, `info`, `prune-cache`, `config`, `leave`); `leave`'s `omacloud_missing` (install Omacloud), `omacloud_not_set_up` (`omacloud init`), `omacloud_folder_off` (Omacloud does not sync the library folder here: `omacloud folders add ~/Pictures`) |
+| a person acts | `sign_in_required`, `photos_unavailable` (iCloud Photos is not on for this Apple ID), `session_rejected`; also `status` while signed out (the status is printed; not once Photos left iCloud); `left_icloud` (any command that would reach iCloud once Photos left it on this computer: everything but `status`, `albums`, `list`, `search`, `info`, `prune-cache`, `config`, `leave`); `leave`'s `omacloud_missing` (install Omacloud), `omacloud_not_set_up` (`omacloud init`), `omacloud_folder_off` (Omacloud does not sync the library folder here: `omacloud folders add ~/Pictures`) |
 | not found | `not_found` (no such item or album in the catalog: `sync` first) |
 | unavailable | `offline`, `network`, `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx) |
 
@@ -580,7 +582,11 @@ $ icloud-photos --quiet albums
 [{"id":"A1B2...","name":"Holiday","count":42}]
 $ icloud-photos --quiet list --album A1B2... --limit 1
 [{"id":"AQx...","filename":"IMG_0001.HEIC","created":"2026-08-01T10:00:00Z","created_unix":1785578400,"kind":"live",
-  "size":2048576,"width":4032,"height":3024,"local_path":null,"live_path":null}]
+  "size":2048576,"width":4032,"height":3024,"local_path":null,"live_path":null,"favorite":false,"duration":null,
+  "title":null,"caption":"Dinner at the harbour","keywords":[],"latitude":38.7223,"longitude":-9.1393}]
+$ icloud-photos --ids-only search --favorite --kind screenshot --since 2026-07-01
+AQy...
+$ icloud-photos --quiet search harbour --near 38.72,-9.14 --radius 25 --limit 1   # the same rows, with distance_km
 $ icloud-photos --quiet download AQx... --out ~/Downloads/holiday
 [{"id":"AQx...","path":"/home/me/Downloads/holiday/2026/08/IMG_0001.HEIC","live_path":"...MOV","live_error":null}]
 ```
@@ -590,6 +596,25 @@ $ icloud-photos --quiet download AQx... --out ~/Downloads/holiday
 - `list` is newest first. DATE (`--since`) is `YYYY-MM-DD`,
   `YYYY-MM-DDTHH:MM:SS` (UTC) or Unix seconds; dates print as UTC. Lists in
   text mode are tab-separated.
+- `search` finds items by what iCloud says of them, newest first, from the
+  catalog alone (no network; `sync` first for what changed). Every option
+  must hold: `--since DATE` (taken at or after) and `--before DATE` (taken
+  before; a day alone means before it began); `--kind photo|video|live|screenshot`
+  (`photo` is a still that is neither of the last two); `--favorite`;
+  `--album` (an id, or the album's name, case aside); `--near LAT,LON` with
+  `--radius KM` (10 unless given), which keeps the items that say where
+  they were taken and were taken that near, each with its `distance_km`;
+  `--limit N`. WORDS must all be in the item's file name, title, caption or
+  keywords, case aside. It cannot find a photo by what is in the picture,
+  by a person, or by the name of a place: iCloud's web service sends the
+  coordinates and no name (a name after `--near` is a usage error that says
+  so), no people, and no index of what pictures show. (The window's search
+  field asks Recall, where it is installed, about the thumbnails already
+  cached; no command does.) Hidden items are in neither `list` nor `search`.
+- A catalog an earlier release made has every item and none of what
+  `search` goes by until the next `sync`, which lists the whole library once
+  for it; until then `list` and `search` say so (`warning:` on stderr,
+  `meta.warning` in the envelope).
 - `download` saves originals (plus a Live Photo's video) into the library
   folder, `~/Pictures/<year>/<month>/` unless changed with `config`.
   `--out DIR` exports them to `DIR/<year>/<month>/` instead: copied from the
@@ -1033,7 +1058,8 @@ mode progress goes to stderr as `icloud-notes:progress:...` lines.
 | `status` | `{signed_in, sign_in_error, mock, catalog, catalog_exists, assets, albums, downloaded, last_sync, last_sync_unix, incremental_sync_ready, library_dir, cache_dir, settings, download_mode, left}`: `left` is `{at, folder}` once Photos left iCloud here, else null |
 | `sync` | `{mode:"full"\|"incremental", assets, removed, albums, fell_back}` |
 | `albums` | `[{id, name, count}]` |
-| `list` | `[{id, filename, created, created_unix, kind:"photo"\|"video"\|"live", size, width, height, local_path, live_path}]` |
+| `list` | `[{id, filename, created, created_unix, kind:"photo"\|"video"\|"live"\|"screenshot", size, width, height, local_path, live_path, favorite, duration, title, caption, keywords:[word], latitude, longitude}]`: `duration` a video's seconds, else null; `title` (the title Photos on a Mac gives) and `caption` null when there is none; `latitude` and `longitude` in degrees, null for an item that does not say where it was taken |
+| `search` | `list`'s rows; with `--near` each also has `distance_km` |
 | `info` | a `list` row plus `{master_id, deleted, change_tag, original_type, live_type, thumb_path, medium_path, albums:[{id, name}]}` |
 | `thumb` | `{id, path, cache_path}` |
 | `download` | `[{id, path, live_path, live_error} \| {id, error}]`, one per id asked for, in order |
