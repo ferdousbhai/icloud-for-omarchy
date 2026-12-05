@@ -17,7 +17,8 @@
 //   - a click on a due reminder's box: `icloud-reminders done ID`, and `undone ID` for the Undo that follows;
 //   - a thumbnail one of the five newest photos lacks: `icloud-photos thumb ID`, once for an item, in a round
 //     that starts as the card opens and no sooner than ten minutes after the last one, and never while the
-//     sign-in is not known to be made.
+//     sign-in is not known to be made. When that round started and what it asked for is the one thing the
+//     widget writes: widget-thumbs.json, beside the two files above.
 // No timer here repeats. Everything read is taken as untrusted: numbers are clamped, names and titles are cut
 // to a line and shown as plain text, an id is used only if it is written as its app's ids are, a picture only
 // if it is a file of Photos' own preview cache, and nothing read is ever part of a command line: an id is one
@@ -480,15 +481,43 @@ BarWidget {
   }
 
   // The previews the newest photos lack come from iCloud, by Photos' own `thumb`: one item after another, each
-  // asked for once and never again while this shell runs, in a round that starts only as the card's photos are
+  // asked for once and never again in this login, in a round that starts only as the card's photos are
   // read, no sooner than ten minutes after the last round started, and only while the sign-in is known to be
   // made and Photos has not left iCloud. Once a round is through the catalog is read once more, to draw them.
+  // When the last round started and what was asked for are kept in a file beside the status files
+  // (widget-thumbs.json: { at, tried: [id] }), so that a shell or a plugin loaded again starts no round early
+  // and asks for nothing twice. It is read once, before any round, and taken as untrusted like any other.
   property real thumbsAt: 0
   property var thumbsTried: ({})
   property var thumbsWaiting: []
   property string thumbing: ""
+  property bool thumbsRead: false
+  function thumbsKept(said) {
+    if (root.thumbsRead) return
+    root.tick()
+    // A time that is to come is no time a round started: it would put the next one off for good.
+    var at = root.seconds(said.at)
+    root.thumbsAt = at <= root.now ? at : root.now
+    var tried = {}
+    var listed = Array.isArray(said.tried) ? said.tried : []
+    for (let i = 0, n = 0; i < listed.length && i < 2000 && n < 500; i++) {
+      if (root.photoId(listed[i]) && tried[listed[i]] !== true) { tried[listed[i]] = true; n++ }
+    }
+    root.thumbsTried = tried
+    root.thumbsRead = true
+    root.wantThumbs()
+  }
+  FileView {
+    id: thumbsFile
+    path: root.folder + "/widget-thumbs.json"
+    printErrors: false
+    onLoaded: root.thumbsKept(root.object(thumbsFile.text()))
+    onLoadFailed: root.thumbsKept({})
+  }
   function wantThumbs() {
+    if (!root.thumbsRead) return
     if (root.signIn !== "in" || !root.has("icloud-photos") || !root.photos.asked || !root.photos.answered || root.photos.left) return
+    root.tick()
     if (root.thumbing !== "" || root.now - root.thumbsAt < root.thumbsEvery) return
     var wanted = []
     for (let i = 0; i < root.recentPhotos.length; i++) {
@@ -499,6 +528,8 @@ BarWidget {
     for (let i = 0; i < wanted.length; i++) root.thumbsTried[wanted[i]] = true
     root.thumbsAt = root.now
     root.thumbsWaiting = wanted
+    // Kept before the first is asked for: a shell that stops half way asks for none of them again.
+    thumbsFile.setText(JSON.stringify({ at: root.thumbsAt, tried: Object.keys(root.thumbsTried) }))
     root.nextThumb()
   }
   function nextThumb() {

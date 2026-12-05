@@ -1214,7 +1214,11 @@ is none for Notes, Photos, Find My or iCloud Drive: the widget asks
 runs that does: `icloud-reminders --quiet done ID` and `undone ID` for a
 box ticked on the card, and `icloud-photos --quiet thumb ID` for a newest
 photo with no preview in the cache yet, each photo once and a round of them
-no more often than every ten minutes, only while signed in.
+no more often than every ten minutes, only while signed in. To hold to that
+when the shell starts again, the widget keeps one file of its own beside
+the two above, `widget-thumbs.json`: `{at, tried}`, when the last round
+started and the ids asked for, 500 at most. It goes with the login session
+like the others, and nothing else reads it.
 
 ## Recipes
 

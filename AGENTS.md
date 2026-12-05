@@ -125,7 +125,8 @@ Cargo workspace (`Cargo.toml`):
   it reads what the apps keep on this computer (`status`, `icloud-findmy devices --cached` from
   `findmy/src/seen.rs`'s `devices.json`, `icloud-notes list --limit 3`, `icloud-photos list --limit 5`); what it
   sends to iCloud is a ticked reminder (`icloud-reminders done|undone ID`) and a missing preview
-  (`icloud-photos thumb ID`, each once, a round no more often than every ten minutes). An item is opened by
+  (`icloud-photos thumb ID`, each once, a round no more often than every ten minutes, both held across a shell
+  that starts again by the one file it writes, `widget-thumbs.json` beside the status files). An item is opened by
   `open.sh <app> <id>`, which runs the app's own `open ID`. Everything it reads is untrusted: plain text only,
   bounded, an id checked for its shape in the widget and again in `open.sh`, and never part of a line a shell reads. `tests/plugin_test.sh` runs it with no display
   on stand-ins (`tests/plugin/`) and made-up data, then on the Omarchy shell's own components where there is one;

@@ -802,6 +802,56 @@ EOF
 [ "$ran_all" = "$expected" ] || fail "the widget ran: $ran_all"
 [ ! -e "$work/pwned" ] || fail "something read was run"
 
+# ---- a shell or a plugin loaded again, and the packages of 0.15.5 -----------------------------------------------
+# When the last round of previews started and what it asked for are kept beside the status files, so a shell
+# that starts again starts no round early and asks for nothing twice.
+kept=$work/run/icloud/widget-thumbs.json
+again() { # what the bar says once the shell is back
+  kill "$shell" 2>/dev/null || true
+  wait "$shell" 2>/dev/null || true
+  start ICLOUD_TEST_BAR=1
+  shows 15 "$1"
+  open_card
+}
+thumbs_ran() { grep '^icloud-photos --quiet thumb ' "$work/calls" | tr '\n' ' '; }
+install icloud-drive icloud-photos icloud-findmy
+answers icloud-findmy.devices ''
+due='due lit [1] | iCloud: 1 reminder due today'
+rows='Reminders | (green) | iCloud Drive | (green) | 93 files | Photos | (green) | 412 items | Notes | (green) | 97 notes | Find My | (green)'
+card="iCloud | 1 REMINDER DUE TODAY | Call Dana | Recent photos | [tile] | [tile] | $rows"
+jq -e '(.at | type) == "number" and (.tried | sort) == ["P-2", "P-3", "P-4", "P-5"]' "$kept" >/dev/null || fail "the round kept: $(cat "$kept")"
+answers icloud-photos.list "[$(photo P-9 ''),$(photo P-2 '')]"
+before=$(thumbs_ran)
+again "$due"
+reads 8 "$card"
+sleep 1.5
+[ "$(thumbs_ran)" = "$before" ] || fail "a shell started again fetched previews within ten minutes of the last round: $(thumbs_ran)"
+# Ten minutes on, the next shell fetches the one never asked for, and not the one that was.
+jq -c '.at = (.at - 601)' "$kept" >"$kept.part" && mv "$kept.part" "$kept"
+again "$due"
+calls 8 'icloud-photos --quiet thumb P-9'
+reads 8 "$card"
+sleep 1.5
+[ "$(thumbs_ran)" = "${before}icloud-photos --quiet thumb P-9 " ] || fail "a shell started again asked for a preview twice: $(thumbs_ran)"
+jq -e '(.tried | sort) == ["P-2", "P-3", "P-4", "P-5", "P-9"]' "$kept" >/dev/null || fail "the round kept: $(cat "$kept")"
+# The file is anything that was written there. A time that is to come starts no round, and is not believed
+# beyond ten minutes; an id that is none is not kept; and what is no JSON reads as no file.
+answers icloud-photos.list "[$(photo P-9 ''),$(photo P-10 '')]"
+jq -cn --arg bad "x; touch $work/pwned" '{at: 4000000000, tried: [7, null, $bad, "-rf", "P-9"]}' >"$kept"
+again "$due"
+reads 8 "$card"
+sleep 1.5
+[ "$(thumbs_ran)" = "${before}icloud-photos --quiet thumb P-9 " ] || fail "a time to come started a round: $(thumbs_ran)"
+printf 'half a li' >"$kept"
+again "$due"
+calls 8 'icloud-photos --quiet thumb P-9'
+calls 8 'icloud-photos --quiet thumb P-10'
+jq -e '(.at | type) == "number" and .at <= now and (.tried | sort) == ["P-10", "P-9"]' "$kept" >/dev/null || fail "the round kept: $(cat "$kept")"
+[ ! -e "$work/pwned" ] || fail "something kept was run"
+uninstall icloud-drive icloud-photos icloud-findmy
+open_card
+reads 5 'iCloud | 1 REMINDER DUE TODAY | Call Dana | Reminders | (green) | Notes | (green) | 97 notes'
+
 # The words come from the catalog, and follow it as it changes.
 jq '.["summary.in"] = "all is well" | .tooltip = "iCloud says: %1"' "$plugin/i18n/en.json" \
   >"$work/shell/plugin/i18n/en.json.part"
