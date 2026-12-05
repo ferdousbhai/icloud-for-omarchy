@@ -7,7 +7,8 @@
 //!
 //! An item's id is its path below the folder (`Docs/Plan.pdf`), the one
 //! `show` and `open` take. Hidden names are not listed, as they are never
-//! synced, and a link is not followed.
+//! synced, and a link is not followed, as the last step of a path or on the
+//! way to it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -144,9 +145,19 @@ fn of_meta(root: &Path, path: String, meta: &fs::Metadata) -> Shown {
 }
 
 /// What is at `path` on this computer, when a file or a folder is (a link
-/// or a device is neither).
+/// or a device is neither), and each step on the way to it is a folder of
+/// its own: nothing is reached through a link, which may lead outside.
 fn local_one(root: &Path, path: &str) -> Option<Shown> {
-    let meta = fs::symlink_metadata(root.join(path)).ok()?;
+    let mut at = root.to_path_buf();
+    let mut meta = None;
+    for step in path.split('/') {
+        if meta.as_ref().is_some_and(|m: &fs::Metadata| !m.is_dir()) {
+            return None;
+        }
+        at.push(step);
+        meta = Some(fs::symlink_metadata(&at).ok()?);
+    }
+    let meta = meta?;
     (meta.is_dir() || meta.is_file()).then(|| of_meta(root, path.to_owned(), &meta))
 }
 
@@ -187,7 +198,19 @@ fn local(root: &Path, folder: &str, recursive: bool, out: &mut BTreeMap<String, 
 /// not here until [`list`] finds it in the folder.
 fn in_icloud(state: &State, top: &str) -> rusqlite::Result<BTreeMap<String, Shown>> {
     let nodes = state.cached_remote()?;
-    let reasons: HashMap<String, String> = state.ignored()?.into_iter().map(|i| (i.id, i.reason)).collect();
+    // Why the sync leaves an item in iCloud: what it set aside by id (a
+    // package), and what the last sync left out by path (an app's own
+    // folder, a name that cannot be a file here), with all below it.
+    let ignored: HashMap<String, String> = state.ignored()?.into_iter().map(|i| (i.id, i.reason)).collect();
+    let left_out = state.not_synced()?;
+    let reason_of = |node: &Node, path: &str| {
+        ignored.get(&node.id).cloned().or_else(|| {
+            left_out
+                .iter()
+                .find(|(skipped, _)| crate::state::is_under(path, skipped))
+                .map(|(_, reason)| reason.clone())
+        })
+    };
     let by_id: HashMap<&str, &Node> = nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let path_of = |node: &Node| -> Option<String> {
         let mut steps = vec![node.name.as_str()];
@@ -208,6 +231,7 @@ fn in_icloud(state: &State, top: &str) -> rusqlite::Result<BTreeMap<String, Show
     for node in &nodes {
         let Some(path) = path_of(node) else { continue };
         let is_dir = node.kind != Kind::File;
+        let reason = reason_of(node, &path);
         out.insert(
             path.clone(),
             Shown {
@@ -217,7 +241,7 @@ fn in_icloud(state: &State, top: &str) -> rusqlite::Result<BTreeMap<String, Show
                 modified_ms: (!is_dir && node.mtime_ms > 0).then_some(node.mtime_ms),
                 downloaded: false,
                 local_path: None,
-                reason: reasons.get(&node.id).cloned(),
+                reason,
             },
         );
     }
@@ -333,6 +357,12 @@ mod tests {
         ];
         state.store_remote(&nodes).unwrap();
         state.ignore(&nodes[3], "Deck.key", "it is a package").unwrap();
+        state
+            .set_not_synced(&[
+                ("Deck.key".into(), "it is a package".into()),
+                ("Pages".into(), "an app's own folder".into()),
+            ])
+            .unwrap();
         (dir, root, state)
     }
 
@@ -452,6 +482,64 @@ mod tests {
             ("Budget.numbers", "Budget.numbers", "iCloud Drive")
         );
         assert_eq!(said.at, budget.modified_ms);
+    }
+
+    /// A folder that is a link leads outside iCloud Drive's folder: nothing
+    /// is listed or shown through one, in the last step or on the way.
+    #[test]
+    fn nothing_is_reached_through_a_linked_folder() {
+        let (dir, root, state) = drive();
+        fs::create_dir_all(dir.path().join("out/secret dir")).unwrap();
+        fs::write(dir.path().join("out/secret dir/private.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("out"), root.join("Up")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("out"), root.join("Docs/In")).unwrap();
+        for folder in ["Up", "Up/secret dir", "Docs/In", "Docs/In/secret dir"] {
+            assert_eq!(
+                list(&root, Some(&state), ROOT_ID, folder, true).unwrap(),
+                None,
+                "{folder}"
+            );
+        }
+        for path in [
+            "Up",
+            "Up/secret dir",
+            "Up/secret dir/private.txt",
+            "Docs/In/secret dir/private.txt",
+            // Nor below what is a file.
+            "Budget.numbers/x",
+        ] {
+            assert_eq!(one(&root, Some(&state), ROOT_ID, path).unwrap(), None, "{path}");
+        }
+        let all = list(&root, Some(&state), ROOT_ID, "", true).unwrap().unwrap();
+        assert!(
+            !all.iter().any(|i| i.path.contains("Up") || i.path.contains("In")),
+            "{:?}",
+            paths(&all)
+        );
+    }
+
+    /// What the last sync left out says why, as `status` does, and so does all below it.
+    #[test]
+    fn what_the_sync_leaves_out_says_why() {
+        let (_dir, root, mut state) = drive();
+        let pages = one(&root, Some(&state), ROOT_ID, "Pages").unwrap().unwrap();
+        assert_eq!(
+            (pages.downloaded, pages.reason.as_deref()),
+            (false, Some("an app's own folder"))
+        );
+        let top = list(&root, Some(&state), ROOT_ID, "", false).unwrap().unwrap();
+        assert_eq!(top[3].json()["reason"], "an app's own folder");
+        // Not yet downloaded is no reason.
+        assert_eq!(top[2].reason, None);
+        let mut nodes = state.cached_remote().unwrap();
+        nodes.push(node("doc", "pages", "Letter.pages", Kind::File));
+        state.store_remote(&nodes).unwrap();
+        let letter = one(&root, Some(&state), ROOT_ID, "Pages/Letter.pages")
+            .unwrap()
+            .unwrap();
+        assert_eq!(letter.reason.as_deref(), Some("an app's own folder"));
+        let taxes = one(&root, Some(&state), ROOT_ID, "Docs/Taxes.pdf").unwrap().unwrap();
+        assert_eq!(taxes.reason, None);
     }
 
     #[test]

@@ -72,7 +72,8 @@ code says what failed:
     omacloud_not_set_up, omacloud_folder_off (leave: what Omacloud lacks)
   folder_missing
   not_found (list, show, open: no such file or folder), not_downloaded
-    (open: the file is still only in iCloud after a sync)
+    (open: the file is still only in iCloud: the background sync is off,
+    or a sync did not bring it)
   offline, network, session_service, keyring_unavailable, bad_response, http
   io, error, busy";
 
@@ -134,7 +135,8 @@ enum Cmd {
     /// Read from ~/iCloud Drive and the last listing of iCloud the sync
     /// kept: no network, nothing changed. What is in iCloud and not here
     /// (not yet downloaded, or left out by the sync, as a package is) is
-    /// listed with downloaded false. Hidden names and links are not listed.
+    /// listed with downloaded false. Hidden names and links are not listed,
+    /// and nothing is listed through a folder that is a link.
     ///
     /// JSON: [{path, name, kind ("file", "folder"), size (bytes) | null,
     /// modified (RFC 3339) | null, downloaded, local_path | null, reason?
@@ -179,9 +181,11 @@ enum Cmd {
     /// Open a file or a folder in the desktop's program for it
     ///
     /// One that is still only in iCloud is downloaded first, by a sync
-    /// (`icloud-drive sync`, with all it does); if it is still not here
-    /// after it, nothing is opened (not_downloaded). A path that is none of
-    /// the folder's is refused (usage) and one nothing is at is not_found.
+    /// (`icloud-drive sync`, with all it does), where the background sync
+    /// is on; if it is off, or the file is still not here after the sync,
+    /// or the sync leaves it in iCloud, nothing is opened (not_downloaded).
+    /// A path that is none of the folder's is refused (usage) and one
+    /// nothing is at is not_found.
     ///
     /// JSON: {path, local_path, opened: true}
     ///
@@ -253,6 +257,18 @@ pub fn run() -> u8 {
                 || {
                     if let Some(left) = left_here() {
                         return Err(leave::left_error("iCloud Drive", &left));
+                    }
+                    // A sync sends and removes as well as brings: a look at one
+                    // file starts none the owner has not turned on.
+                    if own_folder || !service_state("is-active") {
+                        return Err(CliError::new(
+                            "not_downloaded",
+                            EXIT_ERROR,
+                            format!("{path} is still only in iCloud, and the background sync is off"),
+                        )
+                        .hint(
+                            "`icloud-drive sync` brings it, with all else a sync does; `icloud-drive start` keeps the folder in step",
+                        ));
                     }
                     sync_once(&paths, false, false, Mode::Json).map(|_| ())
                 },

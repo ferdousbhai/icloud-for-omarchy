@@ -116,14 +116,11 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// An id as a file's line has one, once the reminders left iCloud:
-/// `List/Title`, as one line of text.
+/// `List/Title`, whatever the title holds. Every id [`from_files`] gives is
+/// one, and it is only ever looked up among those: no window is handed it.
 pub fn valid_file_id(id: &str) -> bool {
-    id.len() <= 1024
-        && !id.starts_with('-')
-        && !id.chars().any(char::is_control)
-        && id
-            .split_once('/')
-            .is_some_and(|(list, title)| !list.is_empty() && !title.is_empty())
+    id.split_once('/')
+        .is_some_and(|(list, title)| !list.is_empty() && !title.is_empty())
 }
 
 /// A record's name (`Reminder/<UUID>`) as an id.
@@ -175,7 +172,14 @@ pub fn from_files(dir: &Path, now: &Zoned) -> io::Result<Vec<Shown>> {
         let list = name.strip_suffix(".md").unwrap_or(&name).to_owned();
         // The line at the margin the subtasks that follow are under.
         let mut parent: Option<usize> = None;
-        for line in folder::parse_marked(&text, now).into_iter().filter(|l| !l.cut) {
+        for line in folder::parse_marked(&text, now) {
+            if line.cut {
+                // A line marked for deletion is none, and what is under it is under no other.
+                if !line.sub {
+                    parent = None;
+                }
+                continue;
+            }
             let item = line.item;
             let due = item.due.as_deref().and_then(|d| due::parse_when(d, now).ok());
             let id = format!("{list}/{}", item.title);
@@ -186,7 +190,7 @@ pub fn from_files(dir: &Path, now: &Zoned) -> io::Result<Vec<Shown>> {
                     title: item.title.clone(),
                     done: item.done,
                 });
-            } else {
+            } else if !line.sub {
                 parent = Some(out.len());
             }
             out.push(Shown {
@@ -287,13 +291,52 @@ mod tests {
     }
 
     #[test]
-    fn a_file_s_id_is_its_list_and_title_on_one_line() {
+    fn a_file_s_id_is_its_list_and_title() {
         for id in ["Work/Send the quote", "Work/a/b", "Büro/Tee"] {
             assert!(valid_file_id(id), "{id}");
         }
-        for id in ["", "Work", "/Milk", "Work/", "-Work/Milk", "Work/Mi\nlk"] {
+        for id in ["", "Work", "/Milk", "Work/"] {
             assert!(!valid_file_id(id), "{id:?}");
         }
+    }
+
+    /// Whatever a list's file is named and a line's title holds, the id `list` gives is one `show` takes.
+    #[test]
+    fn every_id_of_the_files_is_written_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = "L".repeat(1100);
+        fs::write(dir.path().join("T.md"), format!("- [ ] Tab\there\n- [ ] {long}\n")).unwrap();
+        fs::write(dir.path().join("-Dash.md"), "- [ ] In dash list\n").unwrap();
+        let all = from_files(dir.path(), &now()).unwrap();
+        assert_eq!(all.len(), 3);
+        for r in &all {
+            assert!(valid_file_id(&r.id), "{:?}", r.id);
+        }
+    }
+
+    /// What is under a line marked for deletion is not under the line before that one.
+    #[test]
+    fn a_subtask_of_a_cut_line_has_no_other_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("Work.md"),
+            "- [ ] Keep\n- [-] Cut parent\n    - [ ] Child of cut\n    - [ ] Its sibling\n- [ ] Next\n    - [-] Cut child\n    - [ ] Kept child\n",
+        )
+        .unwrap();
+        let all = from_files(dir.path(), &now()).unwrap();
+        let of = |title: &str| all.iter().find(|r| r.title == title).unwrap();
+        assert_eq!(all.len(), 5);
+        assert!(of("Keep").subtasks.is_empty());
+        assert_eq!(
+            (
+                of("Child of cut").parent.as_deref(),
+                of("Its sibling").parent.as_deref()
+            ),
+            (None, None)
+        );
+        assert!(of("Child of cut").subtasks.is_empty());
+        assert_eq!(of("Kept child").parent.as_deref(), Some("Work/Next"));
+        assert_eq!(of("Next").subtasks.len(), 1);
     }
 
     #[test]

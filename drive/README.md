@@ -15,7 +15,7 @@ icloud-drive stop       # turn it off; the folder and its files stay
 icloud-drive leave      # hand the folder to Omacloud for good (below)
 icloud-drive list [FOLDER] [--recursive] [--query WORDS] [--limit N]
 icloud-drive show Docs/Plan.pdf   # size, kind, modified, downloaded or in iCloud only, where it is here
-icloud-drive open Docs/Plan.pdf   # in your program for it, downloaded first (by a sync) if it is not here
+icloud-drive open Docs/Plan.pdf   # in your program for it, downloaded first (by a sync, where the sync is on) if it is not here
 ```
 
 `list` and `show` read the folder and the last listing of iCloud the sync

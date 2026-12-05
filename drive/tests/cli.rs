@@ -339,9 +339,99 @@ fn a_listed_path_is_said_and_is_what_open_takes() {
     ] {
         assert_eq!(home.fails(args), code, "{args:?}");
     }
-    // Still only in iCloud: a sync is tried first, and with no session to sync with nothing is opened.
-    let out = home.run(&["open", "Docs/Taxes.pdf"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(out.stdout.is_empty());
     assert!(home.opened().is_empty(), "{:?}", home.opened());
+}
+
+/// The background sync as `systemctl --user is-active` says it is: on, with a stand-in that agrees.
+fn sync_is_on(home: &Home) {
+    let systemctl = home.path().join("bin/systemctl");
+    fs::write(&systemctl, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// `open` on a file that is still only in iCloud brings it by a sync, which
+/// also sends and removes: so only where the owner has the sync on, and
+/// never for what a sync would leave in iCloud anyway.
+#[test]
+fn open_syncs_only_where_the_background_sync_is_on() {
+    let home = Home::new();
+    let mut state = State::open(&home.state_dir()).unwrap();
+    let mut nodes = state.cached_remote().unwrap();
+    nodes.push(node("pages", ROOT_ID, "Pages", Kind::AppLibrary));
+    state.store_remote(&nodes).unwrap();
+    state
+        .set_not_synced(&[("Pages".into(), "an app's own folder".into())])
+        .unwrap();
+    drop(state);
+    let state_before = fs::read(home.state_dir().join("state.db")).unwrap();
+    let error = |args: &[&str]| {
+        let out = home.run(args);
+        assert!(out.stdout.is_empty(), "{args:?}");
+        icloud_session::output::error_line(&out.stderr).unwrap()["error"].clone()
+    };
+
+    // Off (no systemctl says otherwise): no sync is started, and the state is as it was.
+    let refused = error(&["open", "Docs/Taxes.pdf"]);
+    assert_eq!(refused["code"], "not_downloaded", "{refused}");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("the background sync is off"),
+        "{refused}"
+    );
+    assert!(
+        refused["hint"].as_str().unwrap().contains("icloud-drive sync"),
+        "{refused}"
+    );
+    assert_eq!(fs::read(home.state_dir().join("state.db")).unwrap(), state_before);
+
+    // On: an app's own folder says why it is not here, as `show` does, and no sync is tried for it.
+    sync_is_on(&home);
+    assert_eq!(home.json(&["show", "Pages"])["reason"], "an app's own folder");
+    let refused = error(&["open", "Pages"]);
+    assert_eq!(refused["code"], "not_downloaded", "{refused}");
+    assert!(
+        refused["message"].as_str().unwrap().ends_with("an app's own folder"),
+        "{refused}"
+    );
+    assert_eq!(fs::read(home.state_dir().join("state.db")).unwrap(), state_before);
+    // The sync keeps the default folder only: none for a folder the command names.
+    let folder = home.folder();
+    let named = error(&["--dir", folder.to_str().unwrap(), "open", "Docs/Taxes.pdf"]);
+    assert_eq!(named["code"], "not_downloaded", "{named}");
+    assert_eq!(fs::read(home.state_dir().join("state.db")).unwrap(), state_before);
+
+    // On, and not yet downloaded: the sync is tried, and with no session to sync with nothing is opened.
+    let tried = error(&["open", "Docs/Taxes.pdf"]);
+    assert_ne!(tried["code"], "not_downloaded", "{tried}");
+    assert!(home.opened().is_empty(), "{:?}", home.opened());
+}
+
+/// A folder that is a link leads outside iCloud Drive: nothing is listed,
+/// shown or said through it.
+#[test]
+fn nothing_is_listed_or_shown_through_a_linked_folder() {
+    let home = Home::new();
+    let out = home.path().join("home/out");
+    fs::create_dir_all(out.join("secret dir")).unwrap();
+    fs::write(out.join("secret dir/private.txt"), "secret").unwrap();
+    std::os::unix::fs::symlink(&out, home.folder().join("Up")).unwrap();
+    let file = home.path().join("sources.jsonl");
+    for args in [
+        &["list", "Up"][..],
+        &["list", "Up/secret dir"],
+        &["show", "Up/secret dir"],
+        &["show", "Up/secret dir/private.txt"],
+        &["open", "Up/secret dir/private.txt"],
+    ] {
+        let out = home.command(args).env("GHOST_SOURCES", &file).output().unwrap();
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let error = icloud_session::output::error_line(&out.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "not_found", "{args:?}");
+    }
+    let all = home.json(&["list", "--recursive"]);
+    assert!(!paths(&all).iter().any(|p| p.starts_with("Up")), "{all}");
+    assert!(!file.exists(), "{:?}", fs::read_to_string(&file));
+    assert!(home.opened().is_empty());
 }

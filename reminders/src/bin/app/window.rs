@@ -124,8 +124,8 @@ impl Window {
     /// Shows the reminder `id` (its UUID, as `icloud-reminders list` gives
     /// it): its list chosen in the sidebar, Show Completed turned on when
     /// it is completed, and the keyboard on its row, which scrolls it into
-    /// view. While a sync is under way it is shown again when that ends,
-    /// once: the sync may be what brings it, and rebuilds the rows.
+    /// view. While a sync is under way it is shown again when that ends
+    /// well, once: the sync may be what brings it, and rebuilds the rows.
     pub fn show_reminder(self: &Rc<Self>, id: &str) {
         let record = format!("Reminder/{id}");
         let found = self
@@ -247,13 +247,15 @@ impl Window {
             move |result| {
                 let Some(this) = weak.upgrade() else { return };
                 this.syncing.set(false);
+                // What `open ID` asked for while this sync ran: shown again
+                // if it brought the cache, and forgotten if it failed, or a
+                // later sync would move the window there unasked.
+                let wanted = this.wanted.borrow_mut().take();
                 match result {
                     Ok(Ok((cache, warning))) => {
                         this.banner.hide();
                         *this.cache.borrow_mut() = cache;
                         this.show_lists();
-                        // What `open ID` asked for before this sync brought it.
-                        let wanted = this.wanted.borrow_mut().take();
                         if let Some(id) = wanted {
                             this.show_reminder(&id);
                         }

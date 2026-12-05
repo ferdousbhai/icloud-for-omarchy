@@ -170,7 +170,8 @@ WORDS] [--limit N]` and `show PATH` (no network, nothing changed): each
 item's `path` below the folder (its id), `kind`, `size`, `modified`,
 `downloaded` (false = still only in iCloud; `reason` when the sync leaves
 it there) and `local_path`. `open PATH` opens one in the user's program for
-it, after a sync if it is not here yet: only when they ask to see it.
+it, after a sync if it is not here yet and the background sync is on
+(off: `not_downloaded`, and it syncs nothing): only when they ask to see it.
 `status` (`data.sync` on|off,
 `problem`, `not_synced`) · `sync [--dry-run] [--yes]` · `start` ·
 `stop`. If `status` says off, ask before `icloud-drive start`: the first sync
