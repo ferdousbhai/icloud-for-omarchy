@@ -48,13 +48,13 @@ fn the_engines_commands_run_the_engine_in_the_vault() {
         recorded(&w, &["diff", "Notes/Alpha", "e9"]).1,
         argv(v, "--json diff Notes/Alpha.md e9")
     );
-    assert_eq!(recorded(&w, &["push", "--dry-run"]).1, argv(v, "--json push --dry-run"));
+    assert_eq!(recorded(&w, &["sync", "--dry-run"]).1, argv(v, "--json push --dry-run"));
     assert_eq!(
-        recorded(&w, &["push", "--dry-run", "--yes"]).1,
+        recorded(&w, &["sync", "--dry-run", "--yes"]).1,
         argv(v, "--json push --dry-run --yes")
     );
     assert_eq!(
-        recorded(&w, &["push", "--yes", "--dry-run"]).1,
+        recorded(&w, &["sync", "--yes", "--dry-run"]).1,
         argv(v, "--json push --dry-run --yes")
     );
 }
@@ -70,7 +70,7 @@ fn the_output_flags_and_the_wait_go_to_the_engine_as_given() {
     assert_eq!(ran, argv(v, "--styled history Notes/Alpha.md"));
     assert_eq!(text.out, "e9  2026-09-01T00:00:00Z  changed: Notes/Alpha.md\n");
     assert_eq!(
-        recorded(&w, &["--count", "--ids-only", "push", "--dry-run"]).0.out,
+        recorded(&w, &["--count", "--ids-only", "sync", "--dry-run"]).0.out,
         "stub-id\n"
     );
     assert_eq!(recorded(&w, &["history", "alpha", "--count"]).0.out, "1\n");
@@ -104,7 +104,7 @@ fn the_note_is_found_here_before_the_engine_runs() {
     for args in [
         vec!["history", "no such note"],
         vec!["diff", "no such note", "e9"],
-        vec!["restore", "no such note", "--yes"],
+        vec!["revert", "no such note", "--yes"],
     ] {
         w.cmd(&args)
             .env("ICLOUD_NOTES_SYNC_BIN", &engine)
@@ -122,14 +122,14 @@ fn the_note_is_found_here_before_the_engine_runs() {
 #[test]
 fn restore_asks_first_and_keeps_the_yes_to_itself() {
     let Some(w) = World::seeded() else { return };
-    let (message, hint) = w.run(["restore", "alpha"]).fails("usage");
+    let (message, hint) = w.run(["revert", "alpha"]).fails("usage");
     assert_eq!(
         message,
-        "restore asks before it acts, and cannot ask here (no terminal, or a machine output mode)"
+        "icloud notes revert asks before it deletes, and nobody can be asked here"
     );
-    assert_eq!(hint, "Pass --yes to go ahead.");
+    assert_eq!(hint, "pass --yes to icloud notes revert when the person asked for it");
     assert!(!w.read("Notes/Alpha.md").contains("restored"));
-    let (restored, ran) = recorded(&w, &["restore", "alpha", "--yes"]);
+    let (restored, ran) = recorded(&w, &["revert", "alpha", "--yes"]);
     assert_eq!(ran, argv(&w.vault, "--json restore Notes/Alpha.md"));
     assert_eq!(restored.code, 0);
     assert!(w.read("Notes/Alpha.md").ends_with("restored\n"));
@@ -159,12 +159,12 @@ fn without_the_engine_they_say_it_is_missing() {
     for args in [
         vec!["diff", "alpha", "e9"],
         vec!["history", "alpha"],
-        vec!["push", "--dry-run"],
-        vec!["restore", "alpha", "--yes"],
+        vec!["sync", "--dry-run"],
+        vec!["revert", "alpha", "--yes"],
         vec!["leave"],
         vec!["sync"],
-        vec!["pull"],
-        vec!["push"],
+        vec!["sync", "--only", "pull"],
+        vec!["sync", "--only", "push"],
     ] {
         let said = w
             .cmd(&args)
@@ -178,7 +178,7 @@ fn without_the_engine_they_say_it_is_missing() {
         );
     }
     // What the engine has no part in still works.
-    w.cmd(["new", "Engineless"])
+    w.cmd(["add", "Engineless"])
         .env("ICLOUD_NOTES_SYNC_BIN", &nowhere)
         .run()
         .ok();
@@ -188,10 +188,10 @@ fn without_the_engine_they_say_it_is_missing() {
 fn they_need_a_cloned_vault_except_leave() {
     let Some(w) = World::new() else { return };
     for args in [
-        vec!["push", "--dry-run"],
+        vec!["sync", "--dry-run"],
         vec!["history", "x"],
         vec!["diff", "x", "e1"],
-        vec!["restore", "x", "--yes"],
+        vec!["revert", "x", "--yes"],
     ] {
         w.run(&args).fails("not_cloned");
     }

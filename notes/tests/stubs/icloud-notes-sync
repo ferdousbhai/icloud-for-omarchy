@@ -140,7 +140,7 @@ skipped_message='Notes/Alpha.md: changed here while it was being pushed - left f
 skipped_result='{"dryRun":false,"pushed":0,"entries":[{"kind":"update","file":"Notes/Alpha.md","resolution":"ready","outcome":{"succeeded":true,"message":"'"$skipped_message"'","skipped":true}}],"unchanged":1,"notices":[]}'
 skipped_lines='["'"$skipped_message"'","Pushed 0 note(s)"]'
 too_many_message='5 of the 6 notes tracked here have no file any more (or an empty one). Pushing that would move them all to Recently Deleted, so nothing was pushed.'
-too_many_hint='If the files went missing by accident (a folder moved, a disk not mounted, a sync tool'"'"'s mistake), put them back and sync again; \"icloud-notes push --dry-run\" lists what would be deleted. To delete them, run \"icloud-notes push --yes\".'
+too_many_hint='If the files went missing by accident (a folder moved, a disk not mounted, a sync tool'"'"'s mistake), put them back and sync again; \"icloud notes sync --dry-run\" lists what would be deleted. To delete them, run \"icloud notes sync --only push --yes\".'
 
 if [ "$1" = "vault-info" ]; then
   # ICLOUD_NOTES_SYNC_STUB_VAULT_INFO_LOG: a file each vault-info appends a line to.
@@ -238,7 +238,7 @@ elif [ "$1" = "status" ]; then
   echo "Checked 5 notes." >&2
   exit 0
 elif [ "$1" = "push" ] && [ "$2" = "--dry-run" ]; then
-  # What icloud-notes push --dry-run passes through.
+  # What icloud notes sync --dry-run passes through.
   result '{"entries":[{"kind":"update","file":"Notes/Alpha.md","resolution":"ready"}],"unchanged":1,"notices":[],"dryRun":true}' \
     "Would update Notes/Alpha.md"
   exit 0

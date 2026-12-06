@@ -1,4 +1,4 @@
-# `icloud-notes open ID` (open.args: the window started with `open Recipes/Pancakes.md`, as that command starts
+# `icloud notes open ID` (open.args: the window started with `open Recipes/Pancakes.md`, as that command starts
 # it): the window comes up with that note open, in its folder.
 {"do":"wait","role":"label","name":"Ready.","visible":true}
 {"do":"wait","role":"text-box","name":"Note","text":"Pancakes\nflour, eggs, very hot pan\n"}

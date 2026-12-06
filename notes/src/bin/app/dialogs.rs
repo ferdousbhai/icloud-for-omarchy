@@ -383,7 +383,7 @@ fn show_history(ui: &Rc<Ui>, note: &str, epochs: Vec<Map<String, Value>>) {
         .build();
     column.append(&omui::label(
         &tr(
-            "Snapshots from past pulls and pushes, newest first. Read-only here; to discard a note's local edits, run `icloud-notes restore <note> --yes` in a terminal.",
+            "Snapshots from past pulls and pushes, newest first. Read-only here; to discard a note's local edits, run `icloud notes revert <note> --yes` in a terminal.",
         ),
         "dim-label",
     ));

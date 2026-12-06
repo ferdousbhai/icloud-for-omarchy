@@ -11,7 +11,7 @@ Type=oneshot
 # it changed for 10 seconds. A minute with nothing to do logs nothing.
 # Skips (and succeeds) when Notes is open, which runs the step itself, or
 # when nobody is signed in to icloud-session.
-ExecStart=/usr/bin/icloud-notes --sync
+ExecStart=/usr/bin/icloud notes background
 # The app waits for a running sync before syncing itself; never for long.
 TimeoutStartSec=3min
 Nice=10

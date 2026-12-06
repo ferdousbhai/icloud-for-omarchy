@@ -1,4 +1,4 @@
-//! `icloud-notes <command>`: every feature of the Notes window from a
+//! `icloud notes <command>` (in `command.rs`'s grammar): every feature of the Notes window from a
 //! terminal (or an agent), without a window: list, read, search, create,
 //! edit, rename, move and delete notes and folders, resolve conflicts, and
 //! sync. Commands go through [`Backend`] and `syncmodel`, the window's own
@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use icloud_app::page::Paging;
 use icloud_app::sources::{self, How};
 use icloud_session::cli::{EXIT_ERROR, EXIT_OK};
 use icloud_session::output::{
@@ -53,7 +54,7 @@ use crate::vault::Vault;
 use crate::{files, json as layout};
 
 /// The command's name, as the lines of what it showed say it (`icloud_app::sources`).
-const NAME: &str = "icloud-notes";
+const NAME: &str = "notes";
 
 /// How long a command waits for the vault's lock when a background sync or
 /// another command holds it (the window holds it while open: no waiting
@@ -61,6 +62,13 @@ const NAME: &str = "icloud-notes";
 const DEFAULT_WAIT: Duration = Duration::from_secs(30);
 /// How often a command waiting for the lock looks again.
 const LOCK_POLL: Duration = Duration::from_millis(200);
+/// How many notes a `list` page holds, unless `--limit` says otherwise.
+pub const LIST_PAGE: usize = 500;
+/// How many hits a `search` page holds: the window's search stops at 100 too.
+pub const SEARCH_PAGE: usize = 100;
+/// How many folders a `folder list` page holds.
+pub const FOLDER_PAGE: usize = 500;
+
 /// How often the background step syncs when nothing changed here.
 const BACKGROUND_EVERY_SECS: u32 = 900;
 
@@ -80,7 +88,7 @@ fn failure(code: &str, exit: u8, message: impl Into<String>) -> CliError {
 
 /// Every usage error points at the help.
 fn usage_error(message: impl Into<String>) -> CliError {
-    failure("usage", EXIT_ERROR, message).hint("run `icloud-notes --help`")
+    failure("usage", EXIT_ERROR, message).hint("run `icloud notes --help`")
 }
 
 fn error(message: impl Into<String>) -> CliError {
@@ -92,7 +100,8 @@ fn error(message: impl Into<String>) -> CliError {
 /// The five global output flags, strongest first: they combine, and the
 /// strongest wins (then text on a terminal, the envelope when piped).
 const OUTPUT_FLAGS: [&str; 5] = ["--ids-only", "--count", "--quiet", "--json", "--styled"];
-const VALUED: [&str; 10] = [
+const VALUED: [&str; 11] = [
+    "--page-token",
     "--folder",
     "--flag",
     "--limit",
@@ -105,7 +114,9 @@ const VALUED: [&str; 10] = [
     "--wait",
 ];
 /// The switches besides the output flags.
-const SWITCHES: [&str; 12] = [
+const SWITCHES: [&str; 13] = [
+    // `icloud notes list --all` (follow the pages), which `resolve --all` would be taken for.
+    "--every",
     "--yes",
     "--push",
     "--append",
@@ -257,7 +268,7 @@ fn check_args(spec: &Spec, a: &Args) -> Result<(), CliError> {
         }
     }
     if !(spec.min_args..=spec.max_args).contains(&a.positional.len()) {
-        return Err(usage_error(format!("usage: icloud-notes {}", spec.synopsis)));
+        return Err(usage_error(format!("usage: icloud notes {}", spec.synopsis)));
     }
     Ok(())
 }
@@ -287,6 +298,8 @@ struct Done {
     ids: Option<Vec<String>>,
     count: Option<usize>,
     exit: u8,
+    /// `meta` in the envelope: `{next_page_token}` on a page with more after it.
+    meta: Option<Value>,
 }
 
 impl Done {
@@ -298,6 +311,7 @@ impl Done {
             ids: None,
             count: None,
             exit: EXIT_OK,
+            meta: None,
         }
     }
 
@@ -343,11 +357,19 @@ fn print_result(d: &Done, mode: Mode) -> u8 {
             }
         }
         // Mode::Json, and any mode added to the shared contract later.
-        _ => out(&format!(
-            "{{\n    \"ok\": true,\n    \"data\": {},\n    \"summary\": {}\n}}\n",
-            layout::text(&d.json, 1),
-            layout::text(&json!(d.summary), 0)
-        )),
+        _ => match &d.meta {
+            None => out(&format!(
+                "{{\n    \"ok\": true,\n    \"data\": {},\n    \"summary\": {}\n}}\n",
+                layout::text(&d.json, 1),
+                layout::text(&json!(d.summary), 0)
+            )),
+            Some(meta) => out(&format!(
+                "{{\n    \"ok\": true,\n    \"data\": {},\n    \"summary\": {},\n    \"meta\": {}\n}}\n",
+                layout::text(&d.json, 1),
+                layout::text(&json!(d.summary), 0),
+                layout::text(meta, 1)
+            )),
+        },
     }
     d.exit
 }
@@ -526,7 +548,7 @@ fn resolve_note(b: &mut Backend, arg: &str) -> Result<Note, CliError> {
     match matches.as_slice() {
         [only] => Ok((*only).clone()),
         [] => Err(failure("not_found", EXIT_ERROR, format!("no note \"{arg}\""))
-            .hint("`icloud-notes list` shows every note's path; a title must match exactly.")),
+            .hint("`icloud notes list` shows every note's path; a title must match exactly.")),
         several => {
             let paths: Vec<String> = several.iter().map(|n| n.path()).collect();
             Err(failure(
@@ -564,7 +586,7 @@ fn resolve_folder(b: &Backend, arg: &str) -> Result<String, CliError> {
     let found = found.or_else(|| b.folders().iter().find(|f| eq_ignoring_case(f, folder)));
     found.cloned().ok_or_else(|| {
         failure("not_found", EXIT_ERROR, format!("no folder \"{arg}\""))
-            .hint("`icloud-notes folders` lists them; `icloud-notes new-folder` makes one.")
+            .hint("`icloud notes folder list` lists them; `icloud notes folder add` makes one.")
     })
 }
 
@@ -684,7 +706,7 @@ fn need_cloned(vault: &Vault) -> Result<(), CliError> {
     }
     Err(
         failure("not_cloned", EXIT_ERROR, format!("no notes cloned at {}", vault.root()))
-            .hint("Run `icloud-notes clone` (signed in to icloud-session) first."),
+            .hint("Run `icloud notes clone` (signed in with `icloud auth sign-in`) first."),
     )
 }
 
@@ -1112,7 +1134,7 @@ fn status(b: &mut Backend) -> Done {
     let mut done = Done::new(data, lines.join("\n"), summary);
     done.count = Some(count);
     // Signed out is reported, and exits 1 (the result printed all the same):
-    // a script's `icloud-notes status &&` goes on only when the notes sync.
+    // a script's `icloud notes status &&` goes on only when the notes sync.
     // A vault that left iCloud needs no sign-in.
     done.exit = if !left && known && !b.signed_in() {
         EXIT_ERROR
@@ -1122,12 +1144,37 @@ fn status(b: &mut Backend) -> Done {
     done
 }
 
-fn folders(b: &mut Backend) -> Result<Done, CliError> {
+/// The page a `list`, `search` or `folder list` asks for (`--limit`, `--page-token`, `--all`), as every command of
+/// `icloud` pages: `default` items unless `--limit` says otherwise.
+fn paging(a: &Args, default: usize) -> Result<(Paging, usize), CliError> {
+    let limit = match a.value("--limit") {
+        Some(given) => to_int(given)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| usage_error(format!("--limit wants a whole number, not \"{given}\"")))?,
+        None => default,
+    };
+    let paging = Paging {
+        page_token: a.value("--page-token").map(str::to_string),
+        all: a.has("--every"),
+    };
+    paging.offset()?;
+    Ok((paging, limit))
+}
+
+/// `done` with `meta.next_page_token` when there is a page after it.
+fn paged(mut done: Done, next: Option<String>) -> Done {
+    done.meta = next.map(|next| json!({ "next_page_token": next }));
+    done
+}
+
+fn folders(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     let default = b.default_folder();
     let mut list = Vec::new();
     let mut lines = Vec::new();
     let mut ids = Vec::new();
-    for folder in b.folders() {
+    let (paging, limit) = paging(a, FOLDER_PAGE)?;
+    let page = paging.page(b.folders().to_vec(), limit)?;
+    for folder in &page.items {
         if !folder.is_empty() {
             ids.push(folder.clone());
         }
@@ -1146,7 +1193,7 @@ fn folders(b: &mut Backend) -> Result<Done, CliError> {
     // The ids and the count are the folders, not the vault root (All Notes).
     let mut done = Done::new(json!(list), lines.join("\n"), plural(ids.len(), "folder", "folders"));
     done.ids = Some(ids);
-    Ok(done)
+    Ok(paged(done, page.next))
 }
 
 fn list(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
@@ -1155,23 +1202,16 @@ fn list(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
         None => String::new(),
     };
     let flag = a.value("--flag");
-    let limit = match a.value("--limit") {
-        Some(given) => to_int(given)
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(|| usage_error(format!("--limit wants a whole number, not \"{given}\"")))?,
-        None => usize::MAX,
-    };
+    let (paging, limit) = paging(a, LIST_PAGE)?;
+    let notes: Vec<Note> = scan_notes(b, &folder)
+        .into_iter()
+        .filter(|note| flag.is_none_or(|flag| note.flags.contains(&flag)))
+        .collect();
+    let page = paging.page(notes, limit)?;
     let mut items = Vec::new();
     let mut lines = Vec::new();
     let mut ids = Vec::new();
-    let mut shown = Vec::new();
-    for note in scan_notes(b, &folder) {
-        if flag.is_some_and(|flag| !note.flags.contains(&flag)) {
-            continue;
-        }
-        if shown.len() >= limit {
-            break;
-        }
+    for note in &page.items {
         items.push(note.json());
         ids.push(note.path());
         lines.push(format!(
@@ -1181,12 +1221,11 @@ fn list(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
             iso(note.modified_ms),
             note.flags.join(",")
         ));
-        shown.push(note);
     }
-    sources::say(NAME, How::Listed, shown.iter().map(Note::source));
+    sources::say(NAME, How::Listed, page.items.iter().map(Note::source));
     let mut done = Done::new(json!(items), lines.join("\n"), plural(ids.len(), "note", "notes"));
     done.ids = Some(ids);
-    Ok(done)
+    Ok(paged(done, page.next))
 }
 
 fn read(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
@@ -1235,11 +1274,13 @@ fn search(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     if utf16_len(query) < 2 {
         return Err(usage_error("search wants at least 2 characters"));
     }
+    let (paging, limit) = paging(a, SEARCH_PAGE)?;
+    let page = paging.page(b.search_vault_upto(query, paging.want(limit)?), limit)?;
     let mut items = Vec::new();
     let mut lines = Vec::new();
     let mut ids = Vec::new();
     let mut shown = Vec::new();
-    for hit in b.search_vault(query) {
+    for hit in page.items {
         let path = join_path(&hit.folder, &hit.file);
         shown.push(sources::Item {
             id: path.clone(),
@@ -1262,7 +1303,7 @@ fn search(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     let summary = format!("{} matching \"{query}\"", plural(ids.len(), "note", "notes"));
     let mut done = Done::new(json!(items), lines.join("\n"), summary);
     done.ids = Some(ids);
-    Ok(done)
+    Ok(paged(done, page.next))
 }
 
 /// `old`, then `text` on a line of its own.
@@ -1305,7 +1346,7 @@ fn new_note(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
             EXIT_ERROR,
             format!("a note named \"{file}\" is already in {place}"),
         )
-        .hint("Edit it with `icloud-notes write`, or pick another title."));
+        .hint("Edit it with `icloud notes edit`, or pick another title."));
     }
     b.new_note(&title);
     if b.current_note() != file {
@@ -1360,7 +1401,7 @@ fn write(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
             a,
             &format!("Empty {path}? The next push moves it to Recently Deleted in iCloud."),
             format!("the text is empty, and the next push would delete {path} in iCloud"),
-            "To delete it, use `icloud-notes delete NOTE --yes`; to empty it anyway, pass --yes.".into(),
+            "To delete it, use `icloud notes delete NOTE --yes`; to empty it anyway, pass --yes.".into(),
         )?;
     }
     // A link gone from the text removes its attachment in iCloud at the
@@ -1380,7 +1421,7 @@ fn write(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
                 "the text no longer links the {what} {names} of {path}, and the next push would remove {it} on all \
                  your devices"
             ),
-            format!("Keep the link(s) as `icloud-notes read` shows them, or pass --yes to remove the {what}."),
+            format!("Keep the link(s) as `icloud notes show` shows them, or pass --yes to remove the {what}."),
         )?;
     }
     let warning = b.guardrail_warning(&body);
@@ -1557,7 +1598,7 @@ fn resolve(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     let (all, choices) = (a.value("--all"), a.value("--choices"));
     if all.is_some() == choices.is_some() {
         return Err(usage_error(
-            "resolve needs --all local|remote|both or --choices C1,C2,...",
+            "resolve needs --keep local|remote|both or --choices C1,C2,...",
         ));
     }
     let note = resolve_and_open(b, &a.positional[0])?;
@@ -1568,7 +1609,7 @@ fn resolve(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
             EXIT_ERROR,
             format!("{path} has conflict markers the version picker cannot read"),
         )
-        .hint("Use `icloud-notes recover NOTE --strip` (keep every line) or --synced (the last synced text)."));
+        .hint("Use `icloud notes recover NOTE --strip` (keep every line) or --synced (the last synced text)."));
     }
     let blocks = b.note_conflicts().len();
     if blocks == 0 {
@@ -1605,7 +1646,7 @@ fn resolve(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
                 picked.len()
             ),
         )
-        .hint("`icloud-notes read NOTE --json` lists the blocks."));
+        .hint("`icloud notes show NOTE --json` lists the blocks."));
     }
     b.resolve_conflicts(&picked).map_err(refused)?;
     let path = b.current_path();
@@ -1714,7 +1755,7 @@ fn sync_command(b: &mut Backend, a: &Args, what: &str) -> Result<u8, CliError> {
                 EXIT_ERROR,
                 format!("{} is already cloned", b.vault().root()),
             )
-            .hint("Run `icloud-notes pull` to fetch what changed."));
+            .hint("Run `icloud notes sync --only pull` to fetch what changed."));
         }
         let _ = std::fs::create_dir_all(b.vault().path());
     } else {
@@ -1820,7 +1861,7 @@ fn run_vault_command(a: &Args, cmd: &str, named: Option<&str>, render: Render) -
 
     // Reading needs no lock.
     let read_only = match cmd {
-        "folders" => Some(folders(b)),
+        "folders" => Some(folders(b, a)),
         "list" => Some(list(b, a)),
         "read" => Some(read(b, a)),
         "search" => Some(search(b, a)),
@@ -1859,17 +1900,15 @@ pub fn argument(arg: &OsStr) -> String {
     files::utf8_lossy(arg.as_bytes())
 }
 
-/// Whether `arg`, the first argument, starts a command (or global options,
-/// help, the version) rather than the window. `--sync`, the background
-/// sync, is not one.
+/// Whether `arg`, the first argument the window's binary is handed, starts a command's words (as `icloud notes
+/// export` hands it them) rather than the window.
 pub fn is_cli_invocation(arg: &str) -> bool {
     const STARTS: [&str; 7] = ["help", "-h", "--help", "-V", "--version", "--vault", "--wait"];
-    arg != "--sync"
-        && (STARTS.contains(&arg)
-            || OUTPUT_FLAGS.contains(&arg)
-            || arg.starts_with("--vault=")
-            || arg.starts_with("--wait=")
-            || help::find(arg).is_some())
+    STARTS.contains(&arg)
+        || OUTPUT_FLAGS.contains(&arg)
+        || arg.starts_with("--vault=")
+        || arg.starts_with("--wait=")
+        || help::find(arg).is_some()
 }
 
 /// A note's id as `list`, `search` and `read` give it, and as a line of
@@ -1903,14 +1942,14 @@ pub fn open_request(argv: &[String]) -> Result<Option<String>, u8> {
         [id] if note_id(id) => id.as_str(),
         [id] => {
             let f = failure("usage", EXIT_ERROR, format!("{id:?} is not a note's id"))
-                .hint("open takes a note's path in the vault as `icloud-notes list` gives it: Notes/Groceries.md");
+                .hint("open takes a note's path in the vault as `icloud notes list` gives it: Notes/Groceries.md");
             return Err(report(&f, mode));
         }
         _ => return Err(report(&usage_error("open takes one note's id, or nothing"), mode)),
     };
     if !Vault::locate(None).path().join(id).is_file() {
         let f = failure("not_found", EXIT_ERROR, format!("no note {id}"))
-            .hint("`icloud-notes list` gives the notes' paths");
+            .hint("`icloud notes list` gives the notes' paths");
         return Err(report(&f, mode));
     }
     Ok(Some(id.to_owned()))
@@ -1938,32 +1977,12 @@ fn run_with(argv: &[String], render: Option<Render>) -> Ran {
         Err(f) => return Ran::Exit(report(&f, scan_output_flags(argv).mode())),
     };
     let fail = |f: CliError| Ran::Exit(report(&f, a.mode));
-    if a.command == "help" || (a.command.is_empty() && a.has("--help")) {
-        let text = match a.positional.first() {
-            None => help::usage_text(),
-            Some(name) => match help::find(name) {
-                Some(spec) => help::command_help(spec),
-                None => return fail(usage_error(format!("unknown command \"{name}\""))),
-            },
-        };
-        out(&format!("{text}\n"));
-        return Ran::Exit(EXIT_OK);
-    }
-    if a.command.is_empty() && a.has("--version") {
-        // Plain `icloud-notes VERSION` in every mode, as every iCloud tool's.
-        out(&format!("icloud-notes {}\n", env!("CARGO_PKG_VERSION")));
-        return Ran::Exit(EXIT_OK);
-    }
     if a.command.is_empty() {
         return fail(usage_error("no command given"));
     }
     let Some(spec) = help::find(&a.command) else {
         return fail(usage_error(format!("unknown command \"{}\"", a.command)));
     };
-    if a.has("--help") {
-        out(&format!("{}\n", help::command_help(spec)));
-        return Ran::Exit(EXIT_OK);
-    }
     match check_args(spec, &a).and_then(|()| run_command(&a, spec, render)) {
         Ok(ran) => ran,
         Err(f) => fail(f),
@@ -1983,7 +2002,7 @@ pub fn report_no_app(argv: &[String], app: &Path, why: &io::Error) -> u8 {
     report(&f, mode)
 }
 
-/// `icloud-notes --sync`: what the systemd user timer runs every minute
+/// `icloud notes background`: what the systemd user timer runs every minute
 /// while Notes is closed: the engine's step (`icloud-notes-sync
 /// background`), which syncs every 15 minutes and within about a minute of a
 /// local change (an editor's, an agent's) to push, and otherwise does

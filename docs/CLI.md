@@ -2415,6 +2415,431 @@ effect: read; works without the sign-in.
 - data: `{id, url, opened: true}`
 - errors: `error`, `not_found`, `usage`
 
+### icloud notes
+
+#### `icloud notes status`
+
+The vault, the sign-in, the lock, and the notes the window badges
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{vault, cloned, title_mode, sync_tool, sign_in_known, signed_in, apple_id, sign_in_days_left, lock: {held_by, app_open}, notes, folders, flagged: {FLAG: [path]}}; signed out, the same and exit 1; --count the number of notes`
+- errors: `ambiguous`, `error`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes list`
+
+The notes, newest first within each folder, with the badges the window shows
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--folder` | string |  | Only this folder and its subfolders ("" is the vault root) |
+| `--flag` | string |  | Only notes with this badge: conflict, new, read-only, missing-id, foreign-id, conflict-copy or tables |
+| `--limit` | integer | `500` | At most this many notes on the page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `[{path, folder, file, title, snippet, modified, modified_ms, id, flags}]: path is the note's id; --ids-only the paths`
+- meta: `{next_page_token?}`
+- errors: `ambiguous`, `error`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes search`
+
+Notes whose text holds the words (ignoring case, at least 2 characters), as the window's search finds them
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `QUERY` (required) | string |  | What to look for |
+| `--limit` | integer | `100` | At most this many notes on the page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `[{path, folder, file, title, snippet}]`
+- meta: `{next_page_token?}`
+- errors: `ambiguous`, `error`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes show`
+
+One note's text as the window shows it, its attachments and its conflict blocks
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `--raw` | boolean |  | The whole file, ID block and all |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{path, folder, file, title, id, modified, modified_ms, flags, read_only, body, text? (--raw), attachments: [{name, path, image}], conflicts: [{local: [line], remote: [line], before, after}], conflicts_unreadable, has_synced_copy}`
+- errors: `ambiguous`, `error`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes add`
+
+Make a note: TITLE is its first line, and --body, --file or --stdin the text below it
+
+effect: write; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `TITLE` (required) | string |  | The note's title |
+| `--folder` | string |  | The folder to make it in (the account's default, "Notes", unless given; "" is the vault root) |
+| `--body` | string |  | The text |
+| `--file` | string |  | The text, from this file |
+| `--stdin` | boolean |  | The text, from stdin |
+| `--push` | boolean |  | Sync afterwards (push, then pull) |
+| `--dry-run` | boolean |  | Print what would be made, and make nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{action: "new", path, folder, file, title, sync?}`
+- errors: `ambiguous`, `error`, `exists`, `guardrail`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes edit`
+
+Change one note: its text (--body, --file, --stdin), its title, its folder, or one checklist item
+
+effect: write; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `--body` | string |  | The text |
+| `--file` | string |  | The text, from this file |
+| `--stdin` | boolean |  | The text, from stdin |
+| `--append` | boolean |  | Add the text at the end instead of replacing the note's |
+| `--force` | boolean |  | Write text that adds conflict markers or another note's id anyway |
+| `--title` | string |  | A new title: the note's first line, or its file name in a filename-as-title vault |
+| `--folder` | string |  | Move the note to this existing folder ("" is the vault root); its attachments go with it |
+| `--toggle` | string |  | Tick or untick the checklist item on this line (1 is the first line `show` prints) |
+| `--yes` | boolean |  | Empty the note, or drop an attachment's link, without asking: only when the person asked |
+| `--push` | boolean |  | Sync afterwards (push, then pull) |
+| `--dry-run` | boolean |  | Print what would change, and change nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `text: {action: "write", path, changed, sync?}; --title: {action: "rename", path, from, title, sync?}; --folder: {action: "move", path, from, sync?}; --toggle: {action: "toggle", path, line, text, sync?}`
+- errors: `ambiguous`, `cancelled`, `error`, `exists`, `guardrail`, `not_a_list_item`, `not_cloned`, `not_found`, `read_only`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes delete`
+
+Move a note to the trash; the next push moves it to Recently Deleted in iCloud (about 30 days)
+
+effect: delete; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `--yes` | boolean |  | Delete without asking: only when the person asked |
+| `--push` | boolean |  | Sync afterwards (push, then pull) |
+| `--dry-run` | boolean |  | Print what would be deleted, and delete nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{action: "delete", path, sync?}`
+- errors: `ambiguous`, `cancelled`, `error`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes open`
+
+The Notes window, or the window at one note (ID: its path in the vault, as `list` gives it)
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` | string |  | A note's path in the vault, as `list` gives it (Notes/Groceries.md) |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `nothing: the Notes window opens (at the note), in this command's place`
+- errors: `ambiguous`, `error`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes export`
+
+Save a note as a PDF next to it (never over an existing one)
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{action: "export-pdf", path, pdf}: the PDF is written next to the note`
+- errors: `ambiguous`, `error`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes sync`
+
+Push what changed here, then pull what changed in iCloud, as the window does on its own
+
+effect: write; needs the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--only` | push \| pull |  | Only one half: push what changed here, or pull what changed in iCloud |
+| `--yes` | boolean |  | Push even when most of the vault's notes are gone: they go to Recently Deleted |
+| `--dry-run` | boolean |  | Print what a push would send (icloud-notes-sync push --dry-run), and send nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{ok, runs: [{command, ok, exit_code, result}], log, error?}: result is icloud-notes-sync's data for that half, or {error: {code, message, ...}}; a sync that ran but failed prints this with error and exits 1`
+- errors: `ambiguous`, `bad_response`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `not_cloned`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `sync_failed`, `sync_tool_missing`, `too_many_deletions`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes clone`
+
+Download every note into the (empty) vault, as the window's "Clone my notes"
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dry-run` | boolean |  | Print what would be done, and download nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{ok, runs: [{command, ok, exit_code, result}], log, error?}: result is icloud-notes-sync's data for that half, or {error: {code, message, ...}}; a sync that ran but failed prints this with error and exits 1`
+- errors: `account_mismatch`, `already_cloned`, `ambiguous`, `bad_response`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `not_cloned`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `sync_failed`, `sync_tool_missing`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes history`
+
+A note's past versions, newest first (icloud-notes-sync history)
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `--records` | boolean |  | Every snapshot record instead of the epoch timeline |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `icloud-notes-sync's {mode, epochs: [{id, timestamp, changed, carriedOver}]}, or with --records {mode: "records", records: [...]}; --ids-only the epoch (or record) ids`
+- errors: `ambiguous`, `bad_response`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `not_cloned`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `sync_tool_missing`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes diff`
+
+A past version (an id from history) against iCloud's copy, or FROM..TO
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `REF` (required) | string |  | A version id from `history`, or FROM..TO |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `icloud-notes-sync's diff of the two versions; exits 0 whether or not they differ`
+- errors: `ambiguous`, `bad_response`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `not_cloned`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `sync_tool_missing`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes revert`
+
+Throw away a note's local edits and go back to the last synced copy
+
+effect: delete; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `--yes` | boolean |  | Throw them away without asking: only when the person asked |
+| `--dry-run` | boolean |  | Print what would be thrown away, and change nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `icloud-notes-sync's restore result`
+- errors: `ambiguous`, `bad_response`, `cancelled`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `not_cloned`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `sync_tool_missing`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes resolve`
+
+Settle a note's conflict blocks: this computer's version, iCloud's, or both
+
+effect: write; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `--keep` | local \| remote \| both |  | Keep this version of every block |
+| `--choices` | string |  | Block by block, in order (`show` lists them): local, remote or both, comma-separated |
+| `--push` | boolean |  | Sync afterwards (push, then pull) |
+| `--dry-run` | boolean |  | Print what would change, and change nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{action: "resolve", path, choices, sync?}`
+- errors: `ambiguous`, `choices_mismatch`, `conflicts_unreadable`, `error`, `no_conflicts`, `not_cloned`, `not_found`, `read_only`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes recover`
+
+For conflict markers the picker cannot read: drop the marker lines, or go back to the text last synced
+
+effect: write; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `--strip` | boolean |  | Drop only the marker lines and keep every other line |
+| `--synced` | boolean |  | Go back to the text last synced with iCloud |
+| `--push` | boolean |  | Sync afterwards (push, then pull) |
+| `--dry-run` | boolean |  | Print what would change, and change nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{action: "recover", path, how, backup, message, sync?}`
+- errors: `ambiguous`, `error`, `no_conflicts`, `not_cloned`, `not_found`, `read_only`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes leave`
+
+Leave iCloud for Omacloud: one last sync, then Omacloud syncs the folder (for good on this computer)
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--yes` | boolean |  | Leave without asking: only when the person asked |
+| `--dry-run` | boolean |  | Print what would be done, and change nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `icloud-notes-sync's {folder, left_at, kept_state, omacloud_synced, already}`
+- errors: `ambiguous`, `bad_response`, `cancelled`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `not_cloned`, `not_found`, `offline`, `omacloud_folder_off`, `omacloud_missing`, `omacloud_not_set_up`, `session_rejected`, `session_service`, `sign_in_required`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes folder list`
+
+Every folder, Apple Notes' order, with how many notes it and its subfolders hold
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--limit` | integer | `500` | At most this many folders on the page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `[{folder, name, notes, default}]: the vault root is "" (All Notes); --ids-only and --count leave it out`
+- meta: `{next_page_token?}`
+- errors: `ambiguous`, `error`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes folder add`
+
+Make a folder; the next push makes it in Notes
+
+effect: write; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NAME` (required) | string |  | The folder's name |
+| `--in` | string |  | The folder to make it in (a folder path) |
+| `--push` | boolean |  | Sync afterwards (push, then pull) |
+| `--dry-run` | boolean |  | Print what would be made, and make nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{action: "new-folder", folder, sync?}`
+- errors: `ambiguous`, `error`, `exists`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes folder edit`
+
+Rename a folder; the next push renames it in iCloud
+
+effect: write; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `FOLDER` (required) | string |  | The folder's path |
+| `--name` (required) | string |  | Its new name |
+| `--push` | boolean |  | Sync afterwards (push, then pull) |
+| `--dry-run` | boolean |  | Print what would change, and change nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{action: "rename-folder", folder, from, sync?}`
+- errors: `ambiguous`, `error`, `exists`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes folder delete`
+
+Move a folder and its notes to the trash; the next push deletes it in iCloud
+
+effect: delete; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `FOLDER` (required) | string |  | The folder's path |
+| `--yes` | boolean |  | Delete without asking: only when the person asked |
+| `--push` | boolean |  | Sync afterwards (push, then pull) |
+| `--dry-run` | boolean |  | Print what would be deleted, and delete nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{action: "delete-folder", folder, sync?}`
+- errors: `ambiguous`, `cancelled`, `error`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes attachment add`
+
+Add a file to a note: copied into the folder's attachments/, and a link added at the end of the note
+
+effect: write; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `FILE` (required) | string |  | The file to attach |
+| `--push` | boolean |  | Sync afterwards (push, then pull) |
+| `--dry-run` | boolean |  | Print what would be added, and add nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{action: "attach", path, file, link, sync?}`
+- errors: `ambiguous`, `error`, `not_cloned`, `not_found`, `read_only`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes attachment delete`
+
+Remove an attachment (its file name, as `show` lists it); the next push removes it on every device
+
+effect: delete; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `FILE` (required) | string |  | The attachment's file name |
+| `--yes` | boolean |  | Remove it without asking: only when the person asked |
+| `--push` | boolean |  | Sync afterwards (push, then pull) |
+| `--dry-run` | boolean |  | Print what would be removed, and remove nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `{action: "detach", path, file, sync?}`
+- errors: `ambiguous`, `cancelled`, `error`, `not_cloned`, `not_found`, `read_only`, `usage`, `vault_busy`, `vault_lock`
+
+#### `icloud notes background` (hidden: for a timer or a service)
+
+What the systemd timer runs every minute while Notes is closed: a sync when one is due
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dry-run` | boolean |  | Print what would run, and sync nothing |
+| `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
+| `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
+
+- data: `a line of text when it synced or skipped; nothing when nothing was due`
+- errors: `ambiguous`, `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `not_cloned`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`, `vault_busy`, `vault_lock`
+
 ### icloud open
 
 #### `icloud open`

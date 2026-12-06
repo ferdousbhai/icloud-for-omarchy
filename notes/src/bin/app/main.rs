@@ -1,8 +1,8 @@
 //! `icloud-notes-app`: the Notes window (GTK 4 with omui's look and widgets
 //! and Omarchy's current theme), on top of the `icloud_notes` library. The
-//! desktop entry runs `icloud-notes open`, which runs this binary in its
+//! desktop entry runs `icloud notes open`, which runs this binary in its
 //! place, as it does when given no command, and for `export-pdf`, which lays
-//! out a page. `icloud-notes open ID` runs it with `open` and the note's id,
+//! out a page. `icloud notes open ID` runs it with `open` and the note's id,
 //! which opens that note, in the window already open on the vault when one
 //! is.
 //!
@@ -51,7 +51,7 @@ const SHOW_NOTE: &str = "show-note";
 const CATALOGS: &[(&str, &str)] = &[("en", include_str!("../../i18n/en.json"))];
 
 fn main() -> gtk::glib::ExitCode {
-    // `icloud-notes export-pdf` runs here, for the page it lays out: the
+    // `icloud notes export` runs here, for the page it lays out: the
     // whole command line, with no window and no display.
     let args: Vec<String> = std::env::args_os()
         .skip(1)
@@ -63,7 +63,7 @@ fn main() -> gtk::glib::ExitCode {
     {
         std::process::exit(icloud_notes::cli::run_in_app(&args, &pdf::render).into());
     }
-    // `icloud-notes open ID` runs this binary with `open` and the note's id (its path in the vault), written as
+    // `icloud notes open ID` runs this binary with `open` and the note's id (its path in the vault), written as
     // one is: the window, at that note. Anything else after a word that is no command is the window as it is.
     let note = match args.as_slice() {
         [open, id] if open == "open" && icloud_notes::cli::note_id(id) => Some(id.clone()),
@@ -112,8 +112,7 @@ fn main() -> gtk::glib::ExitCode {
     {
         app.activate_action(SHOW_NOTE, Some(&id.to_variant()));
     }
-    // A word that is no command opens the window as no word does
-    // (`icloud-notes bogus`): the arguments are not GApplication's.
+    // The arguments are not GApplication's.
     app.run_with_args::<&str>(&[])
 }
 
@@ -159,7 +158,7 @@ mod tests {
     fn the_desktop_entry_is_the_one_name() {
         let entry = include_str!("../../../data/icloud-notes.desktop");
         for line in [
-            "Exec=icloud-notes open",
+            "Exec=icloud notes open",
             "Icon=icloud-notes",
             "StartupWMClass=icloud-notes",
         ] {

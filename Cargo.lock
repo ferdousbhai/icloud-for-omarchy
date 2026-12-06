@@ -1026,6 +1026,7 @@ dependencies = [
  "icloud-calendar",
  "icloud-contacts",
  "icloud-mail",
+ "icloud-notes",
  "icloud-session",
  "icloud-sessiond",
  "rusqlite",
@@ -1153,6 +1154,7 @@ version = "0.15.5"
 dependencies = [
  "async-channel",
  "cairo-rs",
+ "clap",
  "gtk4",
  "icloud-app",
  "icloud-app-ui",

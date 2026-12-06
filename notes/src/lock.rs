@@ -1,6 +1,6 @@
 //! The vault's lock: an exclusive flock on a lock file, which
 //! icloud-notes-sync takes too (its cmd/lock.rs). The window holds it for as
-//! long as it is open, `icloud-notes --sync` and command line changes for
+//! long as it is open, `icloud notes background` and command line changes for
 //! their run. The file is never removed (removing a flock file races with
 //! the next locker); it holds only the holder's own description, for whoever
 //! waits, and lives in the runtime directory.

@@ -230,8 +230,8 @@ impl Error {
             Error::SignInRequired => Some(SIGN_IN_HINT.into()),
             Error::TooManyDeletions { .. } => Some(
                 "If the files went missing by accident (a folder moved, a disk not mounted, a sync tool's mistake), put \
-                 them back and sync again; \"icloud-notes push --dry-run\" lists what would be deleted. To delete them, \
-                 run \"icloud-notes push --yes\"."
+                 them back and sync again; \"icloud notes sync --dry-run\" lists what would be deleted. To delete them, \
+                 run \"icloud notes sync --only push --yes\"."
                     .into(),
             ),
             Error::VaultBusy { app: true, .. } => Some(

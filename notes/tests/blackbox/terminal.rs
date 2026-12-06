@@ -33,19 +33,19 @@ fn on_a_terminal(w: &World, args: &[&str], typed: &str) -> (i32, String) {
 fn a_terminal_gets_text_without_being_asked() {
     let Some(w) = World::seeded() else { return };
     assert_eq!(
-        on_a_terminal(&w, &["folders"], ""),
+        on_a_terminal(&w, &["folder", "list"], ""),
         (0, "7\t(All Notes)\n2\tNotes\n4\tWork\n".into())
     );
     // A failure is the error: and hint: lines.
     assert_eq!(
         on_a_terminal(&w, &["list", "--folder", "Nope"], ""),
-        (1, "error: no folder \"Nope\"\nhint: `icloud-notes folders` lists them; `icloud-notes new-folder` makes one.\n".into())
+        (1, "error: no folder \"Nope\"\nhint: `icloud notes folder list` lists them; `icloud notes folder add` makes one.\n".into())
     );
     // The flags still pick a machine mode.
-    let (code, out) = on_a_terminal(&w, &["folders", "--count"], "");
+    let (code, out) = on_a_terminal(&w, &["folder", "list", "--count"], "");
     assert_eq!((code, out.as_str()), (0, "2\n"));
     assert!(
-        on_a_terminal(&w, &["--json", "folders"], "")
+        on_a_terminal(&w, &["--json", "folder", "list"], "")
             .1
             .starts_with("{\n    \"ok\": true,")
     );
@@ -101,28 +101,28 @@ fn the_other_destructive_commands_ask_in_their_own_words() {
         );
     };
     asked(
-        &["write", "alpha", "--body", ""],
+        &["edit", "alpha", "--body", ""],
         "Empty Notes/Alpha.md? The next push moves it to Recently Deleted in iCloud.",
     );
     asked(
-        &["write", "pics", "--body", "# Pics\n"],
+        &["edit", "pics", "--body", "# Pics\n"],
         "Remove the attachment pic.png from Work/Pics.md? The next push removes it on all your devices.",
     );
     asked(
-        &["detach", "pics", "pic.png"],
+        &["attachment", "delete", "pics", "pic.png"],
         "Remove the attachment pic.png from Work/Pics.md? The next push removes it on all your devices.",
     );
     asked(
-        &["delete-folder", "Work"],
+        &["folder", "delete", "Work"],
         "Move \"Work\" and its 4 note(s) to the trash? The next push moves the notes to Recently Deleted in iCloud.",
     );
     asked(
-        &["restore", "alpha"],
+        &["revert", "alpha"],
         "Throw away the local edits to \"Notes/Alpha.md\" and go back to the last synced copy?",
     );
     assert!(w.exists("Work/Pics.md") && w.read("Work/Pics.md").contains("pic.png"));
     // A yes goes ahead.
-    let (code, out) = on_a_terminal(&w, &["detach", "pics", "pic.png"], "y\n");
+    let (code, out) = on_a_terminal(&w, &["attachment", "delete", "pics", "pic.png"], "y\n");
     assert_eq!(
         (
             code,
@@ -131,7 +131,7 @@ fn the_other_destructive_commands_ask_in_their_own_words() {
         (0, true),
         "{out}"
     );
-    let (code, _) = on_a_terminal(&w, &["restore", "alpha"], "yes\n");
+    let (code, _) = on_a_terminal(&w, &["revert", "alpha"], "yes\n");
     assert_eq!(code, 0);
     assert!(w.read("Notes/Alpha.md").ends_with("restored\n"));
 }

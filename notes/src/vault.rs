@@ -1,6 +1,6 @@
 //! Where the vault is and what state it is in: cloned (the engine's state
 //! file is there) or handed to Omacloud (`leave`). The window, the command
-//! line and `icloud-notes --sync` all come through [`Vault::locate`] before
+//! line and `icloud notes background` all come through [`Vault::locate`] before
 //! anything opens the vault, which makes it the one place a vault an earlier
 //! release left behind is moved.
 
@@ -298,7 +298,7 @@ impl Vault {
         self.state_dir().join("conflict-backups")
     }
 
-    /// The vault left iCloud on this computer (`icloud-notes leave`):
+    /// The vault left iCloud on this computer (`icloud notes leave`):
     /// icloud-notes-sync's record names it, as the engine compares them.
     /// Omacloud syncs its files then, and nothing here syncs it with iCloud.
     pub fn left_icloud(&self) -> bool {

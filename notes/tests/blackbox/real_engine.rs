@@ -50,7 +50,7 @@ fn clone_writes_the_vault_the_commands_then_read() {
     assert_eq!(column(&list, "path"), [NOTE]);
     assert_eq!(list[0]["flags"], json!([]));
     assert!(list[0]["id"].is_string());
-    let folders = replay(&w, &["folders"], "tiny-lookup.json").ok();
+    let folders = replay(&w, &["folder", "list"], "tiny-lookup.json").ok();
     assert_eq!(
         (&folders[1]["folder"], &folders[1]["default"]),
         (&json!("Notes"), &json!(true))
@@ -61,7 +61,7 @@ fn clone_writes_the_vault_the_commands_then_read() {
         (&json!(true), &json!("in-body"), &json!({}))
     );
     assert_eq!(
-        replay(&w, &["new", "Beside"], "tiny-lookup.json").ok()["path"],
+        replay(&w, &["add", "Beside"], "tiny-lookup.json").ok()["path"],
         "Notes/Beside.md"
     );
 }
@@ -95,7 +95,7 @@ fn a_sync_with_nothing_to_do_reports_both_halves() {
         log.contains("pull:\nAlready up to date.") && !log.contains(":progress:"),
         "{log}"
     );
-    assert_eq!(replay(&w, &["--sync"], "tiny-pull-noop.json").code, 0);
+    assert_eq!(replay(&w, &["background"], "tiny-pull-noop.json").code, 0);
 }
 
 #[test]
@@ -106,7 +106,7 @@ fn a_local_edit_is_planned_by_the_engines_dry_run() {
     let copy = "Notes/Test Note.sync-conflict-20261114-101500-ABCDEF7.md";
     w.write(copy, w.read(NOTE));
     w.write(NOTE, format!("{}\nA line added locally.", w.read(NOTE)));
-    let dry = replay(&w, &["--quiet", "push", "--dry-run"], "tiny-lookup.json");
+    let dry = replay(&w, &["--quiet", "sync", "--dry-run"], "tiny-lookup.json");
     assert_eq!(dry.code, 0);
     let plan = dry.doc();
     assert_eq!(plan["dryRun"], true);
@@ -133,7 +133,7 @@ fn a_local_edit_is_planned_by_the_engines_dry_run() {
         .out,
         format!("{copy}\n")
     );
-    replay(&w, &["write", NOTE, "--append", "--body", "more"], "tiny-lookup.json").ok();
+    replay(&w, &["edit", NOTE, "--append", "--body", "more"], "tiny-lookup.json").ok();
     assert!(w.read(NOTE).ends_with("A line added locally.\nmore\n"));
 }
 

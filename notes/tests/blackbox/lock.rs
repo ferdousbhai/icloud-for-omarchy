@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::world::{USAGE_HINT, World};
+use crate::world::{SYNCS, USAGE_HINT, World};
 
 const WINDOW: &str = "Notes (pid 4242)";
-const BACKGROUND: &str = "a background sync (icloud-notes --sync, pid 7)";
+const BACKGROUND: &str = "a background sync (icloud notes background, pid 7)";
 
 /// Waits for the lock file to hold a holder's description, and gives it.
 fn holder(w: &World) -> String {
@@ -34,9 +34,9 @@ fn the_lock_file_is_named_for_the_vault_and_stays() {
     assert!(!w.lock_path().exists());
     // Reading takes no lock.
     w.run(["list"]).ok();
-    w.run(["read", "alpha"]).ok();
+    w.run(["show", "alpha"]).ok();
     assert!(!w.lock_path().exists());
-    w.json(["new", "Locked once"]).ok();
+    w.json(["add", "Locked once"]).ok();
     // In the runtime directory, named by the FNV-1a hash of the vault's
     // path; kept, private, and emptied when let go.
     let meta = fs::metadata(w.lock_path()).expect("the lock file is where the rule puts it");
@@ -45,14 +45,14 @@ fn the_lock_file_is_named_for_the_vault_and_stays() {
     // A vault reached by another spelling of its path has the same lock.
     let _held = w.hold_lock(WINDOW);
     let spelled = format!("{}/vault/../vault/Notes/..", w.scratch().display());
-    w.json(["--vault", &spelled, "new", "Other spelling"])
+    w.json(["--vault", &spelled, "add", "Other spelling"])
         .fails("vault_busy");
 }
 
 #[test]
 fn without_a_runtime_directory_the_lock_is_beside_the_vault() {
     let Some(w) = World::seeded() else { return };
-    w.cmd(["new", "No runtime dir"]).env("XDG_RUNTIME_DIR", "").run().ok();
+    w.cmd(["add", "No runtime dir"]).env("XDG_RUNTIME_DIR", "").run().ok();
     let name = w.lock_path().file_name().unwrap().to_str().unwrap().to_string();
     assert!(w.scratch().join(format!(".{name}")).is_file());
     assert!(!w.lock_path().exists());
@@ -64,7 +64,7 @@ fn a_lock_that_cannot_be_opened_is_an_error() {
     let nowhere = w.scratch().join("no-such-dir");
     let name = w.lock_path().file_name().unwrap().to_str().unwrap().to_string();
     let (message, hint) = w
-        .cmd(["new", "Unlocked"])
+        .cmd(["add", "Unlocked"])
         .env("XDG_RUNTIME_DIR", &nowhere)
         .run()
         .fails("vault_lock");
@@ -82,7 +82,7 @@ fn a_lock_that_cannot_be_opened_is_an_error() {
 fn the_window_is_never_waited_for() {
     let Some(w) = World::seeded() else { return };
     let _held = w.hold_lock(WINDOW);
-    let busy = w.json(["new", "While open"]);
+    let busy = w.json(["add", "While open"]);
     let (message, hint) = busy.fails("vault_busy");
     assert_eq!(
         message,
@@ -96,12 +96,12 @@ fn the_window_is_never_waited_for() {
     w.text(["delete", "alpha", "--yes"]).fails_in_text(&message, &hint);
     assert!(!w.exists("Notes/While open.md") && w.exists("Notes/Alpha.md"));
     // Unless asked to.
-    let waited = w.json(["--wait", "1", "new", "While open"]);
+    let waited = w.json(["--wait", "1", "add", "While open"]);
     waited.fails("vault_busy");
     assert!(waited.elapsed >= Duration::from_millis(900), "{waited:#?}");
     // A sync is refused the same way, before the engine runs.
-    for command in ["sync", "pull", "push"] {
-        w.json([command]).fails("vault_busy");
+    for command in SYNCS {
+        w.json(command).fails("vault_busy");
     }
     assert_eq!(w.stub_log(), [""; 0]);
 }
@@ -112,8 +112,8 @@ fn reading_goes_on_while_the_vault_is_locked() {
     let _held = w.hold_lock(WINDOW);
     for args in [
         vec!["list"],
-        vec!["folders"],
-        vec!["read", "alpha"],
+        vec!["folder", "list"],
+        vec!["show", "alpha"],
         vec!["search", "eggs"],
     ] {
         w.run(&args).ok();
@@ -122,7 +122,7 @@ fn reading_goes_on_while_the_vault_is_locked() {
     for args in [
         vec!["history", "alpha"],
         vec!["diff", "alpha", "e9"],
-        vec!["push", "--dry-run"],
+        vec!["sync", "--dry-run"],
     ] {
         assert_eq!(w.run(&args).code, 0, "{args:?}");
     }
@@ -141,12 +141,12 @@ fn another_holder_is_waited_for_as_long_as_asked() {
         w.json(["status"]).ok()["lock"],
         json!({"held_by": BACKGROUND, "app_open": false})
     );
-    let waited = w.json(["--wait", "1", "new", "Later"]);
+    let waited = w.json(["--wait", "1", "add", "Later"]);
     let (message, hint) = waited.fails("vault_busy");
     assert_eq!(message, format!("{BACKGROUND} holds the notes vault."));
     assert_eq!(hint, "Retry later, or pass --wait SECS.");
     assert!(waited.elapsed >= Duration::from_millis(900), "{waited:#?}");
-    let at_once = w.json(["--wait=0", "new", "Later"]);
+    let at_once = w.json(["--wait=0", "add", "Later"]);
     at_once.fails("vault_busy");
     assert!(at_once.elapsed < Duration::from_millis(900), "{at_once:#?}");
     assert!(!w.exists("Notes/Later.md"));
@@ -156,7 +156,7 @@ fn another_holder_is_waited_for_as_long_as_asked() {
             thread::sleep(Duration::from_millis(700));
             drop(held);
         });
-        let after = w.json(["--wait", "20", "new", "Later"]);
+        let after = w.json(["--wait", "20", "add", "Later"]);
         after.ok();
         assert!(after.elapsed >= Duration::from_millis(600), "{after:#?}");
     });
@@ -171,7 +171,7 @@ fn a_holder_that_wrote_nothing_is_another_sync() {
         w.json(["status"]).ok()["lock"],
         json!({"held_by": "another sync", "app_open": false})
     );
-    let (message, _) = w.json(["--wait", "0", "new", "Later"]).fails("vault_busy");
+    let (message, _) = w.json(["--wait", "0", "add", "Later"]).fails("vault_busy");
     assert_eq!(message, "another sync holds the notes vault.");
     assert!(w.text(["status"]).out.contains("\nLock:        another sync\n"));
 }
@@ -180,7 +180,7 @@ fn a_holder_that_wrote_nothing_is_another_sync() {
 fn wait_wants_whole_seconds() {
     let Some(w) = World::seeded() else { return };
     for bad in ["x", "1.5", "-1", "", "1s"] {
-        let (message, hint) = w.json(["new", "T", "--wait", bad]).fails("usage");
+        let (message, hint) = w.json(["add", "T", "--wait", bad]).fails("usage");
         assert_eq!(
             (message, hint.as_str()),
             (format!("--wait wants whole seconds, not \"{bad}\""), USAGE_HINT)
@@ -200,7 +200,7 @@ fn a_command_says_who_it_is_while_it_holds_the_lock() {
         let sync = s.spawn(|| w.cmd(["sync"]).env("ICLOUD_NOTES_SYNC_STUB_GATE", &gate).run());
         let said = holder(&w);
         let pid = said
-            .strip_prefix("the icloud-notes command line (pid ")
+            .strip_prefix("the icloud notes command line (pid ")
             .and_then(|p| p.strip_suffix(')'))
             .expect(&said);
         assert!(pid.parse::<u32>().is_ok(), "{said}");
@@ -208,7 +208,7 @@ fn a_command_says_who_it_is_while_it_holds_the_lock() {
             w.json(["status"]).ok()["lock"],
             json!({"held_by": said, "app_open": false})
         );
-        let (message, _) = w.json(["--wait", "0", "new", "Meanwhile"]).fails("vault_busy");
+        let (message, _) = w.json(["--wait", "0", "add", "Meanwhile"]).fails("vault_busy");
         assert_eq!(message, format!("{said} holds the notes vault."));
         fs::remove_file(&gate).unwrap();
         sync.join().unwrap().ok();
@@ -223,15 +223,15 @@ fn the_background_sync_says_who_it_is_and_never_waits() {
     let gate = w.scratch().join("gate");
     fs::write(&gate, "").unwrap();
     thread::scope(|s| {
-        let sync = s.spawn(|| w.cmd(["--sync"]).env("ICLOUD_NOTES_SYNC_STUB_GATE", &gate).run());
+        let sync = s.spawn(|| w.cmd(["background"]).env("ICLOUD_NOTES_SYNC_STUB_GATE", &gate).run());
         let said = holder(&w);
         let pid = said
-            .strip_prefix("a background sync (icloud-notes --sync, pid ")
+            .strip_prefix("a background sync (icloud notes background, pid ")
             .and_then(|p| p.strip_suffix(')'))
             .expect(&said);
         assert!(pid.parse::<u32>().is_ok(), "{said}");
         // A second one finds the vault busy and leaves, saying nothing.
-        let second = w.run(["--sync"]);
+        let second = w.run(["background"]);
         assert_eq!((second.code, second.out.as_str(), second.err.as_str()), (0, "", ""));
         assert!(second.elapsed < Duration::from_secs(5));
         fs::remove_file(&gate).unwrap();
@@ -240,7 +240,7 @@ fn the_background_sync_says_who_it_is_and_never_waits() {
     assert_eq!(w.stub_log(), ["background"]);
     // Nor does it run while the window is open.
     let _held = w.hold_lock(WINDOW);
-    let skipped = w.run(["--sync"]);
+    let skipped = w.run(["background"]);
     assert_eq!((skipped.code, skipped.out.as_str(), skipped.err.as_str()), (0, "", ""));
     assert_eq!(w.stub_log(), ["background"]);
 }
@@ -251,10 +251,10 @@ fn the_engine_is_handed_the_lock_the_command_holds() {
     let (engine, log) = w.recording_engine();
     for args in [
         vec!["sync"],
-        vec!["pull"],
-        vec!["push"],
-        vec!["--sync"],
-        vec!["toggle", "alpha", "2", "--push"],
+        vec!["sync", "--only", "pull"],
+        vec!["sync", "--only", "push"],
+        vec!["background"],
+        vec!["edit", "alpha", "--toggle", "2", "--push"],
     ] {
         assert_eq!(
             w.cmd(&args).env("ICLOUD_NOTES_SYNC_BIN", &engine).run().code,
@@ -278,6 +278,9 @@ fn the_engine_is_handed_the_lock_the_command_holds() {
     );
     // And the real engine takes it: handed the descriptor it gets the vault,
     // without it it finds the vault busy (the stub runs both and fails otherwise).
-    let taken = w.cmd(["pull"]).env("ICLOUD_NOTES_SYNC_STUB_TAKE_LOCK", "1").run();
+    let taken = w
+        .cmd(["sync", "--only", "pull"])
+        .env("ICLOUD_NOTES_SYNC_STUB_TAKE_LOCK", "1")
+        .run();
     assert_eq!(taken.ok()["ok"], true, "{taken:#?}");
 }

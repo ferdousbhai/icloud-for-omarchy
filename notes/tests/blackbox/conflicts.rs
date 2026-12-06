@@ -22,8 +22,8 @@ fn resolve_takes_a_side_for_each_block() {
         w.read("Work/Beta.md"),
         format!("{BETA_HEAD}mine 1\nmiddle\nmine 2\ntheirs 2\n")
     );
-    assert_eq!(w.json(["read", "beta"]).ok()["flags"], json!([]));
-    let (message, hint) = w.json(["resolve", "beta", "--all", "remote"]).fails("no_conflicts");
+    assert_eq!(w.json(["show", "beta"]).ok()["flags"], json!([]));
+    let (message, hint) = w.json(["resolve", "beta", "--keep", "remote"]).fails("no_conflicts");
     assert_eq!(
         (message.as_str(), hint.as_str()),
         ("Work/Beta.md has no conflict to resolve", "")
@@ -40,7 +40,7 @@ fn resolve_all_picks_one_side_everywhere() {
         ("both", "mine 1\ntheirs 1\nmiddle\nmine 2\ntheirs 2\n"),
     ] {
         w.write("Work/Beta.md", &original);
-        let resolved = w.json(["resolve", "beta", "--all", choice]).ok();
+        let resolved = w.json(["resolve", "beta", "--keep", choice]).ok();
         assert_eq!(resolved["choices"], json!([choice, choice]));
         assert_eq!(w.read("Work/Beta.md"), format!("{BETA_HEAD}{body}"), "{choice}");
     }
@@ -49,7 +49,7 @@ fn resolve_all_picks_one_side_everywhere() {
         "Work/Three.md",
         "# Three\n<<<<<<< local\nL\n||||||| base\nB\n=======\nR\n>>>>>>> remote\nend",
     );
-    w.json(["resolve", "three", "--all", "both"]).ok();
+    w.json(["resolve", "three", "--keep", "both"]).ok();
     assert_eq!(w.read("Work/Three.md"), "# Three\nL\nR\nend");
 }
 
@@ -57,26 +57,29 @@ fn resolve_all_picks_one_side_everywhere() {
 fn resolve_wants_one_valid_choice_per_block() {
     let Some(w) = World::seeded() else { return };
     let original = w.read("Work/Beta.md");
-    for args in [
-        vec!["resolve", "beta"],
-        vec!["resolve", "beta", "--all", "local", "--choices", "local,local"],
-    ] {
-        let said = w.json(&args).fails("usage");
+    let said = w
+        .json(["resolve", "beta", "--keep", "local", "--choices", "local,local"])
+        .fails("usage");
+    assert_eq!(
+        said.0,
+        "the argument '--keep <KEEP>' cannot be used with '--choices <C1,C2,...>'"
+    );
+    let said = w.json(["resolve", "beta"]).fails("usage");
+    assert_eq!(
+        (said.0.as_str(), said.1.as_str()),
+        (
+            "resolve needs --keep local|remote|both or --choices C1,C2,...",
+            USAGE_HINT
+        )
+    );
+    let (message, _) = w.json(["resolve", "beta", "--choices", "local,mine"]).fails("usage");
+    assert_eq!(message, "a choice is local, remote or both, not \"mine\"");
+    for bad in ["theirs", "LOCAL"] {
+        let (message, _) = w.json(["resolve", "beta", "--keep", bad]).fails("usage");
         assert_eq!(
-            (said.0.as_str(), said.1.as_str()),
-            (
-                "resolve needs --all local|remote|both or --choices C1,C2,...",
-                USAGE_HINT
-            )
+            message,
+            format!("invalid value '{bad}' for '--keep <KEEP>' [possible values: local, remote, both]")
         );
-    }
-    for (args, bad) in [
-        (vec!["--choices", "local,mine"], "mine"),
-        (vec!["--all", "theirs"], "theirs"),
-        (vec!["--all", "LOCAL"], "LOCAL"),
-    ] {
-        let (message, _) = w.json(["resolve", "beta"].into_iter().chain(args)).fails("usage");
-        assert_eq!(message, format!("a choice is local, remote or both, not \"{bad}\""));
     }
     for (choices, given) in [("local", 1), ("local,remote,both", 3), (",", 0)] {
         let (message, hint) = w
@@ -86,10 +89,10 @@ fn resolve_wants_one_valid_choice_per_block() {
             message,
             format!("Work/Beta.md has 2 conflict blocks, and {given} choices were given")
         );
-        assert_eq!(hint, "`icloud-notes read NOTE --json` lists the blocks.");
+        assert_eq!(hint, "`icloud notes show NOTE --json` lists the blocks.");
     }
     let (message, hint) = w
-        .json(["resolve", "tangle", "--all", "local"])
+        .json(["resolve", "tangle", "--keep", "local"])
         .fails("conflicts_unreadable");
     assert_eq!(
         message,
@@ -97,10 +100,11 @@ fn resolve_wants_one_valid_choice_per_block() {
     );
     assert_eq!(
         hint,
-        "Use `icloud-notes recover NOTE --strip` (keep every line) or --synced (the last synced text)."
+        "Use `icloud notes recover NOTE --strip` (keep every line) or --synced (the last synced text)."
     );
-    w.json(["resolve", "alpha", "--all", "local"]).fails("no_conflicts");
-    w.json(["resolve", "no such note", "--all", "local"]).fails("not_found");
+    w.json(["resolve", "alpha", "--keep", "local"]).fails("no_conflicts");
+    w.json(["resolve", "no such note", "--keep", "local"])
+        .fails("not_found");
     assert_eq!(w.read("Work/Beta.md"), original);
 }
 
@@ -109,7 +113,7 @@ fn resolve_refuses_a_read_only_note() {
     let Some(w) = World::seeded() else { return };
     let conflicted = "---\napple-note-id: id-g\n---\n# Grid\n<<<<<<< local\na\n=======\nb\n>>>>>>> remote\n";
     w.write("Work/Grid.md", conflicted);
-    let (message, _) = w.json(["resolve", "grid", "--all", "local"]).fails("read_only");
+    let (message, _) = w.json(["resolve", "grid", "--keep", "local"]).fails("read_only");
     assert_eq!(message, "This note is read-only here. Resolve it in Apple Notes.");
     assert_eq!(w.read("Work/Grid.md"), conflicted);
 }
@@ -192,16 +196,13 @@ fn recover_synced_goes_back_to_the_last_synced_text() {
 #[test]
 fn recover_refuses_what_it_cannot_recover() {
     let Some(w) = World::seeded() else { return };
-    for args in [
-        vec!["recover", "tangle"],
-        vec!["recover", "tangle", "--strip", "--synced"],
-    ] {
-        let said = w.json(&args).fails("usage");
-        assert_eq!(
-            (said.0.as_str(), said.1.as_str()),
-            ("recover needs --strip or --synced", USAGE_HINT)
-        );
-    }
+    let said = w.json(["recover", "tangle"]).fails("usage");
+    assert_eq!(
+        (said.0.as_str(), said.1.as_str()),
+        ("recover needs --strip or --synced", USAGE_HINT)
+    );
+    let said = w.json(["recover", "tangle", "--strip", "--synced"]).fails("usage");
+    assert_eq!(said.0, "the argument '--strip' cannot be used with '--synced'");
     // Blocks the picker can read are resolve's.
     w.json(["recover", "beta", "--strip"]).fails("no_conflicts");
     w.json(["recover", "alpha", "--synced"]).fails("no_conflicts");

@@ -125,7 +125,7 @@
   "Sign in to iCloud in the window that opened. Syncing resumes on its own.": "Sign in to iCloud in the window that opened. Syncing resumes on its own.",
   "Signed in.": "Signed in.",
   "Signing in…": "Signing in…",
-  "Snapshots from past pulls and pushes, newest first. Read-only here; to discard a note's local edits, run `icloud-notes restore <note> --yes` in a terminal.": "Snapshots from past pulls and pushes, newest first. Read-only here; to discard a note's local edits, run `icloud-notes restore <note> --yes` in a terminal.",
+  "Snapshots from past pulls and pushes, newest first. Read-only here; to discard a note's local edits, run `icloud notes revert <note> --yes` in a terminal.": "Snapshots from past pulls and pushes, newest first. Read-only here; to discard a note's local edits, run `icloud notes revert <note> --yes` in a terminal.",
   "Step back out": "Step back out",
   "Step deeper: the note list, then the note": "Step deeper: the note list, then the note",
   "Sync log": "Sync log",

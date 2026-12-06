@@ -52,7 +52,7 @@ pub enum Role {
     App,
     /// A command of the command line.
     Cli,
-    /// `icloud-notes --sync`, the timer's run.
+    /// `icloud notes background`, the timer's run.
     Background,
 }
 
@@ -326,8 +326,8 @@ impl Backend {
     pub fn lock_vault(&mut self) -> Taken {
         let owner = match self.role {
             Role::App => "Notes (pid",
-            Role::Cli => "the icloud-notes command line (pid",
-            Role::Background => "a background sync (icloud-notes --sync, pid",
+            Role::Cli => "the icloud notes command line (pid",
+            Role::Background => "a background sync (icloud notes background, pid",
         };
         self.lock.try_lock(&format!("{owner} {})", std::process::id()))
     }
@@ -1579,7 +1579,12 @@ impl Backend {
     /// The notes whose text or title holds `query`, ignoring case: at most
     /// 100, each with the line that matched.
     pub fn search_vault(&mut self, query: &str) -> Vec<SearchHit> {
-        self.search(query.trim(), None, false).hits
+        self.search_vault_upto(query, SEARCH_HITS)
+    }
+
+    /// [`Backend::search_vault`], stopping at `most` hits instead of 100 (the command line's pages).
+    pub fn search_vault_upto(&mut self, query: &str, most: usize) -> Vec<SearchHit> {
+        self.search(query.trim(), None, false, most).hits
     }
 
     /// The window's search, which runs on every key: the text matches of
@@ -1590,10 +1595,10 @@ impl Backend {
     pub fn search_window(&mut self, query: &str, read_all: bool) -> WindowSearch {
         let query = query.trim();
         let query = query.strip_prefix('~').map_or(query, str::trim);
-        self.search(query, Some(WINDOW_SEARCH_NOTES), read_all)
+        self.search(query, Some(WINDOW_SEARCH_NOTES), read_all, SEARCH_HITS)
     }
 
-    fn search(&mut self, query: &str, most_notes: Option<usize>, read_all: bool) -> WindowSearch {
+    fn search(&mut self, query: &str, most_notes: Option<usize>, read_all: bool, most_hits: usize) -> WindowSearch {
         let mut found = WindowSearch::default();
         if utf16_len(query) < 2 {
             return found;
@@ -1602,7 +1607,7 @@ impl Backend {
         let mode = self.vault_title_mode();
         let mut scanned = 0;
         for_each_note_file(self.vault.path(), &mut |relative, path| {
-            if found.hits.len() >= SEARCH_HITS && !read_all {
+            if found.hits.len() >= most_hits && !read_all {
                 return false;
             }
             if most_notes == Some(scanned) {
@@ -1627,7 +1632,7 @@ impl Backend {
                     hit: hit.clone(),
                 });
             }
-            if found.hits.len() >= SEARCH_HITS
+            if found.hits.len() >= most_hits
                 || !folded_contains(&folded(&text), &needle) && !folded_contains(&folded(&preview.title), &needle)
             {
                 return true;

@@ -24,9 +24,12 @@ fn quiet_prints_the_data_alone() {
     let quiet = w.run(["--quiet", "list"]);
     assert_eq!((quiet.code, quiet.err.as_str()), (0, ""));
     assert_eq!(quiet.doc(), w.run(["list"]).data());
-    assert_eq!(w.run(["folders", "--quiet"]).doc(), w.run(["folders"]).data());
+    assert_eq!(
+        w.run(["folder", "list", "--quiet"]).doc(),
+        w.run(["folder", "list"]).data()
+    );
     // An object too: a change's result.
-    let made = w.run(["--quiet", "new", "Quiet"]);
+    let made = w.run(["--quiet", "add", "Quiet"]);
     assert_eq!(
         made.doc(),
         json!({"action": "new", "path": "Notes/Quiet.md", "folder": "Notes", "file": "Quiet.md", "title": "Quiet"})
@@ -62,15 +65,27 @@ fn ids_only_prints_what_each_command_is_about() {
         r.out
     };
     assert_eq!(ids(&["--ids-only", "search", "eggs"]), "Notes/Alpha.md\n");
-    assert_eq!(ids(&["--ids-only", "read", "alpha"]), "Notes/Alpha.md\n");
+    assert_eq!(ids(&["--ids-only", "show", "alpha"]), "Notes/Alpha.md\n");
     // The folders, not the vault root.
-    assert_eq!(ids(&["--ids-only", "folders"]), "Notes\nWork\n");
+    assert_eq!(ids(&["--ids-only", "folder", "list"]), "Notes\nWork\n");
     // A change: the note or the folder it touched.
-    assert_eq!(ids(&["--ids-only", "new", "Made"]), "Notes/Made.md\n");
-    assert_eq!(ids(&["--ids-only", "toggle", "alpha", "2"]), "Notes/Alpha.md\n");
-    assert_eq!(ids(&["--ids-only", "move", "made", "Work"]), "Work/Made.md\n");
-    assert_eq!(ids(&["--ids-only", "new-folder", "Box", "--in", "Work"]), "Work/Box\n");
-    assert_eq!(ids(&["--ids-only", "delete-folder", "Work/Box", "--yes"]), "Work/Box\n");
+    assert_eq!(ids(&["--ids-only", "add", "Made"]), "Notes/Made.md\n");
+    assert_eq!(
+        ids(&["--ids-only", "edit", "alpha", "--toggle", "2"]),
+        "Notes/Alpha.md\n"
+    );
+    assert_eq!(
+        ids(&["--ids-only", "edit", "made", "--folder", "Work"]),
+        "Work/Made.md\n"
+    );
+    assert_eq!(
+        ids(&["--ids-only", "folder", "add", "Box", "--in", "Work"]),
+        "Work/Box\n"
+    );
+    assert_eq!(
+        ids(&["--ids-only", "folder", "delete", "Work/Box", "--yes"]),
+        "Work/Box\n"
+    );
     assert_eq!(
         ids(&["--ids-only", "delete", "Work/Made.md", "--yes"]),
         "Work/Made.md\n"
@@ -111,14 +126,14 @@ fn count_prints_one_number() {
     assert_eq!(count(&["--count", "search", "eggs"]), "1\n");
     assert_eq!(count(&["--count", "search", "no such text"]), "0\n");
     // The folders without the root; the notes of the vault.
-    assert_eq!(count(&["--count", "folders"]), "2\n");
+    assert_eq!(count(&["--count", "folder", "list"]), "2\n");
     assert_eq!(count(&["--count", "status"]), "7\n");
     // One note read, one note changed.
-    assert_eq!(count(&["--count", "read", "alpha"]), "1\n");
-    assert_eq!(count(&["--count", "toggle", "alpha", "2"]), "1\n");
+    assert_eq!(count(&["--count", "show", "alpha"]), "1\n");
+    assert_eq!(count(&["--count", "edit", "alpha", "--toggle", "2"]), "1\n");
     // A sync: its runs (push, then pull); a pull alone is one.
     assert_eq!(count(&["--count", "sync"]), "2\n");
-    assert_eq!(count(&["--count", "pull"]), "1\n");
+    assert_eq!(count(&["--count", "sync", "--only", "pull"]), "1\n");
 }
 
 #[test]
@@ -129,14 +144,14 @@ fn text_mode_prints_the_commands_own_text() {
         assert_eq!((r.code, r.err.as_str()), (0, ""), "{r:#?}");
         r.out
     };
-    assert_eq!(text(&["folders"]), "7\t(All Notes)\n2\tNotes\n4\tWork\n");
+    assert_eq!(text(&["folder", "list"]), "7\t(All Notes)\n2\tNotes\n4\tWork\n");
     assert_eq!(text(&["search", "EGGS"]), "Notes/Alpha.md\tAlpha\teggs\n");
-    assert_eq!(text(&["read", "alpha"]), "# Alpha\n- [ ] milk\n- eggs\nplain line\n");
+    assert_eq!(text(&["show", "alpha"]), "# Alpha\n- [ ] milk\n- eggs\nplain line\n");
     // A change's one line is its summary; toggle prints the line it changed.
-    assert_eq!(text(&["new", "Texted"]), "Created Notes/Texted.md\n");
-    assert_eq!(text(&["toggle", "alpha", "3"]), "- [ ] eggs\n");
+    assert_eq!(text(&["add", "Texted"]), "Created Notes/Texted.md\n");
+    assert_eq!(text(&["edit", "alpha", "--toggle", "3"]), "- [ ] eggs\n");
     assert_eq!(
-        text(&["move", "texted", "Work"]),
+        text(&["edit", "texted", "--folder", "Work"]),
         "Moved Notes/Texted.md to Work/Texted.md\n"
     );
     // Nothing to print is the summary.
@@ -169,14 +184,14 @@ fn text_beyond_ascii_comes_through_whole() {
     let Some(w) = World::seeded() else { return };
     let body = "# Żółw 🐢\nnaïve café — 日本語\n";
     w.write("Notes/Żółw.md", body);
-    let read = w.json(["read", "Notes/Żółw.md"]).ok();
+    let read = w.json(["show", "Notes/Żółw.md"]).ok();
     assert_eq!(
         (read["title"].as_str(), read["body"].as_str()),
         (Some("Żółw 🐢"), Some(body))
     );
     // Raw in the JSON text itself, not as \u escapes.
-    assert!(w.run(["read", "żółw 🐢"]).out.contains("naïve café — 日本語"));
-    assert_eq!(w.text(["read", "Notes/Żółw"]).out, body);
+    assert!(w.run(["show", "żółw 🐢"]).out.contains("naïve café — 日本語"));
+    assert_eq!(w.text(["show", "Notes/Żółw"]).out, body);
     assert_eq!(w.run(["--ids-only", "search", "日本"]).out, "Notes/Żółw.md\n");
 }
 
@@ -184,7 +199,7 @@ fn text_beyond_ascii_comes_through_whole() {
 fn a_failure_is_the_error_object_in_every_machine_mode() {
     let Some(w) = World::seeded() else { return };
     let message = "no note \"nothing like it\"";
-    let hint = "`icloud-notes list` shows every note's path; a title must match exactly.";
+    let hint = "`icloud notes list` shows every note's path; a title must match exactly.";
     for flags in [
         vec![],
         vec!["--json"],
@@ -194,17 +209,17 @@ fn a_failure_is_the_error_object_in_every_machine_mode() {
         vec!["--count", "--styled"],
     ] {
         let said = w
-            .run(flags.iter().copied().chain(["read", "nothing like it"]))
+            .run(flags.iter().copied().chain(["show", "nothing like it"]))
             .fails("not_found");
         assert_eq!((said.0.as_str(), said.1.as_str()), (message, hint), "{flags:?}");
     }
-    w.text(["read", "nothing like it"]).fails_in_text(message, hint);
+    w.text(["show", "nothing like it"]).fails_in_text(message, hint);
     // A failure with no hint has no `hint` key (fails() checks), and no hint: line.
-    let (said, hint) = w.json(["toggle", "alpha", "1"]).fails("not_a_list_item");
+    let (said, hint) = w.json(["edit", "alpha", "--toggle", "1"]).fails("not_a_list_item");
     assert_eq!(
         (said.as_str(), hint.as_str()),
         ("line 1 of Notes/Alpha.md is not a list item", "")
     );
-    w.text(["toggle", "alpha", "1"])
+    w.text(["edit", "alpha", "--toggle", "1"])
         .fails_in_text("line 1 of Notes/Alpha.md is not a list item", "");
 }

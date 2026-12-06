@@ -7,7 +7,7 @@ use std::fs;
 
 use serde_json::{Value, json};
 
-use crate::world::{Cmd, DSID, Run, SIGN_IN_HINT, World};
+use crate::world::{Cmd, DSID, Run, SIGN_IN_HINT, SYNCS, World};
 
 const OFFLINE: &str = "iCloud could not be reached (offline: dns error: no network)";
 const NETWORK_HINT: &str = "check the network connection and try again";
@@ -50,9 +50,9 @@ fn error(code: &str, message: &str) -> Value {
 fn syncing_needs_a_cloned_vault_the_engine_and_a_sign_in_in_that_order() {
     let Some(mut w) = World::new() else { return };
     let nowhere = w.scratch().join("no-engine");
-    for command in ["sync", "pull", "push"] {
+    for command in SYNCS {
         let (message, _) = w
-            .cmd([command])
+            .cmd(command)
             .env("ICLOUD_NOTES_SYNC_BIN", &nowhere)
             .run()
             .fails("not_cloned");
@@ -60,30 +60,30 @@ fn syncing_needs_a_cloned_vault_the_engine_and_a_sign_in_in_that_order() {
     }
     w.state("in-body", &[], None);
     w.session.set_signed_in(false);
-    for command in ["sync", "pull", "push", "clone"] {
+    for command in [SYNCS[0], SYNCS[1], SYNCS[2], &["clone"]] {
         // The engine before the lock, the lock before the sign-in.
-        if command != "clone" {
-            w.cmd([command])
+        if command != ["clone"] {
+            w.cmd(command)
                 .env("ICLOUD_NOTES_SYNC_BIN", &nowhere)
                 .run()
                 .fails("sync_tool_missing");
             let held = w.hold_lock("Notes (pid 1)");
-            w.run([command]).fails("vault_busy");
+            w.run(command).fails("vault_busy");
             drop(held);
         }
     }
-    for command in ["sync", "pull", "push"] {
-        let (message, hint) = w.run([command]).fails("sign_in_required");
+    for command in SYNCS {
+        let (message, hint) = w.run(command).fails("sign_in_required");
         assert_eq!(
             (message.as_str(), hint.as_str()),
             ("sign in to iCloud required", SIGN_IN_HINT)
         );
-        w.text([command])
+        w.text(command)
             .fails_in_text("sign in to iCloud required", SIGN_IN_HINT);
     }
     w.session.stop();
-    for command in ["sync", "pull", "push"] {
-        let (message, hint) = w.run([command]).fails("session_service");
+    for command in SYNCS {
+        let (message, hint) = w.run(command).fails("session_service");
         assert_eq!(
             (message.as_str(), hint.as_str()),
             (
@@ -127,7 +127,7 @@ fn sync_is_one_engine_run_reported_as_a_push_and_a_pull() {
 #[test]
 fn pull_and_push_are_runs_of_their_own() {
     let Some(w) = World::seeded() else { return };
-    let pull = w.run(["pull"]);
+    let pull = w.run(["sync", "--only", "pull"]);
     // The engine's progress lines (one per page and note) are in nobody's log.
     assert_eq!(
         pull.ok(),
@@ -138,14 +138,14 @@ fn pull_and_push_are_runs_of_their_own() {
         })
     );
     assert_eq!(pull.summary(), "pull done");
-    let push = w.run(["push"]);
+    let push = w.run(["sync", "--only", "push"]);
     assert_eq!(
         push.ok()["log"],
         "$ icloud-notes-sync --json push\n(exit 0)\nstub push ok"
     );
     assert_eq!(push.summary(), "push done");
     assert_eq!(w.stub_log(), ["pull", "push"]);
-    let text = w.text(["pull"]);
+    let text = w.text(["sync", "--only", "pull"]);
     assert_eq!(
         (text.out.as_str(), text.err.as_str()),
         ("$ icloud-notes-sync --json pull\n(exit 0)\nstub pull ok\n", "")
@@ -218,7 +218,7 @@ fn no_network_is_said_in_this_tools_words() {
     );
     assert_eq!(text.err, format!("error: {OFFLINE}\nhint: {NETWORK_HINT}\n"));
     // A pull alone: the engine's error document, whatever its layout and key order.
-    let pull = stub(w.cmd(["pull"]), &[("OFFLINE", "1")]).run();
+    let pull = stub(w.cmd(["sync", "--only", "pull"]), &[("OFFLINE", "1")]).run();
     let data = failed(&pull, 1, "offline");
     assert_eq!(
         data["error"],
@@ -260,10 +260,14 @@ fn the_engines_own_error_comes_through_with_its_exit() {
     );
     assert_eq!(sync.summary(), "sync failed: another account's vault");
     assert_eq!(
-        failed(&stub(w.cmd(["pull"]), &mismatch).run(), 1, "account_mismatch")["error"],
+        failed(
+            &stub(w.cmd(["sync", "--only", "pull"]), &mismatch).run(),
+            1,
+            "account_mismatch"
+        )["error"],
         said
     );
-    let text = stub(w.cmd(["push"]).styled(), &mismatch).run();
+    let text = stub(w.cmd(["sync", "--only", "push"]).styled(), &mismatch).run();
     assert_eq!(
         (text.code, text.err.as_str()),
         (1, "error: another account's vault\nhint: use its own vault\n")
@@ -275,7 +279,11 @@ fn the_engines_own_error_comes_through_with_its_exit() {
     );
     // Not a sign-in, whatever the exit code says.
     assert_eq!(w.session.reports(), 0);
-    let unavailable = stub(w.cmd(["pull"]), &[("EXIT", "1"), ("ERROR", "cloudkit_request_failed")]).run();
+    let unavailable = stub(
+        w.cmd(["sync", "--only", "pull"]),
+        &[("EXIT", "1"), ("ERROR", "cloudkit_request_failed")],
+    )
+    .run();
     let data = failed(&unavailable, 1, "cloudkit_request_failed");
     assert_eq!(
         data["error"],
@@ -327,7 +335,11 @@ fn the_worse_half_of_a_sync_decides() {
 fn a_failure_that_says_nothing_is_sync_failed() {
     let Some(w) = World::seeded() else { return };
     // Exit 1 and plain text on stderr: no error document, no code.
-    let silent = stub(w.cmd(["pull"]), &[("EXPIRED", "1"), ("SIGNIN", "marker")]).run();
+    let silent = stub(
+        w.cmd(["sync", "--only", "pull"]),
+        &[("EXPIRED", "1"), ("SIGNIN", "marker")],
+    )
+    .run();
     assert_eq!(
         failed(&silent, 1, "sync_failed"),
         json!({
@@ -362,7 +374,7 @@ fn a_change_icloud_refused_fails_the_push_and_the_pull_still_runs() {
         )
     );
     // A push alone exits 1 with a result that worked but for one entry.
-    let push = stub(w.cmd(["push"]), &[("PUSH_REFUSED", "1")]).run();
+    let push = stub(w.cmd(["sync", "--only", "push"]), &[("PUSH_REFUSED", "1")]).run();
     let data = failed(&push, 1, "push_rejected");
     assert_eq!(data["error"]["message"], REFUSED);
     assert_eq!(
@@ -379,7 +391,7 @@ fn a_refused_sign_in_is_reported_to_icloud_session() {
     let message = "sign in to iCloud required: iCloud refused the sign-in; icloud-session was told";
     let engine_said =
         json!({"error": {"code": "sign_in_required", "message": "sign in to iCloud required", "hint": SIGN_IN_HINT}});
-    let pull = stub(w.cmd(["pull"]), &[("EXPIRED", "1")]).run();
+    let pull = stub(w.cmd(["sync", "--only", "pull"]), &[("EXPIRED", "1")]).run();
     assert_eq!(
         failed(&pull, 1, "sign_in_required"),
         json!({
@@ -401,7 +413,11 @@ fn a_refused_sign_in_is_reported_to_icloud_session() {
     // A failure with no error document says nothing of a sign-in, whatever
     // its text: every failure exits 1, so only the code could. It is a
     // failed pull, and nobody is told.
-    let bare = stub(w.cmd(["pull"]), &[("EXPIRED", "1"), ("SIGNIN", "code")]).run();
+    let bare = stub(
+        w.cmd(["sync", "--only", "pull"]),
+        &[("EXPIRED", "1"), ("SIGNIN", "code")],
+    )
+    .run();
     let data = failed(&bare, 1, "sync_failed");
     assert_eq!(data["error"]["message"], "pull failed; see the log");
     assert_eq!(data["runs"], json!([ran("pull", 1, Value::Null)]));
@@ -417,7 +433,11 @@ fn a_refused_sign_in_is_reported_to_icloud_session() {
 fn a_session_apple_rejected_is_not_reported_again() {
     let Some(w) = World::seeded() else { return };
     let rejected = "Apple refused the iCloud session although icloud-sessiond still holds it (HTTP 401)";
-    let pull = stub(w.cmd(["pull"]), &[("EXPIRED", "1"), ("SIGNIN", "rejected")]).run();
+    let pull = stub(
+        w.cmd(["sync", "--only", "pull"]),
+        &[("EXPIRED", "1"), ("SIGNIN", "rejected")],
+    )
+    .run();
     let data = failed(&pull, 1, "session_rejected");
     assert_eq!(
         data["error"],
@@ -450,7 +470,7 @@ fn a_sign_in_icloud_session_vouches_for_is_tried_once_more() {
     // retry (a whole sync) fails its pull for another reason, and that is
     // the failure reported.
     let retried = stub(
-        w.cmd(["pull"]),
+        w.cmd(["sync", "--only", "pull"]),
         &[("EXPIRED", "pull"), ("PULL_FAIL", "cloudkit_transient")],
     )
     .run();
@@ -485,7 +505,7 @@ fn only_a_yes_on_sync_or_push_confirms_mass_deletions() {
     assert_eq!(data["error"]["message"], message);
     let hint = data["error"]["hint"].as_str().unwrap();
     assert!(
-        hint.contains("\"icloud-notes push --dry-run\"") && hint.contains("\"icloud-notes push --yes\""),
+        hint.contains("\"icloud notes sync --dry-run\"") && hint.contains("\"icloud notes sync --only push --yes\""),
         "{hint}"
     );
     // The pull ran all the same.
@@ -493,22 +513,22 @@ fn only_a_yes_on_sync_or_push_confirms_mass_deletions() {
         (&data["runs"][0]["ok"], &data["runs"][1]["ok"]),
         (&json!(false), &json!(true))
     );
-    let push = stub(w.cmd(["push"]), &too_many).run();
+    let push = stub(w.cmd(["sync", "--only", "push"]), &too_many).run();
     assert_eq!(failed(&push, 1, "too_many_deletions")["error"], data["error"]);
-    let text = stub(w.cmd(["push"]).styled(), &too_many).run();
+    let text = stub(w.cmd(["sync", "--only", "push"]).styled(), &too_many).run();
     assert_eq!((text.code, text.err), (1, format!("error: {message}\nhint: {hint}\n")));
     // A change's --push never confirms them.
-    let changed = stub(w.cmd(["toggle", "alpha", "2", "--push"]), &too_many).run();
+    let changed = stub(w.cmd(["edit", "alpha", "--toggle", "2", "--push"]), &too_many).run();
     assert_eq!(
         (changed.code, &changed.data()["sync"]["error"]["code"]),
         (1, &json!("too_many_deletions"))
     );
-    let background = stub(w.cmd(["--sync"]), &too_many).run();
+    let background = stub(w.cmd(["background"]), &too_many).run();
     assert_eq!(background.code, 1);
     assert_eq!(w.stub_log(), ["sync", "push", "push", "sync", "background"]);
     // --yes goes to the engine, from sync and from push.
     stub(w.cmd(["sync", "--yes"]), &too_many).run().ok();
-    stub(w.cmd(["push", "--yes"]), &too_many).run().ok();
+    stub(w.cmd(["sync", "--only", "push", "--yes"]), &too_many).run().ok();
     assert_eq!(w.stub_log()[5..], ["sync --yes", "push --yes"]);
 }
 
@@ -517,14 +537,14 @@ fn only_a_yes_on_sync_or_push_confirms_mass_deletions() {
 #[test]
 fn a_change_with_push_syncs_after_it_under_the_same_lock() {
     let Some(w) = World::seeded() else { return };
-    let pushed = w.run(["new", "Pushed", "--push"]);
+    let pushed = w.run(["add", "Pushed", "--push"]);
     let data = pushed.ok();
     assert_eq!(data["path"], "Notes/Pushed.md");
     assert_eq!(data["sync"], w.run(["sync"]).ok());
     assert_eq!(pushed.summary(), "Created Notes/Pushed.md; synced");
     assert_eq!(w.stub_log(), ["sync", "sync"]);
     // Text: the change's line, then the sync's log.
-    let text = w.text(["toggle", "alpha", "2", "--push"]);
+    let text = w.text(["edit", "alpha", "--toggle", "2", "--push"]);
     assert_eq!(
         (text.code, text.out.as_str(), text.err.as_str()),
         (
@@ -535,21 +555,22 @@ fn a_change_with_push_syncs_after_it_under_the_same_lock() {
     );
     // Every command that changes a note or a folder takes it.
     for args in [
-        vec!["write", "alpha", "--append", "--body", "x", "--push"],
-        vec!["rename", "alpha", "Alpha 2", "--push"],
-        vec!["move", "alpha", "Work", "--push"],
-        vec!["resolve", "beta", "--all", "local", "--push"],
+        vec!["edit", "alpha", "--append", "--body", "x", "--push"],
+        vec!["edit", "alpha", "--title", "Alpha 2", "--push"],
+        vec!["edit", "alpha", "--folder", "Work", "--push"],
+        vec!["resolve", "beta", "--keep", "local", "--push"],
         vec!["recover", "tangle", "--strip", "--push"],
-        vec!["new-folder", "Pushed folder", "--push"],
-        vec!["rename-folder", "Pushed folder", "Renamed folder", "--push"],
-        vec!["delete-folder", "Renamed folder", "--yes", "--push"],
+        vec!["folder", "add", "Pushed folder", "--push"],
+        vec!["folder", "edit", "Pushed folder", "--name", "Renamed folder", "--push"],
+        vec!["folder", "delete", "Renamed folder", "--yes", "--push"],
         vec!["delete", "Work/Alpha.md", "--yes", "--push"],
     ] {
         assert_eq!(w.run(&args).ok()["sync"]["ok"], true, "{args:?}");
     }
     assert_eq!(w.stub_log().len(), 12);
     // A change that was refused syncs nothing.
-    w.run(["toggle", "beta", "1", "--push"]).fails("not_a_list_item");
+    w.run(["edit", "beta", "--toggle", "1", "--push"])
+        .fails("not_a_list_item");
     assert_eq!(w.stub_log().len(), 12);
 }
 
@@ -557,7 +578,7 @@ fn a_change_with_push_syncs_after_it_under_the_same_lock() {
 fn a_change_stays_done_when_its_push_fails() {
     let Some(mut w) = World::seeded() else { return };
     // The sync ran and failed: its result, with the failure in it.
-    let offline = stub(w.cmd(["new", "Offline", "--push"]), &[("OFFLINE", "1")]).run();
+    let offline = stub(w.cmd(["add", "Offline", "--push"]), &[("OFFLINE", "1")]).run();
     assert_eq!((offline.code, offline.err.as_str()), (1, ""));
     let data = offline.data();
     assert_eq!(
@@ -570,7 +591,7 @@ fn a_change_stays_done_when_its_push_fails() {
     );
     assert_eq!(offline.summary(), "Created Notes/Offline.md; not synced");
     assert_eq!(w.read("Notes/Offline.md"), "# Offline\n");
-    let text = stub(w.cmd(["new", "Offline 2", "--push"]).styled(), &[("OFFLINE", "1")]).run();
+    let text = stub(w.cmd(["add", "Offline 2", "--push"]).styled(), &[("OFFLINE", "1")]).run();
     assert_eq!(text.code, 1);
     assert!(
         text.out
@@ -583,7 +604,7 @@ fn a_change_stays_done_when_its_push_fails() {
     );
     // The sync never started: only the failure.
     w.session.set_signed_in(false);
-    let signed_out = w.run(["write", "offline", "--body", "# Offline\nkept\n", "--push"]);
+    let signed_out = w.run(["edit", "offline", "--body", "# Offline\nkept\n", "--push"]);
     assert_eq!(signed_out.code, 1);
     let data = signed_out.data();
     assert_eq!((&data["action"], &data["changed"]), (&json!("write"), &json!(true)));
@@ -597,13 +618,13 @@ fn a_change_stays_done_when_its_push_fails() {
     );
     assert_eq!(w.read("Notes/Offline.md"), "# Offline\nkept\n");
     w.session.stop();
-    let unknown = w.run(["toggle", "alpha", "2", "--push"]);
+    let unknown = w.run(["edit", "alpha", "--toggle", "2", "--push"]);
     assert_eq!(
         (unknown.code, &unknown.data()["sync"]["error"]["code"]),
         (1, &json!("session_service"))
     );
     let missing = w
-        .cmd(["toggle", "alpha", "2", "--push"])
+        .cmd(["edit", "alpha", "--toggle", "2", "--push"])
         .env("ICLOUD_NOTES_SYNC_BIN", w.scratch().join("no-engine"))
         .run();
     assert_eq!(
@@ -645,7 +666,7 @@ fn clone_fills_a_new_vault_as_the_signed_in_account() {
     assert_eq!(w.run(["--ids-only", "list"]).out, "Notes/Cloned.md\n");
     let (message, hint) = w.run(["clone"]).fails("already_cloned");
     assert_eq!(message, format!("{vault} is already cloned"));
-    assert_eq!(hint, "Run `icloud-notes pull` to fetch what changed.");
+    assert_eq!(hint, "Run `icloud notes sync --only pull` to fetch what changed.");
 }
 
 #[test]
@@ -669,5 +690,5 @@ fn a_clone_that_fails_reports_the_engines_error() {
     assert_eq!(partial.summary(), "clone failed: Attachment download failed: HTTP 410");
     // What it wrote is there, for a pull to finish.
     assert!(w.exists("Notes/Cloned.md"));
-    w.run(["pull"]).ok();
+    w.run(["sync", "--only", "pull"]).ok();
 }

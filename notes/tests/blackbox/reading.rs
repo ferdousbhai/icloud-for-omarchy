@@ -201,7 +201,7 @@ fn status_without_the_engine_knows_no_tracked_note() {
 #[test]
 fn folders_lists_the_root_then_the_default_folder_then_the_rest() {
     let Some(w) = World::seeded() else { return };
-    let folders = w.run(["folders"]);
+    let folders = w.run(["folder", "list"]);
     assert_eq!(
         folders.ok(),
         json!([
@@ -237,7 +237,7 @@ fn folders_sort_by_name_with_numbers_as_numbers_and_children_after_their_parent(
     w.write(".hidden/Note.md", "# Hidden\n");
     w.write("apple/attachments/a.md", "# Attached\n");
     w.write("apple/Attachments/b.md", "# Attached\n");
-    let folders = w.run(["folders"]).ok();
+    let folders = w.run(["folder", "list"]).ok();
     assert_eq!(
         column(&folders, "folder"),
         [
@@ -276,8 +276,8 @@ fn folders_sort_by_name_with_numbers_as_numbers_and_children_after_their_parent(
         .map(|f| f["notes"].as_i64().unwrap())
         .collect();
     assert_eq!(counts, [3, 0, 0, 0, 0, 2, 0, 1, 0, 0]);
-    assert_eq!(w.run(["folders"]).summary(), "9 folders");
-    assert_eq!(w.run(["folders", "--count"]).out, "9\n");
+    assert_eq!(w.run(["folder", "list"]).summary(), "9 folders");
+    assert_eq!(w.run(["folder", "list", "--count"]).out, "9\n");
     assert_eq!(w.run(["list", "--count"]).out, "3\n");
     assert_eq!(w.json(["status"]).ok()["folders"], 9);
 }
@@ -328,6 +328,14 @@ fn list_stops_at_a_limit() {
     let recent = w.json(["list", "--limit", "3"]);
     assert_eq!(column(&recent.ok(), "path"), &World::SEEDED[..3]);
     assert_eq!(recent.summary(), "3 notes");
+    // The rest are a page token away.
+    assert_eq!(recent.doc()["meta"]["next_page_token"], "o3");
+    let rest = w.json(["list", "--limit", "3", "--page-token", "o3"]);
+    assert_eq!(column(&rest.ok(), "path"), &World::SEEDED[3..6]);
+    let all = w.json(["list", "--limit", "3", "--all"]);
+    assert_eq!(all.ok().as_array().unwrap().len(), 7);
+    assert!(all.doc().get("meta").is_none(), "{all:#?}");
+    w.run(["list", "--page-token", "nonsense"]).fails("usage");
     assert_eq!(w.run(["list", "--limit", "3", "--count"]).out, "3\n");
     assert_eq!(
         w.run(["list", "--limit", "2", "--ids-only"]).out,
@@ -338,9 +346,9 @@ fn list_stops_at_a_limit() {
         column(&w.json(["list", "--flag", "conflict", "--limit", "1"]).ok(), "path"),
         ["Work/Tangle.md"]
     );
-    // More than there are is all of them, and none is none.
+    // More than there are is all of them, and a page is at least one.
     assert_eq!(w.json(["list", "--limit", "99"]).ok().as_array().unwrap().len(), 7);
-    assert_eq!(w.json(["list", "--limit", "0"]).ok(), json!([]));
+    assert_eq!(w.json(["list", "--limit", "0"]).ok().as_array().unwrap().len(), 1);
     for bad in ["-1", "three", "1.5", ""] {
         w.run(["list", "--limit", bad]).fails("usage");
     }
@@ -392,7 +400,7 @@ fn list_takes_a_folder_with_what_is_below_it() {
     assert_eq!(message, "no folder \"Nope\"");
     assert_eq!(
         hint,
-        "`icloud-notes folders` lists them; `icloud-notes new-folder` makes one."
+        "`icloud notes folder list` lists them; `icloud notes folder add` makes one."
     );
 }
 
@@ -504,7 +512,7 @@ fn notes_are_flagged_for_what_sync_would_make_of_them() {
 #[test]
 fn read_gives_the_note_its_body_and_what_hangs_on_it() {
     let Some(w) = World::seeded() else { return };
-    let read = w.run(["read", "Notes/Alpha.md"]);
+    let read = w.run(["show", "Notes/Alpha.md"]);
     let listed = note(&w.json(["list"]).ok(), "Notes/Alpha.md").clone();
     assert_eq!(
         read.ok(),
@@ -527,21 +535,21 @@ fn read_gives_the_note_its_body_and_what_hangs_on_it() {
     );
     assert_eq!(read.summary(), "Alpha (Notes/Alpha.md)");
     // --raw adds the whole file, ID block included.
-    let raw = w.json(["read", "alpha", "--raw"]).ok();
+    let raw = w.json(["show", "alpha", "--raw"]).ok();
     assert_eq!(
         raw["text"],
         "---\napple-note-id: id-a\n---\n# Alpha\n- [ ] milk\n- eggs\nplain line\n"
     );
     assert_eq!(raw["body"], "# Alpha\n- [ ] milk\n- eggs\nplain line\n");
-    assert_eq!(w.text(["read", "alpha", "--raw"]).out, raw["text"].as_str().unwrap());
-    assert_eq!(w.json(["read", "grid"]).ok()["read_only"], "is too large");
-    assert_eq!(w.json(["read", "grid"]).ok()["flags"], json!(["read-only"]));
+    assert_eq!(w.text(["show", "alpha", "--raw"]).out, raw["text"].as_str().unwrap());
+    assert_eq!(w.json(["show", "grid"]).ok()["read_only"], "is too large");
+    assert_eq!(w.json(["show", "grid"]).ok()["flags"], json!(["read-only"]));
 }
 
 #[test]
 fn read_lays_out_the_conflict_blocks() {
     let Some(w) = World::seeded() else { return };
-    let beta = w.json(["read", "beta"]).ok();
+    let beta = w.json(["show", "beta"]).ok();
     assert_eq!(
         beta["conflicts"],
         json!([
@@ -555,7 +563,7 @@ fn read_lays_out_the_conflict_blocks() {
     );
     // Markers nested in one another cannot be read as blocks; the last
     // synced text is there to go back to.
-    let tangle = w.json(["read", "tangle"]).ok();
+    let tangle = w.json(["show", "tangle"]).ok();
     assert_eq!(
         (
             &tangle["conflicts"],
@@ -570,14 +578,14 @@ fn read_lays_out_the_conflict_blocks() {
         "Work/Three.md",
         "# Three\none\ntwo\nthree\n  <<<<<<< local\nL1\nL2\n||||||| base\nB\n=======\n>>>>>>> remote  \nfour\nfive\nsix\n",
     );
-    let three = w.json(["read", "three"]).ok();
+    let three = w.json(["show", "three"]).ok();
     assert_eq!(
         three["conflicts"],
         json!([{"local": ["L1", "L2"], "remote": [], "before": ["two", "three"], "after": ["four", "five"]}])
     );
     // A lone ======= is a rule in prose, not a conflict the picker cannot read.
     w.write("Work/Rule.md", "# Rule\n=======\n");
-    let rule = w.json(["read", "rule"]).ok();
+    let rule = w.json(["show", "rule"]).ok();
     assert_eq!(
         (&rule["conflicts"], &rule["conflicts_unreadable"]),
         (&json!([]), &json!(false))
@@ -605,7 +613,7 @@ fn read_lists_the_attachments_the_text_links_and_the_folder_holds() {
          ![d](attachments/draw.svg)![c](attachments/clip.webp)\n\
          [gone](attachments/missing.png)\n[out](attachments/../../outside.png)\n[web](https://example.com/attachments/pic.png)\n",
     );
-    let read = w.json(["read", "links"]).ok();
+    let read = w.json(["show", "links"]).ok();
     let attachments = read["attachments"].as_array().unwrap();
     // Each file once, in the order the text links them; only files that
     // are really in the note's attachments folder.
@@ -627,7 +635,7 @@ fn read_lists_the_attachments_the_text_links_and_the_folder_holds() {
     w.write("attachments/root.gif", "x");
     w.write("Rooted.md", "# Rooted\n![r](attachments/root.gif)\n");
     assert_eq!(
-        w.json(["read", "rooted"]).ok()["attachments"],
+        w.json(["show", "rooted"]).ok()["attachments"],
         json!([{"name": "root.gif", "path": w.path("attachments/root.gif"), "image": true}])
     );
 }
@@ -649,27 +657,27 @@ fn a_note_is_named_by_path_id_or_a_title_only_it_has() {
         "ALPHA",
         " alpha ",
     ] {
-        assert_eq!(w.run(["--ids-only", "read", name]).out, "Notes/Alpha.md\n", "{name:?}");
+        assert_eq!(w.run(["--ids-only", "show", name]).out, "Notes/Alpha.md\n", "{name:?}");
     }
     // A title is not the file's name once they differ; both find the note.
     w.write("Work/File name.md", "# Shown title\n");
-    assert_eq!(w.run(["--ids-only", "read", "shown TITLE"]).out, "Work/File name.md\n");
-    assert_eq!(w.run(["--ids-only", "read", "file NAME"]).out, "Work/File name.md\n");
+    assert_eq!(w.run(["--ids-only", "show", "shown TITLE"]).out, "Work/File name.md\n");
+    assert_eq!(w.run(["--ids-only", "show", "file NAME"]).out, "Work/File name.md\n");
     // A path is exact: its case matters, and only the title may differ in it.
-    w.json(["read", "notes/alpha.md"]).fails("not_found");
-    w.json(["read", "ID-A"]).fails("not_found");
-    let (message, hint) = w.json(["read", "same title"]).fails("ambiguous");
+    w.json(["show", "notes/alpha.md"]).fails("not_found");
+    w.json(["show", "ID-A"]).fails("not_found");
+    let (message, hint) = w.json(["show", "same title"]).fails("ambiguous");
     assert_eq!(message, "\"same title\" names 2 notes: Notes/Twin.md, Twin.md");
     assert_eq!(hint, "Name the note by its path.");
     // A path, with or without .md, is looked for before any title.
-    assert_eq!(w.run(["--ids-only", "read", "Twin"]).out, "Twin.md\n");
-    assert_eq!(w.run(["--ids-only", "read", "Twin.md"]).out, "Twin.md\n");
-    assert_eq!(w.run(["--ids-only", "read", "Notes/Twin"]).out, "Notes/Twin.md\n");
+    assert_eq!(w.run(["--ids-only", "show", "Twin"]).out, "Twin.md\n");
+    assert_eq!(w.run(["--ids-only", "show", "Twin.md"]).out, "Twin.md\n");
+    assert_eq!(w.run(["--ids-only", "show", "Notes/Twin"]).out, "Notes/Twin.md\n");
     // Two notes carrying one id: the id names neither.
     w.write("Work/Copy.md", "---\napple-note-id: id-a\n---\n# Copy\n");
-    let (message, _) = w.json(["read", "id-a"]).fails("ambiguous");
+    let (message, _) = w.json(["show", "id-a"]).fails("ambiguous");
     assert!(message.starts_with("\"id-a\" names 2 notes: "), "{message}");
-    let (message, _) = w.json(["read", "  no such  "]).fails("not_found");
+    let (message, _) = w.json(["show", "  no such  "]).fails("not_found");
     assert_eq!(message, "no note \"  no such  \"");
 }
 
@@ -748,7 +756,7 @@ fn the_notes_a_command_showed_are_said_where_ghost_sources_names_a_file() {
 
     // A search's hits, then the note read: lines added after the list's.
     w.cmd(["search", "eggs"]).env("GHOST_SOURCES", &file).run().ok();
-    w.cmd(["read", "alpha"]).env("GHOST_SOURCES", &file).run().ok();
+    w.cmd(["show", "alpha"]).env("GHOST_SOURCES", &file).run().ok();
     let all = said();
     assert_eq!(
         all[2 * listed.len()..],
@@ -760,8 +768,8 @@ fn the_notes_a_command_showed_are_said_where_ghost_sources_names_a_file() {
         ]
     );
     // A note in the vault's root is in no folder; a note not found is not said.
-    w.cmd(["read", "no such note"]).env("GHOST_SOURCES", &file).run();
-    w.cmd(["read", "Twin.md"]).env("GHOST_SOURCES", &file).run().ok();
+    w.cmd(["show", "no such note"]).env("GHOST_SOURCES", &file).run();
+    w.cmd(["show", "Twin.md"]).env("GHOST_SOURCES", &file).run().ok();
     let all = said();
     assert_eq!(all.len(), 2 * listed.len() + 3);
     assert!(all.last().unwrap().get("from").is_none());
@@ -811,7 +819,7 @@ fn the_id_block_is_the_fenced_head_of_the_file() {
     w.state("in-body", &[], None);
     let read = |path: &str, text: &str| {
         w.write(path, text);
-        let data = w.json(["read", path]).ok();
+        let data = w.json(["show", path]).ok();
         (data["id"].clone(), data["body"].as_str().unwrap().to_string())
     };
     // The blank lines after the closing fence belong to the block.
@@ -867,12 +875,12 @@ fn files_are_read_as_utf8_text() {
     let Some(w) = World::seeded() else { return };
     // Windows line ends and a byte order mark are not part of the text.
     w.write("Notes/Crlf.md", "\u{feff}# Crlf\r\nfirst body line\r\nsecond\r\n");
-    let read = w.json(["read", "Notes/Crlf.md", "--raw"]).ok();
+    let read = w.json(["show", "Notes/Crlf.md", "--raw"]).ok();
     assert_eq!(read["body"], "# Crlf\nfirst body line\nsecond\n");
     assert_eq!(read["text"], "# Crlf\nfirst body line\nsecond\n");
     assert_eq!(read["title"], "Crlf");
     // A write gives the file back as it was read, with the change.
-    let wrote = w.json(["write", "Notes/Crlf.md", "--append", "--body", "third"]).ok();
+    let wrote = w.json(["edit", "Notes/Crlf.md", "--append", "--body", "third"]).ok();
     assert_eq!(wrote["changed"], true);
     assert_eq!(
         fs::read(w.path("Notes/Crlf.md")).unwrap(),
@@ -881,7 +889,7 @@ fn files_are_read_as_utf8_text() {
     // Bytes that are no UTF-8 read as the replacement character.
     w.write("Notes/Latin.md", b"# Latin\ncaf\xe9\n");
     assert_eq!(
-        w.json(["read", "Notes/Latin.md"]).ok()["body"],
+        w.json(["show", "Notes/Latin.md"]).ok()["body"],
         "# Latin\ncaf\u{fffd}\n"
     );
 }
@@ -947,24 +955,24 @@ fn a_filename_vault_takes_titles_from_the_file_names() {
         (&json!("Shopping list"), &json!("Not the title"))
     );
     assert_eq!(
-        w.json(["read", "shopping LIST"]).summary(),
+        w.json(["show", "shopping LIST"]).summary(),
         "Shopping list (Shopping list.md)"
     );
-    w.json(["read", "Not the title"]).fails("not_found");
+    w.json(["show", "Not the title"]).fails("not_found");
     assert_eq!(w.json(["search", "shopping"]).ok()[0]["title"], "Shopping list");
 }
 
 #[test]
 fn reading_needs_a_cloned_vault() {
     let Some(w) = World::new() else { return };
-    let hint = "Run `icloud-notes clone` (signed in to icloud-session) first.";
+    let hint = "Run `icloud notes clone` (signed in with `icloud auth sign-in`) first.";
     for args in [
-        vec!["folders"],
+        vec!["folder", "list"],
         vec!["list"],
-        vec!["read", "x"],
+        vec!["show", "x"],
         vec!["search", "xy"],
-        vec!["new", "T"],
-        vec!["new-folder", "F"],
+        vec!["add", "T"],
+        vec!["folder", "add", "F"],
     ] {
         let said = w.json(&args).fails("not_cloned");
         assert_eq!(

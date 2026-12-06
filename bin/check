@@ -99,12 +99,13 @@ else
 fi
 
 # Notes' black-box suite (notes/tests/blackbox/) is one of icloud-notes' tests, and fails without a binary to drive:
-# whenever that crate is tested, the binary and the real engine behind the stub one are built first and named.
+# whenever that crate is tested, `icloud` (whose `icloud notes` it drives), the window and the real engine behind the
+# stub one are built first and named.
 if selected notes; then
-  step "Notes' binary and its engine, for the black-box suite"
-  cargo build --locked -p icloud-notes -p icloud-notes-sync --bins
-  ICLOUD_NOTES_BIN="$(realpath -m "${CARGO_TARGET_DIR:-target}")/debug/icloud-notes"
-  export ICLOUD_NOTES_BIN
+  step "icloud, Notes' window and its engine, for the black-box suite"
+  cargo build --locked -p icloud -p icloud-notes -p icloud-notes-sync --bins
+  ICLOUD_BIN="$(realpath -m "${CARGO_TARGET_DIR:-target}")/debug/icloud"
+  export ICLOUD_BIN
 fi
 
 if ((${#pkgs[@]})); then

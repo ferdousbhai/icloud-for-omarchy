@@ -25,7 +25,9 @@ pub const DSID: &str = "1006081438";
 pub const CASSETTE_DSID: &str = "10000000001";
 
 pub const SIGN_IN_HINT: &str = "run `icloud auth sign-in` (a person signs in in the window)";
-pub const USAGE_HINT: &str = "run `icloud-notes --help`";
+pub const USAGE_HINT: &str = "run `icloud notes --help`";
+/// `sync` and its two halves.
+pub const SYNCS: [&[&str]; 3] = [&["sync"], &["sync", "--only", "pull"], &["sync", "--only", "push"]];
 
 /// How long one run of the binary may take: far longer than any command, so
 /// only a run that would never end (a window opened by mistake) reaches it.
@@ -45,7 +47,7 @@ pub fn stub_engine() -> PathBuf {
 
 /// The real engine, which the stub forwards `vault-info` to and the cassette
 /// tests run: `ICLOUD_NOTES_SYNC_REAL` when set, else the one cargo built
-/// beside the `ICLOUD_NOTES_BIN` binary (bin/check and the package's check()
+/// beside the `ICLOUD_BIN` binary (bin/check and the package's check()
 /// build both into one directory), else beside this test. The binary comes
 /// first because newer cargo keeps test executables in a build directory of
 /// their own, away from the binaries.
@@ -54,7 +56,7 @@ pub fn real_engine() -> PathBuf {
     let path = std::env::var_os("ICLOUD_NOTES_SYNC_REAL")
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("ICLOUD_NOTES_BIN")
+            std::env::var_os("ICLOUD_BIN")
                 .filter(|bin| !bin.is_empty())
                 .and_then(|bin| beside(PathBuf::from(bin)))
                 .filter(|engine| engine.is_file())
@@ -115,14 +117,12 @@ impl Drop for World {
 fn missing_binary(skip: bool, ci: bool) -> Result<(), &'static str> {
     match (skip, ci) {
         (true, false) => Ok(()),
-        (true, true) => Err(
-            "ICLOUD_NOTES_BLACKBOX=skip is not for CI: build icloud-notes and name it in \
-             ICLOUD_NOTES_BIN",
-        ),
+        (true, true) => Err("ICLOUD_NOTES_BLACKBOX=skip is not for CI: build icloud and name it in \
+             ICLOUD_BIN"),
         (false, _) => Err(
-            "ICLOUD_NOTES_BIN names no icloud-notes binary to drive. Build it and name it (bin/check does both: \
-             cargo build -p icloud-notes -p icloud-notes-sync --bins, then \
-             ICLOUD_NOTES_BIN=$PWD/target/debug/icloud-notes), or set ICLOUD_NOTES_BLACKBOX=skip to leave the \
+            "ICLOUD_BIN names no icloud binary to drive. Build it and name it (bin/check does both: \
+             cargo build -p icloud -p icloud-notes -p icloud-notes-sync --bins, then \
+             ICLOUD_BIN=$PWD/target/debug/icloud), or set ICLOUD_NOTES_BLACKBOX=skip to leave the \
              suite out of this run",
         ),
     }
@@ -138,13 +138,13 @@ fn a_run_without_a_binary_fails_unless_it_asked_to_skip_and_never_passes_in_ci()
 
 impl World {
     /// A world with an empty vault path (nothing there yet) and the fake
-    /// icloud-session signed in. With no binary to drive (`ICLOUD_NOTES_BIN`
+    /// icloud-session signed in. With no binary to drive (`ICLOUD_BIN`
     /// unset) the test fails: a suite that passes having run nothing proves
     /// nothing. `None`, for a test to pass on, only when the run said so
     /// itself with `ICLOUD_NOTES_BLACKBOX=skip`, and never in CI.
     pub fn new() -> Option<World> {
         let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-        let Some(bin) = set("ICLOUD_NOTES_BIN") else {
+        let Some(bin) = set("ICLOUD_BIN") else {
             let skip = set("ICLOUD_NOTES_BLACKBOX").is_some_and(|value| value == "skip");
             match missing_binary(skip, set("CI").is_some()) {
                 Ok(()) => return None,
@@ -152,7 +152,7 @@ impl World {
             }
         };
         let bin = PathBuf::from(bin);
-        assert!(bin.is_file(), "ICLOUD_NOTES_BIN={} is not a file", bin.display());
+        assert!(bin.is_file(), "ICLOUD_BIN={} is not a file", bin.display());
         let dir = tempfile::Builder::new()
             .prefix("icloud-notes-blackbox-")
             .tempdir()
@@ -380,7 +380,7 @@ impl World {
         (engine, log)
     }
 
-    /// `icloud-notes <args>` ready to run: stdin not a terminal, stdout and
+    /// `icloud notes <args>` ready to run: stdin not a terminal, stdout and
     /// stderr captured (so never a terminal either).
     pub fn cmd<I, S>(&self, args: I) -> Cmd<'_>
     where
@@ -396,7 +396,7 @@ impl World {
         }
     }
 
-    /// Runs `icloud-notes <args>`.
+    /// Runs `icloud notes <args>`.
     pub fn run<I, S>(&self, args: I) -> Run
     where
         I: IntoIterator<Item = S>,
@@ -405,7 +405,7 @@ impl World {
         self.cmd(args).run()
     }
 
-    /// Runs `icloud-notes --json <args>`.
+    /// Runs `icloud notes --json <args>`.
     pub fn json<I, S>(&self, args: I) -> Run
     where
         I: IntoIterator<Item = S>,
@@ -414,7 +414,7 @@ impl World {
         self.cmd(args).json().run()
     }
 
-    /// Runs `icloud-notes --styled <args>`: text mode, which a pipe would
+    /// Runs `icloud notes --styled <args>`: text mode, which a pipe would
     /// otherwise not get.
     pub fn text<I, S>(&self, args: I) -> Run
     where
@@ -457,11 +457,11 @@ impl World {
     /// leader of a process group of its own (see `end_group`).
     fn command(&self) -> Command {
         let mut c = Command::new(&self.bin);
-        c.env_clear().envs(self.environment()).process_group(0);
+        c.arg("notes").env_clear().envs(self.environment()).process_group(0);
         c
     }
 
-    /// `icloud-notes <args>` as one line for `sh`, in this world's
+    /// `icloud notes <args>` as one line for `sh`, in this world's
     /// environment and nothing else (for a run on a pseudo-terminal).
     pub fn shell_line(&self, args: &[&str]) -> String {
         let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
@@ -469,7 +469,7 @@ impl World {
         for (key, value) in self.environment() {
             line += &format!(" {key}={}", quote(value.to_str().unwrap()));
         }
-        line += &format!(" {}", quote(self.bin.to_str().unwrap()));
+        line += &format!(" {} notes", quote(self.bin.to_str().unwrap()));
         for arg in args {
             line += &format!(" {}", quote(arg));
         }
@@ -635,7 +635,7 @@ impl Cmd<'_> {
             }
             if started.elapsed() > RUN_LIMIT {
                 end_group(&mut child);
-                panic!("icloud-notes {:?} did not exit (did it open the window?)", self.args);
+                panic!("icloud notes {:?} did not exit (did it open the window?)", self.args);
             }
             thread::sleep(Duration::from_millis(2));
         };
@@ -685,7 +685,11 @@ impl Run {
     pub fn data(&self) -> Value {
         let doc = self.doc();
         assert!(self.out.starts_with("{\n    \"ok\": true,"), "{self:#?}");
-        assert_eq!(sorted_keys(&doc), ["data", "ok", "summary"], "{self:#?}");
+        let keys = sorted_keys(&doc);
+        assert!(
+            keys == ["data", "ok", "summary"] || keys == ["data", "meta", "ok", "summary"],
+            "{self:#?}"
+        );
         doc["data"].clone()
     }
 
@@ -765,22 +769,6 @@ pub fn column(value: &Value, key: &str) -> Vec<String> {
         .iter()
         .map(|v| v[key].as_str().unwrap_or_else(|| panic!("no {key} in {v}")).to_string())
         .collect()
-}
-
-/// Compares `actual` with the committed text `fixtures/<name>` (text a port
-/// must reproduce to the byte). `ICLOUD_NOTES_BLACKBOX_REGEN=1` writes it
-/// instead, from the binary under test.
-#[track_caller]
-pub fn fixture(name: &str, actual: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/blackbox/fixtures")
-        .join(name);
-    if std::env::var_os("ICLOUD_NOTES_BLACKBOX_REGEN").is_some() {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, actual).unwrap();
-    }
-    let expected = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    assert_eq!(actual, expected, "differs from {}", path.display());
 }
 
 /// Milliseconds since the epoch as the binary prints a time: UTC, ISO 8601,

@@ -7,8 +7,6 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-default-run = "icloud-notes"
-
 # The library has no toolkit in it: the vault, the note list and tree, the
 # lock, saving and its guardrails, the merge of unsaved edits, and the
 # command line. The sync engine is icloud-notes-sync, run as a separate
@@ -16,11 +14,7 @@ default-run = "icloud-notes"
 [lib]
 name = "icloud_notes"
 
-# The command line and `--sync`. Started as the app (no command), it runs
-# icloud-notes-app from its own directory in its place.
-[[bin]]
-name = "icloud-notes"
-path = "src/main.rs"
+# The command line (`cli.rs`, in `command.rs`'s grammar) is `icloud notes`, of the `icloud` binary (cli/).
 
 # The window (GTK 4 with omui's look, theme and widgets), in src/bin/app/:
 # only it links GTK.
@@ -35,7 +29,7 @@ ui = ["dep:icloud-app-ui", "dep:gtk", "dep:omui", "dep:async-channel", "dep:cair
 # The window driven by a script (bin/qa): omui's scripted QA, which a release build leaves out.
 qa = ["ui", "omui/qa", "icloud-app-ui/qa"]
 
-# tests/blackbox/ drives the icloud-notes binary ICLOUD_NOTES_BIN names, as
+# tests/blackbox/ drives `icloud notes`, of the icloud binary ICLOUD_BIN names, as
 # a separate process (bin/check names the one built here). Without one it
 # fails; ICLOUD_NOTES_BLACKBOX=skip leaves it out of a run, but not in CI.
 [[test]]
@@ -47,6 +41,8 @@ path = "tests/blackbox/main.rs"
 icloud-session.workspace = true
 # The left-iCloud record's place (app/).
 icloud-app.workspace = true
+# `icloud notes`'s grammar (command.rs).
+clap.workspace = true
 # Folder names sort as Apple Notes sorts them (numeric, ignoring case).
 icu_collator = "2"
 icu_locale_core = "2"

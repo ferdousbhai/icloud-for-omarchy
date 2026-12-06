@@ -29,19 +29,19 @@ fn opens_the_window(w: &World, started: &mut Started) -> bool {
 }
 
 #[test]
-fn no_arguments_open_the_app() {
+fn open_opens_the_app_once() {
     let Some(w) = World::seeded() else { return };
-    let mut app = w.spawn([""; 0]);
+    let mut app = w.spawn(["open"]);
     assert!(opens_the_window(&w, &mut app));
     // While it is open the command line reads, and leaves changes to it.
     w.run(["list"]).ok();
-    let (message, _) = w.json(["new", "While open"]).fails("vault_busy");
+    let (message, _) = w.json(["add", "While open"]).fails("vault_busy");
     assert!(
         message.ends_with(" is open and owns the notes vault while it is open."),
         "{message}"
     );
     // A second launch shows the first one and ends.
-    let second = w.cmd([""; 0]).run();
+    let second = w.cmd(["open"]).run();
     assert_eq!(second.code, 0);
     assert!(!app.exited(), "the first is still open");
     drop(app);
@@ -59,23 +59,12 @@ fn open_opens_the_app() {
 }
 
 #[test]
-fn a_first_argument_that_is_no_command_opens_the_app() {
-    let Some(w) = World::seeded() else { return };
-    // Not usage errors: an unknown word, an unknown short option, and an
-    // option of a command before any command.
-    for first in ["bogus", "-x", "--folder=Notes"] {
-        let mut app = w.spawn([first]);
-        assert!(opens_the_window(&w, &mut app), "{first}");
-    }
-}
-
-#[test]
 fn without_a_session_bus_a_second_launch_still_ends() {
     let Some(w) = World::seeded() else { return };
-    let mut app = w.spawn([""; 0]);
+    let mut app = w.spawn(["open"]);
     assert!(opens_the_window(&w, &mut app));
     let second = w
-        .cmd([""; 0])
+        .cmd(["open"])
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
         .run();
     assert_eq!(second.code, 0, "{second:?}");
@@ -92,7 +81,7 @@ fn panes_saved_narrower_than_their_least_still_open() {
     let config = w.scratch().join("config/icloud-notes");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("window.json"), r#"{"folder_pane":10,"note_pane":10}"#).unwrap();
-    let mut app = w.spawn([""; 0]);
+    let mut app = w.spawn(["open"]);
     assert!(opens_the_window(&w, &mut app));
     // The panes are laid out after the lock is taken.
     thread::sleep(Duration::from_secs(1));
@@ -114,13 +103,13 @@ fn eventually(mut done: impl FnMut() -> bool) -> bool {
 #[test]
 fn opened_while_another_process_syncs_the_window_takes_the_vault_once_it_is_done() {
     let Some(w) = World::seeded() else { return };
-    let held = w.hold_lock("a background sync (icloud-notes --sync, pid 1)");
-    let mut app = w.spawn([""; 0]);
+    let held = w.hold_lock("a background sync (icloud notes background, pid 1)");
+    let mut app = w.spawn(["open"]);
     thread::sleep(Duration::from_secs(2));
     assert!(!app.exited());
     assert_eq!(
         w.json(["status"]).ok()["lock"],
-        json!({"held_by": "a background sync (icloud-notes --sync, pid 1)", "app_open": false})
+        json!({"held_by": "a background sync (icloud notes background, pid 1)", "app_open": false})
     );
     assert!(w.stub_log().is_empty(), "its first sync waits: {:?}", w.stub_log());
     drop(held);

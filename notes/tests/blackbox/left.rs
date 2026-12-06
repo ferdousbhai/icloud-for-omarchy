@@ -27,7 +27,7 @@ fn left() -> Option<World> {
 fn its_notes_still_read_as_plain_files() {
     let Some(w) = left() else { return };
     assert_eq!(column(&w.json(["list"]).ok(), "path"), World::SEEDED);
-    assert_eq!(w.json(["read", "alpha"]).ok()["id"], "id-a");
+    assert_eq!(w.json(["show", "alpha"]).ok()["id"], "id-a");
     assert_eq!(column(&w.json(["search", "eggs"]).ok(), "path"), ["Notes/Alpha.md"]);
     // Nothing tracks them any more.
     let status = w.run(["status"]);
@@ -60,15 +60,15 @@ fn status_needs_no_sign_in() {
 fn its_notes_still_change() {
     let Some(w) = left() else { return };
     // No engine says which folder is the default: a new note goes to the root.
-    assert_eq!(w.json(["new", "Gamma", "--body", "hello"]).ok()["path"], "Gamma.md");
+    assert_eq!(w.json(["add", "Gamma", "--body", "hello"]).ok()["path"], "Gamma.md");
     assert_eq!(w.read("Gamma.md"), "# Gamma\nhello\n");
-    w.json(["write", "alpha", "--append", "--body", "more"]).ok();
-    w.json(["toggle", "alpha", "2"]).ok();
-    w.json(["move", "gamma", "Work"]).ok();
+    w.json(["edit", "alpha", "--append", "--body", "more"]).ok();
+    w.json(["edit", "alpha", "--toggle", "2"]).ok();
+    w.json(["edit", "gamma", "--folder", "Work"]).ok();
     w.json(["delete", "Work/Gamma.md", "--yes"]).ok();
-    w.json(["new-folder", "Plain"]).ok();
+    w.json(["folder", "add", "Plain"]).ok();
     // The notes iCloud held read-only are plain files too.
-    w.json(["write", "grid", "--body", "# Grid\nmine now\n"]).ok();
+    w.json(["edit", "grid", "--body", "# Grid\nmine now\n"]).ok();
     assert_eq!(w.stub_log(), [""; 0]);
 }
 
@@ -80,13 +80,13 @@ fn nothing_reaches_icloud() {
     let hint = format!("change the files in {vault}");
     for args in [
         vec!["sync"],
-        vec!["pull"],
-        vec!["push"],
+        vec!["sync", "--only", "pull"],
+        vec!["sync", "--only", "push"],
         vec!["clone"],
-        vec!["push", "--dry-run"],
+        vec!["sync", "--dry-run"],
         vec!["history", "alpha"],
         vec!["diff", "alpha", "e9"],
-        vec!["restore", "alpha", "--yes"],
+        vec!["revert", "alpha", "--yes"],
     ] {
         let said = w.run(&args).fails("left_icloud");
         assert_eq!(
@@ -97,7 +97,7 @@ fn nothing_reaches_icloud() {
     }
     w.text(["sync"]).fails_in_text(&message, &hint);
     // A change's --push: the change is made, and its sync says why it was not.
-    let pushed = w.run(["write", "alpha", "--append", "--body", "again", "--push"]);
+    let pushed = w.run(["edit", "alpha", "--append", "--body", "again", "--push"]);
     assert_eq!((pushed.code, pushed.err.as_str()), (1, ""));
     let data = pushed.data();
     assert_eq!(data["changed"], true);
@@ -109,7 +109,7 @@ fn nothing_reaches_icloud() {
     assert!(w.read("Notes/Alpha.md").ends_with("again\n"));
     assert_eq!(w.stub_log(), [""; 0]);
     // The timer's sync has nothing to do: the vault is not cloned.
-    let background = w.run(["--sync"]);
+    let background = w.run(["background"]);
     assert_eq!(
         (background.code, background.out.as_str(), background.err.as_str()),
         (0, "", "")

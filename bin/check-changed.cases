@@ -11,19 +11,19 @@ app/src/store.rs                                        => everything
 app/README.md                                           => everything
 
 # What the four windows share.
-app/ui/src/banner.rs                                    => notes app-ui photos findmy reminders qa-notes qa-photos qa-findmy qa-reminders
-app/ui/src/i18n/en.json                                 => notes app-ui photos findmy reminders qa-notes qa-photos qa-findmy qa-reminders
-app/ui/Cargo.toml                                       => notes app-ui photos findmy reminders qa-notes qa-photos qa-findmy qa-reminders packaging
+app/ui/src/banner.rs                                    => notes app-ui photos findmy reminders cli qa-notes qa-photos qa-findmy qa-reminders
+app/ui/src/i18n/en.json                                 => notes app-ui photos findmy reminders cli qa-notes qa-photos qa-findmy qa-reminders
+app/ui/Cargo.toml                                       => notes app-ui photos findmy reminders cli qa-notes qa-photos qa-findmy qa-reminders packaging
 
 # A crate nothing links: its own tests, and its window's QA where it has one.
 sessiond/src/daemon.rs                                  => sessiond cli
 sessiond/tests/signin.rs                                => sessiond cli
 sessiond/src/agent_skill.rs                             => sessiond cli
-notes/src/backend.rs                                    => notes qa-notes
-notes/src/bin/app/main.rs                               => notes qa-notes
-notes/tests/blackbox/sync.rs                            => notes qa-notes
-notes/tests/stubs/icloud-notes-sync                     => notes qa-notes
-notes/dev/qa/enter.jsonl                                => notes qa-notes
+notes/src/backend.rs                                    => notes cli qa-notes
+notes/src/bin/app/main.rs                               => notes cli qa-notes
+notes/tests/blackbox/sync.rs                            => notes cli qa-notes
+notes/tests/stubs/icloud-notes-sync                     => notes cli qa-notes
+notes/dev/qa/enter.jsonl                                => notes cli qa-notes
 photos/src/ui/window.rs                                 => photos qa-photos
 photos/README.md                                        => photos qa-photos installer
 photos/examples/fake_cloudkit.rs                        => photos qa-photos
@@ -38,10 +38,10 @@ reminders/dev/qa/lists.jsonl                            => reminders qa-reminder
 mail/src/cli.rs                                         => mail cli
 calendar/src/watch.rs                                   => calendar cli
 contacts/examples/fake_contacts.rs                      => contacts cli
-cli/src/schema.rs                                       => cli
-cli/tests/mail.rs                                       => cli
+cli/src/schema.rs                                       => notes cli
+cli/tests/mail.rs                                       => notes cli
 # Two apps in one change.
-notes/src/sync.rs photos/src/app.rs                     => notes photos qa-notes qa-photos
+notes/src/sync.rs photos/src/app.rs                     => notes photos cli qa-notes qa-photos
 drive/src/engine.rs sessiond/src/apple.rs AGENTS.md     => sessiond drive cli
 
 # What Cargo does not know of: the engine Notes runs, the skill compiled into the daemon, the QA's runner, and what
@@ -53,7 +53,7 @@ README.md                                               => installer
 docs/CLI.md                                             => cli installer
 drive/README.md                                         => drive installer
 findmy/README.md                                        => findmy qa-findmy installer
-notes/README.md                                         => notes qa-notes installer
+notes/README.md                                         => notes cli qa-notes installer
 notes-sync/README.md                                    => notes-sync notes qa-notes installer
 reminders/README.md                                     => reminders qa-reminders installer
 mail/README.md                                          => mail cli installer

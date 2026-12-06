@@ -7,7 +7,7 @@
 # rules, a few seconds together.
 #
 #   sessiond notes-sync notes app-ui photos findmy drive reminders mail calendar contacts cli
-#                 clippy and cargo test of that one crate (cli: the `icloud` command, with every app's CLI tests) (notes: with its black-box suite, on the binary and the
+#                 clippy and cargo test of that one crate (cli: the `icloud` command, with every app's CLI tests) (notes: with its black-box suite, on `icloud` and the
 #                 real engine built for it)
 #   qa-notes qa-photos qa-findmy qa-reminders
 #                 that app's window built with feature `qa` and driven through its dev/qa scripts (bin/qa)
@@ -24,10 +24,10 @@ groups: sessiond notes-sync notes app-ui photos findmy drive reminders mail cale
 session/*                                 everything  # icloud-session: every crate links it
 app/Cargo.toml                            everything  # icloud-app: every crate but icloud-session links it
 app/src/*                                 everything
-app/ui/*                                  app-ui notes photos findmy reminders qa-notes qa-photos qa-findmy qa-reminders  # icloud-app-ui: the four windows
+app/ui/*                                  app-ui notes photos findmy reminders cli qa-notes qa-photos qa-findmy qa-reminders  # icloud-app-ui: the four windows
 sessiond/*                                sessiond cli  # the `icloud` crate builds the daemon and the sign-in window from it, and runs `icloud auth`
 notes-sync/*                              notes-sync
-notes/*                                   notes qa-notes
+notes/*                                   notes cli qa-notes
 photos/*                                  photos qa-photos
 findmy/*                                  findmy qa-findmy
 drive/*                                   drive
@@ -35,7 +35,7 @@ reminders/*                               reminders qa-reminders
 mail/*                                    mail cli
 calendar/*                                calendar cli
 contacts/*                                contacts cli
-cli/*                                     cli         # icloud: the one command, which links every app's library
+cli/*                                     notes cli   # icloud: the one command, which links every app's library; Notes' black-box suite drives `icloud notes`
 
 # What Cargo does not know of.
 notes-sync/*                              notes qa-notes  # Notes runs the engine as a separate process: its black-box suite drives the real one and reads tests/differential/cassettes, and the QA's stub engine hands on to it

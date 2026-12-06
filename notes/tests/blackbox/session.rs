@@ -1,5 +1,5 @@
 //! The suite's stand-in for icloud-sessiond: the part of its D-Bus interface
-//! icloud-notes uses (the account's properties, `SignIn`,
+//! icloud notes uses (the account's properties, `SignIn`,
 //! `ReportSignInRequired`), served from the test process on the test's
 //! private bus.
 

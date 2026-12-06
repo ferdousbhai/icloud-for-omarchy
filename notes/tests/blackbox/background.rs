@@ -1,14 +1,14 @@
-//! `icloud-notes --sync`, what the systemd timer runs every minute: one step
+//! `icloud notes background`, what the systemd timer runs every minute: one step
 //! of the engine's `background`, with a line for the journal only when there
 //! is something to say. Everything it prints goes to stdout.
 
 use crate::world::World;
 
-/// `--sync` with the stub switched by `env`: its exit code and what it printed.
+/// `background` with the stub switched by `env`: its exit code and what it printed.
 fn background(w: &World, env: &[(&str, &str)]) -> (i32, String) {
     let run = env
         .iter()
-        .fold(w.cmd(["--sync"]), |c, (k, v)| {
+        .fold(w.cmd(["background"]), |c, (k, v)| {
             c.env(&format!("ICLOUD_NOTES_SYNC_STUB_{k}"), v)
         })
         .run();
@@ -148,7 +148,7 @@ fn a_refused_sign_in_pauses_the_sync() {
 fn a_missing_engine_is_an_error() {
     let Some(w) = World::seeded() else { return };
     let run = w
-        .cmd(["--sync"])
+        .cmd(["background"])
         .env("ICLOUD_NOTES_SYNC_BIN", w.scratch().join("no-engine"))
         .run();
     assert_eq!(
@@ -166,7 +166,7 @@ fn a_lock_that_cannot_be_opened_is_an_error() {
     let Some(w) = World::seeded() else { return };
     let nowhere = w.scratch().join("no-such-dir");
     let name = w.lock_path().file_name().unwrap().to_str().unwrap().to_string();
-    let run = w.cmd(["--sync"]).env("XDG_RUNTIME_DIR", &nowhere).run();
+    let run = w.cmd(["background"]).env("XDG_RUNTIME_DIR", &nowhere).run();
     assert_eq!(
         (run.code, run.out),
         (

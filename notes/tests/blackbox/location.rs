@@ -117,7 +117,7 @@ fn the_folder_of_earlier_releases_moves_to_notes_once() {
     assert_eq!(fs::read_to_string(d.new.join("Old.md")).unwrap(), "# A note\n");
     assert_eq!(d.uses(), (d.new.clone(), "Old.md\n".into()));
     // A change goes to the new place.
-    assert_eq!(d.run(&["new", "Fresh"]).ok()["path"], "Fresh.md");
+    assert_eq!(d.run(&["add", "Fresh"]).ok()["path"], "Fresh.md");
     assert!(d.new.join("Fresh.md").is_file() && !d.old.exists());
 }
 
