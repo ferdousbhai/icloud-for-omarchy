@@ -96,7 +96,6 @@ tests/check_changed_test.py               everything
 # (.agents/skills, with Claude Code's links to them in .claude/skills), which nothing builds, ships or tests: the
 # skill the command installs is docs/skills/, above.
 AGENTS.md                                 nothing
-CLAUDE.md                                 nothing
 SHARED_SUPPORT.md                         nothing
 LICENSE                                   nothing
 NOTICE                                    nothing

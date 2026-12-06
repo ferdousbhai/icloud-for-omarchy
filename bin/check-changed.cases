@@ -112,7 +112,6 @@ notes/src/backend.rs Cargo.lock                         => everything
 
 # Prose, pictures, and what always runs.
 AGENTS.md                                               => nothing
-CLAUDE.md                                               => nothing
 SHARED_SUPPORT.md                                       => nothing
 LICENSE                                                 => nothing
 NOTICE                                                  => nothing

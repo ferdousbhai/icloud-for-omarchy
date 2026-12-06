@@ -10,6 +10,8 @@ This file is for working on the code. For *using* the command as an agent, read
 [docs/CLI.md](docs/CLI.md) (the grammar, every command, JSON shape
 and error code; its last part is generated from `icloud schema`); `docs/skills/icloud/SKILL.md` is the installable skill, embedded in `icloud skill` (`sessiond/src/agent_skill.rs`, shared verbatim with our other product CLIs).
 
+The faster-ci skill for this repository's checks is `.agents/skills/faster-ci/SKILL.md`: read it there.
+
 ## Code index
 
 Cargo workspace (`Cargo.toml`):
