@@ -13,21 +13,19 @@ it. The byte copies that remain are the files in the table below.
 
 | Canonical implementation | Copies |
 | --- | --- |
-| `icloud-for-omarchy/sessiond/src/agent_skill.rs` | `cloud-mail/crates/cloudmail/src/`, `cloud-calendar/crates/cloud-calendar/src/`, `omacloud/crates/omacloud/src/`, `cloud-contacts/crates/cloud-contacts/src/` |
-| `icloud-for-omarchy/photos/src/recall_client.rs` | `cloud-mail/crates/cloudmail-gtk/src/`, `cloud-calendar/crates/cloud-calendar-gtk/src/` |
-| `icloud-for-omarchy/bin/check-changed` | `cloud-mail/bin/`, `cloud-calendar/bin/`, `cloud-contacts/bin/` |
-| `icloud-for-omarchy/bin/test-check-changed` | `cloud-mail/bin/`, `cloud-calendar/bin/`, `cloud-contacts/bin/` |
-| `icloud-for-omarchy/.githooks/pre-push` | `cloud-calendar/.githooks/`, `cloud-contacts/.githooks/` |
+| `icloud-for-omarchy/sessiond/src/agent_skill.rs` | `cloud-mail/crates/cloudmail/src/`, `omacloud/crates/omacloud/src/` |
+| `icloud-for-omarchy/photos/src/recall_client.rs` | `cloud-mail/crates/cloudmail-gtk/src/` |
+| `icloud-for-omarchy/bin/check-changed` | `cloud-mail/bin/` |
+| `icloud-for-omarchy/bin/test-check-changed` | `cloud-mail/bin/` |
 
-The last three are what `bin/check --changed` stands on: the selector, its test
-and the push hook that asks for it. Each repository's rules stay its own
-(`bin/check-changed.rules` and `.cases`). Cloud Mail's hook also releases a
-pushed version tag, and Omacloud has a selector and a hook of its own design, so
-those are not copies. lastbook-for-omarchy has the selector and its test as
+The last two are what `bin/check --changed` stands on: the selector and its
+test. Each repository's rules stay its own (`bin/check-changed.rules` and
+`.cases`), and so does each push hook. Omacloud has a selector of its own
+design, so it has no copies of these. lastbook-for-omarchy has the selector and its test as
 they are here but keeps no record, so nothing checks its copies: copy them there
 by hand when they change.
 
-`bin/check-shared-support` is itself identical in all five repositories; its
+`bin/check-shared-support` is itself identical in all three repositories; its
 canonical copy is in icloud-for-omarchy. `bin/check` runs it before product checks.
 It reads files only, compares available sibling copies byte for byte, and checks
 canonical SHA-256 digests in each product’s scoped `shared-support.json`.
@@ -59,7 +57,7 @@ To change a shared implementation:
    updated manifest with its product's source change.
 
 Changing the checker itself follows the same explicit copy/review process;
-copy the canonical script to all five repositories before normal checks.
+copy the canonical script to all three repositories before normal checks.
 Checker code drift is reported as `Checker sync mismatch`; support file drift
 is reported separately as a product source copy/digest mismatch.
 `icloud-for-omarchy/tests/test_shared_support.py` tests drift detection, standalone
@@ -68,4 +66,6 @@ checks, missing files and digest recording using disposable fixture checkouts.
 Cloud Tasks, which shared Python support files, was retired on 2026-11-14 for
 `icloud-reminders` in icloud-for-omarchy. Cloud Contacts was retired the same
 day and came back on 2026-11-18 as a Rust app that shows iCloud and Google
-contacts side by side; it shares `agent_skill.rs` again.
+contacts side by side; it shared `agent_skill.rs` again. Cloud Calendar and Cloud Contacts
+were retired on 2026-12-06 for `icloud calendar` and `icloud contacts`; the push hook,
+which only they shared with icloud-for-omarchy, is no longer a shared file.
