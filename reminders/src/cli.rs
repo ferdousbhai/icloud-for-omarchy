@@ -95,7 +95,7 @@ Exit codes: 0 ok; 1 any failure, or a sync whose folder step reported a
 problem (the data says which: folder.restored, folder.warnings). The error's
 code says what failed:
   usage                 bad arguments
-  sign_in_required      run icloud-session sign-in
+  sign_in_required      run icloud auth sign-in
   session_rejected      iCloud keeps refusing the session although
                         icloud-sessiond still holds it: sign in again
   left_icloud           the reminders left iCloud on this computer: change

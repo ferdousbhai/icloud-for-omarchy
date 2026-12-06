@@ -1,4 +1,4 @@
-//! `icloud open` and `icloud schema`.
+//! `icloud open` and `icloud schema`, and (from `auth.rs`) `icloud skill` and `icloud leave`.
 
 use crate::schema::Effect::Read;
 use crate::schema::{App, Record};
@@ -7,6 +7,10 @@ pub const APP: App = App {
     name: "",
     base: &[],
     records: &[
+        super::auth::TOP[0],
+        super::auth::TOP[1],
+        super::auth::TOP[2],
+        super::auth::TOP[3],
         Record::new("open", Read)
             .local()
             .data("what `icloud <app> open <id>` prints: {id, url?, path?, opened: true}")

@@ -9,8 +9,8 @@
 //! daemon can confirm before it signs every app out. Find My wants its own
 //! session: the password entered again on icloud.com/find, a one-factor
 //! sign-in the daemon keeps apart ([`authorize_find_my`]), or makes itself
-//! from a password the user stored in the keyring (`icloud-session
-//! set-password`). Requests to the `findme` host carry that jar; without
+//! from a password the user stored in the keyring (`icloud auth
+//! password add`). Requests to the `findme` host carry that jar; without
 //! one, or on a 450 the daemon cannot answer with a new one, they return
 //! [`Error::FindMyAuthRequired`].
 //!
@@ -286,7 +286,7 @@ pub struct Status {
     /// for the password again since. False when the daemon predates it.
     pub find_my_authorized: bool,
     /// The Apple ID password is stored in the keyring, so the daemon
-    /// re-authorizes Find My by itself (`icloud-session set-password`).
+    /// re-authorizes Find My by itself (`icloud auth password add`).
     /// False when signed out, or when the daemon predates it.
     pub find_my_password_stored: bool,
     /// Why the account was last signed out, worded for a sign-in banner

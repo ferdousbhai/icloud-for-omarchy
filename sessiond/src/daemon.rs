@@ -864,7 +864,7 @@ impl Daemon {
         line.insert("signing_in".into(), now.signing_in.into());
         line.insert("expires_at".into(), now.expires_at.into());
         // The sign-in ended without the owner asking: false before anyone
-        // ever signed in, and after `icloud-session sign-out`.
+        // ever signed in, and after `icloud auth sign-out`.
         let ended = !now.signed_in && !now.sign_out_reason.is_empty() && now.sign_out_reason != SIGNED_OUT;
         line.insert("signed_out".into(), ended.into());
         if let Err(e) = icloud_app::bar::write("session", line) {
@@ -1780,7 +1780,7 @@ impl Daemon {
             Ok(()) => eprintln!("icloud-sessiond: signed in to Find My with the stored password"),
             Err(LoginError::Rejected) => eprintln!(
                 "icloud-sessiond: Apple refused the stored password for Find My; \
-                 not trying it again until it changes (icloud-session set-password)"
+                 not trying it again until it changes (icloud auth password add)"
             ),
             Err(LoginError::Failed(m)) => eprintln!("icloud-sessiond: Find My sign-in: {m}"),
         }
@@ -2611,7 +2611,7 @@ fn display_vars(environment: &str) -> Vec<(String, String)> {
 fn spawn_error(bin: &Path, e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::NotFound {
         format!(
-            "the sign-in window ({}) is not installed; reinstall icloud-session (sudo pacman -S icloud-session)",
+            "the sign-in window ({}) is not installed; reinstall icloud (sudo pacman -S icloud)",
             bin.display()
         )
     } else {

@@ -13,9 +13,22 @@ publish = false
 name = "icloud"
 path = "src/main.rs"
 
+# The sign-in's two programs, from icloud-sessiond's library: the D-Bus service (started by D-Bus activation) and
+# the sign-in window (Chromium, started and watched by sessiond/src/signin/; no toolkit is linked for it). They are
+# here, with `icloud`, because the one package installs the three and the daemon's tests run `icloud auth`.
+[[bin]]
+name = "icloud-sessiond"
+path = "src/bin/icloud-sessiond.rs"
+
+[[bin]]
+name = "icloud-session-signin"
+path = "src/bin/icloud-session-signin.rs"
+
 [dependencies]
 icloud-session = { workspace = true, features = ["clap"] }
 icloud-app.workspace = true
+# `icloud auth`, `icloud skill`, `icloud leave`: the sign-in daemon's commands, from its library.
+icloud-sessiond = { path = "../sessiond" }
 icloud-mail = { path = "../mail" }
 icloud-calendar = { path = "../calendar" }
 icloud-contacts = { path = "../contacts" }
@@ -23,6 +36,10 @@ clap.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# The daemon's tests (tests/daemon.rs, tests/leave.rs, tests/links.rs).
+rusqlite.workspace = true
+serde.workspace = true
+zbus.workspace = true
 # The apps' CLI tests (tests/<app>.rs) and the fakes they run (in each app's tests/ or examples/).
 base64.workspace = true
 url.workspace = true

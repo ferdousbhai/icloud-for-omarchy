@@ -2,7 +2,7 @@
 name = "icloud-drive"
 version.workspace = true
 edition.workspace = true
-description = "iCloud Drive for Omarchy: keeps ~/iCloud Drive in sync, over the shared icloud-session sign-in"
+description = "iCloud Drive for Omarchy: keeps ~/iCloud Drive in sync, over the one iCloud sign-in every app here shares"
 license.workspace = true
 repository.workspace = true
 publish = false

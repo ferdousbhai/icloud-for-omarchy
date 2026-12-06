@@ -4,7 +4,7 @@
   "Could not start signing in: {}": "Could not start signing in: {}",
   "Enter Password": "Enter Password",
   "Find My needs your Apple password": "Find My needs your Apple password",
-  "Find My needs your Apple password (to stop being asked: icloud-session set-password)": "Find My needs your Apple password (to stop being asked: icloud-session set-password)",
+  "Find My needs your Apple password (to stop being asked: icloud auth password add)": "Find My needs your Apple password (to stop being asked: icloud auth password add)",
   "Finish in the Apple window…": "Finish in the Apple window…",
   "Sign In": "Sign In",
   "Signed out of iCloud": "Signed out of iCloud",

@@ -306,7 +306,7 @@ fn signed_out_every_command_that_asks_icloud_says_to_sign_in() {
         let error = env.fails(args);
         assert_eq!(error["code"], "sign_in_required", "{args:?}: {error}");
         assert!(
-            error["hint"].as_str().unwrap().contains("icloud-session sign-in"),
+            error["hint"].as_str().unwrap().contains("icloud auth sign-in"),
             "{args:?}: {error}"
         );
     }
@@ -315,7 +315,7 @@ fn signed_out_every_command_that_asks_icloud_says_to_sign_in() {
     assert_eq!((code(&out), stdout(&out).as_str()), (1, ""));
     let said = stderr(&out);
     assert!(
-        said.starts_with("error: sign in to iCloud required") && said.contains("hint: run `icloud-session sign-in`"),
+        said.starts_with("error: sign in to iCloud required") && said.contains("hint: run `icloud auth sign-in`"),
         "{said}"
     );
     // Signed in again, the same command answers.
@@ -1097,7 +1097,6 @@ fn help_and_version_work_for_every_command_and_the_binary_links_no_toolkit() {
             "libadwaita-1.",
             "libssl.",
             "libcrypto.",
-            "libsqlite3.",
             "libdbus-1.",
             "libz.",
         ],

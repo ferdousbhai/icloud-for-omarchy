@@ -116,9 +116,9 @@ mod tests {
     /// The desktop entry is named by the class the window asks the browser for.
     #[test]
     fn the_desktop_entry_is_the_window_s_name() {
-        let entry = include_str!("../../data/icloud-session.desktop");
+        let entry = include_str!("../../../sessiond/data/icloud-session.desktop");
         for line in [
-            "Exec=icloud-session sign-in",
+            "Exec=icloud auth sign-in",
             "StartupWMClass=icloud-session",
             "NoDisplay=true",
         ] {

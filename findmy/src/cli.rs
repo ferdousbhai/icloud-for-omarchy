@@ -59,8 +59,8 @@ Exit codes: 0 ok, 1 any failure. The error code tells failures apart:
   usage (also play-sound/lost-mode without --yes when nobody can be asked),
     ambiguous, not_found, not_cached (devices --cached before any device
     was heard of on this computer);
-  sign_in_required (icloud-session sign-in), find_my_auth_required
-    (icloud-session authorize-find-my), find_my_unavailable (Find My is not
+  sign_in_required (icloud auth sign-in), find_my_auth_required
+    (icloud auth sign-in --find-my), find_my_unavailable (Find My is not
     on for this Apple ID), session_rejected (iCloud keeps refusing the
     session although icloud-sessiond still holds it: sign in again);
   offline, network, session_service (icloud-sessiond unreachable),

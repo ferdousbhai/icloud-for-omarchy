@@ -1,6 +1,5 @@
-//! `icloud-session leave --dry-run`, run as the built binary (linked as
-//! `icloud-session`) with stand-ins for the apps and Omacloud on its PATH and
-//! HOME in a temp directory: each app's state, nothing changed.
+//! `icloud leave --dry-run`, run as the built binary with stand-ins for the apps' windows (which say an app is
+//! installed) and Omacloud, and HOME in a temp directory: each app's state, nothing changed.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -18,8 +17,8 @@ fn dry_run_lists_each_app_and_photos() {
     let tmp = tempfile::tempdir().unwrap();
     let (bin, home) = (tmp.path().join("bin"), tmp.path().join("home"));
     std::fs::create_dir_all(&bin).unwrap();
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_icloud-sessiond"), bin.join("icloud-session")).unwrap();
-    for app in ["icloud-notes", "icloud-photos"] {
+    // Notes and Photos are installed (their windows are there), Reminders is not.
+    for app in ["icloud-notes-app", "icloud-photos-app"] {
         script(&bin.join(app), "exit 1");
     }
     // Photos is in use (a catalog); Notes isn't (no cloned vault)
@@ -34,11 +33,14 @@ fn dry_run_lists_each_app_and_photos() {
             h = home.display()
         ),
     );
-    let out = Command::new(bin.join("icloud-session"))
+    let out = Command::new(env!("CARGO_BIN_EXE_icloud"))
         .args(["--quiet", "leave", "--dry-run"])
         .env_clear()
         .env("HOME", &home)
         .env("PATH", &bin)
+        .env("ICLOUD_NOTES_APP", bin.join("icloud-notes-app"))
+        .env("ICLOUD_PHOTOS_APP", bin.join("icloud-photos-app"))
+        .env("ICLOUD_REMINDERS_APP", bin.join("icloud-reminders-app"))
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
@@ -54,7 +56,8 @@ fn dry_run_lists_each_app_and_photos() {
     };
     assert_eq!(state("notes"), "not_used");
     assert_eq!(state("reminders"), "not_installed");
-    assert_eq!(state("drive"), "not_installed");
+    // iCloud Drive's commands are all in `icloud`: no ~/iCloud Drive, nothing to leave.
+    assert_eq!(state("drive"), "not_used");
     assert_eq!(state("photos"), "ready");
     let photos = v["apps"]
         .as_array()

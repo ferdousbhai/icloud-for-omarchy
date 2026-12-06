@@ -1,6 +1,6 @@
 //! iCloud Mail the way icloud.com's own Mail app reaches it: its web services, with the signed-in
 //! iCloud web session icloud-sessiond holds. From cloud-mail v0.9.0 `crates/cloudmail-api/src/icloud.rs`.
-//! Nothing signs in here: when the session ends, `icloud-session sign-in` asks for the sign-in
+//! Nothing signs in here: when the session ends, `icloud auth sign-in` asks for the sign-in
 //! window. Advanced Data Protection doesn't cover Mail, so this works with it on.
 //!
 //! The protocol below is read from icloud.com's Mail app itself, build `2636Hotfix65`

@@ -68,7 +68,7 @@ restore or previews failing also exits 1 (the data lists each item with its erro
 so does status while signed out. The error code tells failures apart:
   usage (also delete without --yes when nobody can be asked), not_found,
   cancelled, error, io, http (a 5xx with a hint);
-  sign_in_required (icloud-session sign-in), photos_unavailable (iCloud
+  sign_in_required (icloud auth sign-in), photos_unavailable (iCloud
     Photos is not on for this Apple ID), session_rejected (iCloud keeps
     refusing the session although icloud-sessiond still holds it: sign in
     again);

@@ -1,26 +1,16 @@
 //! `icloud-sessiond`: the D-Bus user service that owns the iCloud session.
-//! Started by D-Bus activation; exits when idle.
-//!
-//! The same executable is the `icloud-session` CLI (src/cli.rs): the
-//! package installs it once, as icloud-sessiond, and links icloud-session
-//! to it, so the two share one copy of zbus, ureq and the rest.
+//! Started by D-Bus activation; exits when idle. Its commands are `icloud auth`
+//! (src/cli.rs, mounted by the `icloud` binary).
 
-use std::path::Path;
 use std::process::ExitCode;
 
-use icloud_sessiond::{cli, daemon};
+use icloud_sessiond::daemon;
 
 fn main() -> ExitCode {
-    let mut args = std::env::args_os();
-    let invoked_as = args.next();
-    if invoked_as
-        .as_deref()
-        .and_then(|a| Path::new(a).file_name())
-        .is_some_and(|name| name == "icloud-session")
-    {
-        return cli::main();
-    }
-    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     match args.first().map(String::as_str) {
         None => {}
         Some("-V" | "--version") => {

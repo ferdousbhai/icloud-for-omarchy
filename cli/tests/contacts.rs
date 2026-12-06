@@ -652,7 +652,7 @@ fn signed_out_fails_with_its_sign_in_hint() {
         let (exit, e) = env.fails(args);
         assert_eq!((exit, e["code"].as_str()), (1, Some("sign_in_required")), "{args:?}");
         let hint = e["hint"].as_str().unwrap();
-        assert!(hint.starts_with("run `icloud-session sign-in`"), "{hint}");
+        assert!(hint.starts_with("run `icloud auth sign-in`"), "{hint}");
     }
     let out = env.run(&["list", "--styled"]);
     assert_eq!((code(&out), stdout(&out).as_str()), (1, ""));

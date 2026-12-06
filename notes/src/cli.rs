@@ -1077,7 +1077,7 @@ fn status(b: &mut Backend) -> Done {
             } else if b.signed_in() {
                 format!("yes, as {}", b.apple_id())
             } else {
-                "no (icloud-session sign-in)".to_string()
+                "no (icloud auth sign-in)".to_string()
             }
         ),
         format!(

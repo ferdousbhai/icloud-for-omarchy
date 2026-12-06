@@ -2,25 +2,15 @@
 name = "icloud-sessiond"
 version.workspace = true
 edition.workspace = true
-description = "D-Bus service, sign-in window and CLI that own one iCloud web sign-in"
+description = "D-Bus service, sign-in window and `icloud auth` commands that own one iCloud web sign-in"
 license.workspace = true
 repository.workspace = true
 publish = false
 
 [lib]
-# The CLI's help text (src/cli.rs doc comments) has shell examples, not Rust.
+# The commands' help text (src/cli.rs doc comments) has shell examples, not Rust. Its two binaries, the daemon and
+# the sign-in window, are in the `icloud` package (cli/src/bin/), with the `icloud` command that mounts src/cli.rs.
 doctest = false
-
-# Also the icloud-session CLI, run by that name (the package links it).
-[[bin]]
-name = "icloud-sessiond"
-path = "src/main.rs"
-
-# The sign-in window: Chromium, started and watched by src/signin/. No toolkit
-# is linked for it.
-[[bin]]
-name = "icloud-session-signin"
-path = "src/bin/signin.rs"
 
 [dependencies]
 icloud-session = { workspace = true, features = ["clap"] }

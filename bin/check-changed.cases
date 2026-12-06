@@ -16,9 +16,9 @@ app/ui/src/i18n/en.json                                 => notes app-ui photos f
 app/ui/Cargo.toml                                       => notes app-ui photos findmy reminders qa-notes qa-photos qa-findmy qa-reminders packaging
 
 # A crate nothing links: its own tests, and its window's QA where it has one.
-sessiond/src/daemon.rs                                  => sessiond
-sessiond/tests/signin.rs                                => sessiond
-sessiond/src/agent_skill.rs                             => sessiond
+sessiond/src/daemon.rs                                  => sessiond cli
+sessiond/tests/signin.rs                                => sessiond cli
+sessiond/src/agent_skill.rs                             => sessiond cli
 notes/src/backend.rs                                    => notes qa-notes
 notes/src/bin/app/main.rs                               => notes qa-notes
 notes/tests/blackbox/sync.rs                            => notes qa-notes
@@ -42,7 +42,7 @@ cli/src/schema.rs                                       => cli
 cli/tests/mail.rs                                       => cli
 # Two apps in one change.
 notes/src/sync.rs photos/src/app.rs                     => notes photos qa-notes qa-photos
-drive/src/engine.rs sessiond/src/apple.rs AGENTS.md     => sessiond drive
+drive/src/engine.rs sessiond/src/apple.rs AGENTS.md     => sessiond drive cli
 
 # What Cargo does not know of: the engine Notes runs, the skill compiled into the daemon, the QA's runner, and what
 # the packaging and installer tests read (the pages, for their install command).
@@ -65,7 +65,7 @@ drive/Cargo.toml                                        => drive packaging
 notes-sync/Cargo.toml                                   => notes-sync notes qa-notes packaging
 session/Cargo.toml                                      => everything
 photos/data/icloud-photos.desktop                       => photos qa-photos packaging
-sessiond/data/icloud-session.desktop                    => sessiond packaging
+sessiond/data/icloud-session.desktop                    => sessiond cli packaging
 drive/data/icloud-drive.service                         => drive packaging
 packaging/PKGBUILD                                      => installer packaging
 install.sh                                              => installer packaging

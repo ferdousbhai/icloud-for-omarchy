@@ -406,7 +406,7 @@ fn find_my_password_needed_is_find_my_auth_required() {
     let tmp = tempfile::tempdir().unwrap();
     let out = styled_at(&answering(450), tmp.path(), &["devices"]);
     assert_eq!(code(&out), 1, "{}", stderr(&out));
-    assert!(stderr(&out).contains("authorize-find-my"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("sign-in --find-my"), "{}", stderr(&out));
 
     let out = run_at(&answering(450), tmp.path(), &["devices", "--json"]);
     let err = failure(&out);
@@ -418,7 +418,7 @@ fn find_my_password_needed_is_find_my_auth_required() {
         "{err}"
     );
     assert!(
-        err["error"]["hint"].as_str().unwrap().contains("authorize-find-my"),
+        err["error"]["hint"].as_str().unwrap().contains("sign-in --find-my"),
         "{err}"
     );
 }
@@ -477,15 +477,12 @@ fn signed_out_is_sign_in_required() {
     assert_eq!(code(&out), 1, "{}", stderr(&out));
     let err = stderr(&out);
     assert!(err.starts_with("error: sign in to iCloud required"), "{err}");
-    assert!(err.contains("\nhint: run `icloud-session sign-in`"), "{err}");
+    assert!(err.contains("\nhint: run `icloud auth sign-in`"), "{err}");
     let out = run_at(&answering(421), tmp.path(), &["devices"]);
     let err = failure(&out);
     assert_eq!(err["error"]["code"], "sign_in_required");
     assert!(
-        err["error"]["hint"]
-            .as_str()
-            .unwrap()
-            .contains("icloud-session sign-in"),
+        err["error"]["hint"].as_str().unwrap().contains("icloud auth sign-in"),
         "{err}"
     );
 }

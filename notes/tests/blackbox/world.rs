@@ -24,7 +24,7 @@ pub const DSID: &str = "1006081438";
 /// The account the engine's recorded iCloud answers (its cassettes) belong to.
 pub const CASSETTE_DSID: &str = "10000000001";
 
-pub const SIGN_IN_HINT: &str = "run `icloud-session sign-in` (a person signs in in the window)";
+pub const SIGN_IN_HINT: &str = "run `icloud auth sign-in` (a person signs in in the window)";
 pub const USAGE_HINT: &str = "run `icloud-notes --help`";
 
 /// How long one run of the binary may take: far longer than any command, so

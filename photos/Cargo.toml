@@ -2,7 +2,7 @@
 name = "icloud-photos"
 version.workspace = true
 edition.workspace = true
-description = "iCloud Photos for Omarchy: browse, download, upload and delete, over the shared icloud-session sign-in"
+description = "iCloud Photos for Omarchy: browse, download, upload and delete, over the one iCloud sign-in every app here shares"
 license.workspace = true
 repository.workspace = true
 publish = false

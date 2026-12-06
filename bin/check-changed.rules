@@ -25,7 +25,7 @@ session/*                                 everything  # icloud-session: every cr
 app/Cargo.toml                            everything  # icloud-app: every crate but icloud-session links it
 app/src/*                                 everything
 app/ui/*                                  app-ui notes photos findmy reminders qa-notes qa-photos qa-findmy qa-reminders  # icloud-app-ui: the four windows
-sessiond/*                                sessiond
+sessiond/*                                sessiond cli  # the `icloud` crate builds the daemon and the sign-in window from it, and runs `icloud auth`
 notes-sync/*                              notes-sync
 notes/*                                   notes qa-notes
 photos/*                                  photos qa-photos
@@ -39,7 +39,7 @@ cli/*                                     cli         # icloud: the one command,
 
 # What Cargo does not know of.
 notes-sync/*                              notes qa-notes  # Notes runs the engine as a separate process: its black-box suite drives the real one and reads tests/differential/cassettes, and the QA's stub engine hands on to it
-docs/skills/*                             sessiond    # sessiond/src/cli.rs compiles SKILL.md into `icloud-session skill`
+docs/skills/*                             sessiond cli  # sessiond/src/cli.rs compiles SKILL.md into `icloud skill show`
 README.md                                 installer   # the installer test holds every page's install command to install.sh's SHA-256
 docs/*.md                                 installer cli  # cli/src/tests.rs holds docs/CLI.md's command reference to `icloud schema --markdown`
 drive/README.md                           installer

@@ -38,7 +38,7 @@ fn find_my_title() -> String {
 }
 /// The same when no password is stored for the daemon to use by itself.
 fn find_my_title_hint() -> String {
-    tr("Find My needs your Apple password (to stop being asked: icloud-session set-password)")
+    tr("Find My needs your Apple password (to stop being asked: icloud auth password add)")
 }
 fn find_my_waiting() -> String {
     tr("Finish in the Apple window…")

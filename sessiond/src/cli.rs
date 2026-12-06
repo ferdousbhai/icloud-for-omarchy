@@ -1,246 +1,345 @@
-//! `icloud-session status | sign-in | authorize-find-my | set-password |
-//! forget-password | sign-out | validate | skill [install|remove] | leave`
+//! `icloud auth status | sign-in [--find-my] | sign-out | validate | password add | password delete`, and
+//! `icloud skill` and `icloud leave`: the sign-in's commands of the `icloud` binary (`cli/`), which mounts
+//! [`Cli`] as `auth` and runs it with [`run`].
 //!
-//! Talks to icloud-sessiond over D-Bus. Output follows the shared product
-//! contract ([`icloud_session::output`]): a short text rendering on a
-//! terminal, the JSON envelope `{"ok":true,"data","summary"}` when piped;
-//! `--json`/`--styled`/`--quiet` (only `data`, the bare status or
-//! webservices object)/`--ids-only`/`--count` choose. `skill` with no action
-//! prints the skill's Markdown as it is, in every mode.
+//! Talks to icloud-sessiond over D-Bus. Output follows the shared product contract
+//! ([`icloud_session::output`]); `icloud` handles the flags, `--dry-run` and `--yes` as docs/CLI.md's grammar has
+//! them. Every failure exits 1; the `code` says which failure it was:
 //!
-//! A failure is `{"ok":false,"error":{"code","message","hint"?}}` on one
-//! line of stderr in a machine mode, `error:`/`hint:` lines on stderr in text
-//! mode, so stdout only ever holds a result. Every failure exits 1, as every
-//! Omarchy command line does (`icloud_session::cli`); the `code` says which
-//! failure it was:
+//! - not signed in or credentials rejected: `sign_in_required`, `sign_in_not_completed`, `find_my_auth_required`,
+//!   `find_my_auth_not_completed`, `password_rejected` (Apple refused the password given to `password add`),
+//!   `session_rejected` (Apple keeps answering 401/421 although the daemon still holds the sign-in);
+//! - a service unavailable: `session_service` (the daemon or the session bus unreachable), `keyring_unavailable`,
+//!   `network`, `offline`, `bad_response`, `http` 5xx;
+//! - anything else: a failure the daemon reported (`error`), `io`, another `http`, `skill_unmanaged`.
 //!
-//! - `usage`;
-//! - not signed in or credentials rejected: `sign_in_required`,
-//!   `sign_in_not_completed`, `find_my_auth_required`,
-//!   `find_my_auth_not_completed`, `password_rejected` (Apple refused the
-//!   password given to `set-password`), `session_rejected` (Apple keeps
-//!   answering 401/421 although the daemon still holds the sign-in);
-//! - a service unavailable: `session_service` (the daemon or the session
-//!   bus unreachable), `keyring_unavailable`, `network`, `offline`,
-//!   `bad_response`, `http` 5xx;
-//! - anything else: a failure the daemon reported (`error`), `io`, another
-//!   `http`, `skill_unmanaged`.
-//!
-//! `status` while signed out prints its result and exits 1 too.
-//!
-//! Progress ("finish in the window", "checking the password") goes to stderr.
+//! `status` while signed out prints its result and exits 1 too. Progress ("finish in the window", "checking the
+//! password") goes to stderr.
 
 use std::io::{IsTerminal, Read};
-use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::Subcommand;
 use icloud_session::cli::EXIT_ERROR;
-use icloud_session::output::{self, CliError, FIND_MY_AUTH_HINT, OutputFlags, Response, SIGN_IN_HINT};
+use icloud_session::output::{self, CliError, FIND_MY_AUTH_HINT, Mode, Response, SIGN_IN_HINT};
 use icloud_session::{BUS_NAME, ERROR_PASSWORD_REJECTED, Error, INTERFACE, OBJECT_PATH, Session, Status};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-const AFTER_HELP: &str = "\
-Output: short text on a terminal, a JSON envelope {\"ok\":true,\"data\",\"summary\"} when piped.
---json forces the envelope, --styled text, --quiet prints only the data (the status object, or
-validate's {dsid, apple_id, webservices}), --ids-only the webservice keys (validate) or the
-paths (skill install/remove), --count their number. Flags combine: ids-only > count > quiet >
-json > styled. `skill` alone prints the skill's Markdown in every mode. A failure prints nothing on stdout:
-it is {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of stderr, or error:/hint:
-lines on stderr in text mode.
-
-Exit codes: 0 ok, 1 any failure (also `status` while signed out, which still prints the status).
-The error's code says which failure it was:
-  usage
-  not signed in or credentials rejected: sign_in_required, sign_in_not_completed,
-    find_my_auth_required, find_my_auth_not_completed, password_rejected, session_rejected
-  a service unavailable: session_service (icloud-sessiond unreachable),
-    keyring_unavailable, network, offline, bad_response, http 5xx
-  anything else: error (a failure icloud-sessiond reported), io, http 4xx, skill_unmanaged";
-
-#[derive(Parser)]
-#[command(
-    name = "icloud-session",
-    version,
-    about = "The one iCloud sign-in every app uses, through icloud-sessiond.",
-    after_help = AFTER_HELP
-)]
-struct Args {
-    #[command(flatten)]
-    out: OutputFlags,
+/// The one Apple sign-in every iCloud app here uses, held by icloud-sessiond
+#[derive(clap::Args, Debug)]
+pub struct Cli {
     #[command(subcommand)]
     command: Command,
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommand, Debug)]
 enum Command {
-    /// The daemon's properties.
+    /// The sign-in: signed_in, apple_id, full_name, dsid, expires_at, signing_in, find_my_authorized,
+    /// find_my_password_stored, sign_out_reason
     ///
-    /// The daemon's properties: signed_in, apple_id, full_name, dsid, expires_at (Unix
-    /// seconds; null for a sign-in without "Keep me signed in"), signing_in,
-    /// find_my_authorized, find_my_password_stored, sign_out_reason (why the
-    /// account was last signed out; null while signed in or never signed in).
-    /// Signed out, the status is still printed and the exit code is 1.
-    #[command(after_help = AFTER_HELP)]
+    /// expires_at is Unix seconds (null for a sign-in without "Keep me signed in"); sign_out_reason says why the
+    /// account was last signed out (null while signed in or never signed in). Signed out, the status is still
+    /// printed and the exit code is 1.
     Status,
-    /// Open the sign-in window and wait for it, then print status.
+    /// Open the sign-in window (Apple's page: password and 2FA, typed by a person) and wait for it
     ///
-    /// Opens the sign-in window (Apple's page: password and 2FA, typed by a
-    /// person) and waits until it closes, then prints status. Fails with
-    /// sign_in_not_completed (no status printed) when the window closed
-    /// without a sign-in.
-    #[command(after_help = AFTER_HELP)]
+    /// Waits until the window closes, then prints the status. Fails with sign_in_not_completed (no status printed)
+    /// when it closed without a sign-in. With --find-my, opens it on Find My, where Apple asks for the password
+    /// again: fails with find_my_auth_not_completed when Find My is still not authorized, and at once, with no
+    /// window (sign_in_required), when signed out.
     SignIn {
-        /// Print status at once instead; poll `status` until signing_in is false.
+        /// Authorize Find My (Apple asks for the password again) instead of signing in
+        #[arg(long)]
+        find_my: bool,
+        /// Print the status at once instead of waiting; poll `icloud auth status` until signing_in is false
         #[arg(long)]
         no_wait: bool,
-    },
-    /// Open the sign-in window on Find My's password page, then print status.
-    ///
-    /// Opens the sign-in window on Find My, where Apple asks for the password
-    /// again, and waits until it closes, then prints status. Fails with
-    /// find_my_auth_not_completed (no status printed) when Find My is still
-    /// not authorized, and at once, with no window (sign_in_required), when
-    /// signed out.
-    #[command(after_help = AFTER_HELP)]
-    AuthorizeFindMy {
-        /// Print status at once instead; poll `status` until signing_in is false.
+        /// Say that the window would open, and open nothing
         #[arg(long)]
-        no_wait: bool,
-    },
-    /// Store the Apple ID password so Find My re-authorizes by itself.
-    ///
-    /// Stores the Apple ID password in the keyring (GNOME Keyring), so the
-    /// daemon re-authorizes Find My by itself when it asks for the password
-    /// again, then prints status. The password is checked with a Find My
-    /// sign-in first and not stored when Apple refuses it
-    /// (password_rejected). When the check fails for another reason (Apple
-    /// unreachable, say) it is stored anyway and the failure reported. It is
-    /// read from the terminal without echo, or from stdin when that is not a
-    /// terminal, e.g. from a password manager:
-    ///
-    ///     bw get password "Apple ID" | icloud-session set-password
-    ///     op read "op://Private/Apple ID/password" | icloud-session set-password
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
-    SetPassword,
-    /// Remove the stored password from the keyring, then print status.
-    #[command(after_help = AFTER_HELP)]
-    ForgetPassword,
-    /// Forget the account and the sign-in window's profile, then print status.
-    ///
-    /// Forgets the account and the sign-in window's profile, then prints
-    /// status (a stored password stays until forget-password). Every iCloud
-    /// app is signed out.
-    #[command(after_help = AFTER_HELP)]
-    SignOut,
-    /// The session's webservices: {dsid, apple_id, webservices}.
-    ///
-    /// The session's webservices: {dsid, apple_id, webservices} (the daemon
-    /// validates first when older than 6 hours, and in the background when
-    /// older than 10 minutes). Fails with sign_in_required when Apple no
-    /// longer accepts the sign-in.
-    #[command(after_help = AFTER_HELP)]
-    Validate,
-    /// Print the agent skill for the iCloud tools, or install it for your coding agents.
-    ///
-    /// Prints the skill (SKILL.md, Markdown) built into icloud-session, as it is (in every
-    /// output mode). `install` copies it to ~/.agents/skills/icloud/ (Codex, Pi and others) and
-    /// links it into ~/.claude/skills/ when Claude Code is installed; `remove` removes what
-    /// install created. Only a copy icloud-session wrote (marked .managed-by-icloud-session) is
-    /// ever changed; a new release refreshes it.
-    /// Leave iCloud for Omacloud: Notes, Reminders, iCloud Drive and Photos at once, or those named.
-    ///
-    /// Optional, and for good on this computer. Checks Omacloud for every
-    /// folder first (nothing changes until all are ready), asks once (type
-    /// `leave`; elsewhere --yes, only when the person asked), then runs each
-    /// app's `leave` in turn; the first that fails stops the rest. Prints
-    /// {left: [{app, result}], skipped: [{app, why}], failed: {app, code,
-    /// message} or null}; exits with the failed app's code.
-    #[command(after_help = AFTER_HELP)]
-    Leave {
-        /// The apps to leave iCloud for [default: every one used here]
-        #[arg(value_enum)]
-        apps: Vec<crate::leave::App>,
-        /// Leave without asking: only when the person asked to leave iCloud for these
-        #[arg(long)]
-        yes: bool,
-        /// Say what each app's state is (ready, left, not_used, not_installed, or omacloud with its
-        /// code and hint) and change nothing: {apps: [{app, name, folder, state, code?, message?, hint?}]}
-        #[arg(long, conflicts_with = "yes")]
         dry_run: bool,
     },
-    #[command(after_help = AFTER_HELP)]
-    Skill {
-        #[command(subcommand)]
-        action: Option<SkillAction>,
+    /// Forget the account and the sign-in window's profile: every iCloud app is signed out
+    ///
+    /// Prints the status after. A stored password stays until `icloud auth password delete`.
+    SignOut {
+        /// Say what would be forgotten, and forget nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Whether Apple accepts the sign-in: {dsid, apple_id, webservices}
+    ///
+    /// The daemon validates first when older than 6 hours, and in the background when older than 10 minutes.
+    /// Fails with sign_in_required when Apple no longer accepts the sign-in.
+    Validate,
+    /// The Apple ID password kept in the keyring, with which Find My re-authorizes by itself
+    #[command(subcommand)]
+    Password(PasswordCommand),
+}
+
+#[derive(Subcommand, Debug)]
+enum PasswordCommand {
+    /// Store the Apple ID password in the keyring, so Find My re-authorizes by itself
+    ///
+    /// The password is checked with a Find My sign-in first and not stored when Apple refuses it
+    /// (password_rejected). When the check fails for another reason (Apple unreachable, say) it is stored anyway
+    /// and the failure reported. It is read from the terminal without echo, or from stdin when that is not a
+    /// terminal, e.g. from a password manager:
+    ///
+    ///     bw get password "Apple ID" | icloud auth password add
+    ///     op read "op://Private/Apple ID/password" | icloud auth password add
+    #[command(verbatim_doc_comment)]
+    Add {
+        /// Check that a password could be stored (signed in), read none and store nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove the stored password from the keyring, then print the status
+    Delete {
+        /// Remove it without asking: only when the person asked
+        #[arg(long)]
+        yes: bool,
+        /// Say what would be removed, and remove nothing
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
-#[derive(Subcommand)]
-enum SkillAction {
-    /// Install the skill, then print {paths, notices}.
-    Install,
-    /// Remove the installed skill and link, then print {paths, notices}.
-    Remove,
+/// `icloud skill`: the agent skill for the `icloud` command.
+#[derive(Subcommand, Debug)]
+pub enum SkillCommand {
+    /// Print the skill (SKILL.md, Markdown) as it is, in every output mode
+    Show,
+    /// Copy the skill to ~/.agents/skills/icloud/ and link it into ~/.claude/skills/ when Claude Code is here
+    ///
+    /// Only a copy `icloud` wrote (marked .managed-by-icloud) is ever changed; a new release refreshes it.
+    /// Prints {paths, notices}.
+    Install {
+        /// Say where it would go, and write nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove what `icloud skill install` made, then print {paths, notices}
+    Remove {
+        /// Say what would be removed, and remove nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+/// `icloud leave`'s arguments: every app's `leave` at once.
+#[derive(clap::Args, Debug)]
+pub struct LeaveArgs {
+    /// The apps to leave iCloud for [default: every one used here]
+    #[arg(value_enum)]
+    apps: Vec<crate::leave::App>,
+    /// Leave without asking: only when the person asked to leave iCloud for these
+    #[arg(long)]
+    yes: bool,
+    /// Say what each app's state is (ready, left, not_used, not_installed, or omacloud with its code and hint) and
+    /// change nothing: {apps: [{app, name, folder, state, code?, message?, hint?}]}
+    #[arg(long, conflicts_with = "yes")]
+    dry_run: bool,
 }
 
 const SKILL: crate::agent_skill::Skill = crate::agent_skill::Skill {
     name: "icloud",
     body: include_str!("../../docs/skills/icloud/SKILL.md"),
-    cli: "icloud-session",
+    cli: "icloud",
     version: env!("CARGO_PKG_VERSION"),
     adopts_legacy: false,
 };
 
+/// The skill as Markdown.
+pub const SKILL_BODY: &str = SKILL.body;
+
+/// What the releases before `icloud` marked their copy of the skill with: a copy so marked is this command's.
+const OLD_MARKER: &str = ".managed-by-icloud-session";
+
 type Outcome = Result<Response, CliError>;
 
-pub fn main() -> ExitCode {
-    let args = match output::parse::<Args>() {
-        Ok(args) => args,
-        Err(code) => return ExitCode::from(code),
-    };
-    let mode = args.out.mode();
+/// Refreshes an installed copy of the skill to this release's, as every run of `icloud` does.
+pub fn refresh_skill() {
     if let Some(home) = crate::agent_skill::home() {
+        adopt_old_copy(&home);
         crate::agent_skill::refresh(&home, &SKILL);
     }
-    let outcome = match args.command {
-        Command::Skill { action: None } => {
-            print!("{}", SKILL.body);
-            return ExitCode::SUCCESS;
-        }
-        Command::Skill { action: Some(action) } => skill(action),
-        Command::Leave {
-            apps, dry_run: true, ..
-        } => crate::leave::check(apps),
-        Command::Leave { apps, yes, .. } => crate::leave::run(mode, apps, yes),
-        // Signed out: the status is still the result, and the exit is 1 (as
-        // `icloud-photos status` and `icloud-notes status`), so `if
-        // icloud-session status` reads as "is signed in".
+}
+
+/// A copy the old `icloud-session` installed carries its marker: it becomes `icloud`'s.
+fn adopt_old_copy(home: &std::path::Path) {
+    let dir = home.join(".agents/skills").join(SKILL.name);
+    let old = dir.join(OLD_MARKER);
+    let real_dir = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
+    if real_dir && std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_file()) {
+        let _ = std::fs::rename(&old, dir.join(format!(".managed-by-{}", SKILL.cli)));
+    }
+}
+
+/// `icloud auth ...`.
+pub fn run(cli: Cli, _mode: Mode) -> Outcome {
+    match cli.command {
+        // Signed out: the status is still the result, and the exit is 1, so `if icloud auth status` reads as
+        // "is signed in".
         Command::Status => icloud_session::status()
             .map(|s| {
                 let exit = if s.signed_in { 0 } else { EXIT_ERROR };
                 status_response(&s, None).exit(exit)
             })
             .map_err(failure),
-        Command::SignIn { no_wait: true } => open_now(icloud_session::sign_in),
-        Command::SignIn { no_wait: false } => sign_in(),
-        Command::AuthorizeFindMy { no_wait: true } => open_now(icloud_session::authorize_find_my),
-        Command::AuthorizeFindMy { no_wait: false } => authorize_find_my(),
-        Command::SetPassword => set_password(),
-        Command::ForgetPassword => call_daemon("ForgetPassword", &())
-            .and_then(|()| icloud_session::status())
-            .map(|s| status_response(&s, Some("Removed the stored password from the keyring.")))
-            .map_err(failure),
-        Command::SignOut => icloud_session::sign_out()
+        Command::SignIn {
+            dry_run: true, find_my, ..
+        } => {
+            let s = icloud_session::status().map_err(failure)?;
+            let what = if find_my {
+                "Find My's password page"
+            } else {
+                "Apple's sign-in page"
+            };
+            Ok(dry_run(
+                format!("Would open the sign-in window on {what}; nothing was opened (dry run)"),
+                json_status(&s),
+            ))
+        }
+        Command::SignIn {
+            find_my: false,
+            no_wait: true,
+            ..
+        } => open_now(icloud_session::sign_in),
+        Command::SignIn { find_my: false, .. } => sign_in(),
+        Command::SignIn {
+            find_my: true,
+            no_wait: true,
+            ..
+        } => open_now(icloud_session::authorize_find_my),
+        Command::SignIn { find_my: true, .. } => authorize_find_my(),
+        Command::SignOut { dry_run: true } => {
+            let s = icloud_session::status().map_err(failure)?;
+            let who = s.apple_id.clone().filter(|_| s.signed_in);
+            let summary = match &who {
+                Some(who) => format!("Would sign {who} out of every iCloud app here; nothing changed (dry run)"),
+                None => "Not signed in: signing out would change nothing (dry run)".into(),
+            };
+            Ok(dry_run(summary, json_status(&s)))
+        }
+        Command::SignOut { dry_run: false } => icloud_session::sign_out()
             .and_then(|()| icloud_session::status())
             .map(|s| status_response(&s, Some("Signed out.")))
             .map_err(failure),
         Command::Validate => validate().map_err(failure),
+        Command::Password(PasswordCommand::Add { dry_run: true }) => {
+            let s = signed_in_status()?;
+            Ok(dry_run(
+                format!(
+                    "Would read the password, check it with a Find My sign-in and store it for {}; nothing read or stored (dry run)",
+                    s.apple_id.as_deref().unwrap_or_default()
+                ),
+                json_status(&s),
+            ))
+        }
+        Command::Password(PasswordCommand::Add { dry_run: false }) => set_password(),
+        Command::Password(PasswordCommand::Delete { dry_run: true, .. }) => {
+            let s = icloud_session::status().map_err(failure)?;
+            let summary = if s.find_my_password_stored {
+                "Would remove the stored password from the keyring; nothing removed (dry run)"
+            } else {
+                "No password is stored: nothing would be removed (dry run)"
+            };
+            Ok(dry_run(summary.into(), json_status(&s)))
+        }
+        Command::Password(PasswordCommand::Delete { yes, dry_run: false }) => {
+            icloud_app::cli::confirm(
+                _mode,
+                "icloud auth password delete",
+                yes,
+                "Remove the stored Apple ID password from the keyring? Find My will ask for it again.",
+            )?;
+            call_daemon("ForgetPassword", &())
+                .and_then(|()| icloud_session::status())
+                .map(|s| status_response(&s, Some("Removed the stored password from the keyring.")))
+                .map_err(failure)
+        }
+    }
+}
+
+fn json_status(s: &Status) -> serde_json::Value {
+    serde_json::to_value(s).unwrap_or_default()
+}
+
+/// What a `--dry-run` of the sign-in's commands prints: `{dry_run: true, status}`.
+fn dry_run(summary: String, status: serde_json::Value) -> Response {
+    Response::new(serde_json::json!({ "dry_run": true, "status": status }), summary)
+}
+
+/// `icloud skill ...`.
+pub fn skill(command: SkillCommand) -> Outcome {
+    let home = crate::agent_skill::home()
+        .ok_or_else(|| CliError::new("error", EXIT_ERROR, "no home directory to install the skill into"))?;
+    adopt_old_copy(&home);
+    let (result, done) = match command {
+        SkillCommand::Show => unreachable!("icloud prints the skill itself"),
+        SkillCommand::Install { dry_run: true } | SkillCommand::Remove { dry_run: true } => {
+            let install = matches!(command, SkillCommand::Install { .. });
+            let dir = home.join(".agents/skills").join(SKILL.name);
+            let mut paths = vec![dir.join("SKILL.md")];
+            if std::fs::symlink_metadata(home.join(".claude")).is_ok_and(|m| m.is_dir()) {
+                paths.push(home.join(".claude/skills").join(SKILL.name));
+            }
+            let verb = if install { "install" } else { "remove" };
+            let ids: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+            return Ok(Response::new(
+                serde_json::json!({ "dry_run": true, "paths": paths, "notices": [] }),
+                format!(
+                    "Would {verb} the icloud skill at {}; nothing changed (dry run)",
+                    ids.join(", ")
+                ),
+            )
+            .ids(ids));
+        }
+        SkillCommand::Install { .. } => (crate::agent_skill::install(&home, &SKILL), "Installed"),
+        SkillCommand::Remove { .. } => (crate::agent_skill::remove(&home, &SKILL), "Removed"),
     };
-    ExitCode::from(match outcome {
-        Ok(response) => response.print(mode),
-        Err(e) => e.report(mode),
-    })
+    let out = result.map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => CliError::new("skill_unmanaged", EXIT_ERROR, e.to_string())
+            .hint("move that path aside, then run `icloud skill install` again"),
+        _ => CliError::new("io", EXIT_ERROR, e.to_string()),
+    })?;
+    let ids: Vec<String> = out.paths.iter().map(|p| p.display().to_string()).collect();
+    let summary = match ids.len() {
+        0 => format!("{done} nothing: the icloud skill was already in that state"),
+        1 => format!("{done} the icloud skill: 1 path"),
+        n => format!("{done} the icloud skill: {n} paths"),
+    };
+    let mut human = vec![summary.clone()];
+    human.extend(ids.iter().map(|p| format!("  {p}")));
+    human.extend(out.notices.iter().map(|n| format!("note: {n}")));
+    let data = SkillOutcome {
+        paths: out.paths,
+        notices: out.notices,
+    };
+    Ok(Response::new(data, summary).human(human.join("\n")).ids(ids))
+}
+
+/// `icloud leave ...`.
+pub fn leave(args: LeaveArgs, mode: Mode) -> Outcome {
+    if args.dry_run {
+        crate::leave::check(args.apps)
+    } else {
+        crate::leave::run(mode, args.apps, args.yes)
+    }
+}
+
+/// The status, or `sign_in_required` when signed out.
+fn signed_in_status() -> Result<Status, CliError> {
+    let status = icloud_session::status().map_err(failure)?;
+    if status.signed_in && status.apple_id.is_some() {
+        return Ok(status);
+    }
+    Err(CliError::new(
+        "sign_in_required",
+        EXIT_ERROR,
+        "not signed in: the password is checked against the signed-in Apple ID",
+    )
+    .hint(SIGN_IN_HINT))
 }
 
 // ------------------------------------------------------------ rendering
@@ -274,7 +373,7 @@ fn status_lines(s: &Status) -> Vec<String> {
         lines.push(if s.find_my_authorized {
             "Find My: authorized".into()
         } else {
-            "Find My: not authorized (icloud-session authorize-find-my)".into()
+            "Find My: not authorized (icloud auth sign-in --find-my)".into()
         });
         lines.push(if s.find_my_password_stored {
             "Password: stored in the keyring (Find My re-authorizes itself)".into()
@@ -295,7 +394,7 @@ fn status_lines(s: &Status) -> Vec<String> {
 
 // ------------------------------------------------------------ commands
 
-const WINDOW_NOTE: &str = "icloud-session: finish in the \"Sign in to iCloud\" window (it may be on another workspace)";
+const WINDOW_NOTE: &str = "icloud auth: finish in the \"Sign in to iCloud\" window (it may be on another workspace)";
 
 /// Opens the window (unless one is open) and returns the status at once.
 fn open_now(open: fn() -> Result<(), Error>) -> Outcome {
@@ -307,7 +406,7 @@ fn open_now(open: fn() -> Result<(), Error>) -> Outcome {
     let s = run().map_err(failure)?;
     Ok(status_response(
         &s,
-        Some("Sign-in window opened; poll `icloud-session status` until signing_in is false."),
+        Some("Sign-in window opened; poll `icloud auth status` until signing_in is false."),
     ))
 }
 
@@ -324,7 +423,7 @@ fn sign_in() -> Outcome {
     // same way until the keyring answers.
     let hint = match &s.sign_out_reason {
         Some(reason) if reason.contains("keyring") => output::KEYRING_HINT,
-        _ => "run `icloud-session sign-in` again and finish in the window",
+        _ => "run `icloud auth sign-in` again and finish in the window",
     };
     Err(CliError::new("sign_in_not_completed", EXIT_ERROR, message).hint(hint))
 }
@@ -402,34 +501,6 @@ struct SkillOutcome {
     notices: Vec<String>,
 }
 
-fn skill(action: SkillAction) -> Outcome {
-    let home = crate::agent_skill::home()
-        .ok_or_else(|| CliError::new("error", EXIT_ERROR, "no home directory to install the skill into"))?;
-    let (result, done) = match action {
-        SkillAction::Install => (crate::agent_skill::install(&home, &SKILL), "Installed"),
-        SkillAction::Remove => (crate::agent_skill::remove(&home, &SKILL), "Removed"),
-    };
-    let out = result.map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => CliError::new("skill_unmanaged", EXIT_ERROR, e.to_string())
-            .hint("move that path aside, then run `icloud-session skill install` again"),
-        _ => CliError::new("io", EXIT_ERROR, e.to_string()),
-    })?;
-    let ids: Vec<String> = out.paths.iter().map(|p| p.display().to_string()).collect();
-    let summary = match ids.len() {
-        0 => format!("{done} nothing: the icloud skill was already in that state"),
-        1 => format!("{done} the icloud skill: 1 path"),
-        n => format!("{done} the icloud skill: {n} paths"),
-    };
-    let mut human = vec![summary.clone()];
-    human.extend(ids.iter().map(|p| format!("  {p}")));
-    human.extend(out.notices.iter().map(|n| format!("note: {n}")));
-    let data = SkillOutcome {
-        paths: out.paths,
-        notices: out.notices,
-    };
-    Ok(Response::new(data, summary).human(human.join("\n")).ids(ids))
-}
-
 // ------------------------------------------------------------ errors
 
 /// A client-library error as the contract's code, message and hint: the shared mapping ([`output::session_failure`]), plus
@@ -438,7 +509,7 @@ fn failure(e: Error) -> CliError {
     match e {
         Error::Daemon { name, message } if name == ERROR_PASSWORD_REJECTED => {
             CliError::new("password_rejected", EXIT_ERROR, message)
-                .hint("check the Apple ID password, then run `icloud-session set-password` again")
+                .hint("check the Apple ID password, then run `icloud auth password add` again")
         }
         e => output::session_failure(&e),
     }
@@ -449,15 +520,7 @@ fn failure(e: Error) -> CliError {
 type Secret = Zeroizing<String>;
 
 fn set_password() -> Outcome {
-    let status = icloud_session::status().map_err(failure)?;
-    let Some(apple_id) = status.apple_id.filter(|_| status.signed_in) else {
-        return Err(CliError::new(
-            "sign_in_required",
-            EXIT_ERROR,
-            "not signed in: the password is checked against the signed-in Apple ID",
-        )
-        .hint(SIGN_IN_HINT));
-    };
+    let apple_id = signed_in_status()?.apple_id.unwrap_or_default();
     let password = read_password(&apple_id).map_err(|m| CliError::new("error", EXIT_ERROR, m))?;
     if password.is_empty() {
         return Err(CliError::new(
@@ -466,7 +529,7 @@ fn set_password() -> Outcome {
             "the password is empty; nothing stored",
         ));
     }
-    eprintln!("icloud-session: checking the password with a Find My sign-in…");
+    eprintln!("icloud auth: checking the password with a Find My sign-in…");
     // The password travels to the daemon in the D-Bus message only.
     let result = call_daemon("SetPassword", &(password.as_str(),));
     drop(password);
@@ -476,7 +539,7 @@ fn set_password() -> Outcome {
         &s,
         Some(&format!(
             "Apple accepted the password; stored in the keyring for {apple_id}. Find My now \
-             re-authorizes itself (`icloud-session forget-password` to undo)."
+             re-authorizes itself (`icloud auth password delete` to undo)."
         )),
     ))
 }
@@ -525,8 +588,8 @@ mod tests {
 
     #[test]
     fn the_cli_definition_is_consistent() {
-        use clap::CommandFactory;
-        super::Args::command().debug_assert();
+        use clap::Args;
+        super::Cli::augment_args(clap::Command::new("auth")).debug_assert();
     }
 
     /// What this CLI adds to the shared table (`session_failure`, tested in

@@ -27,7 +27,7 @@ const FOOTER: &str = concat!(
     "that empties a note or drops an attachment's link need --yes, and so does a push or sync that\n",
     "would delete most of the vault.\n",
     "Exit codes: 0 on success, 1 on any failure; the error's code says which: usage, exists,\n",
-    "not_found, sign_in_required or session_rejected (icloud-session sign-in), not set up\n",
+    "not_found, sign_in_required or session_rejected (icloud auth sign-in), not set up\n",
     "(not_cloned, account_mismatch, ...), unavailable (offline, network, session_service:\n",
     "icloud-sessiond unreachable, sync_tool_missing, iCloud trouble). push --dry-run and diff\n",
     "report their changes in the result and exit 0. A failed sync, pull, push or clone (or the\n",

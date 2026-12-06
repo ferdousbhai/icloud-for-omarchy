@@ -92,7 +92,7 @@ fn status_signed_out_prints_its_data_and_exits_1() {
     let text = w.text(["status"]);
     assert_eq!(text.code, 1);
     assert!(
-        text.out.contains("\nSigned in:   no (icloud-session sign-in)\n"),
+        text.out.contains("\nSigned in:   no (icloud auth sign-in)\n"),
         "{text:#?}"
     );
 }

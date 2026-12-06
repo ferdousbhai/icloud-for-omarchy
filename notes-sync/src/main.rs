@@ -58,7 +58,7 @@ use icloud_session::output::{self, CliError, Mode, OutputFlags, Response};
                   Exit codes: 0 on success, 1 on any failure. The error's code says which: usage, \
                   ambiguous_tracked_file, already_cloned_directory, too_many_deletions (most of the vault's note \
                   files are gone, and push --yes deletes the notes); sign_in_required, session_rejected \
-                  (icloud-session sign-in); not_cloned_directory, account_mismatch, notes_unavailable, ... (not set \
+                  (icloud auth sign-in); not_cloned_directory, account_mismatch, notes_unavailable, ... (not set \
                   up for this account); untracked_file, unknown_version_snapshot (not found); offline, network, \
                   session_service, keyring_unavailable, bad_response, cloudkit_request_failed (a service \
                   unavailable or failing). status, push --dry-run and diff \

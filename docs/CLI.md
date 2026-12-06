@@ -1662,6 +1662,81 @@ Made by `icloud schema --markdown` from the parser and the records
 prints, so it cannot drift. `icloud schema` gives the same as JSON.
 
 <!-- icloud schema --markdown: start -->
+### icloud auth
+
+#### `icloud auth status`
+
+The sign-in: signed_in, apple_id, full_name, dsid, expires_at, signing_in, find_my_authorized, find_my_password_stored, sign_out_reason
+
+effect: read; works without the sign-in.
+
+- data: `status = {signed_in, apple_id, full_name, dsid, expires_at (Unix seconds, or null), signing_in, find_my_authorized, find_my_password_stored, sign_out_reason}; signed out, the same data and exit 1`
+- errors: `error`, `keyring_unavailable`, `session_service`, `usage`
+
+#### `icloud auth sign-in`
+
+Open the sign-in window (Apple's page: password and 2FA, typed by a person) and wait for it
+
+effect: write; works without the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--find-my` | boolean |  | Authorize Find My (Apple asks for the password again) instead of signing in |
+| `--no-wait` | boolean |  | Print the status at once instead of waiting; poll `icloud auth status` until signing_in is false |
+| `--dry-run` | boolean |  | Say that the window would open, and open nothing |
+
+- data: `status, once the window closed (with --no-wait, at once); --dry-run: {dry_run: true, status}`
+- errors: `error`, `find_my_auth_not_completed`, `keyring_unavailable`, `session_service`, `sign_in_not_completed`, `sign_in_required`, `usage`
+
+#### `icloud auth sign-out`
+
+Forget the account and the sign-in window's profile: every iCloud app is signed out
+
+effect: write; works without the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dry-run` | boolean |  | Say what would be forgotten, and forget nothing |
+
+- data: `status, signed out; --dry-run: {dry_run: true, status}`
+- errors: `error`, `keyring_unavailable`, `session_service`, `usage`
+
+#### `icloud auth validate`
+
+Whether Apple accepts the sign-in: {dsid, apple_id, webservices}
+
+effect: read; needs the sign-in.
+
+- data: `{dsid, apple_id, webservices: {name: url}}; --ids-only the webservices' names`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud auth password add`
+
+Store the Apple ID password in the keyring, so Find My re-authorizes by itself
+
+effect: write; needs the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dry-run` | boolean |  | Check that a password could be stored (signed in), read none and store nothing |
+
+- data: `status, with find_my_password_stored; --dry-run: {dry_run: true, status}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `password_rejected`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud auth password delete`
+
+Remove the stored password from the keyring, then print the status
+
+effect: delete; works without the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--yes` | boolean |  | Remove it without asking: only when the person asked |
+| `--dry-run` | boolean |  | Say what would be removed, and remove nothing |
+
+- data: `status, with find_my_password_stored false; --dry-run: {dry_run: true, status}`
+- errors: `cancelled`, `error`, `keyring_unavailable`, `session_service`, `usage`
+
 ### icloud mail
 
 #### `icloud mail list`
@@ -2354,6 +2429,60 @@ effect: read; works without the sign-in.
 
 - data: `what `icloud <app> open <id>` prints: {id, url?, path?, opened: true}`
 - errors: `error`, `not_found`, `usage`
+
+### icloud skill
+
+#### `icloud skill show`
+
+Print the skill (SKILL.md, Markdown) as it is, in every output mode
+
+effect: read; works without the sign-in.
+
+- data: `the skill's Markdown itself, in every output mode (no envelope)`
+- errors: `usage`
+
+#### `icloud skill install`
+
+Copy the skill to ~/.agents/skills/icloud/ and link it into ~/.claude/skills/ when Claude Code is here
+
+effect: write; works without the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dry-run` | boolean |  | Say where it would go, and write nothing |
+
+- data: `{paths, notices}; --ids-only the paths; --dry-run: {dry_run: true, paths, notices}`
+- errors: `error`, `io`, `skill_unmanaged`, `usage`
+
+#### `icloud skill remove`
+
+Remove what `icloud skill install` made, then print {paths, notices}
+
+effect: write; works without the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dry-run` | boolean |  | Say what would be removed, and remove nothing |
+
+- data: `{paths, notices}; --ids-only the paths; --dry-run: {dry_run: true, paths, notices}`
+- errors: `error`, `io`, `skill_unmanaged`, `usage`
+
+### icloud leave
+
+#### `icloud leave`
+
+Leave iCloud for Omacloud: Notes, Reminders, iCloud Drive and Photos at once, or those named
+
+effect: write; works without the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `APPS` | notes \| reminders \| drive \| photos, repeatable |  | The apps to leave iCloud for [default: every one used here] |
+| `--yes` | boolean |  | Leave without asking: only when the person asked to leave iCloud for these |
+| `--dry-run` | boolean |  | Say what each app's state is (ready, left, not_used, not_installed, or omacloud with its code and hint) and change nothing: {apps: [{app, name, folder, state, code?, message?, hint?}]} |
+
+- data: `{left: [{app, result}], skipped: [{app, why}], failed: {app, code, message} or null}; --dry-run: {apps: [{app, name, folder, state: ready|left|not_used|not_installed|omacloud, code?, message?, hint?}]}`
+- errors: `cancelled`, `error`, `not_found`, `omacloud_<code>`, `omacloud_folder_off`, `omacloud_missing`, `omacloud_not_set_up`, `usage`
 
 ### icloud schema
 

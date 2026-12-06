@@ -17,7 +17,7 @@ fn background(w: &World, env: &[(&str, &str)]) -> (i32, String) {
 }
 
 const RAN: &str = "$ icloud-notes-sync --quiet background --every 900\n";
-const HINT: &str = "run `icloud-session sign-in` (a person signs in in the window)";
+const HINT: &str = "run `icloud auth sign-in` (a person signs in in the window)";
 
 #[test]
 fn a_vault_that_is_not_cloned_is_nothing_to_sync() {

@@ -131,7 +131,7 @@ progress() {
 }
 # The shared wording (icloud_session::output).
 sign_in_message='sign in to iCloud required'
-sign_in_hint='run `icloud-session sign-in` (a person signs in in the window)'
+sign_in_hint='run `icloud auth sign-in` (a person signs in in the window)'
 rejected_message='Apple refused the iCloud session although icloud-sessiond still holds it (HTTP 401)'
 refused_message='Notes/Big.md: server rejected the delete: BAD_REQUEST'
 refused_result='{"dryRun":false,"pushed":0,"entries":[{"kind":"delete","file":"Notes/Big.md","resolution":"ready","outcome":{"succeeded":false,"message":"'"$refused_message"'"}}],"unchanged":1,"notices":[]}'

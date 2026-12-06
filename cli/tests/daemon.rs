@@ -21,18 +21,9 @@ use zbus::blocking::Connection;
 const DSID: &str = "12345";
 const DAEMON: &str = env!("CARGO_BIN_EXE_icloud-sessiond");
 
-/// The CLI: the daemon's executable run as `icloud-session`, through a
-/// symlink as the package installs it.
+/// The command line: `icloud`, whose `auth`, `skill` and `leave` talk to the daemon.
 fn cli_bin() -> &'static Path {
-    static CLI: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    CLI.get_or_init(|| {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let link = dir.join("icloud-session");
-        let _ = fs::remove_file(&link);
-        std::os::unix::fs::symlink(DAEMON, &link).unwrap();
-        link
-    })
+    Path::new(env!("CARGO_BIN_EXE_icloud"))
 }
 
 fn now() -> u64 {
@@ -500,7 +491,7 @@ exec '{DAEMON}' "$@""#,
     /// `status`'s data: its envelope is printed whether signed in (exit 0)
     /// or not (exit 1).
     fn cli_status(&self) -> Value {
-        let out = self.cli(&["status"]);
+        let out = self.cli(&["auth", "status"]);
         let data = envelope_data(&out.stdout);
         let want = if data["signed_in"] == true { 0 } else { 1 };
         assert_eq!(out.status.code(), Some(want), "{data}");
@@ -1220,7 +1211,7 @@ fn apple_ending_the_session_says_why_until_a_sign_in_even_across_a_restart() {
     assert_eq!(change.sign_out_reason.as_deref(), Some(SESSION_ENDED));
     assert_eq!(prop::<String>(&conn, "SignOutReason"), SESSION_ENDED);
     assert_eq!(sign_in_required_message(&conn), SESSION_ENDED);
-    let out = env.cli(&["validate", "--json"]);
+    let out = env.cli(&["auth", "validate", "--json"]);
     assert_eq!(out.status.code(), Some(1));
     let err = machine_error(&out);
     assert_eq!(
@@ -1405,7 +1396,7 @@ fn a_sign_in_that_cannot_be_kept_says_why() {
     });
     // The keyring refuses the session: a directory where its file goes.
     fs::create_dir(env.secrets_path()).unwrap();
-    let out = env.cli(&["sign-in", "--json"]);
+    let out = env.cli(&["auth", "sign-in", "--json"]);
     assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
     let err = machine_error(&out);
     assert_eq!(err["error"]["code"], "sign_in_not_completed", "{err}");
@@ -1430,15 +1421,15 @@ fn a_sign_in_that_cannot_be_kept_says_why() {
         seed: false,
         ..Default::default()
     });
-    let err = machine_error(&env.cli(&["sign-in", "--json"]));
+    let err = machine_error(&env.cli(&["auth", "sign-in", "--json"]));
     assert_eq!(err["error"]["code"], "sign_in_not_completed", "{err}");
     let message = err["error"]["message"].as_str().unwrap();
     assert!(
-        message.contains("is not installed; reinstall icloud-session"),
+        message.contains("is not installed; reinstall icloud (sudo pacman -S icloud)"),
         "{message}"
     );
     assert_eq!(
-        err["error"]["hint"], "run `icloud-session sign-in` again and finish in the window",
+        err["error"]["hint"], "run `icloud auth sign-in` again and finish in the window",
         "{err}"
     );
 }
@@ -2016,7 +2007,7 @@ fn one_executable_answers_to_both_names() {
     };
     let v = env!("CARGO_PKG_VERSION");
     assert_eq!(version(Path::new(DAEMON)), format!("icloud-sessiond {v}\n"));
-    assert_eq!(version(cli_bin()), format!("icloud-session {v}\n"));
+    assert_eq!(version(cli_bin()), format!("icloud {v}\n"));
     // Run as the daemon it takes no commands; as the CLI it does. A stray
     // argument is a failure like any other, exit 1, with its usage on stderr.
     let out = Command::new(DAEMON).arg("status").env_clear().output().unwrap();
@@ -2042,11 +2033,11 @@ fn cli_status_validate_sign_in_and_sign_out() {
     });
 
     // Signed out: the status is still printed, with exit 1.
-    let out = env.cli(&["status"]);
+    let out = env.cli(&["auth", "status"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stderr.is_empty());
     let status = envelope_data(&out.stdout);
-    let quiet: Value = serde_json::from_slice(&env.cli(&["status", "--quiet"]).stdout).unwrap();
+    let quiet: Value = serde_json::from_slice(&env.cli(&["auth", "status", "--quiet"]).stdout).unwrap();
     assert_eq!(quiet, status);
     assert_eq!(
         status,
@@ -2056,7 +2047,7 @@ fn cli_status_validate_sign_in_and_sign_out() {
     // A machine-mode error is one JSON document on one line of stderr,
     // nothing on stdout, and exit 1, in every machine mode (piped is one).
     for mode in [&[][..], &["--json"], &["--quiet"], &["--count"], &["--ids-only"]] {
-        let out = env.cli(&[&["validate"], mode].concat());
+        let out = env.cli(&[&["auth", "validate"], mode].concat());
         assert_eq!(out.status.code(), Some(1), "{mode:?}");
         assert_eq!(String::from_utf8_lossy(&out.stderr).lines().count(), 1, "{mode:?}");
         let err = machine_error(&out);
@@ -2064,30 +2055,25 @@ fn cli_status_validate_sign_in_and_sign_out() {
         let mut keys: Vec<_> = err["error"].as_object().unwrap().keys().cloned().collect();
         keys.sort();
         assert_eq!(keys, ["code", "hint", "message"], "{err}");
-        assert!(
-            err["error"]["hint"]
-                .as_str()
-                .unwrap()
-                .contains("icloud-session sign-in")
-        );
+        assert!(err["error"]["hint"].as_str().unwrap().contains("icloud auth sign-in"));
     }
     // Text mode: error:/hint: lines on stderr, nothing on stdout.
-    let out = env.cli(&["validate", "--styled"]);
+    let out = env.cli(&["auth", "validate", "--styled"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(out.stdout.is_empty());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.starts_with("error: sign in to iCloud required"), "{stderr}");
-    assert!(stderr.contains("\nhint: run `icloud-session sign-in`"), "{stderr}");
-    let out = env.cli(&["status", "--styled"]);
+    assert!(stderr.contains("\nhint: run `icloud auth sign-in`"), "{stderr}");
+    let out = env.cli(&["auth", "status", "--styled"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "Not signed in\n");
 
-    let status = env.cli_data(&["sign-in"]);
+    let status = env.cli_data(&["auth", "sign-in"]);
     assert_eq!(status["signed_in"], true);
     assert_eq!(status["dsid"], DSID);
 
     // Piped: the envelope; --quiet: only its data, the bare object.
-    let out = env.cli(&["validate"]);
+    let out = env.cli(&["auth", "validate"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let envelope: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(
@@ -2097,32 +2083,32 @@ fn cli_status_validate_sign_in_and_sign_out() {
     let v = envelope_data(&out.stdout);
     assert_eq!(v["dsid"], DSID);
     assert_eq!(v["webservices"]["findme"], findme_url(&server.url));
-    let quiet: Value = serde_json::from_slice(&env.cli(&["validate", "--quiet"]).stdout).unwrap();
+    let quiet: Value = serde_json::from_slice(&env.cli(&["auth", "validate", "--quiet"]).stdout).unwrap();
     assert_eq!(quiet, v);
-    let quiet: Value = serde_json::from_slice(&env.cli(&["--quiet", "status"]).stdout).unwrap();
-    assert_eq!(quiet, env.cli_data(&["status"]));
+    let quiet: Value = serde_json::from_slice(&env.cli(&["--quiet", "auth", "status"]).stdout).unwrap();
+    assert_eq!(quiet, env.cli_data(&["auth", "status"]));
     assert_eq!(quiet["signed_in"], true);
     // --ids-only: the webservice keys, sorted; --count: how many.
     let mut keys: Vec<String> = v["webservices"].as_object().unwrap().keys().cloned().collect();
     keys.sort();
-    let ids = String::from_utf8(env.cli(&["validate", "--ids-only"]).stdout).unwrap();
+    let ids = String::from_utf8(env.cli(&["auth", "validate", "--ids-only"]).stdout).unwrap();
     assert_eq!(ids.lines().collect::<Vec<_>>(), keys);
-    let count = String::from_utf8(env.cli(&["validate", "--count"]).stdout).unwrap();
+    let count = String::from_utf8(env.cli(&["auth", "validate", "--count"]).stdout).unwrap();
     assert_eq!(count.trim(), keys.len().to_string());
     // Text: who, and the services.
-    let text = String::from_utf8(env.cli(&["validate", "--styled"]).stdout).unwrap();
+    let text = String::from_utf8(env.cli(&["auth", "validate", "--styled"]).stdout).unwrap();
     assert!(
         text.starts_with(&format!("Apple ID: someone@example.com (dsid {DSID})\nServices: ")),
         "{text}"
     );
-    let text = String::from_utf8(env.cli(&["status", "--styled"]).stdout).unwrap();
+    let text = String::from_utf8(env.cli(&["auth", "status", "--styled"]).stdout).unwrap();
     assert!(text.starts_with("Signed in as someone@example.com"), "{text}");
     assert!(text.contains("Find My: not authorized"), "{text}");
     assert!(text.contains("Password: not stored"), "{text}");
 
     // A window that closes without Find My's session: exit 1, the JSON code
     // telling it from a sign-in, and only the error, on stderr.
-    let out = env.cli(&["authorize-find-my", "--json"]);
+    let out = env.cli(&["auth", "sign-in", "--find-my", "--json"]);
     assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
     let err = machine_error(&out);
     assert_eq!(err["error"]["code"], "find_my_auth_not_completed");
@@ -2134,20 +2120,20 @@ fn cli_status_validate_sign_in_and_sign_out() {
         "{err}"
     );
     assert!(
-        err["error"]["hint"].as_str().unwrap().contains("authorize-find-my"),
+        err["error"]["hint"].as_str().unwrap().contains("sign-in --find-my"),
         "{err}"
     );
 
-    let out = env.cli(&["sign-out"]);
+    let out = env.cli(&["auth", "sign-out"]);
     assert!(out.status.success());
     let envelope: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(envelope["summary"], "Signed out.");
     assert_eq!(envelope["data"]["signed_in"], false);
-    let out = env.cli(&["sign-out", "--styled"]);
+    let out = env.cli(&["auth", "sign-out", "--styled"]);
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("Signed out.\nNot signed in"));
 
     // --no-wait opens the window and answers at once; status shows the rest.
-    let _ = env.cli_data(&["sign-in", "--no-wait"]);
+    let _ = env.cli_data(&["auth", "sign-in", "--no-wait"]);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let status = env.cli_status();
@@ -2162,28 +2148,33 @@ fn cli_status_validate_sign_in_and_sign_out() {
     }
 
     assert_eq!(env.cli(&["bogus"]).status.code(), Some(1));
-    let out = env.cli(&["--json", "sign-in", "--later"]);
+    let out = env.cli(&["--json", "auth", "sign-in", "--later"]);
     assert_eq!(out.status.code(), Some(1));
     let err = machine_error(&out);
     assert_eq!(err["error"]["code"], "usage");
     assert!(err["error"]["hint"].as_str().unwrap().contains("--help"), "{err}");
-    // The password managers' own CLIs pipe into set-password instead.
-    assert_eq!(env.cli(&["set-password", "--from-bitwarden"]).status.code(), Some(1));
+    // The password managers' own CLIs pipe into `auth password add` instead.
+    assert_eq!(
+        env.cli(&["auth", "password", "add", "--from-bitwarden"]).status.code(),
+        Some(1)
+    );
     // Every command has its own --help.
     for cmd in [
-        "status",
-        "sign-in",
-        "authorize-find-my",
-        "set-password",
-        "forget-password",
-        "sign-out",
-        "validate",
+        &["status"][..],
+        &["sign-in"],
+        &["sign-out"],
+        &["validate"],
+        &["password", "add"],
+        &["password", "delete"],
     ] {
-        let out = env.cli(&[cmd, "--help"]);
-        assert!(out.status.success(), "{cmd} --help");
+        let out = env.cli(&[&["auth"], cmd, &["--help"]].concat());
+        assert!(out.status.success(), "{cmd:?} --help");
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(text.contains(&format!("Usage: icloud-session {cmd}")), "{text}");
-        assert!(text.contains("Exit codes"), "{text}");
+        assert!(
+            text.contains(&format!("Usage: icloud auth {}", cmd.join(" "))),
+            "{text}"
+        );
+        assert!(text.contains("error codes"), "{text}");
     }
 }
 
@@ -2647,11 +2638,11 @@ fn a_keyring_that_cannot_be_read_holds_back_the_session_until_it_can() {
 
     // The CLI: a required service unavailable, exit 1 and keyring_unavailable, whether through the
     // client library (validate) or a direct daemon call (set-password).
-    let out = env.cli(&["validate", "--json"]);
+    let out = env.cli(&["auth", "validate", "--json"]);
     assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
     let err = machine_error(&out);
     assert_eq!(err["error"]["code"], "keyring_unavailable", "{err}");
-    let out = env.cli_with(&["set-password", "--json"], "pw\n", &[]);
+    let out = env.cli_with(&["auth", "password", "add", "--json"], "pw\n", &[]);
     assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
     let err = machine_error(&out);
     assert_eq!(err["error"]["code"], "keyring_unavailable", "{err}");
@@ -2938,7 +2929,7 @@ fn cli_sign_in_ends_when_the_daemon_dies() {
         ..Default::default()
     });
     let mut cli = Command::new(cli_bin())
-        .arg("sign-in")
+        .args(["auth", "sign-in"])
         .env_clear()
         .env("DBUS_SESSION_BUS_ADDRESS", &env.address)
         .stdout(Stdio::piped())
@@ -2957,7 +2948,7 @@ fn cli_sign_in_ends_when_the_daemon_dies() {
         }
         if started.elapsed() > Duration::from_secs(5) {
             let _ = cli.kill();
-            panic!("icloud-session sign-in still waiting after the daemon died");
+            panic!("icloud auth sign-in still waiting after the daemon died");
         }
         thread::sleep(Duration::from_millis(25));
     };
@@ -3268,7 +3259,7 @@ fn authorize_find_my_keeps_a_separate_jar_until_a_450() {
 
     // The CLI authorizes again; signing out forgets it.
     *accepted.lock().unwrap() = "fmip2".into();
-    let printed = env.cli_data(&["authorize-find-my"]);
+    let printed = env.cli_data(&["auth", "sign-in", "--find-my"]);
     assert_eq!(printed["find_my_authorized"], true);
     assert_eq!(printed["signing_in"], false);
     s.post_json(&init, &json!({})).unwrap();
@@ -3350,12 +3341,12 @@ fn authorize_find_my_while_signed_out_opens_no_window() {
         icloud_session::authorize_find_my_on(&conn),
         Err(Error::SignInRequired)
     ));
-    let out = env.cli(&["authorize-find-my", "--json"]);
+    let out = env.cli(&["auth", "sign-in", "--find-my", "--json"]);
     assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
     let err = machine_error(&out);
     assert_eq!(err["error"]["code"], "sign_in_required", "{err}");
     assert_eq!(err["error"]["hint"], icloud_session::output::SIGN_IN_HINT, "{err}");
-    let err = machine_error(&env.cli(&["authorize-find-my", "--no-wait", "--json"]));
+    let err = machine_error(&env.cli(&["auth", "sign-in", "--find-my", "--no-wait", "--json"]));
     assert_eq!(err["error"]["code"], "sign_in_required", "{err}");
     assert!(!prop::<bool>(&conn, "SigningIn"));
     assert!(!dir.path().join("count").exists(), "no window run");
@@ -3843,19 +3834,25 @@ fn a_wrong_stored_password_falls_back_to_the_manual_path_without_a_loop() {
 
     // set-password with the wrong one: refused, nothing stored.
     // Credentials rejected: exit 1, code password_rejected.
-    let out = env.cli_with(&["set-password", "--json"], "also wrong\n", &[]);
+    let out = env.cli_with(&["auth", "password", "add", "--json"], "also wrong\n", &[]);
     assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
     let err = machine_error(&out);
     assert_eq!(err["error"]["code"], "password_rejected", "{err}");
     assert!(err["error"]["message"].as_str().unwrap().contains("refused"), "{err}");
-    assert!(err["error"]["hint"].as_str().unwrap().contains("set-password"), "{err}");
+    assert!(
+        err["error"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("icloud auth password add"),
+        "{err}"
+    );
     assert_eq!(env.secrets()[0]["secret"], "wrong");
     assert!(!String::from_utf8_lossy(&out.stderr).contains("also wrong"));
     assert!(!String::from_utf8_lossy(&out.stdout).contains("also wrong"));
 
     // set-password with the right one (stdin, not a terminal): verified
     // with a sign-in, stored, and Find My authorized by it.
-    let out = env.cli_with(&["set-password"], &format!("{PASSWORD}\n"), &[]);
+    let out = env.cli_with(&["auth", "password", "add"], &format!("{PASSWORD}\n"), &[]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let printed = envelope_data(&out.stdout);
     assert_eq!(printed["find_my_password_stored"], true);
@@ -3877,7 +3874,7 @@ fn a_wrong_stored_password_falls_back_to_the_manual_path_without_a_loop() {
     // password: it is stored anyway, and the failure reported.
     autofill.set_good("changed on Apple's side too");
     autofill.set_failing(true);
-    let out = env.cli_with(&["set-password"], "changed on Apple's side too\n", &[]);
+    let out = env.cli_with(&["auth", "password", "add"], "changed on Apple's side too\n", &[]);
     // A failure the daemon reports is exit 1, not an unreachable daemon.
     assert_eq!(out.status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
     let err = machine_error(&out);
@@ -3947,10 +3944,10 @@ fn sign_out_keeps_the_stored_password_and_forget_password_removes_it() {
     assert!(!prop::<bool>(&conn, "FindMyPasswordStored"), "false while signed out");
     assert_eq!(env.secrets()[0]["secret"], PASSWORD, "the user's, kept");
     // Signed out: set-password has no account to check it against.
-    let out = env.cli_with(&["set-password"], PASSWORD, &[]);
+    let out = env.cli_with(&["auth", "password", "add"], PASSWORD, &[]);
     assert_eq!(out.status.code(), Some(1));
 
-    let printed = env.cli_data(&["forget-password"]);
+    let printed = env.cli_data(&["auth", "password", "delete", "--yes"]);
     assert_eq!(env.secrets(), json!([]));
     assert_eq!(printed["find_my_password_stored"], false);
     assert_eq!(autofill.runs(), 0);
@@ -3961,7 +3958,7 @@ fn forget_password_while_signed_in_stops_automatic_sign_in() {
     let (_accepted, server) = accepting("auto1");
     let (env, conn, autofill) = stored_password_env(&server, Some(PASSWORD));
     let watch = changes(&conn);
-    let out = env.cli(&["forget-password"]);
+    let out = env.cli(&["auth", "password", "delete", "--yes"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     watch.until("FindMyPasswordStored false", |s| !s.find_my_password_stored);
     let s = Session::connect_on(&conn).unwrap();
@@ -3980,7 +3977,7 @@ fn the_call_that_starts_the_daemon_already_sees_the_stored_password() {
         ..Default::default()
     });
     env.store_password(PASSWORD);
-    let printed = env.cli_data(&["status"]);
+    let printed = env.cli_data(&["auth", "status"]);
     assert_eq!(printed["signed_in"], true, "{printed}");
     assert_eq!(printed["find_my_password_stored"], true, "{printed}");
 }
@@ -4004,20 +4001,25 @@ fn an_unreachable_daemon_is_session_service() {
     // No session bus at all.
     let dir = tempfile::tempdir().unwrap();
     let nobus = format!("unix:path={}", dir.path().join("no-bus").display());
-    for cmd in ["status", "validate", "forget-password", "sign-out"] {
-        let (code, err) = cli_error_at(&nobus, &[cmd]);
-        assert_eq!(code, Some(1), "{cmd}: {err}");
-        assert_eq!(err["error"]["code"], "session_service", "{cmd}: {err}");
+    for cmd in [
+        &["status"][..],
+        &["validate"],
+        &["password", "delete", "--yes"],
+        &["sign-out"],
+    ] {
+        let (code, err) = cli_error_at(&nobus, &[&["auth"], cmd].concat());
+        assert_eq!(code, Some(1), "{cmd:?}: {err}");
+        assert_eq!(err["error"]["code"], "session_service", "{cmd:?}: {err}");
     }
     // A bus that cannot start the daemon.
     let env = Env::start(Opts {
         exec: "/bin/false",
         ..Default::default()
     });
-    for cmd in ["status", "forget-password"] {
-        let (code, err) = cli_error_at(&env.address, &[cmd]);
-        assert_eq!(code, Some(1), "{cmd}: {err}");
-        assert_eq!(err["error"]["code"], "session_service", "{cmd}: {err}");
+    for cmd in [&["status"][..], &["password", "delete", "--yes"]] {
+        let (code, err) = cli_error_at(&env.address, &[&["auth"], cmd].concat());
+        assert_eq!(code, Some(1), "{cmd:?}: {err}");
+        assert_eq!(err["error"]["code"], "session_service", "{cmd:?}: {err}");
     }
 }
 
@@ -4032,12 +4034,27 @@ fn skill_prints_the_markdown_and_install_remove_report_paths() {
             .output()
             .unwrap()
     };
-    // `skill` alone: the Markdown as it is, even piped.
-    let out = run(&["skill"]);
+    // `skill show`: the Markdown as it is, even piped.
+    let out = run(&["skill", "show"]);
     assert!(out.status.success());
     let body = String::from_utf8(out.stdout).unwrap();
     assert!(body.starts_with("---\n"), "{body}");
-    assert_eq!(String::from_utf8(run(&["skill", "--json"]).stdout).unwrap(), body);
+    assert_eq!(
+        String::from_utf8(run(&["skill", "show", "--json"]).stdout).unwrap(),
+        body
+    );
+
+    // A dry run says where it would go and writes nothing.
+    let out = run(&["skill", "install", "--dry-run"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(envelope_data(&out.stdout)["dry_run"], true);
+    assert!(!home.path().join(".agents").exists());
+
+    // A copy the old `icloud-session` installed is this command's: install refreshes it.
+    let old = home.path().join(".agents/skills/icloud");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("SKILL.md"), "old").unwrap();
+    fs::write(old.join(".managed-by-icloud-session"), "old marker").unwrap();
 
     let out = run(&["skill", "install"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -5559,4 +5576,39 @@ fi"#,
             }
         }
     }
+}
+
+/// A dry run changes nothing, and removing the password asks, or needs --yes where nobody can be asked.
+#[test]
+fn dry_runs_change_nothing_and_a_delete_needs_yes() {
+    let server = apple();
+    let env = Env::start(Opts {
+        setup_url: &server.url,
+        ..Default::default()
+    });
+    env.store_password("pw");
+    assert_eq!(env.cli_status()["signed_in"], true);
+    for args in [
+        &["auth", "sign-out", "--dry-run"][..],
+        &["auth", "sign-in", "--dry-run"],
+        &["auth", "password", "delete", "--dry-run"],
+        &["auth", "password", "add", "--dry-run"],
+    ] {
+        let data = env.cli_data(args);
+        assert_eq!(data["dry_run"], true, "{args:?}: {data}");
+        assert_eq!(data["status"]["signed_in"], true, "{args:?}: {data}");
+    }
+    let status = env.cli_status();
+    assert_eq!(
+        (&status["signed_in"], &status["signing_in"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(status["find_my_password_stored"], true);
+
+    let err = machine_error(&env.cli(&["auth", "password", "delete"]));
+    assert_eq!(err["error"]["code"], "usage", "{err}");
+    assert!(err["error"]["hint"].as_str().unwrap().contains("--yes"), "{err}");
+    assert_eq!(env.cli_status()["find_my_password_stored"], true);
+    let data = env.cli_data(&["auth", "password", "delete", "--yes"]);
+    assert_eq!(data["find_my_password_stored"], false, "{data}");
 }

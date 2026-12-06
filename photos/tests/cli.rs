@@ -1626,7 +1626,7 @@ fn a_sign_in_that_lapses_part_way_keeps_the_report_and_exits_1() {
     assert_eq!(r.code, 1, "{}", r.stderr);
     assert_eq!(r.stdout.trim(), format!("{}\trestored", ids[1]));
     assert!(
-        r.stderr.starts_with("error:") && r.stderr.contains("\nhint: run `icloud-session sign-in`"),
+        r.stderr.starts_with("error:") && r.stderr.contains("\nhint: run `icloud auth sign-in`"),
         "{}",
         r.stderr
     );
@@ -1698,7 +1698,7 @@ fn signed_out_is_sign_in_required_until_sign_in() {
         assert_eq!(r.code, 1, "{args:?}: {}", r.stderr);
         assert!(r.stdout.is_empty(), "{args:?}: {}", r.stdout);
         assert!(
-            r.stderr.starts_with("error:") && r.stderr.contains("\nhint: run `icloud-session sign-in`"),
+            r.stderr.starts_with("error:") && r.stderr.contains("\nhint: run `icloud auth sign-in`"),
             "{}",
             r.stderr
         );
@@ -1708,10 +1708,7 @@ fn signed_out_is_sign_in_required_until_sign_in() {
     let err = error_doc(&r);
     assert_eq!(err["error"]["code"], "sign_in_required");
     assert!(
-        err["error"]["hint"]
-            .as_str()
-            .unwrap()
-            .contains("icloud-session sign-in"),
+        err["error"]["hint"].as_str().unwrap().contains("icloud auth sign-in"),
         "{err}"
     );
     assert!(

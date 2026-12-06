@@ -687,7 +687,7 @@ fn what_is_not_there_and_a_failing_icloud_are_told_apart() {
     ] {
         let e = h.fails(args, "sign_in_required");
         assert!(
-            e["hint"].as_str().unwrap().contains("icloud-session sign-in"),
+            e["hint"].as_str().unwrap().contains("icloud auth sign-in"),
             "{args:?}: {e}"
         );
     }
@@ -1334,21 +1334,4 @@ fn every_command_has_help_that_states_the_contract() {
     // No command, or one there is not, is a usage error and asks iCloud nothing.
     h.fails(&["frobnicate"], "usage");
     assert!(h.mail.state.lock().unwrap().log.is_empty());
-}
-
-/// What the loader lists for the binary (`LD_TRACE_LOADED_OBJECTS`, which runs nothing of it): the C library and
-/// what comes with it, so no OpenSSL, no sqlite and no toolkit.
-#[test]
-fn the_binary_links_nothing_beyond_the_c_library() {
-    let out = Command::new("/usr/bin/env")
-        .args(["LD_TRACE_LOADED_OBJECTS=1", BIN])
-        .output()
-        .unwrap();
-    let text = stdout(&out);
-    assert!(text.contains("libc.so"), "{text}");
-    for line in text.lines() {
-        let name = line.split_whitespace().next().unwrap_or_default();
-        let known = ["linux-vdso", "libc.so", "libgcc_s.so", "libm.so", "ld-linux", "/lib"];
-        assert!(known.iter().any(|k| name.contains(k)), "{name} is linked: {text}");
-    }
 }

@@ -1533,15 +1533,12 @@ fn signed_out_or_offline_sync_fails_with_its_code_and_leaves_the_files() {
     *env.state.signed_out.lock().unwrap() = true;
     let (exit, err) = env.fails(&["sync"]);
     assert_eq!((exit, &err["code"]), (1, &json!("sign_in_required")), "{err}");
-    assert!(
-        err["hint"].as_str().unwrap().contains("icloud-session sign-in"),
-        "{err}"
-    );
+    assert!(err["hint"].as_str().unwrap().contains("icloud auth sign-in"), "{err}");
     let out = env.run(&["sync", "--styled"]);
     assert_eq!((code(&out), stdout(&out).as_str()), (1, ""));
     let err = stderr(&out);
     assert!(
-        err.starts_with("error: sign in to iCloud required") && err.contains("hint: run `icloud-session sign-in`"),
+        err.starts_with("error: sign in to iCloud required") && err.contains("hint: run `icloud auth sign-in`"),
         "{err}"
     );
     *env.state.signed_out.lock().unwrap() = false;

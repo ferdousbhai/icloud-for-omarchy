@@ -41,7 +41,7 @@ as JSON; `icloud schema mail.list` one of them.";
 #[command(
     name = "icloud",
     version,
-    about = "iCloud on Omarchy from the command line: Mail, Calendar, Contacts and the sign-in",
+    about = "iCloud on Omarchy from the command line: the sign-in, Mail, Calendar, Contacts, Notes, Reminders, iCloud Drive, Photos and Find My",
     after_help = AFTER_HELP
 )]
 struct Args {
@@ -53,6 +53,7 @@ struct Args {
 
 #[derive(Subcommand)]
 enum App {
+    Auth(icloud_sessiond::cli::Cli),
     Mail(icloud_mail::cli::Cli),
     Calendar(icloud_calendar::cli::Cli),
     Contacts(icloud_contacts::cli::Cli),
@@ -67,6 +68,16 @@ enum App {
         #[arg(value_name = "APP:ID")]
         reference: String,
     },
+    /// The agent skill for `icloud`: print it, or install it for the coding agents here
+    #[command(subcommand)]
+    Skill(icloud_sessiond::cli::SkillCommand),
+    /// Leave iCloud for Omacloud: Notes, Reminders, iCloud Drive and Photos at once, or those named
+    ///
+    /// Optional, and for good on this computer. Checks Omacloud for every folder first (nothing changes until all
+    /// are ready), asks once (type `leave`; elsewhere --yes, only when the person asked), then runs each app's
+    /// `icloud <app> leave` in turn; the first that fails stops the rest. Prints {left: [{app, result}], skipped:
+    /// [{app, why}], failed: {app, code, message} or null}; exits 1 when one failed.
+    Leave(icloud_sessiond::cli::LeaveArgs),
     /// Every command as JSON: its options, effect, output shape and error codes
     ///
     /// With PATH (`mail.list`, or `mail` for an app's), only those commands.
@@ -211,7 +222,19 @@ fn run(argv: Vec<OsString>) -> u8 {
             return echo(&path, cmd, m).print(mode);
         }
     }
+    icloud_sessiond::cli::refresh_skill();
+    let finish = |outcome: Result<Response, CliError>| match outcome {
+        Ok(response) => response.print(mode),
+        Err(e) => e.report(mode),
+    };
     match args.app {
+        App::Auth(cli) => finish(icloud_sessiond::cli::run(cli, mode)),
+        App::Skill(icloud_sessiond::cli::SkillCommand::Show) => {
+            print!("{}", icloud_sessiond::cli::SKILL_BODY);
+            EXIT_OK
+        }
+        App::Skill(command) => finish(icloud_sessiond::cli::skill(command)),
+        App::Leave(args) => finish(icloud_sessiond::cli::leave(args, mode)),
         App::Mail(cli) => icloud_mail::cli::run(cli, mode),
         App::Calendar(cli) => icloud_calendar::cli::run(cli, mode),
         App::Contacts(cli) => icloud_contacts::cli::run(cli, mode),

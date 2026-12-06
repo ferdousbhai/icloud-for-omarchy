@@ -386,7 +386,7 @@ impl<'a> ErrorEnvelope<'a> {
 
 /// A failure, rendered according to the [`Mode`], always on stderr: the
 /// contract error object on one line for a machine, `error:`/`hint:` lines
-/// for a person. Put the remediation (``run `icloud-session sign-in` ``) in
+/// for a person. Put the remediation (``run `icloud auth sign-in` ``) in
 /// the hint, not the message. Its process exits 1, whatever the kind: `code`
 /// is the stable name of the kind (`usage`, `not_found`, `sign_in_required`,
 /// …) a caller branches on.
@@ -467,10 +467,10 @@ pub fn error_line(stderr: &[u8]) -> Option<Value> {
 // from these.
 
 /// The hint for `sign_in_required` and `session_rejected`.
-pub const SIGN_IN_HINT: &str = "run `icloud-session sign-in` (a person signs in in the window)";
+pub const SIGN_IN_HINT: &str = "run `icloud auth sign-in` (a person signs in in the window)";
 /// The hint for `find_my_auth_required`.
 pub const FIND_MY_AUTH_HINT: &str =
-    "run `icloud-session authorize-find-my` (to stop being asked: `icloud-session set-password`)";
+    "run `icloud auth sign-in --find-my` (to stop being asked: `icloud auth password add`)";
 /// The hint for `session_service` (icloud-sessiond unreachable).
 pub const SESSION_SERVICE_HINT: &str = "check that icloud-sessiond is installed and the D-Bus session bus is running";
 /// The hint for `offline` and `network`.

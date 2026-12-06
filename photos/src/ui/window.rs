@@ -1069,7 +1069,7 @@ fn about(window: &gtk::ApplicationWindow) {
         &tr("Photos"),
         env!("CARGO_PKG_VERSION"),
         &tr(
-            "Browse, download, upload and delete your iCloud photos, over the shared icloud-session sign-in.\n\nBy Ferdous Bhai. MIT License.",
+            "Browse, download, upload and delete your iCloud photos, over the one iCloud sign-in every app here shares.\n\nBy Ferdous Bhai. MIT License.",
         ),
         Some("https://github.com/ferdousbhai/icloud-for-omarchy"),
     );

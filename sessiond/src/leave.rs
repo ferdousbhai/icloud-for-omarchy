@@ -1,4 +1,4 @@
-//! `icloud-session leave [notes|reminders|drive|photos ...] [--yes]`: every app's
+//! `icloud leave [notes|reminders|drive|photos ...] [--yes]`: every app's
 //! `leave` at once (see `icloud_app::leave`). Optional, like each app's:
 //! nothing offers it, a person types `leave` once for all of them, and
 //! `--yes` is for when they asked.
@@ -45,7 +45,7 @@ impl App {
         }
     }
 
-    /// The command, and the data directory its left record is in.
+    /// The app's package name, and the data directory its left record is in.
     fn bin(self) -> &'static str {
         match self {
             App::Notes => "icloud-notes",
@@ -67,7 +67,7 @@ impl App {
 
     /// Why it has nothing to leave here, if it hasn't.
     fn not_in_use(self, home: &std::path::Path) -> Option<&'static str> {
-        if !on_path(self.bin()) {
+        if !self.installed() {
             return Some("not installed");
         }
         let used = match self {
@@ -81,20 +81,29 @@ impl App {
     }
 }
 
-/// Photos' library folder, as `icloud-photos status` gives it (its
+impl App {
+    /// Whether the app's package is here: its window (Notes, Reminders, Photos), found where `icloud <app> open`
+    /// finds it. iCloud Drive has none: its commands, `leave` among them, are all in `icloud`.
+    fn installed(self) -> bool {
+        self == App::Drive || icloud_app::cli::app_binary(self.bin()).is_file()
+    }
+}
+
+/// `icloud`, to run an app's own `leave` and `status`.
+fn icloud() -> PathBuf {
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("icloud"))
+}
+
+/// Photos' library folder, as `icloud photos status` gives it (its
 /// preferences, else the XDG Pictures folder); ~/Pictures if it can't say.
 fn photos_library(home: &std::path::Path) -> PathBuf {
-    Command::new("icloud-photos")
-        .args(["--quiet", "status"])
+    Command::new(icloud())
+        .args(["--quiet", "photos", "status"])
         .output()
         .ok()
         .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
         .and_then(|v| v["library_dir"].as_str().map(PathBuf::from))
         .unwrap_or_else(|| home.join("Pictures"))
-}
-
-fn on_path(bin: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
 }
 
 #[derive(Serialize)]
@@ -261,14 +270,20 @@ pub fn run(mode: Mode, apps: Vec<App>, yes: bool) -> Result<Response, CliError> 
     Ok(Response::new(json!({ "left": left, "skipped": skipped, "failed": failed }), summary).exit(exit))
 }
 
-/// `icloud-<app> leave --yes --json`, its envelope's data or error. The
+/// `icloud <app> leave --yes --json`, its envelope's data or error. The
 /// envelope is on stdout when it succeeded; a failure leaves stdout empty and
 /// puts its error object on the last line of stderr, whose `code` is kept.
 fn run_one(app: App) -> Result<Value, CliError> {
-    let out = Command::new(app.bin())
-        .args(["leave", "--yes", "--json"])
+    let out = Command::new(icloud())
+        .args(["--json", app.word(), "leave", "--yes"])
         .output()
-        .map_err(|e| CliError::new("error", EXIT_ERROR, format!("{} did not run: {e}", app.bin())))?;
+        .map_err(|e| {
+            CliError::new(
+                "error",
+                EXIT_ERROR,
+                format!("icloud {} leave did not run: {e}", app.word()),
+            )
+        })?;
     let answer = match output::error_line(&out.stderr) {
         Some(error) if !out.status.success() => Ok(error),
         _ => serde_json::from_slice::<Value>(&out.stdout),
@@ -278,8 +293,8 @@ fn run_one(app: App) -> Result<Value, CliError> {
             "error",
             EXIT_ERROR,
             format!(
-                "{} leave gave no answer: {}",
-                app.bin(),
+                "icloud {} leave gave no answer: {}",
+                app.word(),
                 String::from_utf8_lossy(&out.stderr).trim()
             ),
         )

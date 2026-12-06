@@ -935,7 +935,7 @@ fn status(paths: &Paths) -> Result<Response, CliError> {
         format!("Last sync: {}", last_sync.as_deref().unwrap_or("never")),
     ];
     match signed_in {
-        Some(false) => text.push("Not signed in to iCloud: run `icloud-session sign-in`".to_string()),
+        Some(false) => text.push("Not signed in to iCloud: run `icloud auth sign-in`".to_string()),
         None => text.push("Sign-in state unknown: icloud-sessiond did not answer".to_string()),
         Some(true) => {}
     }
