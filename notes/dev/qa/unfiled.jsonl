@@ -1,0 +1,43 @@
+# Notes, the default folder, as Apple's apps show it: right after All Notes and before the folders, open on the notes
+# outside any folder alone. It is not renamed or deleted; a note moved to it leaves its folder, and a note made with
+# All Notes open goes into it. The window then closes; the .after beside this checks where the notes are on disk.
+{"do":"wait","role":"list-item","name":"Notes","visible":true}
+{"do":"wait","role":"label","name":"Ready.","visible":true}
+{"do":"key","keys":"Down"}
+{"do":"key","keys":"Right"}
+{"do":"wait","role":"list-item","name":"Trip ideas","visible":true}
+{"do":"wait","role":"list-item","name":"Groceries","visible":true}
+{"do":"wait","role":"list-item","name":"Pancakes","visible":false}
+{"do":"wait","role":"list-item","name":"Quarterly plan","visible":false}
+{"do":"shot","path":"unfiled.png"}
+
+# Rename and delete do nothing on it.
+{"do":"action","name":"win.rename-folder"}
+{"do":"action","name":"win.delete-folder"}
+{"do":"wait","dialog":null}
+
+# A note of Work moved to Notes: Notes is what the move offers first.
+{"do":"key","keys":"Down"}
+{"do":"key","keys":"Down"}
+{"do":"key","keys":"Down"}
+{"do":"key","keys":"Down"}
+{"do":"key","keys":"Right"}
+{"do":"wait","role":"list-item","name":"Quarterly plan","visible":true}
+{"do":"key","keys":"Down"}
+{"do":"wait","role":"text-box","name":"Note","text":"Quarterly plan\nship the one-pane sidebar\n"}
+{"do":"action","name":"win.move-note"}
+{"do":"wait","dialog":"Move note"}
+{"do":"wait","role":"label","name":"Notes","in":{"role":"dialog","name":"Move note"},"visible":true}
+{"do":"click","role":"button","name":"Move"}
+{"do":"wait","dialog":null}
+
+# Made with All Notes open: in Notes.
+{"do":"click","role":"list-item","name":"All Notes"}
+{"do":"action","name":"win.new-note"}
+{"do":"wait","dialog":"New note"}
+{"do":"type","role":"text-box","name":"Note title","text":"Fresh"}
+{"do":"key","keys":"Return"}
+{"do":"wait","dialog":null}
+{"do":"wait","role":"text-box","name":"Note","focused":true}
+{"do":"close"}
+{"do":"wait","role":"button","name":"never there"}

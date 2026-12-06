@@ -2,7 +2,8 @@
 //! the result the Qt app's C++ gave, which this port was held to before the
 //! C++ went: the merge of unsaved edits, the editor's characters, the
 //! sidebar tree and the rest of the pure logic. The results stay as they
-//! were, to the byte.
+//! were, to the byte. The last cases, of the "Notes" entry (`.`, the notes
+//! outside any folder, since 0.18), are this port's own: the C++ had none.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -72,6 +73,8 @@ fn row_json(row: &Row<AnyNote>) -> Value {
             .unwrap()
             .clone(),
     };
+    // A note's row says where it is listed: its own directory, or "Notes".
+    out.insert("folder".into(), json!(row.folder));
     out.insert("kind".into(), json!(if row.note.is_some() { "note" } else { "folder" }));
     out.insert("depth".into(), json!(row.depth));
     out.insert("count".into(), json!(row.count));

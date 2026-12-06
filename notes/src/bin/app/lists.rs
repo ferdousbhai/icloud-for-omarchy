@@ -9,6 +9,7 @@ use std::rc::Rc;
 use gtk::{gdk, glib, prelude::*};
 use icloud_notes::backend::Backend;
 use icloud_notes::notetree::{self, TreeNote};
+use icloud_notes::{UNFILED, join_path};
 use omui::icons::name;
 use omui::tr;
 
@@ -24,13 +25,13 @@ pub enum Item {
     },
 }
 
-/// A folder's label: its last part, as the user named it, or All Notes for
-/// the vault itself.
+/// A folder's label: its last part, as the user named it, All Notes for
+/// the vault itself, or Notes for the notes outside any folder.
 pub fn folder_label(folder: &str) -> String {
-    if folder.is_empty() {
-        tr("All Notes")
-    } else {
-        folder.rsplit('/').next().unwrap_or(folder).to_string()
+    match folder {
+        "" => tr("All Notes"),
+        UNFILED => tr("Notes"),
+        folder => folder.rsplit('/').next().unwrap_or(folder).to_string(),
     }
 }
 
@@ -433,7 +434,11 @@ pub fn fill_notes(list: &gtk::ListBox, b: &Backend, hits: Option<&[Hit]>, extra:
                     list.append(&row);
                 }
                 let place = if hit.folder.is_empty() {
-                    tr("All Notes")
+                    folder_label(if b.folders().iter().any(|f| f == UNFILED) {
+                        UNFILED
+                    } else {
+                        ""
+                    })
                 } else {
                     hit.folder.clone()
                 };
@@ -489,7 +494,12 @@ pub fn fill_tree(
     let open_path = b.current_path();
     let current = if note_open {
         all.iter().find(|n| n.path == open_path).map(|n| Item::Note {
-            folder: n.folder.clone(),
+            // Opened from "Notes", it is that row that shows it.
+            folder: if b.current_folder() == UNFILED {
+                UNFILED.to_string()
+            } else {
+                n.folder.clone()
+            },
             file: n.file.clone(),
         })
     } else {
@@ -499,11 +509,7 @@ pub fn fill_tree(
 }
 
 fn icloud_notes_path(folder: &str, file: &str) -> String {
-    if folder.is_empty() {
-        file.to_string()
-    } else {
-        format!("{folder}/{file}")
-    }
+    join_path(folder, file)
 }
 
 fn tree_row(
@@ -566,7 +572,7 @@ fn tree_row(
             };
             (
                 Item::Note {
-                    folder: note.folder.clone(),
+                    folder: row.folder.clone(),
                     file: note.file.clone(),
                 },
                 title,

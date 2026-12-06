@@ -21,7 +21,7 @@ use crate::files::{for_each_note_file, modified_ms, note_folders, os_error_text,
 use crate::lock::{Taken, VaultLock};
 use crate::notetree::TreeNote;
 use crate::syncmodel::{self, split_envelope};
-use crate::text::{eq_ignoring_case, folded, folded_contains, join_path, left_utf16, split_path, utf16_len};
+use crate::text::{UNFILED, eq_ignoring_case, folded, folded_contains, join_path, left_utf16, split_path, utf16_len};
 use crate::trash::move_to_trash;
 use crate::vault::Vault;
 
@@ -400,9 +400,17 @@ impl Backend {
         self.vault_info().title_mode.clone()
     }
 
-    /// The directory of the account's default folder, "" when unknown.
+    /// The account's default folder: [`UNFILED`], the notes at the top of the
+    /// vault (where the default folder has been since 0.18, and where a note
+    /// goes when nothing says), or its own directory (`Notes`) in a vault
+    /// laid out by 0.17 that no pull has moved yet; "" (the vault root) when
+    /// no clone says, and then there is no Notes entry.
     pub fn default_folder(&mut self) -> String {
-        self.vault_info().default_folder_dir.clone()
+        match self.vault_info().default_folder_dir.as_deref() {
+            Some("") => UNFILED.to_string(),
+            Some(dir) => dir.to_string(),
+            None => String::new(),
+        }
     }
 
     // ---- folders and notes ---------------------------------------------------------
@@ -457,12 +465,22 @@ impl Backend {
 
     fn rebuild_folders(&mut self) {
         let mut folders = vec![String::new()]; // the vault root itself
+        let default = self.default_folder();
+        if default == UNFILED {
+            folders.push(UNFILED.to_string()); // "Notes", beside All Notes
+        }
         folders.extend(note_folders(self.vault.path()));
-        syncmodel::sort_folders(&mut folders, &self.default_folder());
+        syncmodel::sort_folders(&mut folders, &default);
 
-        // Every note counts toward each folder above it, the root included.
+        // Every note counts toward each folder above it, the root included;
+        // a note at the top, toward "Notes" too.
         let mut counts: HashMap<String, i64> = folders.iter().map(|f| (f.clone(), 0)).collect();
         for_each_note_file(self.vault.path(), &mut |relative, _| {
+            if !relative.contains('/')
+                && let Some(count) = counts.get_mut(UNFILED)
+            {
+                *count += 1;
+            }
             let mut folder = relative;
             loop {
                 folder = split_path(folder).0;
@@ -528,8 +546,12 @@ impl Backend {
     fn rebuild_notes(&mut self) {
         let dir = self.vault.folder(&self.current_folder);
         let mut entries: Vec<(String, i64)> = Vec::new();
+        let unfiled = self.current_folder == UNFILED;
         for_each_note_file(&dir, &mut |relative, path| {
-            entries.push((relative.to_string(), fs::metadata(path).map_or(0, |m| modified_ms(&m))));
+            // "Notes" is the notes at the top alone, none of a folder's.
+            if !(unfiled && relative.contains('/')) {
+                entries.push((relative.to_string(), fs::metadata(path).map_or(0, |m| modified_ms(&m))));
+            }
             true
         });
         // The sync engine syncs note mtimes, so newest-first matches Notes.app ordering.
@@ -1298,7 +1320,12 @@ impl Backend {
         if !self.folders.iter().any(|f| f == folder) {
             return Err(Refusal::error(format!("No folder \"{folder}\".")));
         }
-        if folder == self.current_folder {
+        if self.vault.folder(folder) == self.vault.folder(&self.current_folder) {
+            // Already there ("Notes" and the top of All Notes are one place).
+            if folder != self.current_folder {
+                let note = self.current_note.clone();
+                self.show_note(folder, &note);
+            }
             return Ok(());
         }
         let target = self.vault.folder(folder).join(&self.current_note);
@@ -1538,6 +1565,9 @@ impl Backend {
         if self.current_folder.is_empty() {
             return Err(Refusal::error("All Notes cannot be renamed."));
         }
+        if self.current_folder == UNFILED {
+            return Err(Refusal::new("default_folder", "Notes cannot be renamed."));
+        }
         if clean.is_empty() {
             return Err(Refusal::error("Name is empty."));
         }
@@ -1564,6 +1594,9 @@ impl Backend {
     pub fn delete_current_folder(&mut self) -> Result<(), Refusal> {
         if self.current_folder.is_empty() {
             return Err(Refusal::error("All Notes cannot be deleted."));
+        }
+        if self.current_folder == UNFILED {
+            return Err(Refusal::new("default_folder", "Notes cannot be deleted."));
         }
         // its notes go to Recently Deleted on push
         if move_to_trash(&self.vault.folder(&self.current_folder)).is_err() {

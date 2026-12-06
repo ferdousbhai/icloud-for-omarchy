@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::text::split_path;
+use crate::text::{UNFILED, split_path};
 
 /// A note of the vault, as the tree lists it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,8 +37,9 @@ impl Listed for TreeNote {
     }
 }
 
-/// One row: a folder (`note` is `None`; `folder` "" is All Notes) or a note
-/// (`folder` is the one it is in, `count` 0, never expandable).
+/// One row: a folder (`note` is `None`; `folder` "" is All Notes, [`UNFILED`]
+/// "Notes") or a note (`folder` is the one it is listed in, its directory or
+/// [`UNFILED`], `count` 0, never expandable).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row<N> {
     pub folder: String,
@@ -59,8 +60,9 @@ pub fn parent_of(folder: &str) -> &str {
 /// the vault, newest first. `expanded`: the folders shown open ("" is All
 /// Notes).
 ///
-/// The rows: All Notes, open on every note; then each top-level folder,
-/// open on its subfolders, then its own notes. While `searching`, only the
+/// The rows: All Notes, open on every note; then "Notes" ([`UNFILED`], when
+/// `folders` has it), open on the notes at the top of the vault; then each
+/// top-level folder, open on its subfolders, then its own notes. While `searching`, only the
 /// notes in `matches` (vault-relative paths) show, and only the folders that
 /// hold one somewhere below them, all of them open; All Notes shows when
 /// anything matched.
@@ -74,6 +76,7 @@ pub fn rows<N: Listed + Clone>(
 ) -> Vec<Row<N>> {
     let open: HashSet<&str> = expanded.iter().map(String::as_str).collect();
     let hits: HashSet<&str> = matches.iter().map(String::as_str).collect();
+    let unfiled = folders.iter().any(|f| f == UNFILED);
     let mut shown: Vec<&N> = Vec::new();
     let mut notes_in: HashMap<&str, Vec<&N>> = HashMap::new();
     let mut holding: HashSet<&str> = HashSet::new(); // folders with a shown note somewhere below them
@@ -82,7 +85,12 @@ pub fn rows<N: Listed + Clone>(
             continue;
         }
         shown.push(note);
-        notes_in.entry(note.folder()).or_default().push(note);
+        if unfiled && note.folder().is_empty() {
+            notes_in.entry(UNFILED).or_default().push(note);
+            holding.insert(UNFILED);
+        } else {
+            notes_in.entry(note.folder()).or_default().push(note);
+        }
         let mut folder = note.folder();
         while !folder.is_empty() {
             holding.insert(folder);
@@ -104,7 +112,7 @@ pub fn rows<N: Listed + Clone>(
     };
     let mut out = Vec::new();
     if (!searching || !shown.is_empty()) && tree.add_folder(&mut out, "", 0, !shown.is_empty()) {
-        add_notes(&mut out, &shown, 1);
+        add_notes(&mut out, &shown, 1, None);
     }
     for top in tree.children_of.get("").into_iter().flatten() {
         tree.add_subtree(&mut out, top, 0);
@@ -112,9 +120,10 @@ pub fn rows<N: Listed + Clone>(
     out
 }
 
-fn add_notes<N: Listed + Clone>(out: &mut Vec<Row<N>>, notes: &[&N], depth: usize) {
+/// The notes' rows, each listed in `listed_in`, or else in its own directory.
+fn add_notes<N: Listed + Clone>(out: &mut Vec<Row<N>>, notes: &[&N], depth: usize, listed_in: Option<&str>) {
     out.extend(notes.iter().map(|note| Row {
-        folder: note.folder().to_string(),
+        folder: listed_in.unwrap_or(note.folder()).to_string(),
         depth,
         count: 0,
         expandable: false,
@@ -160,6 +169,6 @@ impl<N: Listed + Clone> Tree<'_, N> {
         for child in children {
             self.add_subtree(out, child, depth + 1);
         }
-        add_notes(out, own, depth + 1);
+        add_notes(out, own, depth + 1, Some(folder));
     }
 }

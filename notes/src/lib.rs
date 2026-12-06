@@ -24,3 +24,5 @@ pub mod syncmodel;
 mod text;
 mod trash;
 pub mod vault;
+
+pub use text::{UNFILED, join_path};

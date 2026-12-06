@@ -82,13 +82,15 @@ start_stand_in() {
   stand_in=()
   case $1 in
   notes)
-    # Six notes in four folders, three of them tracked by the engine; the stub engine finds no sync due.
-    put .icloud-notes/state.json 9 '{"layoutVersion":4,"titleMode":"in-body","notes":{'\
-'"a":{"file":"Notes/Groceries.md","recordChangeTag":"t","modificationDate":0},'\
-'"b":{"file":"Notes/Trip ideas.md","recordChangeTag":"t","modificationDate":0},'\
+    # Six notes: two in Notes, the default folder (the top of the vault), the rest in three folders; three of them
+    # tracked by the engine; the stub engine finds no sync due.
+    put .icloud-notes/state.json 9 '{"layoutVersion":4,"titleMode":"in-body",'\
+'"folders":{"DefaultFolder-CloudKit":{"name":"Notes","dirName":""}},"notes":{'\
+'"a":{"file":"Groceries.md","recordChangeTag":"t","modificationDate":0},'\
+'"b":{"file":"Trip ideas.md","recordChangeTag":"t","modificationDate":0},'\
 '"c":{"file":"Recipes/Pancakes.md","recordChangeTag":"t","modificationDate":0}}}'
-    put Notes/Groceries.md 0 $'---\napple-note-id: a\n---\n# Groceries\nmilk, eggs, **sourdough** from [the bakery](https://example.com)\n\n## Weekend\n- [ ] oat milk\n- [x] coffee\n'
-    put "Notes/Trip ideas.md" 2 $'---\napple-note-id: b\n---\n# Trip ideas\nKyoto in spring for the cherry blossoms.\n'
+    put Groceries.md 0 $'---\napple-note-id: a\n---\n# Groceries\nmilk, eggs, **sourdough** from [the bakery](https://example.com)\n\n## Weekend\n- [ ] oat milk\n- [x] coffee\n'
+    put "Trip ideas.md" 2 $'---\napple-note-id: b\n---\n# Trip ideas\nKyoto in spring for the cherry blossoms.\n'
     put Recipes/Pancakes.md 5 $'---\napple-note-id: c\n---\n# Pancakes\nflour, eggs, very hot pan\n'
     put Recipes/Desserts/Brownies.md 12 $'# Brownies\ndark chocolate, a pinch of salt\n'
     put "Work/Quarterly plan.md" 1 $'# Quarterly plan\nship the one-pane sidebar\n'

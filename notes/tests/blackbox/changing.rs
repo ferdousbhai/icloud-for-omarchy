@@ -1114,3 +1114,91 @@ fn delete_folder_moves_it_to_the_trash_when_told_to() {
     assert!(w.trash().join("info/Work.trashinfo").is_file());
     assert_eq!(column(&w.json(["folder", "list"]).ok(), "folder"), ["", "Notes"]);
 }
+
+// ---- Notes, the default folder ------------------------------------------------------
+
+/// A vault laid out since 0.18: the default folder, Notes, is the top of the
+/// vault, holding `Top.md`; `Work/Plan.md` is in a folder.
+fn unfiled_world() -> Option<World> {
+    let w = World::new()?;
+    w.write(
+        ".icloud-notes/state.json",
+        r#"{"layoutVersion":4,"titleMode":"in-body","folders":{"DefaultFolder-CloudKit":{"name":"Notes","dirName":""}},"notes":{}}"#,
+    );
+    w.write("Top.md", "# Top\n");
+    w.write("Work/Plan.md", "# Plan\n");
+    Some(w)
+}
+
+#[test]
+fn notes_is_listed_after_all_notes_with_the_notes_outside_any_folder() {
+    let Some(w) = unfiled_world() else { return };
+    let folders = w.run(["folder", "list"]);
+    assert_eq!(
+        folders.ok(),
+        json!([
+            {"folder": "", "name": "All Notes", "notes": 2, "default": false},
+            {"folder": ".", "name": "Notes", "notes": 1, "default": true},
+            {"folder": "Work", "name": "Work", "notes": 1, "default": false},
+        ])
+    );
+    assert_eq!(folders.summary(), "2 folders");
+    for name in [".", "Notes", "notes", "./"] {
+        assert_eq!(
+            column(&w.json(["list", "--folder", name]).ok(), "path"),
+            ["Top.md"],
+            "{name}"
+        );
+    }
+    assert_eq!(column(&w.json(["list", "--folder", ""]).ok(), "path").len(), 2);
+}
+
+#[test]
+fn a_note_made_or_moved_into_notes_is_outside_any_folder() {
+    let Some(w) = unfiled_world() else { return };
+    // Nothing said: in Notes, at the top.
+    let made = w.json(["add", "Fresh"]).ok();
+    assert_eq!(
+        (made["path"].clone(), made["folder"].clone()),
+        (json!("Fresh.md"), json!(""))
+    );
+    assert_eq!(w.json(["add", "Also", "--folder", "Notes"]).ok()["path"], "Also.md");
+    let (message, _) = w.json(["add", "Top", "--folder", "."]).fails("exists");
+    assert_eq!(message, "a note named \"Top.md\" is already in Notes");
+    // Moved to Notes: out of its folder.
+    let moved = w.json(["edit", "Work/Plan.md", "--folder", "Notes"]).ok();
+    assert_eq!(
+        moved,
+        json!({"action": "move", "path": "Plan.md", "from": "Work/Plan.md"})
+    );
+    assert!(w.exists("Plan.md") && !w.exists("Work/Plan.md"));
+    // Already there: nothing moves.
+    assert_eq!(w.json(["edit", "Plan.md", "--folder", "."]).ok()["path"], "Plan.md");
+}
+
+#[test]
+fn notes_cannot_be_renamed_deleted_or_hold_a_folder() {
+    let Some(w) = unfiled_world() else { return };
+    let (message, _) = w
+        .json(["folder", "edit", ".", "--name", "Other"])
+        .fails("default_folder");
+    assert_eq!(message, "Notes cannot be renamed.");
+    let (message, _) = w.json(["folder", "delete", "Notes", "--yes"]).fails("default_folder");
+    assert_eq!(message, "Notes cannot be deleted.");
+    let (message, _) = w
+        .json(["folder", "add", "Inner", "--in", "Notes"])
+        .fails("default_folder");
+    assert_eq!(
+        message,
+        "no folder can be made inside Notes; leave out --in to make it at the top"
+    );
+    assert!(w.exists("Top.md") && w.exists("Work/Plan.md") && !w.exists("Inner"));
+    // A folder of the owner's called Notes is that folder, not the entry.
+    w.json(["folder", "add", "Notes"]).ok();
+    w.write("Notes/Inside.md", "# Inside\n");
+    assert_eq!(
+        column(&w.json(["list", "--folder", "Notes"]).ok(), "path"),
+        ["Notes/Inside.md"]
+    );
+    assert_eq!(column(&w.json(["list", "--folder", "."]).ok(), "path"), ["Top.md"]);
+}

@@ -43,7 +43,7 @@ enum Command {
     Status,
     /// The notes, newest first within each folder, with the badges the window shows
     List {
-        /// Only this folder and its subfolders ("" is the vault root)
+        /// Only this folder and its subfolders ("" is every note, All Notes; "." the notes outside any folder, Notes)
         #[arg(long)]
         folder: Option<String>,
         /// Only notes with this badge: conflict, new, read-only, missing-id, foreign-id, conflict-copy or tables
@@ -77,7 +77,7 @@ enum Command {
     Add {
         /// The note's title
         title: String,
-        /// The folder to make it in (the vault root, which is the account's default folder, unless given)
+        /// The folder to make it in (unless given the account's default folder, Notes: the top of the vault)
         #[arg(long)]
         folder: Option<String>,
         #[command(flatten)]
@@ -110,7 +110,7 @@ enum Command {
         /// A new title: the note's first line, or its file name in a filename-as-title vault
         #[arg(long, conflicts_with_all = ["body", "file", "stdin", "folder", "toggle"])]
         title: Option<String>,
-        /// Move the note to this existing folder ("" is the vault root); its attachments go with it
+        /// Move the note to this existing folder ("." or "" is the top of the vault, Notes); its attachments go with it
         #[arg(long, conflicts_with_all = ["body", "file", "stdin", "toggle"])]
         folder: Option<String>,
         /// Tick or untick the checklist item on this line (1 is the first line `show` prints)
@@ -281,7 +281,7 @@ enum FolderCommand {
     Add {
         /// The folder's name
         name: String,
-        /// The folder to make it in (a folder path)
+        /// The folder to make it in (a folder path; not Notes, which holds no folder)
         #[arg(long = "in", value_name = "PARENT")]
         parent: Option<String>,
         /// Sync afterwards (push, then pull)

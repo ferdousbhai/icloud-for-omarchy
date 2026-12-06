@@ -1657,11 +1657,7 @@ fn summary(hits: &[lists::Hit], truncated: bool) -> String {
 }
 
 fn icloud_notes_path(folder: &str, file: &str) -> String {
-    if folder.is_empty() {
-        file.to_string()
-    } else {
-        format!("{folder}/{file}")
-    }
+    icloud_notes::join_path(folder, file)
 }
 
 /// When a note was last changed, as its editor's header says it.

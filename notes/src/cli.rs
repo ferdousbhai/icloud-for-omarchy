@@ -49,7 +49,7 @@ use crate::help::{self, Spec};
 use crate::lock::Taken;
 use crate::sync::Kind;
 use crate::syncmodel;
-use crate::text::{eq_ignoring_case, join_path, split_path, to_int, utf16_len};
+use crate::text::{UNFILED, eq_ignoring_case, join_path, split_path, to_int, utf16_len};
 use crate::vault::Vault;
 use crate::{files, json as layout};
 
@@ -579,11 +579,18 @@ fn resolve_and_open(b: &mut Backend, arg: &str) -> Result<Note, CliError> {
     Ok(note)
 }
 
-/// A folder path as given ("" and "/" are the vault root), if it exists.
+/// A folder path as given ("" and "/" are the vault root, `.` and, unless a
+/// folder has the name, `Notes` the notes outside any folder), if it exists.
 fn resolve_folder(b: &Backend, arg: &str) -> Result<String, CliError> {
     let folder = arg.trim().trim_end_matches('/').trim_start_matches('/');
     let found = b.folders().iter().find(|f| *f == folder);
     let found = found.or_else(|| b.folders().iter().find(|f| eq_ignoring_case(f, folder)));
+    // "Notes", the default folder's name, when no folder of the owner's has it.
+    let found = found.or_else(|| {
+        eq_ignoring_case(folder, UNFILED_NAME)
+            .then(|| b.folders().iter().find(|f| *f == UNFILED))
+            .flatten()
+    });
     found.cloned().ok_or_else(|| {
         failure("not_found", EXIT_ERROR, format!("no folder \"{arg}\""))
             .hint("`icloud notes folder list` lists them; `icloud notes folder add` makes one.")
@@ -1167,6 +1174,19 @@ fn paged(mut done: Done, next: Option<String>) -> Done {
     done
 }
 
+/// What Notes calls the default folder, the [`UNFILED`] entry.
+const UNFILED_NAME: &str = "Notes";
+
+/// A folder as Notes names it: its last part, All Notes for the vault root,
+/// Notes for the notes outside any folder.
+fn folder_name(folder: &str) -> &str {
+    match folder {
+        "" => "All Notes",
+        UNFILED => UNFILED_NAME,
+        folder => split_path(folder).1,
+    }
+}
+
 fn folders(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     let default = b.default_folder();
     let mut list = Vec::new();
@@ -1181,18 +1201,23 @@ fn folders(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
         let notes = b.folder_note_counts().get(folder).copied().unwrap_or(0);
         list.push(json!({
             "folder": folder,
-            "name": if folder.is_empty() { "All Notes" } else { split_path(folder).1 },
+            "name": folder_name(folder),
             "notes": notes,
-            // The default folder is the vault root since 0.18 (`Notes/` in a
-            // vault no pull has moved yet).
+            // The default folder is Notes (`.`, the notes at the top) since
+            // 0.18; `Notes/` in a vault no pull has moved yet.
             "default": *folder == default,
         }));
         lines.push(format!(
             "{notes}\t{}",
-            if folder.is_empty() { "(All Notes)" } else { folder }
+            match folder.as_str() {
+                "" => "(All Notes)",
+                UNFILED => "(Notes)",
+                folder => folder,
+            }
         ));
     }
-    // The ids and the count are the folders, not the vault root (All Notes).
+    // The ids and the count are the folders, Notes too, not the vault root
+    // (All Notes).
     let mut done = Done::new(json!(list), lines.join("\n"), plural(ids.len(), "folder", "folders"));
     done.ids = Some(ids);
     Ok(paged(done, page.next))
@@ -1342,7 +1367,11 @@ fn new_note(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     b.set_current_folder(&folder);
     b.refresh();
     if b.notes().contains(&file) || b.vault().folder(&folder).join(&file).exists() {
-        let place = if folder.is_empty() { "the vault root" } else { &folder };
+        let place = match folder.as_str() {
+            "" => "the vault root",
+            UNFILED => UNFILED_NAME,
+            folder => folder,
+        };
         return Err(failure(
             "exists",
             EXIT_ERROR,
@@ -1367,8 +1396,10 @@ fn new_note(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
         }
     }
     let path = b.current_path();
+    // Its directory, as `list` gives it ("" at the top, made in Notes too).
+    let folder = split_path(&path).0;
     Ok(Done::change(
-        json!({"action": "new", "path": path, "folder": b.current_folder(), "file": b.current_note(), "title": title}),
+        json!({"action": "new", "path": path, "folder": folder, "file": b.current_note(), "title": title}),
         format!("Created {path}"),
     ))
 }
@@ -1689,6 +1720,13 @@ fn new_folder(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
         Some(parent) => resolve_folder(b, parent)?,
         None => String::new(),
     };
+    if parent == UNFILED {
+        return Err(failure(
+            "default_folder",
+            EXIT_ERROR,
+            "no folder can be made inside Notes; leave out --in to make it at the top",
+        ));
+    }
     let name = Backend::clean_name(&a.positional[0]);
     if name.is_empty() {
         return Err(usage_error("the folder name is empty"));
@@ -1731,6 +1769,9 @@ fn delete_folder(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     let folder = resolve_folder(b, &a.positional[0])?;
     if folder.is_empty() {
         return Err(error("All Notes cannot be deleted."));
+    }
+    if folder == UNFILED {
+        return Err(failure("default_folder", EXIT_ERROR, "Notes cannot be deleted."));
     }
     let count = b.folder_note_counts().get(&folder).copied().unwrap_or(0);
     confirm(

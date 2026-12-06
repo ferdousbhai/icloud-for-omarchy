@@ -51,11 +51,14 @@ fn clone_writes_the_vault_the_commands_then_read() {
     assert_eq!(list[0]["flags"], json!([]));
     assert!(list[0]["id"].is_string());
     let folders = replay(&w, &["folder", "list"], "tiny-lookup.json").ok();
-    // The default folder is the vault's top: no directory of its own.
-    assert_eq!(folders.as_array().unwrap().len(), 1, "{folders}");
+    // The default folder is the vault's top, no directory of its own: the
+    // Notes entry, after All Notes.
     assert_eq!(
-        (&folders[0]["folder"], &folders[0]["default"]),
-        (&json!(""), &json!(true))
+        folders,
+        json!([
+            {"folder": "", "name": "All Notes", "notes": 1, "default": false},
+            {"folder": ".", "name": "Notes", "notes": 1, "default": true},
+        ])
     );
     let status = replay(&w, &["status"], "tiny-lookup.json").ok();
     assert_eq!(

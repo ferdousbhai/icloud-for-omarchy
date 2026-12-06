@@ -92,6 +92,8 @@ Protection must be off and Access iCloud Data on the Web on. Never saved by thes
 
 Go through `icloud notes`, not the files or its sync engine. NOTE = vault
 path (`Groceries.md` for a note outside any folder, `Trips/Kyoto.md` in one), apple-note-id, or a unique title.
+F = folder path: `""` All Notes (every note), `.` Notes (the default folder: notes outside any folder; can't be
+renamed, deleted or hold a folder).
 
 - Read: `status`, `folder list`, `list [--folder F] [--flag conflict] [--limit N]`,
   `show NOTE` (`.body`; first line is the title), `search QUERY`.

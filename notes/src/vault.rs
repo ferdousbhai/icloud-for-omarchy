@@ -251,7 +251,7 @@ impl Vault {
 
     /// A folder of the vault ("" is the vault itself).
     pub fn folder(&self, folder: &str) -> PathBuf {
-        if folder.is_empty() {
+        if folder.is_empty() || folder == crate::text::UNFILED {
             self.path().to_path_buf()
         } else {
             self.path().join(folder)

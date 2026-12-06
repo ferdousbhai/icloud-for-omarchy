@@ -71,20 +71,20 @@ pub const APP: App = App {
             .errors(&["omacloud_missing", "omacloud_not_set_up", "omacloud_folder_off", "left_icloud", "cancelled"]),
         Record::new("notes.folder.list", Read)
             .local()
-            .data("[{folder, name, notes, default}]: the vault root is \"\" (All Notes); --ids-only and --count leave it out")
+            .data("[{folder, name, notes, default}]: the vault root is \"\" (All Notes), the notes outside any folder \".\" (Notes, the default folder); --ids-only and --count leave out the root")
             .meta("{next_page_token?}"),
         Record::new("notes.folder.add", Write)
             .local()
             .data("{action: \"new-folder\", folder, sync?}")
-            .errors(&["exists"]),
+            .errors(&["exists", "default_folder"]),
         Record::new("notes.folder.edit", Write)
             .local()
             .data("{action: \"rename-folder\", folder, from, sync?}")
-            .errors(&["exists"]),
+            .errors(&["exists", "default_folder"]),
         Record::new("notes.folder.delete", Delete)
             .local()
             .data("{action: \"delete-folder\", folder, sync?}")
-            .errors(&["cancelled"]),
+            .errors(&["cancelled", "default_folder"]),
         Record::new("notes.attachment.add", Write)
             .local()
             .data("{action: \"attach\", path, file, link, sync?}")

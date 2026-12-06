@@ -6,6 +6,7 @@
 use std::rc::Rc;
 
 use gtk::{gdk, gio, glib, prelude::*};
+use icloud_notes::UNFILED;
 use icloud_notes::backend::Refusal;
 use icloud_notes::syncmodel;
 use omui::tr;
@@ -178,7 +179,8 @@ pub fn update(ui: &Ui) {
     let note = !b.current_note().is_empty();
     let unlocked = note && b.read_only_reason().is_empty();
     let syncing = b.sync_running();
-    let folder = !b.current_folder().is_empty();
+    // All Notes and Notes are never renamed or deleted.
+    let folder = !b.current_folder().is_empty() && b.current_folder() != UNFILED;
     // Not while conflict blocks are being picked from.
     let formatting = unlocked && ui.editor.view.is_editable() && !ui.conflicts.picker.is_visible();
     let has_targets = !move_targets(b.folders(), b.current_folder()).is_empty();
@@ -211,11 +213,14 @@ pub fn enable(ui: &Ui, name: &str, on: bool) {
     }
 }
 
-/// The folders the open note can move to: every other folder but the vault itself.
+/// The folders the open note can move to: every other folder but the vault
+/// itself, and Notes only for a note in a folder (a note at the top of All
+/// Notes is already in it).
 fn move_targets(folders: &[String], current: &str) -> Vec<String> {
+    let top = |folder: &str| folder.is_empty() || folder == UNFILED;
     folders
         .iter()
-        .filter(|f| !f.is_empty() && *f != current)
+        .filter(|f| !f.is_empty() && *f != current && !(top(f) && top(current)))
         .cloned()
         .collect()
 }
@@ -393,7 +398,17 @@ fn move_note(ui: &Rc<Ui>) {
     let dialog = omui::Dialog::new(Some(""), Some(""));
     dialog.set_heading_translated("Move note");
     dialog.bind(move |dialog| dialog.set_body(&tr!("Move \"{}\" to:", title)));
-    let names: Vec<&str> = targets.iter().map(String::as_str).collect();
+    let names: Vec<String> = targets
+        .iter()
+        .map(|target| {
+            if target == UNFILED {
+                lists::folder_label(target)
+            } else {
+                target.clone()
+            }
+        })
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let choice = gtk::DropDown::from_strings(&names);
     choice.set_width_request(300);
     dialog.set_extra_child(Some(choice.upcast_ref()));
@@ -443,7 +458,7 @@ pub fn drop_note(ui: &Rc<Ui>, note: &Item, folder: &str) {
 
 fn rename_folder(ui: &Rc<Ui>) {
     let current = ui.backend.borrow().current_folder().to_string();
-    if current.is_empty() {
+    if current.is_empty() || current == UNFILED {
         return;
     }
     prompt(
@@ -469,7 +484,7 @@ fn delete_folder(ui: &Rc<Ui>) {
         let count = b.folder_note_counts().get(&folder).copied().unwrap_or(0);
         (folder, count)
     };
-    if folder.is_empty() {
+    if folder.is_empty() || folder == UNFILED {
         return;
     }
     let body = omui::trn!(
@@ -597,7 +612,7 @@ pub fn row_menu(ui: &Rc<Ui>, item: &Item, list: &gtk::Widget, x: f64, y: f64) {
     let menu = gio::Menu::new();
     match item {
         Item::Folder(folder) => {
-            if folder.is_empty() {
+            if folder.is_empty() || folder == UNFILED {
                 return;
             }
             ui.open_folder(folder);

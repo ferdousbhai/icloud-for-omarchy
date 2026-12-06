@@ -79,9 +79,14 @@ pub fn split_path(path: &str) -> (&str, &str) {
     }
 }
 
-/// `folder/name`, or `name` in the vault root.
+/// The entry for Notes' default folder, "Notes": the notes outside any folder,
+/// which are at the top of the vault (`""` is All Notes, every note). No
+/// folder's directory can be called `.`, so the id is never a folder's.
+pub const UNFILED: &str = ".";
+
+/// `folder/name`, or `name` in the vault root (or in [`UNFILED`]).
 pub fn join_path(folder: &str, name: &str) -> String {
-    if folder.is_empty() {
+    if folder.is_empty() || folder == UNFILED {
         name.to_string()
     } else {
         format!("{folder}/{name}")

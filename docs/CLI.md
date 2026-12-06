@@ -597,7 +597,7 @@ are for people. Remediation commands (`run icloud auth sign-in`) are in
 |---|---|---|
 | auth | `validate`: the webservice keys, sorted | the same, counted |
 | skill | `install`/`remove`: the paths | the same, counted |
-| notes | `list`, `search`: note paths; `show`: its path; `folder list`: folder paths (not the vault root `""`); a change: the path it touched (`export`: the PDF); `history`, `sync --only push --dry-run`, `diff`, `revert`: the engine's | `list`, `search`: notes; `folder list`: folders (not the root); `status`: notes; engine commands: the engine's |
+| notes | `list`, `search`: note paths; `show`: its path; `folder list`: folder paths (not the vault root `""`; Notes is `.`); a change: the path it touched (`export`: the PDF); `history`, `sync --only push --dry-run`, `diff`, `revert`: the engine's | `list`, `search`: notes; `folder list`: folders (not the root); `status`: notes; engine commands: the engine's |
 | (engine) `icloud-notes-sync` | `status`, `push` (and `--dry-run`): entry files; `restore`: the file; `history`: epoch or snapshot ids | `status`, `push`: entries; `pull`: changes; `history`: rows; `vault-info`: tracked notes |
 | photos | `album list`: album ids; `list`, `search`, `show`, `export --thumb`, `open`, `copy`, `wallpaper`: item ids; `previews`: none; `export`, `delete`, `undelete`: the ids that succeeded; `add`: the new asset ids (duplicates included) | the same ids, counted; `prune`: files removed |
 | findmy | `list`, `show`, `locate`, `sound`, `lost-mode`: device ids | `list`: devices; `history`: positions; `prune`: positions deleted |
@@ -1461,12 +1461,17 @@ the last sign-in could not be kept.
 NOTE is a vault path (`Groceries.md`, `Trips/Kyoto.md`; `.md` optional), an
 apple-note-id, or a title exactly one note has (ignoring case). A note outside
 any folder (in Notes' default folder) is at the top of the vault, and its path
-is its file name; a folder's notes are in its directory.
+is its file name; a folder's notes are in its directory. A folder is F, its
+path: `""` is All Notes, every note; `.` is Notes, the default folder, which
+holds the notes at the top alone (`Notes` names it too, unless a folder of yours
+has that name). Notes is listed right after All Notes; it cannot be renamed or
+deleted (`default_folder`) and holds no folder, and a note made without
+`--folder` goes into it.
 
 | Command | `data` |
 |---|---|
 | `status` | `{vault, cloned, title_mode, sync_tool, sign_in_known, signed_in, apple_id, sign_in_days_left, lock:{held_by, app_open}, notes, folders, flagged:{FLAG:[path]}}` |
-| `folder list` | `[{folder, name, notes, default}]` (`folder` `""` is the vault root, All Notes, which is also the default folder, so `default` is true on it; counts include descendants) |
+| `folder list` | `[{folder, name, notes, default}]` (`folder` `""` is the vault root, All Notes, then `.`, Notes, the default folder, `default` true on it; a folder's count includes its subfolders', Notes' only the notes at the top. A vault no pull has moved to this layout yet has a `Notes` folder as its default instead) |
 | `list` | `[{path, folder, file, title, snippet, modified, modified_ms, id, flags}]` (`--folder` includes descendants, matching the window and folder counts) |
 | `show` | `{path, folder, file, title, id, modified, modified_ms, flags, read_only, body, text?, attachments:[{name, path, image}], conflicts:[{local:[line], remote:[line], before:[line], after:[line]}], conflicts_unreadable, has_synced_copy}` |
 | `search` | `[{path, folder, file, title, snippet}]` |
@@ -2596,7 +2601,7 @@ effect: read; works without the sign-in.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `--folder` | string |  | Only this folder and its subfolders ("" is the vault root) |
+| `--folder` | string |  | Only this folder and its subfolders ("" is every note, All Notes; "." the notes outside any folder, Notes) |
 | `--flag` | string |  | Only notes with this badge: conflict, new, read-only, missing-id, foreign-id, conflict-copy or tables |
 | `--limit` | integer | `500` | At most this many notes on the page |
 | `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
@@ -2652,7 +2657,7 @@ effect: write; works without the sign-in; --dry-run: echo.
 | Argument | Type | Default | Description |
 |---|---|---|---|
 | `TITLE` (required) | string |  | The note's title |
-| `--folder` | string |  | The folder to make it in (the vault root, which is the account's default folder, unless given) |
+| `--folder` | string |  | The folder to make it in (unless given the account's default folder, Notes: the top of the vault) |
 | `--body` | string |  | The text |
 | `--file` | string |  | The text, from this file |
 | `--stdin` | boolean |  | The text, from stdin |
@@ -2679,7 +2684,7 @@ effect: write; works without the sign-in; --dry-run: echo.
 | `--append` | boolean |  | Add the text at the end instead of replacing the note's |
 | `--force` | boolean |  | Write text that adds conflict markers or another note's id anyway |
 | `--title` | string |  | A new title: the note's first line, or its file name in a filename-as-title vault |
-| `--folder` | string |  | Move the note to this existing folder ("" is the vault root); its attachments go with it |
+| `--folder` | string |  | Move the note to this existing folder ("." or "" is the top of the vault, Notes); its attachments go with it |
 | `--toggle` | string |  | Tick or untick the checklist item on this line (1 is the first line `show` prints) |
 | `--yes` | boolean |  | Empty the note, or drop an attachment's link, without asking: only when the person asked |
 | `--push` | boolean |  | Sync afterwards (push, then pull) |
@@ -2887,7 +2892,7 @@ effect: read; works without the sign-in.
 | `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
 | `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
 
-- data: `[{folder, name, notes, default}]: the vault root is "" (All Notes); --ids-only and --count leave it out`
+- data: `[{folder, name, notes, default}]: the vault root is "" (All Notes), the notes outside any folder "." (Notes, the default folder); --ids-only and --count leave out the root`
 - meta: `{next_page_token?}`
 - errors: `ambiguous`, `error`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
 
@@ -2900,14 +2905,14 @@ effect: write; works without the sign-in; --dry-run: echo.
 | Argument | Type | Default | Description |
 |---|---|---|---|
 | `NAME` (required) | string |  | The folder's name |
-| `--in` | string |  | The folder to make it in (a folder path) |
+| `--in` | string |  | The folder to make it in (a folder path; not Notes, which holds no folder) |
 | `--push` | boolean |  | Sync afterwards (push, then pull) |
 | `--dry-run` | boolean |  | Print what would be made, and make nothing |
 | `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
 | `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
 
 - data: `{action: "new-folder", folder, sync?}`
-- errors: `ambiguous`, `error`, `exists`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+- errors: `ambiguous`, `default_folder`, `error`, `exists`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
 
 #### `icloud notes folder edit`
 
@@ -2925,7 +2930,7 @@ effect: write; works without the sign-in; --dry-run: echo.
 | `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
 
 - data: `{action: "rename-folder", folder, from, sync?}`
-- errors: `ambiguous`, `error`, `exists`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+- errors: `ambiguous`, `default_folder`, `error`, `exists`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
 
 #### `icloud notes folder delete`
 
@@ -2943,7 +2948,7 @@ effect: delete; works without the sign-in; --dry-run: echo.
 | `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
 
 - data: `{action: "delete-folder", folder, sync?}`
-- errors: `ambiguous`, `cancelled`, `error`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
+- errors: `ambiguous`, `cancelled`, `default_folder`, `error`, `not_cloned`, `not_found`, `usage`, `vault_busy`, `vault_lock`
 
 #### `icloud notes attachment add`
 

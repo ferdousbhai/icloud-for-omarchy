@@ -1,0 +1,7 @@
+# What unfiled.jsonl left: the note moved to Notes and the one made in All Notes are at the top of the vault.
+set -euo pipefail
+vault=$QA_ROOT/vault
+[[ -f "$vault/Quarterly plan.md" && ! -e "$vault/Work/Quarterly plan.md" ]] ||
+  { echo "unfiled: the note moved to Notes is not at the top:"; find "$vault" -name '*.md'; exit 1; }
+[[ -f "$vault/Fresh.md" ]] || { echo "unfiled: the note made in All Notes is not at the top:"; find "$vault" -name '*.md'; exit 1; }
+[[ -f "$vault/Groceries.md" && -f "$vault/Trip ideas.md" ]] || { echo "unfiled: Notes' notes moved"; exit 1; }

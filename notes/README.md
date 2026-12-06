@@ -122,8 +122,8 @@ without asking.
   delete it; drag a note onto a folder to move it there. Window and pane sizes are remembered.
 - **Narrow window** (below about 1060 px, so half of a 1920 px screen):
   the folders and notes become one sidebar, like a code editor's file
-  tree. All Notes unfolds to every note, newest first, and each folder to
-  its subfolders and notes; a note row shows its title and date. The
+  tree. All Notes unfolds to every note, newest first, Notes to the notes
+  outside any folder, and each folder to its subfolders and notes; a note row shows its title and date. The
   search box above the tree filters it and unfolds the folders with
   matches. Menus, drag to move and the arrow keys work as in the wide
   layout (Right/Left also unfold and fold a folder), and the open note and
@@ -371,7 +371,12 @@ its. A file you put at the top goes up as a note outside any folder. (Up to
 0.17 the default folder had a `Notes/` directory of its own, so these notes
 were in `~/Documents/Notes/Notes`; the first sync after the upgrade moves them
 up, with their `attachments/`. A file of yours already at the top keeps its
-name, and the note that would take it gets the next free one, `Groceries 2.md`.) Editing or deleting a file with any other
+name, and the note that would take it gets the next free one, `Groceries 2.md`.)
+The window and `icloud notes` show these notes as Notes, right after All Notes,
+as Apple's apps do: a note made with All Notes open goes there, a note moved
+there leaves its folder, and Notes itself cannot be renamed or deleted and
+holds no folder (a new folder is made beside it). On the command line it is
+the folder `.`. Editing or deleting a file with any other
 program counts as editing or deleting the note: the next sync pushes the
 edit, or moves the note to Recently Deleted in iCloud (even if another
 device changed it in the meantime). A small ID block at the top of every file

@@ -395,7 +395,67 @@ fn the_tree_lists_every_note_newest_first() {
         .iter()
         .map(|r| (r.folder.as_str(), r.depth, r.count, r.note.is_some()))
         .collect();
-    assert_eq!(shown, [("", 0, 2, false), ("Work", 0, 1, false), ("Work", 1, 0, true)]);
+    assert_eq!(
+        shown,
+        [
+            ("", 0, 2, false),
+            (".", 0, 1, false),
+            ("Work", 0, 1, false),
+            ("Work", 1, 0, true)
+        ]
+    );
+}
+
+/// "Notes", the default folder, as Notes shows it: an entry of its own right
+/// after All Notes, holding the notes outside any folder and no folder's, its
+/// count theirs; it cannot be renamed or deleted and holds no folder; a note
+/// made in All Notes goes into it, and a note moved to it leaves its folder.
+#[test]
+fn notes_is_the_default_folder_beside_all_notes() {
+    let mut w = World::new("# Q\n");
+    fs::create_dir(w.path("Work")).unwrap();
+    w.write("Work/Plan.md", "# Plan\n");
+    let b = &mut w.backend;
+    b.refresh();
+    assert_eq!(b.folders(), ["", ".", "Work"]);
+    assert_eq!(b.default_folder(), ".");
+    let counts = b.folder_note_counts();
+    assert_eq!((counts[""], counts["."], counts["Work"]), (2, 1, 1));
+
+    b.set_current_folder(".");
+    assert_eq!(b.notes(), ["Q.md"]);
+    assert!(b.rename_current_folder("Other").is_err());
+    assert!(b.delete_current_folder().is_err());
+    assert_eq!(b.folders(), ["", ".", "Work"]);
+    // A folder made with Notes open is made at the top, not in it.
+    b.new_folder("Trips");
+    assert!(w.path("Trips").is_dir());
+    let b = &mut w.backend;
+    assert_eq!(b.folders(), ["", ".", "Trips", "Work"]);
+
+    // Made in All Notes: in Notes.
+    b.set_current_folder("");
+    b.new_note("Fresh");
+    assert!(w.path("Fresh.md").is_file());
+    let b = &mut w.backend;
+    b.set_current_folder(".");
+    let mut notes = b.notes().to_vec();
+    notes.sort();
+    assert_eq!(notes, ["Fresh.md", "Q.md"]);
+
+    // Moved to Notes: out of its folder, to the top.
+    b.set_current_folder("Work");
+    b.open_note("Plan.md");
+    b.move_current_note(".").unwrap();
+    assert_eq!((b.current_folder(), b.current_path().as_str()), (".", "Plan.md"));
+    assert!(w.path("Plan.md").is_file() && !w.path("Work/Plan.md").exists());
+    // Already there, from All Notes: nothing moves, and nothing is refused.
+    let b = &mut w.backend;
+    b.set_current_folder("");
+    b.open_note("Q.md");
+    b.move_current_note(".").unwrap();
+    assert_eq!(b.current_path(), "Q.md");
+    assert!(w.path("Q.md").is_file());
 }
 
 #[test]

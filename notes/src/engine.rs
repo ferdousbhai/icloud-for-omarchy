@@ -48,8 +48,8 @@ pub struct VaultInfo {
     /// "in-body" (a note's title is its first line) or "filename".
     pub title_mode: String,
     /// The directory of the account's default folder: "" (the vault root) since 0.18, `Notes` in a vault
-    /// no pull has moved yet.
-    pub default_folder_dir: String,
+    /// no pull has moved yet; `None` when no clone says (none yet, or the vault left iCloud).
+    pub default_folder_dir: Option<String>,
     /// The vault-relative files the engine tracks.
     pub tracked: HashSet<String>,
     /// Why a tracked file is read-only here, by file.
@@ -79,7 +79,10 @@ impl VaultInfo {
                 "in-body"
             }
             .into(),
-            default_folder_dir: text(answer, "defaultFolderDir"),
+            default_folder_dir: answer
+                .get("defaultFolderDir")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             tracked: HashSet::new(),
             read_only: HashMap::new(),
             base_files: HashMap::new(),
@@ -272,8 +275,8 @@ mod tests {
         });
         let info = VaultInfo::from_answer(answer.as_object().unwrap());
         assert_eq!(
-            (info.title_mode.as_str(), info.default_folder_dir.as_str()),
-            ("filename", "")
+            (info.title_mode.as_str(), info.default_folder_dir.as_deref()),
+            ("filename", Some(""))
         );
         assert_eq!(
             info.tracked,
