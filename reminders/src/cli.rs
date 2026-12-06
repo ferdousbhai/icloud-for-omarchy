@@ -20,6 +20,7 @@ use clap::{Subcommand, ValueEnum};
 use icloud_app::cli::{no_data_dir, other, session_failure, usage, warn, warning};
 use icloud_app::leave::{self, Left};
 use icloud_app::page::Paging;
+use icloud_app::push::{Topic, Waiter, Wake};
 use icloud_app::sources::{self, How};
 use icloud_session::cli::EXIT_ERROR;
 use icloud_session::output::{CliError, Mode, Response};
@@ -439,9 +440,11 @@ enum Command {
     /// Print one JSON object a line as each open reminder falls due, until stopped.
     ///
     /// For a program that reads a pipe: the moment the timer would show a
-    /// notification. It only reads what the timer keeps (the cache, or the
-    /// files once the reminders left iCloud): it syncs nothing, shows no
-    /// notification and saves nothing. A reminder made or moved into the
+    /// notification, to the second. It reads what the timer keeps (the
+    /// cache, or the files once the reminders left iCloud); when iCloud's
+    /// push says the reminders changed it syncs the cache as the timer does
+    /// (writing nothing to iCloud). It shows no notification and saves
+    /// nothing else. A reminder made or moved into the
     /// past is not printed.
     ///
     /// Each line (JSONL, no envelope): {source: "reminders", id, at (Unix
@@ -450,7 +453,7 @@ enum Command {
         /// Also print what fell due since this time, in Unix milliseconds (12 hours back at most).
         #[arg(long, value_name = "UNIX_MS")]
         since: Option<i64>,
-        /// Seconds between looks.
+        /// Seconds between looks while iCloud's push is not available (with it, a look every 15 minutes besides).
         #[arg(long, default_value_t = 30, value_name = "SECONDS")]
         interval: u64,
         /// Stop after this many looks (for scripts and tests).
@@ -829,7 +832,11 @@ impl Ctx<'_> {
 
     /// `watch`: each look reads what waits (the files once the reminders
     /// left iCloud, else the cache) and prints what fell due since the last
-    /// one, flushed, until the reader is gone.
+    /// one, flushed, until the reader is gone. It sleeps until the next due
+    /// time; while the reminders are in iCloud, a push from iCloud first
+    /// brings the cache up to date (a sync, as the timer's), and otherwise
+    /// it looks every 15 minutes, or every `interval` with no push (and
+    /// always for the files, which change on this computer).
     fn watch(&self, since: Option<i64>, interval: u64, max_polls: Option<u64>) -> Outcome {
         use std::io::Write;
         if !(1..=3600).contains(&interval) {
@@ -840,8 +847,12 @@ impl Ctx<'_> {
             ));
         }
         let store = &self.svc.store;
+        let in_icloud = store.left().map_err(file)?.is_none();
+        let topics: &[Topic] = if in_icloud { &[Topic::Reminders] } else { &[] };
+        let mut waiter = Waiter::new(topics, std::time::Duration::from_secs(interval));
         let mut after = watch::start(since, folder::clock().as_millisecond());
         let mut polls = 0u64;
+        let mut sync_failed = false;
         loop {
             let now = folder::clock().to_zoned(self.local.clone());
             let now_ms = now.timestamp().as_millisecond();
@@ -861,7 +872,19 @@ impl Ctx<'_> {
             if max_polls.is_some_and(|max| polls >= max) {
                 return Ok(Response::silent());
             }
-            std::thread::sleep(std::time::Duration::from_secs(interval));
+            let until = watch::next_due(&waiting, now_ms).map(|due| {
+                std::time::Instant::now() + std::time::Duration::from_millis(u64::try_from(due - now_ms).unwrap_or(0))
+            });
+            if waiter.wait(until) == Wake::Changed && store.left().map_err(file)?.is_none() {
+                match self.svc.sync(false) {
+                    Ok(_) => sync_failed = false,
+                    Err(e) if !sync_failed => {
+                        sync_failed = true;
+                        warning(&format!("not synced ({e}); going by what was synced last"));
+                    }
+                    Err(_) => {}
+                }
+            }
         }
     }
 

@@ -24,6 +24,7 @@ use crate::text::{
 };
 use crate::types::{OutgoingAttachment, SendRequest, ThreadDetail};
 use crate::watch;
+use icloud_app::push::{Topic, Waiter};
 
 /// Names the missing object in a not-found error.
 pub(crate) fn missing<'a>(what: &'a str, id: &'a str, list_hint: &'a str) -> impl FnOnce(Error) -> CliError + 'a {
@@ -925,8 +926,11 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
     };
     let machine = ctx.mode.is_machine();
     if !machine {
-        eprintln!("Watching the Inbox every {}s (Ctrl+C to stop)…", a.interval);
+        eprintln!("Watching the Inbox (Ctrl+C to stop)…");
     }
+    // Woken by iCloud's push for Mail; every --interval while there is none, and every 15 minutes besides.
+    let interval = std::time::Duration::from_secs(a.interval);
+    let mut waiter = Waiter::new(&[Topic::Mail], interval);
     let mut polls = 0u64;
     let mut failures = 0u32;
     loop {
@@ -969,8 +973,9 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
         if a.max_polls.is_some_and(|m| polls >= m) {
             return Ok(Response::silent());
         }
-        let backoff = a.interval * u64::from(failures.clamp(1, 6));
-        std::thread::sleep(std::time::Duration::from_secs(backoff));
+        // A look that failed is tried again after --interval, then less often, push or not.
+        let retry = (failures > 0).then(|| std::time::Instant::now() + interval * failures.clamp(1, 6));
+        waiter.wait(retry);
     }
 }
 

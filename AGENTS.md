@@ -65,8 +65,11 @@ Cargo workspace (`Cargo.toml`):
   `session_failure`, warnings, name folding, the launcher that turns `icloud <app> open`
   into `icloud-<app>-app` (and `open ID` into `icloud-<app>-app open ID`), found in `/usr/lib/icloud-<app>/` or beside the command),
   the paging every list and search shares (`page.rs`: `Paging`, flattened into a command, and `next_meta`), an app's data directory, its `flock` and JSON files replaced whole
-  (`store.rs`), the items a command showed, said to Ghost (`sources.rs`), the lazily connected `SessionTransport` (`transport.rs`), and what the apps'
-  `cli/tests/*.rs` share (`testing.rs`, feature `testing`, dev-dependencies only). `app/ui/` —
+  (`store.rs`), the items a command showed, said to Ghost (`sources.rs`), the lazily connected `SessionTransport` (`transport.rs`), iCloud's push channel that the three `watch`
+  commands sleep on (`push/`: the WebSocket icloud.com keeps open and the push registry, its header says what was
+  seen of each; `Waiter` falls back to `--interval` when there is none), and what the apps'
+  `cli/tests/*.rs` share (`testing.rs`, and `fake_push.rs`, a stand-in for the push channel, feature `testing`,
+  dev-dependencies only). `app/ui/` —
   `icloud-app-ui`, the GTK half: `application`, omui's with the app's catalogs and app/ui's registered (omui
   gives every window the app's short name as its Wayland app id; `name_window` is `omui::name_window`, kept for
   callers), the catalog test (`catalog_check`), the sign-in banner (`banner.rs`, with Find
@@ -104,7 +107,7 @@ Cargo workspace (`Cargo.toml`):
   `service.rs`, the window's own) and the window as `*-app`
   (`src/bin/app/`), with a fake Apple server in `examples/`. It speaks CloudKit
   (`cloudkit.rs`, container `com.apple.reminders`) and has the systemd timer that syncs and sends
-  due-time notifications (`data/`, `notify.rs`; `watch.rs` is `icloud reminders watch`, the same moment as JSON lines for a program, read-only), `shown.rs` is `list` and `show` (the reminders the cache holds, or the files' once the reminders left iCloud, read only, with the ids `open` takes), and `folder.rs` keeps the reminders as Markdown
+  due-time notifications (`data/`, `notify.rs`; `watch.rs` is `icloud reminders watch`, the same moment as JSON lines for a program, to the second, which syncs the cache when iCloud's push says the reminders changed and writes nothing to iCloud), `shown.rs` is `list` and `show` (the reminders the cache holds, or the files' once the reminders left iCloud, read only, with the ids `open` takes), and `folder.rs` keeps the reminders as Markdown
   checklists in `~/Documents/Reminders` for what only carries files (Syncthing to a phone), from
   the same timer with no command to turn it on: read its header before changing how lines are matched to
   reminders or what a file may delete. It was away from 2026-10-13 to 2026-11-13 as the iCloud half of

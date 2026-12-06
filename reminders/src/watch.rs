@@ -3,10 +3,12 @@
 //! rather than ask. It is the moment the timer shows a notification, said
 //! to a pipe instead of the desktop.
 //!
-//! It only reads: the cache the timer keeps in step with iCloud, or the
-//! files once the reminders left iCloud. It syncs nothing, shows nothing
-//! and remembers nothing on disk, so the timer's record of what it
-//! notified stays the timer's alone.
+//! It reads the cache the timer keeps in step with iCloud, or the files
+//! once the reminders left iCloud, and sleeps until the next due time.
+//! When iCloud's push says the reminders changed it syncs the cache, as
+//! the timer would at its next run (reading iCloud, writing nothing
+//! there). It shows nothing and remembers nothing on disk, so the timer's
+//! record of what it notified stays the timer's alone.
 
 use std::path::Path;
 
@@ -112,6 +114,11 @@ pub fn lines(waiting: &[Waiting], after_ms: i64, now_ms: i64, local: &TimeZone) 
     out.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
     out.dedup_by(|a, b| a.id == b.id);
     out
+}
+
+/// The next due time after `now_ms`: when to look next.
+pub fn next_due(waiting: &[Waiting], now_ms: i64) -> Option<i64> {
+    waiting.iter().map(|w| w.at).filter(|at| *at > now_ms).min()
 }
 
 /// Where the first look starts: `since`, no further back than the

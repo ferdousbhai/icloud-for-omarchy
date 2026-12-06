@@ -121,7 +121,8 @@ lines in text mode. A command given several IDs that failed for some of them pri
 `watch` prints no envelope: one JSON object a line (JSONL), flushed as it is written, for each Inbox thread with mail
 since the last look, oldest first: `{"source":"mail","id","at","from","subject","text","unread"}`. `id` is the
 thread's, `at` when its last message came (Unix ms), `from` the sender's name (the address of one without),
-`text` its first words. It starts from the newest mail there is, or from `--since`. It only reads: nothing is marked
+`text` its first words. It starts from the newest mail there is, or from `--since`, and looks again when iCloud's push says Mail
+changed (every `--interval` seconds, 30, while there is no push). It only reads: nothing is marked
 read, moved or saved. A look that fails is said on stderr and tried again, more slowly; signed out, it stops
 (`sign_in_required`).
 
@@ -171,8 +172,11 @@ are those you ask for: `attachment export` and `export -o`.
   finds in a mailbox.
 - No offline use: without a network a command fails and says so; nothing is queued.
 - `open` opens icloud.com's Mail, not the one thread or draft.
-- `watch` looks at the Inbox every `--interval` seconds: iCloud's web service pushes nothing this tool can wait on.
-  It follows threads, so a thread is printed again when more mail comes into it, your own reply included if iCloud
+- `watch` looks at the Inbox when iCloud's push says Mail changed (the WebSocket icloud.com keeps open, at
+  `websocket.push.apple.com`, registered for the account as a browser tab registers), and every 15 minutes besides
+  in case a push was lost. Push says only that something changed, so each look still asks for the Inbox. When push
+  cannot be had (no network, a refused registration) it says so once on stderr, looks every `--interval` seconds,
+  and keeps trying push, at most every five minutes. It follows threads, so a thread is printed again when more mail comes into it, your own reply included if iCloud
   counts it into the thread's time.
 - Never saved on this computer: mail, attachments (but those you save), addresses, Apple's password or the session's
   cookies.

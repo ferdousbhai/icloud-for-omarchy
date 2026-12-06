@@ -316,7 +316,9 @@ Limits:
 - Missing: groups, sections, repeats and alerts are shown, not changed (the app or an Apple device); a reorder is
   not kept; reminders completed more than 7 days ago are not in the files.
 - Saved: the reminders as last synced, in `~/.local/share/icloud-reminders`, and the files.
-- Still arriving: changes made elsewhere come with the timer's sync, every minute; `list` shows the last one.
+- Still arriving: changes made elsewhere come with the timer's sync, every few minutes; `list` shows the last one.
+  `watch` (a JSON line as each open reminder falls due, to the second) syncs at once when iCloud's push says the
+  reminders changed; without push (said once on stderr) it goes by the timer's syncs, looking every `--interval`.
 
 ## Mail: `icloud mail`
 
@@ -366,8 +368,10 @@ Limits:
   attachments a message.
 - Never saved: mail, attachments (but those `attachment export` and `export -o`
   write where asked), addresses, the session. Nothing works offline.
-- Still arriving: nothing is pushed; `watch` looks every `--interval`
-  seconds (30), and says a thread again when more mail comes into it.
+- Still arriving: `watch` looks when iCloud's push says Mail changed (as
+  icloud.com does), and besides every 15 minutes; when push cannot be had it
+  says so once on stderr and looks every `--interval` seconds (30). It says a
+  thread again when more mail comes into it.
 
 ## Calendar: `icloud calendar`
 
@@ -401,9 +405,10 @@ Limits:
 - Never saved: anything. Every command asks iCloud then, so nothing works
   offline, and `watch` keeps the coming day only in memory.
 - Still arriving: a change made elsewhere shows at the next command;
-  `watch` reads every ten minutes, so an event made or moved less than ten
-  minutes before its lead may be said late or not at all. All-day events
-  are never said by `watch`.
+  `watch` says each lead at the moment it is reached, and reads the events
+  again when iCloud's push says the calendar changed (every 15 minutes
+  besides; every `--interval` seconds, 60, when push cannot be had, which
+  it says once on stderr). All-day events are never said by `watch`.
 
 ## Contacts: `icloud contacts`
 

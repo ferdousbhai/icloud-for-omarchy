@@ -144,8 +144,9 @@ enum Command {
     Export(RawArgs),
     /// Print one JSON object a line for each Inbox thread as mail comes into it, until stopped
     ///
-    /// For a program that reads a pipe. Each look asks iCloud for the Inbox threads with mail since the last
-    /// one. It only reads: nothing is marked read and nothing is saved. A look that fails is said on stderr
+    /// For a program that reads a pipe. It looks when iCloud's push says Mail changed (every --interval when
+    /// push is not available, which it says once on stderr); each look asks iCloud for the Inbox threads with mail
+    /// since the last one. It only reads: nothing is marked read and nothing is saved. A look that fails is said on stderr
     /// and tried again, more slowly; signed out, it stops (sign_in_required). The lines are not an envelope.
     Watch(WatchArgs),
     /// Open iCloud Mail on the web in the browser, for a thread or a draft
@@ -621,7 +622,7 @@ pub struct WatchArgs {
     /// Also print the threads with mail since this time, in Unix milliseconds.
     #[arg(long, value_name = "UNIX_MS")]
     pub since: Option<i64>,
-    /// Seconds between looks.
+    /// Seconds between looks while iCloud's push is not available (with it, a look every 15 minutes besides).
     #[arg(long, default_value_t = 30, value_name = "SECONDS")]
     pub interval: u64,
     /// Stop after this many looks (for scripts and tests).

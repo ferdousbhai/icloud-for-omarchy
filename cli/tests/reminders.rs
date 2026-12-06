@@ -3165,6 +3165,71 @@ fn watch_prints_a_line_for_a_reminder_that_fell_due() {
     assert!(bread["id"].as_str().unwrap().starts_with("Groceries/Bread|"), "{bread}");
 }
 
+/// With iCloud's push, `watch` syncs the cache when the reminders change, and says one that falls due at that
+/// moment, not at the next look (an hour away here).
+#[test]
+fn watch_syncs_on_a_push_and_says_a_reminder_as_it_falls_due() {
+    use icloud_app::fake_push::FakePush;
+    let env = start();
+    env.json(&["sync"]);
+    let push = FakePush::start();
+    let syncs = || {
+        env.state
+            .requests()
+            .iter()
+            .filter(|r| r["op"] == "changes/zone")
+            .count()
+    };
+    let mut child = command_at(
+        &env.base,
+        env.dir.path(),
+        &["watch", "--interval", "3600", "--max-polls", "4"],
+    )
+    .env("ICLOUD_PUSH_MOCK_URL", &push.url)
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .unwrap();
+    assert!(push.wait_for(20, |s| s.registrations.len() == 1), "registered");
+    assert_eq!(
+        push.state.lock().unwrap().registrations[0],
+        ["com.apple.icloud-container.com.apple.reminders"]
+    );
+    // The look as push came up syncs; then a reminder due in three seconds is added in iCloud, and pushed.
+    let before = syncs();
+    let t = std::time::Instant::now();
+    while syncs() == before && t.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let due = now_ms() + 3_000;
+    env.state.put(fake::reminder(
+        "REM-PUSHED",
+        "List/LIST-GROCERIES",
+        "Pushed",
+        "",
+        Some(due),
+        now_ms() - MINUTE,
+    ));
+    assert_eq!(push.push("com.apple.icloud-container.com.apple.reminders"), 1);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while child.try_wait().unwrap().is_none() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let ended = now_ms();
+    let _ = child.kill();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let line: Value = serde_json::from_str(stdout(&out).trim_end()).unwrap();
+    assert_eq!((&line["title"], &line["at"]), (&json!("Pushed"), &json!(due)));
+    assert!(
+        (0..3_000).contains(&(ended - due)),
+        "said {}ms after it fell due",
+        ended - due
+    );
+    assert!(env.notifications().is_empty(), "no notification");
+}
+
 #[test]
 fn leave_refuses_until_omacloud_can_take_the_folder() {
     let env = start();

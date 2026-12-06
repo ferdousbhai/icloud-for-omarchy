@@ -1295,6 +1295,82 @@ fn watch_prints_a_line_for_each_thread_with_new_mail() {
     h.fails(&["watch", "--interval", "soon"], "usage");
 }
 
+/// A watch whose run ends by itself, or is ended after `secs` seconds: its output.
+fn finished(mut child: std::process::Child, secs: u64) -> Output {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > until {
+            let _ = child.kill();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// With iCloud's push, a watch looks when Mail changes, not on its interval (an hour here); it renews its
+/// registration; and a registry that refuses it leaves the watch looking every --interval, said once.
+#[test]
+fn watch_looks_when_icloud_pushes_and_polls_without_push() {
+    use icloud_app::fake_push::FakePush;
+    let h = home();
+    let push = FakePush::start();
+    let searches = || h.mail.log("/thread/search").len();
+    let spawn = |args: &[&str], renew: Option<&str>| {
+        let mut c = h.command(args);
+        c.env("ICLOUD_PUSH_MOCK_URL", &push.url)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Some(ms) = renew {
+            c.env("ICLOUD_PUSH_RENEW_MS", ms);
+        }
+        c.spawn().unwrap()
+    };
+    // Looks: the first, one as push comes up (what came meanwhile), one for the push.
+    let child = spawn(&["watch", "--interval", "3600", "--max-polls", "3"], None);
+    assert!(push.wait_for(20, |s| s.registrations.len() == 1), "registered");
+    assert_eq!(push.state.lock().unwrap().registrations[0], ["com.me.mail"]);
+    let start = std::time::Instant::now();
+    while searches() < 2 && start.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.mail.state.lock().unwrap().messages.push(FMessage::new(
+        "60",
+        "INBOX",
+        "t-new",
+        "Cy <cy@example.com>",
+        "Pushed",
+        T0 + 5 * HOUR,
+    ));
+    assert_eq!(push.push("com.me.mail"), 1);
+    let o = finished(child, 30);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let lines: Vec<Value> = stdout(&o).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["subject"], "Pushed");
+    assert!(push.wait_for(5, |s| !s.acks.is_empty()), "the push was acknowledged");
+    assert!(stderr(&o).is_empty(), "push was up: nothing to say: {}", stderr(&o));
+
+    // A registration renewed (here after a fifth of a second): a new connection, a new registration, a look.
+    let before = push.state.lock().unwrap().connections;
+    let child = spawn(&["watch", "--interval", "3600", "--max-polls", "4"], Some("200"));
+    let o = finished(child, 30);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    assert!(push.state.lock().unwrap().connections >= before + 3, "renewed");
+
+    // The registry refuses (HTTP 400): said once, and the watch looks every --interval.
+    push.state.lock().unwrap().refuse = Some(400);
+    let asked = searches();
+    let child = spawn(&["watch", "--interval", "1", "--max-polls", "3"], None);
+    let o = finished(child, 30);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let err = stderr(&o);
+    assert_eq!(err.matches("push is not available").count(), 1, "{err}");
+    assert!(err.contains("HTTP 400") && err.contains("every 1s"), "{err}");
+    // Where to start from, then three looks.
+    assert_eq!(searches(), asked + 4);
+}
+
 #[test]
 fn the_addresses_are_those_mail_sends_from() {
     let h = home();

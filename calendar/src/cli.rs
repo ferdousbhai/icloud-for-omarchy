@@ -17,6 +17,7 @@ use crate::error::Error;
 use crate::icloud::ICloud;
 use crate::types::{Event, EventChange, NewEvent, Range, check_span, soonest_first};
 use crate::{ids, render, time, watch};
+use icloud_app::push::{Topic, Waiter};
 
 const AFTER_HELP: &str = "\
 Events are read from and written to iCloud at once, through the sign-in
@@ -108,13 +109,14 @@ enum Command {
     /// Print one JSON object a line as each event reaches its lead time, until stopped
     ///
     /// For a program that reads a pipe: stays running and prints a line for each timed event as it comes within
-    /// --minutes-before minutes of its start. It only reads, shows no notification and saves nothing. All-day
+    /// --minutes-before minutes of its start, at that moment; the events are read again when iCloud's push says
+    /// the calendar changed. It only reads, shows no notification and saves nothing. All-day
     /// events are not printed, and neither is an event that has started.
     Watch {
         /// Also print leads reached since this time, in Unix milliseconds, for events that have not started (a day back at most).
         #[arg(long, value_name = "UNIX_MS")]
         since: Option<i64>,
-        /// Seconds between looks.
+        /// Seconds between looks while iCloud's push is not available (with it, a look every 15 minutes besides).
         #[arg(long, default_value_t = 60, value_name = "SECONDS")]
         interval: u64,
         /// Stop after this many looks (for scripts and tests).
@@ -564,12 +566,20 @@ impl Ctx {
                     .ok_or_else(|| usage(format!("--since must be a time in Unix milliseconds, not {ms}")))
             })
             .transpose()?;
+        // Woken by iCloud's push for Calendar, at each lead, and every --interval while there is no push.
+        let mut waiter = Waiter::new(&[Topic::Calendar], std::time::Duration::from_secs(interval));
         watch::follow(
             |range| self.icloud.events(range),
             &leads,
             since,
-            std::time::Duration::from_secs(interval),
             max_polls,
+            |next| {
+                let until = next.map(|t| {
+                    std::time::Instant::now() + (t - Utc::now()).to_std().unwrap_or(std::time::Duration::ZERO)
+                });
+                waiter.wait(until)
+            },
+            Utc::now,
             |line| {
                 let mut stdout = std::io::stdout().lock();
                 let said = serde_json::to_string(line).unwrap_or_default();

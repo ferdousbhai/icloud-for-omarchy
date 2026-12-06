@@ -330,7 +330,7 @@ nothing.
 | Check box | `icloud reminders edit ID --done` / `--undone`, or `- [ ]` ↔ `- [x]` |
 | Edit dialog: Delete | `icloud reminders delete ID --yes`, or remove the line |
 | Sync (Ctrl+R; every 60 s while shown) | `icloud reminders sync [--full]` (also sends the files' edits now; otherwise the timer does within a minute) |
-| What falls due, for a program that reads a pipe | `icloud reminders watch`: stays running and prints one JSON object a line, `{source: "reminders", id, at, from, title, text, all_day}` (`at` in Unix ms, `from` the list), as each open reminder falls due; `--since <unix ms>` also prints what fell due since then (12 hours back at most). It only reads what the timer keeps: no sync, no notification, nothing saved |
+| What falls due, for a program that reads a pipe | `icloud reminders watch`: stays running and prints one JSON object a line, `{source: "reminders", id, at, from, title, text, all_day}` (`at` in Unix ms, `from` the list), as each open reminder falls due; `--since <unix ms>` also prints what fell due since then (12 hours back at most). It reads what the timer keeps and says each at the moment it falls due; when iCloud's push says the reminders changed it syncs the cache as the timer does (nothing is written to iCloud). No notification, nothing else saved |
 | Notifications (the timer, window open or not) | `icloud reminders background` (the timer runs it with `--styled`, which prints nothing when nothing fell due) |
 | Sign-in banner | `sign_in_required`, then `icloud auth sign-in` |
 | New List / rename a list / Delete List | `icloud reminders lists add NAME` / `lists edit LIST --name NEW` / `lists delete LIST --yes`, or make a file `NAME.md` / rename the list's file / remove it (see [icloud reminders](#icloud-reminders) for the guards) |
@@ -373,7 +373,7 @@ each tool goes:
 | Mail: Drafts | `icloud mail draft list`, `draft show ID`, `draft add [--to A] [--subject S] [-m TEXT] [--attach FILE] [--reply-to THREAD]`, `draft edit ID ...` (the draft gets a new id), `draft delete ID... --yes` |
 | Mail: Send (a new message, a reply, a draft) | `icloud mail send --to A --subject S [-m TEXT] [--attach FILE] --yes`, `icloud mail reply THREAD [-a] [-m TEXT] --yes`, `icloud mail draft send ID --yes`: a terminal asks first, anything else needs `--yes`; `--dry-run` prints what would be sent |
 | Mail: the addresses you send from | `icloud mail address list` |
-| New mail, for a program that reads a pipe | `icloud mail watch`: stays running and prints one JSON object a line for each Inbox thread as mail comes into it; `--since <unix ms>` starts from then. It only reads: nothing is marked read or saved |
+| New mail, for a program that reads a pipe | `icloud mail watch`: stays running and prints one JSON object a line for each Inbox thread as mail comes into it, woken by iCloud's push (every `--interval` seconds without it); `--since <unix ms>` starts from then. It only reads: nothing is marked read or saved |
 | (a card of a thread or a draft, in Ghost) | `icloud mail open ID` opens icloud.com's Mail in the browser |
 | Mail: Forward | `icloud mail forward THREAD --to A [-m TEXT] [--no-attachments] --yes` (the thread's latest message, its files sent again), or `icloud mail draft add --forward THREAD --to A` |
 | Mail: your own folders, Junk, the Trash, flags, formatted text, rules | not here (see the README's Limits) |
@@ -384,7 +384,7 @@ each tool goes:
 | Calendar: New Event | `icloud calendar add --calendar ID --title T --start WHEN [--end WHEN \| --length L] [--location T] [--notes T]` |
 | Calendar: change an event | `icloud calendar edit ID [--title T] [--start WHEN] [--end WHEN] [--location T] [--notes T]` (not a repeating one: `read_only`) |
 | Calendar: Delete Event | `icloud calendar delete ID --yes` (asks on a terminal; not a repeating one) |
-| An event coming up, for a program that reads a pipe | `icloud calendar watch [--minutes-before M[,M...]]`: stays running and prints one JSON object a line as a timed event reaches the lead time (10 minutes by default); `--since <unix ms>` also prints what was reached since then (a day back at most). It only reads: no notification, nothing saved |
+| An event coming up, for a program that reads a pipe | `icloud calendar watch [--minutes-before M[,M...]]`: stays running and prints one JSON object a line as a timed event reaches the lead time (10 minutes by default), at that moment; `--since <unix ms>` also prints what was reached since then (a day back at most). It only reads: no notification, nothing saved |
 | (a card of an event, in Ghost) | `icloud calendar open ID` opens icloud.com's Calendar in the browser |
 | Calendar: invitations, alarms, repeating events, calendars themselves | shown, not changed (see the README's Limits) |
 | Contacts: the list, and the search field | `icloud contacts list [QUERY]`, `icloud contacts search QUERY` (a name, nickname, company or email; digits match phone numbers) |
@@ -1346,7 +1346,10 @@ $ icloud mail list --quiet --limit 1
 - `delete` and `draft delete` move to iCloud Mail's Trash; `edit` marks threads read or unread
   (`--read`, `--unread`) or moves them (`--mailbox archive|inbox`). A command
   given several ids prints `{done, failed}` and exits 1 when any failed.
-- `watch` looks at the Inbox every `--interval` seconds (30) and prints
+- `watch` looks at the Inbox when iCloud's push says Mail changed (the
+  channel icloud.com keeps open), and every 15 minutes besides; when push
+  cannot be had it says so once on stderr and looks every `--interval`
+  seconds (30). It prints
   `{source:"mail", id, at, from, subject, text, unread}` for each thread
   with mail since the last look, oldest first: `id` the thread's, `at` when
   its last message came in Unix ms, `from` the sender. It starts from the
@@ -1383,7 +1386,10 @@ $ icloud calendar list --quiet --days 2
   length). A repeating event, one occurrence or the series, is `read_only`
   for `edit` and `delete`. An event changed on another device since it was
   read is `conflict`.
-- `watch` reads the coming events every ten minutes, in memory, and prints
+- `watch` keeps the coming events in memory, read again when iCloud's push
+  says the calendar changed and every 15 minutes besides (every
+  `--interval` seconds, 60, while push cannot be had, said once on stderr),
+  and prints, at the moment it is reached,
   `{source:"calendar", id, at, from, title, text, event, start, end, location?, minutes_before}`
   for each timed event as it reaches each lead of `--minutes-before`: `at`
   is that moment in Unix ms, `event` the event's id, `from` its calendar,
@@ -2057,7 +2063,7 @@ effect: read; needs the sign-in.
 | Argument | Type | Default | Description |
 |---|---|---|---|
 | `--since` | integer |  | Also print the threads with mail since this time, in Unix milliseconds |
-| `--interval` | integer | `30` | Seconds between looks |
+| `--interval` | integer | `30` | Seconds between looks while iCloud's push is not available (with it, a look every 15 minutes besides) |
 | `--max-polls` | integer |  | Stop after this many looks (for scripts and tests) |
 
 - data: `no envelope: one JSON object a line, {source: "mail", id (the thread's), at (Unix ms, its last message), from (the sender's name, or address), subject, text (its first words), unread}`
@@ -2347,7 +2353,7 @@ effect: read; needs the sign-in.
 | Argument | Type | Default | Description |
 |---|---|---|---|
 | `--since` | integer |  | Also print leads reached since this time, in Unix milliseconds, for events that have not started (a day back at most) |
-| `--interval` | integer | `60` | Seconds between looks |
+| `--interval` | integer | `60` | Seconds between looks while iCloud's push is not available (with it, a look every 15 minutes besides) |
 | `--max-polls` | integer |  | Stop after this many looks (for scripts and tests) |
 | `--minutes-before` | integer, repeatable | `10` | How long before an event starts it is printed, in minutes, 0 to 10080; several (30,10) print it at each |
 
@@ -3209,7 +3215,7 @@ effect: read; works without the sign-in.
 | Argument | Type | Default | Description |
 |---|---|---|---|
 | `--since` | integer |  | Also print what fell due since this time, in Unix milliseconds (12 hours back at most) |
-| `--interval` | integer | `30` | Seconds between looks |
+| `--interval` | integer | `30` | Seconds between looks while iCloud's push is not available (with it, a look every 15 minutes besides) |
 | `--max-polls` | integer |  | Stop after this many looks (for scripts and tests) |
 | `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
 

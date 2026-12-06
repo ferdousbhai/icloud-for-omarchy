@@ -259,7 +259,7 @@ $ icloud reminders edit ID --title T --due WHEN
 $ icloud reminders delete ID --yes            # to Recently Deleted
 $ icloud reminders lists list | add NAME | edit LIST --name NEW | delete LIST --yes
 $ icloud reminders sync [--full]              # sync now and apply the files' edits
-$ icloud reminders watch                      # stays running: a JSON line as each reminder falls due, for a program
+$ icloud reminders watch                      # stays running: a JSON line as each reminder falls due (to the second), for a program; syncs when iCloud pushes a change
 $ icloud reminders leave [--yes]              # leave iCloud: the folder goes to Omacloud
 ```
 

@@ -2,20 +2,20 @@
 //! before it starts, unless told otherwise), for a program that wants to know what is coming up as it comes up (an
 //! agent's inbox) rather than ask. It needs no timer: it stays running.
 //!
-//! It keeps the next day's events in memory, read again every `REFRESH`, and writes nothing, on this computer or
-//! to iCloud. All-day events are not said.
+//! It keeps the next day's events in memory and sleeps until the next lead is reached, to the second. The events
+//! are read again when iCloud's push says the calendar changed, and besides every 15 minutes (every `--interval`
+//! while there is no push: `icloud_app::push`). It writes nothing, on this computer or to iCloud. All-day events
+//! are not said.
 //! (From Cloud Calendar v0.5.0 `crates/cloud-calendar-api/src/watch.rs`, with the `Upcoming`, `upcoming` and `body`
 //! it used of `notify.rs`.)
 
 use chrono::{DateTime, Local, Utc};
 use serde::Serialize;
-use std::time::Duration;
 
 use crate::error::{Error, Result};
 use crate::types::{Event, Range, Time};
+pub use icloud_app::push::Wake;
 
-/// How long the day of events in memory is trusted.
-pub const REFRESH: chrono::Duration = chrono::Duration::minutes(10);
 /// How far ahead events are read, at least: a day.
 const LOOKAHEAD: chrono::Duration = chrono::Duration::hours(24);
 /// As far back as `--since` reaches: nothing older is still coming up.
@@ -97,11 +97,10 @@ pub struct Line {
     pub minutes_before: u32,
 }
 
-/// The lines for every lead reached after `after` and no later than `until`, oldest first. `until`
-/// is the next look: a lead that will be reached before it is said now, a little early, since by
-/// the next look the event may have started and would no longer be said at all (with a look every
-/// 15 minutes and a lead of 10, that was one event in three). An event that has started at `now`
-/// is not said, however late the reader is: it is no longer coming up.
+/// The lines for every lead reached after `after` and no later than `until`, oldest first. A watch asks up to now:
+/// it sleeps until the next lead ([`next_lead`]), so each is said as it is reached. An event that has started at
+/// `now` is not said, however late the reader is: it is no longer coming up; but a lead of 0, reached as the event
+/// starts, is said in the minute that follows ("starting now").
 pub fn lines(
     upcoming: &[Upcoming],
     leads: &[u32],
@@ -110,10 +109,11 @@ pub fn lines(
     until: DateTime<Utc>,
 ) -> Vec<Line> {
     let mut out = Vec::new();
-    for e in upcoming.iter().filter(|e| e.start > now) {
+    for e in upcoming.iter().filter(|e| e.start + chrono::Duration::minutes(1) > now) {
         for minutes in leads {
             let reached = e.start - chrono::Duration::minutes(i64::from(*minutes));
-            if reached > after && reached <= until {
+            let coming = e.start > now || *minutes == 0;
+            if coming && reached > after && reached <= until {
                 out.push(Line {
                     source: "calendar",
                     id: format!("{}|{}|{minutes}", e.id, e.start.timestamp()),
@@ -134,72 +134,85 @@ pub fn lines(
     out
 }
 
+/// The next time a lead is reached after `now`, among the events that have not started.
+pub fn next_lead(upcoming: &[Upcoming], leads: &[u32], now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    upcoming
+        .iter()
+        .filter(|e| e.start > now)
+        .flat_map(|e| {
+            leads
+                .iter()
+                .map(move |m| e.start - chrono::Duration::minutes(i64::from(*m)))
+        })
+        .filter(|reached| *reached > now)
+        .min()
+}
+
 /// How far ahead `read` is asked for events: a day, or past the longest lead by more than the longest wait between
-/// two looks and two reads.
+/// two reads.
 fn lookahead(leads: &[u32]) -> chrono::Duration {
     let longest = leads.iter().copied().max().unwrap_or(0).min(LONGEST_LEAD);
     LOOKAHEAD.max(chrono::Duration::minutes(i64::from(longest)) + chrono::Duration::hours(2))
 }
 
-/// Follow the calendar until `say` returns false (its reader is gone) or `max_polls` looks have
-/// been taken: every `interval`, say each lead reached since the last look. The first look starts
-/// from `since`, no further back than a day, or from now.
+/// Follow the calendar until `say` returns false (its reader is gone) or `max_polls` wakes have been taken: say each
+/// lead as it is reached. The first look starts from `since`, no further back than a day, or from now.
 ///
-/// `read` gives the events of a window. Its first failure ends the watch with that error; a later one keeps what
-/// is in memory, is handed to `trouble` (once for a run of failures) and is tried again at the next look.
+/// `wait` sleeps until the time it is handed (the next lead), or until it has reason to wake sooner, and says why
+/// it woke: on [`Wake::Changed`] and [`Wake::Look`] the events are read again, on [`Wake::Due`] they are not.
+/// `now` is the clock. `read` gives the events of a window. Its first failure ends the watch with that error; a
+/// later one keeps what is in memory, is handed to `trouble` (once for a run of failures) and is tried again at the
+/// next wake.
+#[allow(clippy::too_many_arguments)]
 pub fn follow(
     mut read: impl FnMut(&Range) -> Result<Vec<Event>>,
     leads: &[u32],
     since: Option<DateTime<Utc>>,
-    interval: Duration,
     max_polls: Option<u64>,
+    mut wait: impl FnMut(Option<DateTime<Utc>>) -> Wake,
+    mut now: impl FnMut() -> DateTime<Utc>,
     mut say: impl FnMut(&Line) -> bool,
     mut trouble: impl FnMut(&Error),
 ) -> Result<()> {
     let mut cached: Vec<Upcoming> = Vec::new();
-    let mut fetched_at: Option<DateTime<Utc>> = None;
-    let (mut ever_read, mut failing) = (false, false);
-    let started = Utc::now();
+    let (mut ever_read, mut failing, mut stale) = (false, false, true);
+    let started = now();
     let mut after = since.map_or(started, |since| since.clamp(started - REACH, started));
     let mut polls = 0u64;
     loop {
-        let now = Utc::now();
-        if fetched_at.is_none_or(|t| now - t >= REFRESH || t > now) {
+        let t = now();
+        if stale || failing {
             let soon = Range {
-                start: now - chrono::Duration::minutes(1),
-                end: now + lookahead(leads),
+                start: t - chrono::Duration::minutes(1),
+                end: t + lookahead(leads),
             };
             match read(&soon) {
                 Ok(events) => {
                     cached = upcoming(&events);
-                    fetched_at = Some(now);
                     (ever_read, failing) = (true, false);
                 }
                 Err(e) if !ever_read => return Err(e),
-                // A read that failed is not fresh: the next look asks again.
+                // What was read before is kept; the next wake reads again.
                 Err(e) => {
                     if !failing {
                         trouble(&e);
                     }
                     failing = true;
-                    fetched_at = None;
                 }
             }
         }
-        // Up to the next look, so that no lead falls between two looks and is lost.
-        let until = now + chrono::Duration::from_std(interval).unwrap_or_else(|_| chrono::Duration::zero());
-        for line in lines(&cached, leads, after, now, until) {
+        for line in lines(&cached, leads, after, t, t) {
             if !say(&line) {
                 return Ok(());
             }
         }
-        after = until;
-        cached.retain(|u| u.start > now);
+        after = t;
+        cached.retain(|u| u.start + chrono::Duration::minutes(1) > t);
         polls += 1;
         if max_polls.is_some_and(|max| polls >= max) {
             return Ok(());
         }
-        std::thread::sleep(interval);
+        stale = wait(next_lead(&cached, leads, t)) != Wake::Due;
     }
 }
 
@@ -271,17 +284,70 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_that_falls_before_the_next_look_is_said_now_so_that_no_interval_loses_one() {
+    fn a_lead_of_nothing_is_said_as_the_event_starts_and_not_later() {
         let list = vec![ev("work/a", 14, 0)];
-        // A look every 15 minutes, a lead of 10: at 13:45 the lead (13:50) is before the next look (14:00), by
-        // which the event will have started. It is said at 13:45, and not again.
-        let said = lines(&list, &[10], at(13, 30), at(13, 45), at(14, 0));
-        assert_eq!(said.len(), 1);
-        assert_eq!(said[0].at, at(13, 50).timestamp_millis());
-        assert!(said[0].text.starts_with("Dentist · in 15 min · "), "{}", said[0].text);
-        assert!(lines(&list, &[10], at(14, 0), at(14, 0), at(14, 15)).is_empty());
-        // A lead past the next look waits for it.
-        assert!(lines(&list, &[10], at(13, 15), at(13, 30), at(13, 45)).is_empty());
+        let at_start = lines(&list, &[0], at(13, 59), at(14, 0), at(14, 0));
+        assert_eq!(at_start.len(), 1);
+        assert!(
+            at_start[0].text.starts_with("Dentist · starting now"),
+            "{}",
+            at_start[0].text
+        );
+        assert!(lines(&list, &[0], at(13, 0), at(14, 2), at(14, 2)).is_empty());
+    }
+
+    #[test]
+    fn each_lead_is_said_at_the_moment_it_is_reached_and_a_push_reads_the_events_again() {
+        use std::cell::{Cell, RefCell};
+        // A fake clock that `wait` moves to the time it is handed: a watch that sleeps until each lead.
+        let clock = Cell::new(at(13, 0));
+        let events = RefCell::new(vec![event("Standup", at(14, 0))]);
+        let (reads, said, waits) = (Cell::new(0), RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let wakes = Cell::new(0);
+        follow(
+            |_| {
+                reads.set(reads.get() + 1);
+                Ok(events.borrow().clone())
+            },
+            &[30, 10],
+            None,
+            Some(5),
+            |next| {
+                waits.borrow_mut().push(next);
+                wakes.set(wakes.get() + 1);
+                match wakes.get() {
+                    // At 13:20 a push: the calendar changed (a second event at 14:15).
+                    1 => {
+                        clock.set(at(13, 20));
+                        events.borrow_mut().push(event("Review", at(14, 15)));
+                        Wake::Changed
+                    }
+                    _ => {
+                        clock.set(next.expect("a lead to wait for"));
+                        Wake::Due
+                    }
+                }
+            },
+            || clock.get(),
+            |line| {
+                said.borrow_mut()
+                    .push((line.title.clone(), line.minutes_before, line.at, clock.get()));
+                true
+            },
+            |_| panic!("no read failed"),
+        )
+        .unwrap();
+        let said = said.into_inner();
+        // Each line said at the moment its lead was reached, and its `at` that moment.
+        for (_, _, at_ms, when) in &said {
+            assert_eq!(*at_ms, when.timestamp_millis());
+        }
+        let which: Vec<(&str, u32)> = said.iter().map(|(t, m, _, _)| (t.as_str(), *m)).collect();
+        assert_eq!(which, [("Standup", 30), ("Review", 30), ("Standup", 10)]);
+        assert_eq!(said[0].3, at(13, 30));
+        // Read at the start and after the push, not at the leads.
+        assert_eq!(reads.get(), 2);
+        assert_eq!(waits.borrow()[0], Some(at(13, 30)));
     }
 
     #[test]
@@ -328,8 +394,9 @@ mod tests {
             |_| Err(Error::Other("no".into())),
             &[10],
             None,
-            Duration::ZERO,
             Some(3),
+            |_| Wake::Look,
+            Utc::now,
             |_| true,
             |_| panic!("the first failure is the watch's own"),
         );
@@ -355,8 +422,9 @@ mod tests {
                 },
                 &[10],
                 since,
-                Duration::ZERO,
                 Some(2),
+                |_| Wake::Due,
+                Utc::now,
                 |line| {
                     said.push(line.event.clone());
                     true
@@ -364,7 +432,7 @@ mod tests {
                 |_| panic!("no read failed"),
             )
             .unwrap();
-            assert_eq!(reads, 1, "what was read is trusted for ten minutes");
+            assert_eq!(reads, 1, "what was read is kept until a push or a look");
             assert_eq!(said, expected, "said once, however many looks");
         }
         // A lead longer than a day is read far enough ahead for.

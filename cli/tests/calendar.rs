@@ -825,11 +825,11 @@ fn watch_prints_a_line_as_an_event_reaches_its_lead() {
         "2",
     ]);
     assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
-    // Two looks read the calendar once: what was read is trusted for ten minutes.
+    // Without push, each look (every --interval) reads the calendar.
     let reads = |env: &Env| env.requests("GET").iter().filter(|r| r.path == "/ca/events").count();
     let before = reads(&env);
     env.run(&["watch", "--max-polls", "2", "--interval", "1"]);
-    assert_eq!(reads(&env), before + 1);
+    assert_eq!(reads(&env), before + 2);
     // It only reads, and opens and saves nothing.
     assert!(env.requests("POST").is_empty());
     assert!(env.opened().is_empty());
@@ -1100,5 +1100,67 @@ fn help_and_version_work_for_every_command_and_the_binary_links_no_toolkit() {
             "libdbus-1.",
             "libz.",
         ],
+    );
+}
+
+/// An event added after the watch started is read again when iCloud pushes, and its lead is said at the moment it
+/// is reached (a lead of 0: as the event starts), not at the next look, an hour away.
+#[test]
+fn watch_reads_again_on_a_push_and_says_a_lead_on_the_second() {
+    use icloud_app::fake_push::FakePush;
+    let env = start();
+    let push = FakePush::start();
+    let mut child = env
+        .command(&[
+            "watch",
+            "--interval",
+            "3600",
+            "--max-polls",
+            "4",
+            "--minutes-before",
+            "0",
+        ])
+        .env("ICLOUD_PUSH_MOCK_URL", &push.url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(push.wait_for(20, |s| s.registrations.len() == 1), "registered");
+    assert_eq!(push.state.lock().unwrap().registrations[0], ["com.me.cal"]);
+    // Looks: the first, one as push came up; then the push, then the lead.
+    let reads = || {
+        env.requests("GET")
+            .iter()
+            .filter(|r| r.path.contains("/ca/events"))
+            .count()
+    };
+    let t = std::time::Instant::now();
+    while reads() < 2 && t.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // The next whole minute at least five seconds away.
+    let now = chrono::Utc::now();
+    let begins = (now.timestamp() + 5).div_euclid(60) * 60 + 60;
+    let starts = chrono::DateTime::from_timestamp(begins, 0).unwrap();
+    env.add("pushed", "Pushed", starts, json!({}));
+    assert_eq!(push.push("com.me.cal"), 1);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    while child.try_wait().unwrap().is_none() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let ended = chrono::Utc::now();
+    let _ = child.kill();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let line: Value = serde_json::from_str(stdout(&out).trim_end()).unwrap();
+    assert_eq!(
+        (line["title"].as_str(), line["at"].as_i64()),
+        (Some("Pushed"), Some(begins * 1000))
+    );
+    assert!(line["text"].as_str().unwrap().contains("starting now"), "{line}");
+    let late = ended - starts;
+    assert!(
+        late >= chrono::Duration::zero() && late < chrono::Duration::seconds(5),
+        "said {late} after the event started"
     );
 }

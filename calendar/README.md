@@ -82,10 +82,12 @@ with `usage` unless `--yes` is given.
 
 Stays running and prints one JSON object a line (no envelope, whatever the output flags) for each timed event
 as it comes within `--minutes-before` minutes of its start: 10 unless given, 0 to 10080, and several
-(`30,10`) print a line at each. `--interval` is the seconds between looks (60 unless given, 1 to 3600);
+(`30,10`) print a line at each, at the moment the lead is reached. `--interval` is the seconds between looks
+while iCloud's push cannot be had (60 unless given, 1 to 3600);
 `--since` also prints the leads reached since that time, in Unix milliseconds, a day back at most, for events
-that have not started; `--max-polls` stops after that many looks. It reads the coming day's events every ten
-minutes and keeps them in memory only. It shows no notification and changes nothing. All-day events are not
+that have not started; `--max-polls` stops after that many wakes. It keeps the coming day's events in memory
+only, and reads them again when iCloud's push (the WebSocket icloud.com keeps open) says the calendar changed,
+and every 15 minutes besides; without push, which it says once on stderr, every `--interval`. It shows no notification and changes nothing. All-day events are not
 printed, and neither is an event that has started. If the first read fails the command fails with that error;
 a later read that fails is a warning on stderr and is tried again at every look.
 
@@ -240,6 +242,6 @@ file written is the one a harness names in `GHOST_SOURCES` (titles, calendar nam
 first words of the notes of what a command showed).
 
 What is still arriving: nothing arrives in the background, since nothing is kept. A change made on another
-device is there at the next command. `watch` reads every ten minutes, so an event added or moved less than ten
-minutes before its lead time may be printed late or not at all. Writing to repeating events waits on how
+device is there at the next command; for `watch`, when iCloud's push says so (a lead reached between the change
+and the push, a second or so, is said as soon as it is read). Writing to repeating events waits on how
 icloud.com changes a series being established.
