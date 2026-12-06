@@ -49,6 +49,101 @@ with them: no accounts to link, no merged lists. Each has its reference in
 its own README ([mail](../mail/README.md), [calendar](../calendar/README.md),
 [contacts](../contacts/README.md)), with what it cannot do under Limits.
 
+## The grammar
+
+One command, `icloud`, reaches every app. Every line has the same shape:
+
+```
+icloud [OUTPUT FLAGS] <app> [APP OPTIONS] <verb> [ARGS]          the app's main thing
+icloud [OUTPUT FLAGS] <app> [APP OPTIONS] <noun> <verb> [ARGS]   another kind of thing in the app
+icloud open <app>:<id>                                           any item, by one argument
+icloud schema [PATH] [--markdown]                                every command, as data
+icloud skill [show|install|remove]                               the agent skill
+icloud leave [APP...]                                            every app's `leave` at once
+```
+
+| App | Main thing (`icloud <app> <verb>`) | Other things (`icloud <app> <noun> <verb>`) |
+|---|---|---|
+| `auth` | the Apple sign-in | `password` (the one Find My may answer with) |
+| `mail` | a thread | `draft`, `attachment`, `address` |
+| `calendar` | an event | `calendar` |
+| `contacts` | a contact | |
+| `notes` | a note | `folder`, `attachment` |
+| `reminders` | a reminder | `lists` (the reminder lists: `list` is the verb) |
+| `drive` | a file of `~/iCloud Drive` | |
+| `photos` | a photo or video | `album` |
+| `findmy` | a device | |
+
+**Verbs.** A verb means the same thing in every app, and an app has it
+wherever the thing it names exists:
+
+| Verb | Means | Effect |
+|---|---|---|
+| `list` | the things, newest or soonest first, filtered by options | reads |
+| `search` | the things matching words (and the app's refinements) | reads |
+| `show` | one thing in full, by the id `list` printed | reads |
+| `add` | make a new one | writes |
+| `edit` | change one (only what the options name changes) | writes |
+| `delete` | remove one (to a Trash or Recently Deleted where the app has one) | deletes |
+| `open` | the window at it, or the file in its program, or icloud.com in the browser | reads |
+| `watch` | stay running and print one JSON object a line as things happen | reads |
+| `status` | the state of the sign-in, the sync, the cache | reads |
+| `sync` | bring this computer and iCloud in step now | writes |
+| `export` | write a thing out to a file (a PDF, a vCard, an original, an attachment, a message's `.eml`) | reads |
+
+An app keeps a verb of its own only for an act no shared verb names:
+`mail send`, `mail reply`, `mail draft send`; `notes resolve`, `recover`,
+`revert`, `history`, `diff`, `clone`; `photos undelete`, `copy`,
+`wallpaper`, `config`, `prune`; `findmy locate`, `sound`, `lost-mode`,
+`history`, `prune`; `drive start`, `stop`; `auth sign-in`, `sign-out`,
+`validate`; and `leave` in each app that can leave iCloud for Omacloud.
+Commands a timer or a service runs (`notes background`, `reminders
+background`, `drive run`) are hidden from `--help` and listed by `icloud
+schema` with `"hidden": true`; they are not for people.
+
+**Flags.** The same name means the same thing everywhere it appears:
+
+| Flag | On | Means |
+|---|---|---|
+| `--json`, `--styled`, `--quiet`, `--ids-only`, `--count` | every command, anywhere on the line | the output mode ([Output modes](#output-modes)); the JSON envelope is the default when stdout is not a terminal |
+| `--limit N` | every `list` and `search` | at most N items on this page (each command's default is in its `--help`) |
+| `--page-token T` | every `list` and `search` | the page after the one whose `meta.next_page_token` was T; a token from another command or other options is `usage` |
+| `--all` | every `list` and `search` | follow the pages up to 1000 items; when more remain, `meta.next_page_token` is set and the summary says so |
+| `--dry-run` | every command that writes, deletes or sends | print what would be sent or changed (`data.dry_run: true`) and change nothing; exit 0 |
+| `--yes` | every command that deletes or sends | do it without asking. Without it a terminal asks; anywhere else the command refuses with `usage` and the hint says to pass `--yes` |
+
+`meta.next_page_token` is absent on the last page. A token is opaque: pass
+it back unchanged with the same command and options.
+
+**Sending mail is like deleting.** `mail send`, `mail reply` and `mail draft
+send` need `--yes` (or a yes at a terminal), as a `delete` does: an agent
+drafts (`mail draft add`) unless the person asked for the message to be
+sent, and passes `--yes` only then.
+
+**Ids.** Every id a command prints is taken by `show`, `open` and the other
+verbs of its app. `icloud open <app>:<id>` opens any of them: the app's name,
+a colon, and the id exactly as printed (`icloud open notes:Notes/Groceries.md`,
+`icloud open mail:draft:77`): the first colon ends the app's name. The lines
+a command adds to `GHOST_SOURCES` carry `"app":"icloud"` and that same
+`"id":"<app>:<id>"`, so a card runs `icloud open <id>`.
+
+**One envelope, one set of errors.** Every command prints the envelope of
+[Output modes](#output-modes), fails with the error object of
+[Errors](#errors) and exits 0 or 1 ([Exit codes](#exit-codes)). A usage
+error's hint is ``run `icloud <app> <verb> --help` ``. `icloud schema`
+lists each command's codes.
+
+**Schema.** `icloud schema` prints every command as JSON: its path
+(`mail.draft.add`), what it does, its arguments and options (name, type,
+whether required, default, allowed values, what it is), whether it reads,
+writes, deletes or sends, whether it needs the sign-in, the shape of its
+`data` and `meta`, and its error codes. `icloud schema mail.list` prints
+one, `icloud schema --markdown` the same for a person. It is made from the
+parser itself and one record a command (`cli/src/schema/`), and a test
+fails when a command has no record, a record names no command, a command
+that writes lacks `--dry-run`, one that deletes or sends lacks `--yes`, or a
+`list`/`search` lacks the paging flags.
+
 ## The audit: GUI feature → command
 
 "Added" marks a gap this audit found and filled; everything else already
