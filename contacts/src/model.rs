@@ -384,15 +384,19 @@ impl Contact {
             .unwrap_or_else(|| "No Name".into())
     }
 
-    /// Sorted as Contacts' "last, first": by last name, else the shown name.
-    pub fn sort_key(&self) -> (String, String) {
+    /// Sorted as Contacts' "last, first": by last name, else the shown name; as in Apple's
+    /// Contacts, a name that does not start with a letter ("#1 Plumber", "(514) 555", "+1 555")
+    /// comes after every name that does.
+    pub fn sort_key(&self) -> (bool, String, String) {
         let last = self.field(Field::Last).trim();
         let primary = if last.is_empty() || self.is_company() {
             self.display_name()
         } else {
             last.to_owned()
         };
-        (fold(&primary), fold(self.field(Field::First)))
+        let primary = fold(&primary);
+        let not_letter = !primary.chars().next().is_some_and(char::is_alphabetic);
+        (not_letter, primary, fold(self.field(Field::First)))
     }
 
     /// Job title, department and (for a person) company, joined by `sep`.
@@ -573,6 +577,24 @@ mod tests {
             "+1 555"
         );
         assert_eq!(card(json!({})).display_name(), "No Name");
+    }
+
+    #[test]
+    fn names_without_a_letter_first_sort_last() {
+        let mut cards = [
+            json!({"firstName": "Maude", "lastName": "(Neighbor)"}),
+            json!({"phones": [{"label": "MOBILE", "field": "+1 555"}]}),
+            json!({"firstName": "Bob", "lastName": "berg"}),
+            json!({"firstName": "Ann", "lastName": "Lee"}),
+            json!({"companyName": "#1 Plumber", "isCompany": true}),
+        ]
+        .map(card);
+        cards.sort_by_cached_key(Contact::sort_key);
+        let names: Vec<_> = cards.iter().map(Contact::display_name).collect();
+        assert_eq!(
+            names,
+            ["Bob berg", "Ann Lee", "#1 Plumber", "Maude (Neighbor)", "+1 555"]
+        );
     }
 
     #[test]
