@@ -31,7 +31,7 @@ notes/*                                   notes cli qa-notes
 photos/*                                  photos qa-photos
 findmy/*                                  findmy qa-findmy
 drive/*                                   drive
-reminders/*                               reminders qa-reminders
+reminders/*                               reminders cli qa-reminders
 mail/*                                    mail cli
 calendar/*                                calendar cli
 contacts/*                                contacts cli

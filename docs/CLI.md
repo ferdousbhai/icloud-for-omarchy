@@ -2840,6 +2840,284 @@ effect: write; needs the sign-in; --dry-run: echo.
 - data: `a line of text when it synced or skipped; nothing when nothing was due`
 - errors: `ambiguous`, `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `not_cloned`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`, `vault_busy`, `vault_lock`
 
+### icloud reminders
+
+#### `icloud reminders status`
+
+The reminders this computer holds: how many, when the last sync was, and whether they left iCloud
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `{lists, reminders (open), completed, synced_at (Unix ms) | null, left_icloud, folder}; --count the open reminders`
+- errors: `error`, `left_icloud`, `usage`
+
+#### `icloud reminders open`
+
+Open the Reminders window; with a reminder's id, at that reminder
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` | string |  | The reminder to show, by the id list and show give |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `nothing: the Reminders window opens (at the reminder), in this command's place`
+- errors: `error`, `left_icloud`, `not_found`, `usage`
+
+#### `icloud reminders list`
+
+The open reminders this computer holds, soonest due first (undated last)
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--list` | string |  | Only the reminders of this list (its name, case aside) |
+| `--done` | boolean |  | Only completed reminders |
+| `--include-done` | boolean |  | Open and completed reminders |
+| `--due-before` | string |  | Only reminders due before WHEN |
+| `--due-after` | string |  | Only reminders due at WHEN or after it |
+| `--flagged` | boolean |  | Only flagged reminders |
+| `--limit` | integer | `200` | At most this many on this page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `[{id, title, list, due ("2026-10-10" or "2026-10-10 17:30") | null, due_at (Unix ms) | null, all_day, priority ("high", "medium", "low") | null, flagged, tags: [name], notes, subtasks: [{id, title, done}], parent (id) | null, done}]`
+- meta: `{next_page_token?}`
+- errors: `error`, `left_icloud`, `not_found`, `usage`
+
+#### `icloud reminders search`
+
+The reminders with each of these words in the title, the notes or a tag
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `WORDS` (required) | string |  | The words |
+| `--list` | string |  | Only the reminders of this list (its name, case aside) |
+| `--done` | boolean |  | Only completed reminders |
+| `--include-done` | boolean |  | Open and completed reminders |
+| `--due-before` | string |  | Only reminders due before WHEN |
+| `--due-after` | string |  | Only reminders due at WHEN or after it |
+| `--flagged` | boolean |  | Only flagged reminders |
+| `--limit` | integer | `200` | At most this many on this page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `[reminder], as reminders.list gives them`
+- meta: `{next_page_token?}`
+- errors: `error`, `left_icloud`, `not_found`, `usage`
+
+#### `icloud reminders show`
+
+One reminder in full, by the id list gives
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | The reminder, by the id list gives |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `the reminder, as in reminders.list`
+- errors: `error`, `left_icloud`, `not_found`, `usage`
+
+#### `icloud reminders add`
+
+Add a reminder to a list, in iCloud at once
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `TITLE` (required) | string |  | The title |
+| `--list` | string |  | The list: its name (case aside) or its id |
+| `--notes` | string |  | Its notes |
+| `--due` | string |  | When it is due: 2026-10-10, "2026-10-10 17:30", today, "tomorrow 9:00", 17:30, +2h, +3d |
+| `--priority` | high \| medium \| low \| none |  | Its priority |
+| `--flagged` | boolean |  | Flag it |
+| `--tag` | string, repeatable |  | A tag (repeat for more), a word without spaces or # |
+| `--parent` | string |  | Make it a subtask of this reminder (by its id; of the same list) |
+| `--dry-run` | boolean |  | Print what would be added, and add nothing |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `{id, title, list, done, changed, warning?}`
+- errors: `ambiguous`, `bad_response`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `not_found`, `offline`, `read_only`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud reminders edit`
+
+Change one reminder in iCloud at once: only what the options name
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | The reminder, by the id list gives |
+| `--title` | string |  | A new title |
+| `--notes` | string |  | New notes ("" removes them) |
+| `--due` | string |  | A new due date (as add takes one) |
+| `--no-due` | boolean |  | No due date |
+| `--priority` | high \| medium \| low \| none |  | A new priority (none removes it) |
+| `--flagged` | boolean |  | Flag it |
+| `--unflagged` | boolean |  | Unflag it |
+| `--tags` | string |  | Its tags are to be these, comma-separated ("" removes every tag) |
+| `--done` | boolean |  | Complete it |
+| `--undone` | boolean |  | Reopen it |
+| `--dry-run` | boolean |  | Print what would change, and change nothing |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `{id, title, list, done, changed, warning?}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `not_found`, `offline`, `read_only`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud reminders delete`
+
+Delete one reminder, on every device
+
+effect: delete; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | The reminder, by the id list gives |
+| `--yes`, `-y` | boolean |  | Do not ask; required when nobody can be asked |
+| `--dry-run` | boolean |  | Print what would be deleted, and delete nothing |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `{id, title, list, deleted: true, warning?}`
+- errors: `bad_response`, `cancelled`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `not_found`, `offline`, `read_only`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud reminders sync`
+
+Sync with iCloud and apply the files' edits now
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--full` | boolean |  | Fetch every reminder again, not only the changes |
+| `--dry-run` | boolean |  | Print what would run, and sync nothing |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `{lists, shared_lists, reminders, changed, full, warning?, folder: {added, edited, deleted, written, restored: [{list, file, kept}], warnings, lists_created, lists_renamed: [{from, to}], lists_deleted: [{list, file, reminders}], lists_kept: [{list, file, why}]} | null}; a folder problem exits 1 with the data`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud reminders background` (hidden: for a timer or a service)
+
+What the systemd timer runs every minute: sync when the last one is over 4 minutes old, keep ~/Documents/Reminders (the lists as Markdown checklists) and iCloud in step, then notify about reminders that just fell due
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--sync` | boolean |  | Sync even if the last sync is recent |
+| `--dry-run` | boolean |  | Print what would run, and do nothing |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `{synced, sync_error, notified: [{id, title}], folder | null, warning?}; once left: {synced: false, notified: [{list, title}], left: true, pinned}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud reminders leave`
+
+Leave iCloud: hand ~/Documents/Reminders to Omacloud for good
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--yes` | boolean |  | Leave without asking |
+| `--dry-run` | boolean |  | Print what would be done, and leave nothing |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `{folder, left_at, already, omacloud_synced, lost: {completed_long_ago, alerts, priority, flagged, lists_with_colour, shared_lists, groups} | null}`
+- errors: `bad_response`, `cancelled`, `error`, `folder_unsettled`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `offline`, `omacloud_folder_off`, `omacloud_missing`, `omacloud_not_set_up`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud reminders watch`
+
+Print one JSON object a line as each open reminder falls due, until stopped
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--since` | integer |  | Also print what fell due since this time, in Unix milliseconds (12 hours back at most) |
+| `--interval` | integer | `30` | Seconds between looks |
+| `--max-polls` | integer |  | Stop after this many looks (for scripts and tests) |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `JSON lines, no envelope: {source: "reminders", id, at (Unix ms), from (the list), title, text, all_day}`
+- errors: `error`, `left_icloud`, `usage`
+
+#### `icloud reminders lists list`
+
+The lists, by name (groups of lists left out)
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--limit` | integer | `200` | At most this many on this page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `[{id, name, color | null, shared, shared_with_you, reminders (open)}]`
+- meta: `{next_page_token?}`
+- errors: `error`, `left_icloud`, `usage`
+
+#### `icloud reminders lists add`
+
+Make a list, in iCloud at once
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NAME` (required) | string |  | The list's name |
+| `--dry-run` | boolean |  | Print what would be made, and make nothing |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `{id, name, warning?}`
+- errors: `bad_response`, `error`, `exists`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud reminders lists edit`
+
+Rename a list of yours, in iCloud at once
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `LIST` (required) | string |  | The list: its name (case aside) or its id |
+| `--name` (required) | string |  | Its new name |
+| `--dry-run` | boolean |  | Print what would change, and change nothing |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `{id, name, from, warning?}`
+- errors: `ambiguous`, `bad_response`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `not_found`, `offline`, `read_only`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud reminders lists delete`
+
+Delete a list of yours and every reminder in it, on every device
+
+effect: delete; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `LIST` (required) | string |  | The list: its name (case aside) or its id |
+| `--yes`, `-y` | boolean |  | Do not ask; required when nobody can be asked |
+| `--dry-run` | boolean |  | Print what would be deleted, and delete nothing |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
+
+- data: `{id, name, reminders (deleted), warning?}`
+- errors: `ambiguous`, `bad_response`, `cancelled`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `not_found`, `offline`, `read_only`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
 ### icloud open
 
 #### `icloud open`

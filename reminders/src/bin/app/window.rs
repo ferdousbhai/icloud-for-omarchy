@@ -121,7 +121,7 @@ impl Window {
         self.window.present();
     }
 
-    /// Shows the reminder `id` (its UUID, as `icloud-reminders list` gives
+    /// Shows the reminder `id` (its UUID, as `icloud reminders list` gives
     /// it): its list chosen in the sidebar, Show Completed turned on when
     /// it is completed, and the keyboard on its row, which scrolls it into
     /// view. While a sync is under way it is shown again when that ends

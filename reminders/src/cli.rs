@@ -1,36 +1,28 @@
-//! The command line: `icloud-reminders sync` syncs with iCloud and applies
-//! the edits made to the Markdown files in `~/Documents/Reminders` at once
-//! (the folder's code is [`folder`]; reading and changing reminders is done
-//! in those files), `icloud-reminders list` and `show` print the reminders
-//! this computer holds, each with the id `open` takes ([`crate::shown`];
-//! they read only, and sync nothing), `icloud-reminders done` and `undone`
-//! complete and reopen one by that id (the one change made here and not in a
-//! file: what the bar widget's card runs), `icloud-reminders background` is what
-//! the systemd timer runs, `icloud-reminders leave` hands the folder to Omacloud for good
-//! (after which `sync` refuses and `background` notifies from the files
-//! alone, [`crate::files`]), and with no command it opens the app. Output
-//! follows the shared product contract ([`icloud_session::output`]): text
-//! on a terminal, the
-//! JSON envelope when piped, `--json`/`--styled`/`--quiet`/`--ids-only`/
-//! `--count` to choose.
+//! `icloud reminders <verb>`: the command line of Reminders, as the `icloud` binary (`cli/`) mounts it.
+//! `sync` syncs with iCloud and applies the edits made to the Markdown files in `~/Documents/Reminders` at once (the
+//! folder's code is [`folder`]); `list`, `search` and `show` print the reminders this computer holds, each with the
+//! id `open` takes ([`crate::shown`]; they read only, and sync nothing); `add`, `edit` and `delete` change one
+//! reminder in iCloud at once, and `lists` the lists, as the window does (the timer brings the files in step);
+//! `background` is what the systemd timer runs; `leave` hands the folder to Omacloud for good (after which `sync`
+//! and the writes refuse and `background` notifies from the files alone, [`crate::files`]). Output follows the
+//! shared product contract ([`icloud_session::output`]): text on a terminal, the JSON envelope when piped,
+//! `--json`/`--styled`/`--quiet`/`--ids-only`/`--count` to choose.
 //!
-//! Exit codes are Omarchy's, shared by every iCloud tool (docs/CLI.md,
-//! `icloud_session::cli`): 0 ok, 1 any failure, including a `sync` whose
-//! folder step reported a problem (with the data). What kind of failure it
-//! was is the JSON `code` (`usage`, `sign_in_required`, `not_found`,
-//! `offline`, …), so a script needs the exit status alone to know whether a
-//! call worked. A failure in a machine mode is
-//! `{"ok":false,"error":{"code","message","hint"?}}` on one line of stderr;
-//! in text mode `error:`/`hint:` lines on stderr. Stdout holds only results.
+//! Exit codes are Omarchy's, shared by every iCloud tool (docs/CLI.md, `icloud_session::cli`): 0 ok, 1 any failure,
+//! including a `sync` whose folder step reported a problem (with the data). What kind of failure it was is the JSON
+//! `code` (`usage`, `sign_in_required`, `not_found`, `offline`, …). A failure in a machine mode is
+//! `{"ok":false,"error":{"code","message","hint"?}}` on one line of stderr; in text mode `error:`/`hint:` lines on
+//! stderr. Stdout holds only results.
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Subcommand, ValueEnum};
 use icloud_app::cli::{no_data_dir, other, session_failure, usage, warn, warning};
 use icloud_app::leave::{self, Left};
+use icloud_app::page::Paging;
 use icloud_app::sources::{self, How};
 use icloud_session::cli::EXIT_ERROR;
-use icloud_session::output::{self, CliError, Mode, OutputFlags, Response};
+use icloud_session::output::{CliError, Mode, Response};
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
@@ -38,6 +30,7 @@ use crate::cloudkit::{self, SessionTransport};
 use crate::due;
 use crate::files;
 use crate::folder;
+use crate::model::{Change, List, ListChange, Reminder};
 use crate::notify;
 use crate::service::{self, Service};
 use crate::shown::{self, Filter, Shown, Which};
@@ -69,12 +62,13 @@ theirs and is written back (mark a line [-] to delete its reminder).
 The timer applies a changed file within a minute; sync applies it now and
 reports what it did.
 
-list and show print the reminders this computer holds (as last synced; a
-file changed in the last minute may not be in yet), each with an id, and
-change nothing: for finding one without reading every file, and for
-`icloud-reminders open ID`, which shows that reminder in the window.
-done ID completes that reminder in iCloud at once and undone ID reopens
-it, without a file being edited; the timer brings the file in step.
+list, search and show print the reminders this computer holds (as last
+synced; a file changed in the last minute may not be in yet), each with an
+id, and change nothing: for finding one without reading every file, and for
+`icloud reminders open ID`, which shows that reminder in the window. add,
+edit (--done completes, --undone reopens) and delete change one reminder in
+iCloud at once, and `icloud reminders lists add|edit|delete` the lists,
+without a file being edited; the timer brings the files in step.
 
 A record this version cannot read is skipped, named on stderr (and as
 warning in sync's and background's data), and kept as last synced; the
@@ -83,10 +77,10 @@ rest syncs.
 Output: human-readable text on a terminal, a JSON envelope
 {\"ok\":true,\"data\",\"summary\",\"meta\"?} when piped. --json forces the
 envelope, --styled text, --quiet prints only the data, --ids-only the ids
-(background: the notified reminders'; list, show, done, undone: the
-reminders'), --count the number of results (changed records for sync;
-notified for background; reminders for list; 1 or 0 changed for done and
-undone). Flags combine:
+(background: the notified reminders'; list, search, show, add, edit,
+delete: the reminders'; lists list: the lists'), --count the number of
+results (changed records for sync; notified for background; reminders for
+list and search; 1 or 0 changed for add, edit and delete). Flags combine:
 ids-only > count > quiet > json > styled. A failure prints nothing on stdout: it is
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
 stderr, or error:/hint: lines on stderr in text mode.
@@ -109,16 +103,10 @@ code says what failed:
   bad_response (iCloud answered with something unreadable), http (a 5xx
   says iCloud has trouble; a 4xx no hint), error";
 
-#[derive(Parser)]
-#[command(
-    name = "icloud-reminders",
-    version,
-    about = "iCloud Reminders from the command line. With no command, opens the app.",
-    after_help = AFTER_HELP
-)]
-struct Args {
-    #[command(flatten)]
-    out: OutputFlags,
+/// Apple Reminders: the reminders this computer holds, one changed in iCloud at once, and the Markdown lists of ~/Documents/Reminders
+#[derive(clap::Args)]
+#[command(after_help = AFTER_HELP)]
+pub struct Cli {
     /// Keep the cache in DIR (default ~/.local/share/icloud-reminders).
     #[arg(long, global = true, value_name = "DIR")]
     data_dir: Option<PathBuf>,
@@ -126,12 +114,69 @@ struct Args {
     command: Command,
 }
 
+/// What `list` and `search` choose from, besides the words.
+#[derive(clap::Args)]
+struct Filters {
+    /// Only the reminders of this list (its name, case aside).
+    #[arg(long, value_name = "NAME")]
+    list: Option<String>,
+    /// Only completed reminders.
+    #[arg(long, conflicts_with = "include_done")]
+    done: bool,
+    /// Open and completed reminders.
+    #[arg(long)]
+    include_done: bool,
+    /// Only reminders due before WHEN.
+    #[arg(long, value_name = "WHEN")]
+    due_before: Option<String>,
+    /// Only reminders due at WHEN or after it.
+    #[arg(long, value_name = "WHEN")]
+    due_after: Option<String>,
+    /// Only flagged reminders.
+    #[arg(long)]
+    flagged: bool,
+    /// At most this many on this page.
+    #[arg(long, value_name = "N", default_value_t = LIST_PAGE)]
+    limit: usize,
+    #[command(flatten)]
+    paging: Paging,
+}
+
+/// A reminder's priority, as the window and the files have it.
+#[derive(ValueEnum, Clone, Copy)]
+enum Priority {
+    High,
+    Medium,
+    Low,
+    None,
+}
+
+impl Priority {
+    /// EventKit's scale, which the record keeps: 1 high, 5 medium, 9 low, 0 none.
+    fn value(self) -> i64 {
+        match self {
+            Priority::High => 1,
+            Priority::Medium => 5,
+            Priority::Low => 9,
+            Priority::None => 0,
+        }
+    }
+}
+
+/// The page `list` and `search` print when no --limit says.
+const LIST_PAGE: usize = 200;
+
 #[derive(Subcommand)]
 enum Command {
+    /// The reminders this computer holds: how many, when the last sync was, and whether they left iCloud
+    ///
+    /// Read from the cache (or the files, once the reminders left iCloud): no network.
+    ///
+    /// JSON: {lists, reminders (open), completed, synced_at (Unix ms) | null, left_icloud, folder}
+    Status,
     /// Open the Reminders window; with a reminder's id, at that reminder
     ///
-    /// With no id it is what running with no command does too. Runs
-    /// icloud-reminders-app in this process's place, from
+    /// Runs icloud-reminders-app in this process's place, from
     /// /usr/lib/icloud-reminders/ (or beside this command in a build, or
     /// $ICLOUD_REMINDERS_APP); the desktop entry and a click on a due
     /// reminder's notification run this. Prints nothing; fails, exit 1, only
@@ -145,8 +190,8 @@ enum Command {
     /// the window only says where the files are, and opens as that.
     ///
     /// Examples:
-    ///   icloud-reminders open
-    ///   icloud-reminders open 1F2E3D4C-0000-4000-8000-000000000000
+    ///   icloud reminders open
+    ///   icloud reminders open 1F2E3D4C-0000-4000-8000-000000000000
     #[command(verbatim_doc_comment)]
     Open {
         /// The reminder to show, by the id list and show give.
@@ -168,36 +213,31 @@ enum Command {
     /// done}], parent (id) | null, done}]
     ///
     /// Examples:
-    ///   icloud-reminders list
-    ///   icloud-reminders list --list Groceries --all
-    ///   icloud-reminders list --due-after today --due-before tomorrow
-    ///   icloud-reminders list --query "dentist call" --limit 5
+    ///   icloud reminders list
+    ///   icloud reminders list --list Groceries --include-done
+    ///   icloud reminders list --due-after today --due-before tomorrow
     #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
     List {
-        /// Only the reminders of this list (its name, case aside).
-        #[arg(long, value_name = "NAME")]
-        list: Option<String>,
-        /// Only completed reminders.
-        #[arg(long, conflicts_with = "all")]
-        done: bool,
-        /// Open and completed reminders.
-        #[arg(long)]
-        all: bool,
-        /// Only reminders due before WHEN.
-        #[arg(long, value_name = "WHEN")]
-        due_before: Option<String>,
-        /// Only reminders due at WHEN or after it.
-        #[arg(long, value_name = "WHEN")]
-        due_after: Option<String>,
-        /// Only flagged reminders.
-        #[arg(long)]
-        flagged: bool,
-        /// Only reminders with each of these words in the title, the notes or a tag.
-        #[arg(long, value_name = "WORDS")]
-        query: Option<String>,
-        /// At most this many.
-        #[arg(long, value_name = "N")]
-        limit: Option<usize>,
+        #[command(flatten)]
+        filters: Filters,
+    },
+    /// The reminders with each of these words in the title, the notes or a tag
+    ///
+    /// As list, with its options, of the reminders whose title, notes or
+    /// tags hold every word (case aside).
+    ///
+    /// JSON: as list.
+    ///
+    /// Examples:
+    ///   icloud reminders search "dentist call"
+    ///   icloud reminders search milk --list Groceries --include-done
+    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
+    Search {
+        /// The words.
+        #[arg(value_name = "WORDS")]
+        query: String,
+        #[command(flatten)]
+        filters: Filters,
     },
     /// One reminder in full, by the id list gives
     ///
@@ -206,47 +246,127 @@ enum Command {
     /// JSON: the reminder, as in list.
     ///
     /// Examples:
-    ///   icloud-reminders show 1F2E3D4C-0000-4000-8000-000000000000
+    ///   icloud reminders show 1F2E3D4C-0000-4000-8000-000000000000
     #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
     Show {
         /// The reminder, by the id list gives.
         #[arg(value_name = "ID")]
         id: String,
     },
-    /// Complete one reminder, by the id list gives
+    /// Add a reminder to a list, in iCloud at once
     ///
-    /// What ticking its box in the window does: one write to iCloud, now.
-    /// Its line in ~/Documents/Reminders is ticked by the timer within a
-    /// minute. A reminder completed already is left as it is (changed:
-    /// false, nothing sent). `undone ID` is the way back. The bar widget's
-    /// card runs this for the box beside a due reminder. Once the reminders
-    /// left iCloud it is refused (left_icloud): tick the line in the file.
+    /// One write, as the window's new line makes it; its line in
+    /// ~/Documents/Reminders is written by the timer within a minute. The
+    /// list is named with --list (its name, case aside, or its id from
+    /// `lists list`); without it, the only list of yours there is. In a
+    /// list someone shared with you, as far as its owner lets you.
     ///
-    /// JSON: {id, title, list, done: true, changed, warning?}
+    /// JSON: {id, title, list, done: false, changed: true, warning?}
     ///
     /// Examples:
-    ///   icloud-reminders done 1F2E3D4C-0000-4000-8000-000000000000
+    ///   icloud reminders add "Call the dentist" --list Personal --due "tomorrow 9:00"
+    ///   icloud reminders add Milk --list Groceries --flagged --tag dairy
     #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
-    Done {
-        /// The reminder, by the id list gives.
-        #[arg(value_name = "ID")]
-        id: String,
+    Add {
+        /// The title.
+        #[arg(value_name = "TITLE")]
+        title: String,
+        /// The list: its name (case aside) or its id.
+        #[arg(long, value_name = "LIST")]
+        list: Option<String>,
+        /// Its notes.
+        #[arg(long, value_name = "TEXT")]
+        notes: Option<String>,
+        /// When it is due: 2026-10-10, "2026-10-10 17:30", today, "tomorrow 9:00", 17:30, +2h, +3d.
+        #[arg(long, value_name = "WHEN")]
+        due: Option<String>,
+        /// Its priority.
+        #[arg(long, value_enum)]
+        priority: Option<Priority>,
+        /// Flag it.
+        #[arg(long)]
+        flagged: bool,
+        /// A tag (repeat for more), a word without spaces or #.
+        #[arg(long = "tag", value_name = "TAG")]
+        tags: Vec<String>,
+        /// Make it a subtask of this reminder (by its id; of the same list).
+        #[arg(long, value_name = "ID")]
+        parent: Option<String>,
+        /// Print what would be added, and add nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
-    /// Reopen one completed reminder, by the id list gives
+    /// Change one reminder in iCloud at once: only what the options name
     ///
-    /// The way back from done: one write to iCloud, now, and none for a
-    /// reminder that is open already (changed: false). Its id is the same
-    /// as before it was completed; `list --done` names the completed ones.
+    /// One write, as the window makes it; its line in ~/Documents/Reminders
+    /// follows within a minute. --done completes it (what ticking its box
+    /// does; the bar widget's card runs this) and --undone reopens it: a
+    /// reminder that is as asked already is left as it is (changed: false,
+    /// nothing sent). Its id stays the same. Once the reminders left iCloud
+    /// it is refused (left_icloud): change the line in the file.
     ///
-    /// JSON: {id, title, list, done: false, changed, warning?}
+    /// JSON: {id, title, list, done, changed, warning?}
     ///
     /// Examples:
-    ///   icloud-reminders undone 1F2E3D4C-0000-4000-8000-000000000000
+    ///   icloud reminders edit 1F2E3D4C-0000-4000-8000-000000000000 --done
+    ///   icloud reminders edit 1F2E3D4C-0000-4000-8000-000000000000 --due +1d --priority high
     #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
-    Undone {
+    Edit {
         /// The reminder, by the id list gives.
         #[arg(value_name = "ID")]
         id: String,
+        /// A new title.
+        #[arg(long, value_name = "TITLE")]
+        title: Option<String>,
+        /// New notes ("" removes them).
+        #[arg(long, value_name = "TEXT")]
+        notes: Option<String>,
+        /// A new due date (as add takes one).
+        #[arg(long, value_name = "WHEN", conflicts_with = "no_due")]
+        due: Option<String>,
+        /// No due date.
+        #[arg(long)]
+        no_due: bool,
+        /// A new priority (none removes it).
+        #[arg(long, value_enum)]
+        priority: Option<Priority>,
+        /// Flag it.
+        #[arg(long, conflicts_with = "unflagged")]
+        flagged: bool,
+        /// Unflag it.
+        #[arg(long)]
+        unflagged: bool,
+        /// Its tags are to be these, comma-separated ("" removes every tag).
+        #[arg(long, value_name = "TAGS")]
+        tags: Option<String>,
+        /// Complete it.
+        #[arg(long, conflicts_with = "undone")]
+        done: bool,
+        /// Reopen it.
+        #[arg(long)]
+        undone: bool,
+        /// Print what would change, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Delete one reminder, on every device
+    ///
+    /// Moves it to Recently Deleted in Apple's Reminders app, as the
+    /// window's delete does; its line leaves the file within a minute.
+    /// Asks in text mode on a terminal; anywhere else --yes is required.
+    ///
+    /// JSON: {id, title, list, deleted: true, warning?}
+    #[command(after_help = AFTER_HELP)]
+    Delete {
+        /// The reminder, by the id list gives.
+        #[arg(value_name = "ID")]
+        id: String,
+        /// Do not ask; required when nobody can be asked.
+        #[arg(long, short)]
+        yes: bool,
+        /// Print what would be deleted, and delete nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Sync with iCloud and apply the files' edits now.
     ///
@@ -267,6 +387,9 @@ enum Command {
         /// Fetch every reminder again, not only the changes.
         #[arg(long)]
         full: bool,
+        /// Print what would run, and sync nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// What the systemd timer runs every minute: sync when the last one is
     /// over 4 minutes old, keep ~/Documents/Reminders (the lists as Markdown
@@ -280,11 +403,14 @@ enum Command {
     /// notifications still come from the cache; that exits 0.
     ///
     /// JSON: {synced, sync_error, notified: [{id, title}], folder: {added, edited, deleted, written, restored, warnings, lists_created, lists_renamed, lists_deleted, lists_kept} | null, warning?}
-    #[command(after_help = AFTER_HELP)]
+    #[command(after_help = AFTER_HELP, hide = true)]
     Background {
         /// Sync even if the last sync is recent.
         #[arg(long)]
         sync: bool,
+        /// Print what would run, and do nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Leave iCloud: hand ~/Documents/Reminders to Omacloud for good.
     ///
@@ -306,6 +432,9 @@ enum Command {
         /// Leave without asking.
         #[arg(long)]
         yes: bool,
+        /// Print what would be done, and leave nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Print one JSON object a line as each open reminder falls due, until stopped.
     ///
@@ -328,13 +457,84 @@ enum Command {
         #[arg(long, value_name = "N")]
         max_polls: Option<u64>,
     },
+    /// The reminder lists: list, add, edit (rename), delete
+    #[command(subcommand)]
+    Lists(ListsCommand),
+}
+
+#[derive(Subcommand)]
+enum ListsCommand {
+    /// The lists, by name (groups of lists left out)
+    ///
+    /// Read from the cache: no network.
+    ///
+    /// JSON: [{id, name, color | null, shared, shared_with_you, reminders (open)}]
+    List {
+        /// At most this many on this page.
+        #[arg(long, value_name = "N", default_value_t = LIST_PAGE)]
+        limit: usize,
+        #[command(flatten)]
+        paging: Paging,
+    },
+    /// Make a list, in iCloud at once
+    ///
+    /// Its file in ~/Documents/Reminders is written by the timer within a minute.
+    ///
+    /// JSON: {id, name, warning?}
+    Add {
+        /// The list's name.
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// Print what would be made, and make nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Rename a list of yours, in iCloud at once
+    ///
+    /// Its file is renamed by the timer within a minute. A list someone
+    /// shared with you is theirs to rename (read_only).
+    ///
+    /// JSON: {id, name, from, warning?}
+    Edit {
+        /// The list: its name (case aside) or its id.
+        #[arg(value_name = "LIST")]
+        list: String,
+        /// Its new name.
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// Print what would change, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Delete a list of yours and every reminder in it, on every device
+    ///
+    /// Each reminder is deleted, then the list, as the window does; its file
+    /// goes within a minute. A list someone shared with you is theirs to
+    /// delete (read_only). Asks in text mode on a terminal; anywhere else
+    /// --yes is required.
+    ///
+    /// JSON: {id, name, reminders (deleted), warning?}
+    Delete {
+        /// The list: its name (case aside) or its id.
+        #[arg(value_name = "LIST")]
+        list: String,
+        /// Do not ask; required when nobody can be asked.
+        #[arg(long, short)]
+        yes: bool,
+        /// Print what would be deleted, and delete nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 /// The command's own name: what its lines of `GHOST_SOURCES` say, and the app `open` runs.
 const NAME: &str = "icloud-reminders";
 
 /// Where a reminder's id comes from.
-const ID_HINT: &str = "run `icloud-reminders list` for the ids";
+const ID_HINT: &str = "run `icloud reminders list` for the ids";
+
+/// Where a list's name or id comes from.
+const LIST_HINT: &str = "run `icloud reminders lists list` for the lists";
 
 /// A failure: the contract's error object; its process exits 1.
 type Failure = CliError;
@@ -358,13 +558,8 @@ fn cloud_error(e: cloudkit::Error) -> Failure {
     }
 }
 
-/// Runs the command line on the process arguments and returns the exit code.
-pub fn run() -> u8 {
-    let args = match output::parse::<Args>() {
-        Ok(args) => args,
-        Err(code) => return code,
-    };
-    let mode = args.out.mode();
+/// Runs `icloud reminders` as parsed, in the output mode `icloud` chose; returns the exit code.
+pub fn run(args: Cli, mode: Mode) -> u8 {
     // Needs no data directory or time zone: the window finds its own.
     if let Command::Open { id: None } = args.command {
         return icloud_app::cli::open_app(NAME).report(mode);
@@ -374,7 +569,7 @@ pub fn run() -> u8 {
         // The timer runs with no options: only it speaks for the bar widget.
         let bar = args.data_dir.is_none();
         let dir = args.data_dir.or_else(Store::default_dir).ok_or_else(no_data_dir)?;
-        let cli = Cli {
+        let cli = Ctx {
             mode,
             bar,
             svc: Service::new(&transport, Store::new(dir)),
@@ -388,7 +583,7 @@ pub fn run() -> u8 {
     }
 }
 
-struct Cli<'a> {
+struct Ctx<'a> {
     mode: Mode,
     /// Leave the bar widget its line (`bar.rs`): the reminders kept in the
     /// default data directory, not another one named with `--data-dir`.
@@ -397,67 +592,92 @@ struct Cli<'a> {
     local: TimeZone,
 }
 
-impl Cli<'_> {
+impl Ctx<'_> {
     fn dispatch(&self, command: Command) -> Outcome {
         let left = self.svc.store.left().map_err(file)?;
-        match (command, left) {
-            // Run before a `Cli` is made (`run`).
-            (Command::Open { id: None }, _) => Err(icloud_app::cli::open_app(NAME)),
-            (Command::Open { id: Some(id) }, left) => self.open(&id, left.as_ref()),
-            (
-                Command::List {
-                    list,
-                    done,
-                    all,
-                    due_before,
-                    due_after,
-                    flagged,
-                    query,
-                    limit,
-                },
-                left,
-            ) => {
-                let now = folder::clock().to_zoned(self.local.clone());
-                let when = |flag: &str, text: Option<String>| {
-                    text.map(|text| {
-                        due::parse_when(&text, &now)
-                            .map(|d| d.instant(&self.local).as_millisecond())
-                            .map_err(|e| usage(format!("--{flag} {e}")))
-                    })
-                    .transpose()
-                };
-                let filter = Filter {
-                    which: match (done, all) {
-                        (_, true) => Which::All,
-                        (true, false) => Which::Done,
-                        (false, false) => Which::Open,
-                    },
-                    list,
-                    due_before: when("due-before", due_before)?,
-                    due_after: when("due-after", due_after)?,
-                    flagged,
-                    query,
-                };
-                self.list(&filter, limit, left.as_ref())
+        let refused = || Err(leave::left_error("Reminders", left.as_ref().expect("left")));
+        match command {
+            // Run before a `Ctx` is made (`run`).
+            Command::Open { id: None } => Err(icloud_app::cli::open_app(NAME)),
+            Command::Open { id: Some(id) } => self.open(&id, left.as_ref()),
+            Command::Status => self.status(left.as_ref()),
+            Command::List { filters } => self.list(filters, None, left.as_ref()),
+            Command::Search { query, filters } => self.list(filters, Some(query), left.as_ref()),
+            Command::Show { id } => self.show(&id, left.as_ref()),
+            Command::Add { .. }
+            | Command::Edit { .. }
+            | Command::Delete { .. }
+            | Command::Sync { .. }
+            | Command::Lists(ListsCommand::Add { .. } | ListsCommand::Edit { .. } | ListsCommand::Delete { .. })
+                if left.is_some() =>
+            {
+                refused()
             }
-            (Command::Show { id }, left) => self.show(&id, left.as_ref()),
-            (Command::Done { .. } | Command::Undone { .. }, Some(left)) => Err(leave::left_error("Reminders", &left)),
-            (Command::Done { id }, None) => self.tick(&id, true),
-            (Command::Undone { id }, None) => self.tick(&id, false),
-            (Command::Leave { yes }, left) => self.leave(yes, left),
-            (Command::Sync { .. }, Some(left)) => Err(leave::left_error("Reminders", &left)),
-            (Command::Background { .. }, Some(left)) => self.background_files(&left.folder),
-            (Command::Sync { full }, None) => self.sync(full),
-            (Command::Background { sync }, None) => self.background(sync),
-            (
-                Command::Watch {
-                    since,
-                    interval,
-                    max_polls,
-                },
-                _,
-            ) => self.watch(since, interval, max_polls),
+            Command::Add {
+                title,
+                list,
+                notes,
+                due,
+                priority,
+                flagged,
+                tags,
+                parent,
+                ..
+            } => self.add(&title, list.as_deref(), notes, due, priority, flagged, tags, parent),
+            Command::Edit {
+                id,
+                title,
+                notes,
+                due,
+                no_due,
+                priority,
+                flagged,
+                unflagged,
+                tags,
+                done,
+                undone,
+                ..
+            } => {
+                let mut changes = Vec::new();
+                changes.extend(title.map(Change::Title));
+                changes.extend(notes.map(Change::Notes));
+                if let Some(due) = due {
+                    changes.push(Change::Due(Some(self.when("due", &due)?)));
+                }
+                if no_due {
+                    changes.push(Change::Due(None));
+                }
+                changes.extend(priority.map(|p| Change::Priority(p.value())));
+                if flagged || unflagged {
+                    changes.push(Change::Flagged(flagged));
+                }
+                changes.extend(tags.map(|t| Change::Tags(split_tags(&t))));
+                if done || undone {
+                    changes.push(Change::Completed(done));
+                }
+                self.edit(&id, changes)
+            }
+            Command::Delete { id, .. } => self.delete(&id),
+            Command::Lists(ListsCommand::List { limit, paging }) => self.lists(limit, &paging, left.as_ref()),
+            Command::Lists(ListsCommand::Add { name, .. }) => self.list_add(&name),
+            Command::Lists(ListsCommand::Edit { list, name, .. }) => self.list_rename(&list, &name),
+            Command::Lists(ListsCommand::Delete { list, .. }) => self.list_delete(&list),
+            Command::Leave { yes, .. } => self.leave(yes, left),
+            Command::Background { .. } if left.is_some() => self.background_files(&left.as_ref().expect("left").folder),
+            Command::Sync { full, .. } => self.sync(full),
+            Command::Background { sync, .. } => self.background(sync),
+            Command::Watch {
+                since,
+                interval,
+                max_polls,
+            } => self.watch(since, interval, max_polls),
         }
+    }
+
+    /// WHEN as the files take a due date, read here and now.
+    fn when(&self, flag: &str, text: &str) -> Result<due::Due, Failure> {
+        let now = folder::clock().to_zoned(self.local.clone());
+        due::parse_when(text, &now).map_err(|e| usage(format!("--{flag} {e}")))
     }
 
     /// Every reminder this computer holds: the cache's, or the files' once
@@ -489,8 +709,24 @@ impl Cli<'_> {
             .ok_or_else(|| CliError::new("not_found", EXIT_ERROR, format!("no reminder {id}")).hint(ID_HINT))
     }
 
-    /// `list`: see [`Command::List`].
-    fn list(&self, filter: &Filter, limit: Option<usize>, left: Option<&Left>) -> Outcome {
+    /// `list` and `search`: see [`Command::List`].
+    fn list(&self, f: Filters, query: Option<String>, left: Option<&Left>) -> Outcome {
+        let when = |flag: &str, text: Option<String>| {
+            text.map(|text| self.when(flag, &text).map(|d| d.instant(&self.local).as_millisecond()))
+                .transpose()
+        };
+        let filter = Filter {
+            which: match (f.done, f.include_done) {
+                (_, true) => Which::All,
+                (true, false) => Which::Done,
+                (false, false) => Which::Open,
+            },
+            list: f.list,
+            due_before: when("due-before", f.due_before)?,
+            due_after: when("due-after", f.due_after)?,
+            flagged: f.flagged,
+            query,
+        };
         let all = self.held(left)?;
         if let Some(name) = &filter.list
             && !all
@@ -504,9 +740,10 @@ impl Cli<'_> {
             );
         }
         let kept: Vec<&Shown> = all.iter().filter(|r| filter.keeps(r)).collect();
-        let total = kept.len();
-        let rows: Vec<&Shown> = kept.into_iter().take(limit.unwrap_or(usize::MAX)).collect();
+        let page = f.paging.page(kept, f.limit)?;
+        let rows = page.items;
         sources::say(NAME, How::Listed, rows.iter().map(|r| r.source()));
+        let total = page.total;
         let summary = if rows.len() < total {
             format!("{} of {total} reminders", rows.len())
         } else if total == 1 {
@@ -515,9 +752,10 @@ impl Cli<'_> {
             format!("{total} reminders")
         };
         let human = rows.iter().map(|r| r.line()).collect::<Vec<_>>().join("\n");
-        Ok(Response::new(&rows, summary)
+        let response = Response::new(&rows, summary)
             .human(human)
-            .ids(rows.iter().map(|r| r.id.clone()).collect()))
+            .ids(rows.iter().map(|r| r.id.clone()).collect());
+        Ok(icloud_app::page::next_meta(response, page.next.as_deref()))
     }
 
     /// Whether there is a list named `name` (case aside) that holds no reminder to show it by.
@@ -686,7 +924,7 @@ impl Cli<'_> {
         report
     }
 
-    /// `icloud-reminders leave`: see [`Command::Leave`] and
+    /// `icloud reminders leave`: see [`Command::Leave`] and
     /// `icloud_app::leave`.
     fn leave(&self, yes: bool, left: Option<Left>) -> Outcome {
         let store = &self.svc.store;
@@ -749,7 +987,7 @@ impl Cli<'_> {
                     trouble.join("; ")
                 ),
             )
-            .hint("see to it (or wait a few seconds), then run `icloud-reminders leave` again"));
+            .hint("see to it (or wait a few seconds), then run `icloud reminders leave` again"));
         }
         let now = folder::clock().to_zoned(self.local.clone());
         let lost = Lost::of(
@@ -778,7 +1016,7 @@ impl Cli<'_> {
             "lost": lost.json(),
         });
         let text = format!(
-            "Reminders left iCloud: {} is yours now, synced by Omacloud. Run `icloud-reminders leave` on your other computers too.",
+            "Reminders left iCloud: {} is yours now, synced by Omacloud. Run `icloud reminders leave` on your other computers too.",
             dir.display()
         );
         Ok(Response::new(out, text))
@@ -844,7 +1082,7 @@ impl Cli<'_> {
         }
     }
 
-    /// [`Cli::tell_bar`] of the cache's open reminders: the timer's line, and `done`'s and `undone`'s.
+    /// [`Ctx::tell_bar`] of the cache's open reminders: the timer's line, and a write's.
     fn tell_bar_of(&self, cache: &Cache) {
         let open: Vec<&crate::model::Reminder> = cache.reminders.values().filter(|r| !r.completed).collect();
         self.tell_bar(
@@ -860,7 +1098,7 @@ impl Cli<'_> {
         );
     }
 
-    /// `done ID` and `undone ID`: see [`Command::Done`]. One write to iCloud,
+    /// `edit ID --done` and `--undone` alone: see [`Command::Edit`]. One write to iCloud,
     /// as the window's checkbox makes it, and none when the reminder is as
     /// asked already.
     fn tick(&self, id: &str, done: bool) -> Outcome {
@@ -898,6 +1136,354 @@ impl Cli<'_> {
         Ok(Response::new(out, text)
             .ids(vec![id.to_owned()])
             .count(usize::from(changed)))
+    }
+
+    /// `status`: see [`Command::Status`].
+    fn status(&self, left: Option<&Left>) -> Outcome {
+        let held = self.held(left)?;
+        let open = held.iter().filter(|r| !r.done).count();
+        let completed = held.len() - open;
+        let (lists, synced_at) = match left {
+            Some(left) => (files::list_files(&left.folder).map_err(file)?.len(), None),
+            None => {
+                let cache = self.svc.store.cache().map_err(file)?;
+                (cache.lists.iter().filter(|l| !l.group).count(), cache.synced_ms)
+            }
+        };
+        let folder = left.map(|l| l.folder.clone()).or_else(folder::default_dir);
+        let out = json!({
+            "lists": lists,
+            "reminders": open,
+            "completed": completed,
+            "synced_at": synced_at,
+            "left_icloud": left.is_some(),
+            "folder": folder,
+        });
+        let text = match (left, synced_at) {
+            (Some(_), _) => format!("{open} open reminders in {lists} lists, in the files (left iCloud)"),
+            (None, Some(_)) => format!("{open} open reminders in {lists} lists, as last synced"),
+            (None, None) => "Not synced yet: run `icloud reminders sync`".to_owned(),
+        };
+        Ok(Response::new(out, text).count(open))
+    }
+
+    /// The reminder `id` names in the cache, or why none.
+    fn cached(&self, id: &str) -> Result<(Reminder, String), Failure> {
+        if !shown::valid_id(id) {
+            return Err(usage(format!("{id:?} is not a reminder's id")).hint(ID_HINT));
+        }
+        let cache = self.svc.cache().map_err(cloud_error)?;
+        let Some(r) = cache.reminders.get(&format!("Reminder/{id}")) else {
+            return Err(CliError::new("not_found", EXIT_ERROR, format!("no reminder {id}")).hint(ID_HINT));
+        };
+        let list = cache.list(&r.list_id).map(|l| l.name.clone()).unwrap_or_default();
+        Ok((r.clone(), list))
+    }
+
+    /// The list `name` names: its name (case aside), its id, or its record's name; with none, the only list of
+    /// yours there is.
+    fn find_list(&self, name: Option<&str>) -> Result<List, Failure> {
+        let cache = self.svc.cache().map_err(cloud_error)?;
+        let Some(name) = name else {
+            return cache
+                .only_list()
+                .cloned()
+                .ok_or_else(|| usage("there is more than one list (or none): name one with --list").hint(LIST_HINT));
+        };
+        let folded = icloud_app::cli::fold(name);
+        let lists: Vec<&List> = cache.lists.iter().filter(|l| !l.group).collect();
+        if let Some(l) = lists.iter().find(|l| l.id == name || bare(&l.id) == name) {
+            return Ok((*l).clone());
+        }
+        let named: Vec<&&List> = lists
+            .iter()
+            .filter(|l| icloud_app::cli::fold(&l.name) == folded)
+            .collect();
+        match named.as_slice() {
+            [one] => Ok((**one).clone()),
+            [] => Err(CliError::new("not_found", EXIT_ERROR, format!("no list named {name:?}")).hint(LIST_HINT)),
+            _ => Err(
+                CliError::new("ambiguous", EXIT_ERROR, format!("more than one list is named {name:?}"))
+                    .hint("name it by its id, from `icloud reminders lists list`"),
+            ),
+        }
+    }
+
+    /// `add`: see [`Command::Add`].
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        &self,
+        title: &str,
+        list: Option<&str>,
+        notes: Option<String>,
+        due: Option<String>,
+        priority: Option<Priority>,
+        flagged: bool,
+        tags: Vec<String>,
+        parent: Option<String>,
+    ) -> Outcome {
+        if title.trim().is_empty() {
+            return Err(usage("a reminder needs a title"));
+        }
+        let due = due.map(|d| self.when("due", &d)).transpose()?;
+        if let Some(bad) = tags.iter().find(|t| !crate::model::tag_ok(t)) {
+            return Err(usage(format!("{bad:?} is not a tag: one word, without spaces or #")));
+        }
+        let list = self.find_list(list)?;
+        let parent = match parent {
+            Some(id) => {
+                let (p, _) = self.cached(&id)?;
+                if p.list_id != list.id {
+                    return Err(usage(format!(
+                        "{id} is in another list: a subtask is in its parent's list"
+                    )));
+                }
+                Some(p.id)
+            }
+            None => None,
+        };
+        let uuid = service::new_uuid();
+        let saved = self
+            .svc
+            .add_under(
+                &uuid,
+                &list.id,
+                title.trim(),
+                notes.as_deref().unwrap_or(""),
+                due.as_ref(),
+                parent.as_deref(),
+            )
+            .map_err(cloud_error)?;
+        let mut warned = saved.warning;
+        let mut more = Vec::new();
+        more.extend(
+            priority
+                .map(|p| Change::Priority(p.value()))
+                .filter(|c| *c != Change::Priority(0)),
+        );
+        if flagged {
+            more.push(Change::Flagged(true));
+        }
+        if !tags.is_empty() {
+            more.push(Change::Tags(tags));
+        }
+        let mut live = saved.value;
+        if !more.is_empty() {
+            let again = self.svc.update(&live, &more).map_err(cloud_error)?;
+            warned = warned.or(again.warning);
+            live = again.value.unwrap_or(live);
+        }
+        if let Ok(cache) = self.svc.cache() {
+            self.tell_bar_of(&cache);
+        }
+        let mut out = json!({ "id": uuid, "title": live.title, "list": list.name, "done": false, "changed": true });
+        warn(&mut out, warned);
+        Ok(Response::new(out, format!("Added \"{}\" to {}", live.title, list.name))
+            .ids(vec![uuid])
+            .count(1))
+    }
+
+    /// `edit`: see [`Command::Edit`].
+    fn edit(&self, id: &str, changes: Vec<Change>) -> Outcome {
+        match changes.as_slice() {
+            [] => {
+                return Err(
+                    usage("nothing to change: name what changes (--title, --due, --done, ...)")
+                        .hint("run `icloud reminders edit --help`"),
+                );
+            }
+            [Change::Completed(done)] => return self.tick(id, *done),
+            _ => {}
+        }
+        if let Some(bad) = changes.iter().find_map(|c| match c {
+            Change::Tags(tags) => tags.iter().find(|t| !crate::model::tag_ok(t)),
+            _ => None,
+        }) {
+            return Err(usage(format!("{bad:?} is not a tag: one word, without spaces or #")));
+        }
+        let (r, list) = self.cached(id)?;
+        let saved = self.svc.update(&r, &changes).map_err(cloud_error)?;
+        let live = saved.value.unwrap_or_else(|| r.clone());
+        if let Ok(cache) = self.svc.cache() {
+            self.tell_bar_of(&cache);
+        }
+        let mut out = json!({ "id": id, "title": live.title, "list": list, "done": live.completed, "changed": true });
+        warn(&mut out, saved.warning);
+        Ok(Response::new(out, format!("Changed \"{}\"", live.title))
+            .ids(vec![id.to_owned()])
+            .count(1))
+    }
+
+    /// `delete`: see [`Command::Delete`].
+    fn delete(&self, id: &str) -> Outcome {
+        let (r, list) = self.cached(id)?;
+        let saved = self.svc.update(&r, &[Change::Deleted]).map_err(cloud_error)?;
+        if let Ok(cache) = self.svc.cache() {
+            self.tell_bar_of(&cache);
+        }
+        let mut out = json!({ "id": id, "title": r.title, "list": list, "deleted": true });
+        warn(&mut out, saved.warning);
+        Ok(Response::new(out, format!("Deleted \"{}\" from {list}", r.title))
+            .ids(vec![id.to_owned()])
+            .count(1))
+    }
+
+    /// `lists list`: see [`ListsCommand::List`].
+    fn lists(&self, limit: usize, paging: &Paging, left: Option<&Left>) -> Outcome {
+        let rows: Vec<Value> = match left {
+            Some(left) => files::list_files(&left.folder)
+                .map_err(file)?
+                .iter()
+                .map(|f| {
+                    let name = f.strip_suffix(".md").unwrap_or(f);
+                    json!({ "id": name, "name": name, "color": null, "shared": false, "shared_with_you": false })
+                })
+                .collect(),
+            None => {
+                let cache = self.svc.store.cache().map_err(file)?;
+                cache
+                    .lists
+                    .iter()
+                    .filter(|l| !l.group)
+                    .map(|l| {
+                        let open = cache
+                            .reminders
+                            .values()
+                            .filter(|r| r.list_id == l.id && !r.completed)
+                            .count();
+                        json!({
+                            "id": bare(&l.id),
+                            "name": l.name,
+                            "color": l.color,
+                            "shared": l.shared,
+                            "shared_with_you": l.owner.is_some(),
+                            "reminders": open,
+                        })
+                    })
+                    .collect()
+            }
+        };
+        let page = paging.page(rows, limit)?;
+        let human = page
+            .items
+            .iter()
+            .map(|l| {
+                format!(
+                    "{}  ({})",
+                    l["name"].as_str().unwrap_or(""),
+                    l["id"].as_str().unwrap_or("")
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let ids = page
+            .items
+            .iter()
+            .map(|l| l["id"].as_str().unwrap_or("").to_owned())
+            .collect();
+        let summary = format!("{} lists", page.total);
+        let response = Response::new(&page.items, summary).human(human).ids(ids);
+        Ok(icloud_app::page::next_meta(response, page.next.as_deref()))
+    }
+
+    /// `lists add`: see [`ListsCommand::Add`].
+    fn list_add(&self, name: &str) -> Outcome {
+        let name = name.trim();
+        if name.is_empty() || name.contains('/') {
+            return Err(usage(format!(
+                "{name:?} is not a list's name: it needs a character and no /"
+            )));
+        }
+        let cache = self.svc.cache().map_err(cloud_error)?;
+        if cache
+            .lists
+            .iter()
+            .any(|l| !l.group && icloud_app::cli::fold(&l.name) == icloud_app::cli::fold(name))
+        {
+            return Err(CliError::new(
+                "exists",
+                EXIT_ERROR,
+                format!("a list named {name:?} is there already"),
+            ));
+        }
+        let _folder = self.svc.store.folder_lock().map_err(file)?;
+        let uuid = service::new_uuid();
+        let saved = self.svc.create_list(&uuid, name).map_err(cloud_error)?;
+        let mut out = json!({ "id": uuid, "name": saved.value.name });
+        warn(&mut out, saved.warning);
+        Ok(Response::new(out, format!("Made the list {name}"))
+            .ids(vec![uuid])
+            .count(1))
+    }
+
+    /// `lists edit`: see [`ListsCommand::Edit`].
+    fn list_rename(&self, which: &str, name: &str) -> Outcome {
+        let name = name.trim();
+        if name.is_empty() || name.contains('/') {
+            return Err(usage(format!(
+                "{name:?} is not a list's name: it needs a character and no /"
+            )));
+        }
+        let list = self.find_list(Some(which))?;
+        let _folder = self.svc.store.folder_lock().map_err(file)?;
+        let saved = self
+            .svc
+            .update_list(&list, &ListChange::Name(name.to_owned()))
+            .map_err(cloud_error)?;
+        let id = bare(&list.id).to_owned();
+        let mut out = json!({ "id": id, "name": name, "from": list.name });
+        warn(&mut out, saved.warning);
+        Ok(Response::new(out, format!("Renamed the list {} to {name}", list.name))
+            .ids(vec![id])
+            .count(1))
+    }
+
+    /// `lists delete`: see [`ListsCommand::Delete`]: each of its reminders, then the list, as the folder deletes
+    /// a list whose file was removed.
+    fn list_delete(&self, which: &str) -> Outcome {
+        let list = self.find_list(Some(which))?;
+        if list.owner.is_some() {
+            return Err(cloud_error(cloudkit::Error::ReadOnly(list.name.clone())));
+        }
+        let _folder = self.svc.store.folder_lock().map_err(file)?;
+        let mut warnings = Vec::new();
+        let mine: Vec<Reminder> = self
+            .svc
+            .cache()
+            .map_err(cloud_error)?
+            .reminders
+            .values()
+            .filter(|r| r.list_id == list.id)
+            .cloned()
+            .collect();
+        for r in &mine {
+            warnings.extend(self.svc.update(r, &[Change::Deleted]).map_err(cloud_error)?.warning);
+        }
+        let fresh = self
+            .svc
+            .cache()
+            .map_err(cloud_error)?
+            .list(&list.id)
+            .cloned()
+            .unwrap_or_else(|| list.clone());
+        warnings.extend(
+            self.svc
+                .update_list(&fresh, &ListChange::Deleted)
+                .map_err(cloud_error)?
+                .warning,
+        );
+        if let Ok(cache) = self.svc.cache() {
+            self.tell_bar_of(&cache);
+        }
+        let id = bare(&list.id).to_owned();
+        let mut out = json!({ "id": id, "name": list.name, "reminders": mine.len() });
+        warn(&mut out, (!warnings.is_empty()).then(|| warnings.join("; ")));
+        Ok(Response::new(
+            out,
+            format!("Deleted the list {} and its {} reminders", list.name, mine.len()),
+        )
+        .ids(vec![id])
+        .count(1))
     }
 
     fn sync(&self, full: bool) -> Outcome {
@@ -1176,6 +1762,14 @@ fn folder_summary(report: &folder::Report) -> String {
     text
 }
 
+/// `--tags a, b,c` as the names, "" as none.
+fn split_tags(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(|t| t.trim().trim_start_matches('#').to_owned())
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
 /// `List/ABC` and `Reminder/ABC` as `ABC`.
 fn bare(id: &str) -> &str {
     id.split_once('/').map_or(id, |(_, rest)| rest)
@@ -1187,8 +1781,8 @@ mod tests {
 
     #[test]
     fn the_cli_definition_is_consistent() {
-        use clap::CommandFactory;
-        Args::command().debug_assert();
+        use clap::Args as _;
+        Cli::augment_args(clap::Command::new("reminders")).debug_assert();
     }
 
     #[test]

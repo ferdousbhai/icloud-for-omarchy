@@ -11,6 +11,6 @@ Type=oneshot
 # in step: a changed file there is sent to iCloud at once.
 # --styled: text even though the journal is not a terminal (nothing when
 # there is nothing to notify about), instead of a JSON envelope a minute.
-ExecStart=/usr/bin/icloud-reminders background --styled
+ExecStart=/usr/bin/icloud reminders background
 TimeoutStartSec=2min
 Nice=10

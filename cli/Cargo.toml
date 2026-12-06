@@ -34,6 +34,7 @@ icloud-calendar = { path = "../calendar" }
 icloud-contacts = { path = "../contacts" }
 # The apps with a window: their libraries only, without the window's toolkit (feature `ui`).
 icloud-notes = { path = "../notes", default-features = false }
+icloud-reminders = { path = "../reminders", default-features = false }
 clap.workspace = true
 serde_json.workspace = true
 
@@ -49,3 +50,4 @@ chrono = "0.4.45"
 icloud-app = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tiny_http.workspace = true
+jiff = "0.2"

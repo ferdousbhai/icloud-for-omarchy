@@ -51,7 +51,7 @@
 //! `ICLOUD_REMINDERS_MODEL_CASES=<n>`; longer ones:
 //! `ICLOUD_REMINDERS_MODEL_STEPS=<n>`.
 
-#[path = "../examples/fake_reminders.rs"]
+#[path = "../../reminders/examples/fake_reminders.rs"]
 #[allow(dead_code)] // what tests/cli.rs alone uses
 mod fake;
 
@@ -62,7 +62,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use icloud_app::testing::{code, command, envelope, stderr, write_script};
+use icloud_app::testing::{app_command, code, envelope, stderr, write_script};
 use icloud_reminders::cloudkit::Record;
 use icloud_reminders::folder::{self, Item, Known};
 use icloud_reminders::model::{Change, List, Parsed, Reminder};
@@ -179,7 +179,7 @@ impl Env {
     }
 
     fn background_command(&self) -> Command {
-        let mut c = command(env!("CARGO_BIN_EXE_icloud-reminders"), &self.base, self.dir.path());
+        let mut c = app_command(env!("CARGO_BIN_EXE_icloud"), "reminders", &self.base, self.dir.path());
         self.runs.set(self.runs.get() + 1);
         c.args(["background", "--sync", "--json"])
             .env("TZ", "UTC")

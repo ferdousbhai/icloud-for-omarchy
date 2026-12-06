@@ -1,7 +1,7 @@
 //! `icloud-reminders-app` opens the Reminders window (GTK 4, with omui's
-//! look and widgets and Omarchy's current theme); `icloud-reminders open`
+//! look and widgets and Omarchy's current theme); `icloud reminders open`
 //! runs it, as the desktop entry does, and so does `icloud-reminders` with
-//! no command; `icloud-reminders open ID` runs it with `open` and the ID,
+//! no command; `icloud reminders open ID` runs it with `open` and the ID,
 //! which shows that reminder, in the window that is already open when one
 //! is. Given a command it runs the command line, like `icloud-reminders`.
 //!
@@ -30,8 +30,8 @@ pub const APP_ID: &str = "com.ferdousbhai.IcloudReminders";
 const SHOW_REMINDER: &str = "show-reminder";
 
 fn main() {
-    // `icloud-reminders open` runs this binary with no arguments; `open` given here too is the window, not a
-    // command, and so is `open` with one reminder's id, written as an id is. Anything else is the command line.
+    // `icloud reminders open` runs this binary with no arguments; `open` given here too is the window, and so is
+    // `open` with one reminder's id, written as an id is. Anything else is refused: the command line is `icloud`.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let reminder = match args.as_slice() {
         [] => None,
@@ -39,7 +39,12 @@ fn main() {
         [open, id] if open == "open" && id.to_str().is_some_and(icloud_reminders::shown::valid_id) => {
             id.to_str().map(String::from)
         }
-        _ => std::process::exit(icloud_reminders::cli::run().into()),
+        _ => {
+            eprintln!(
+                "icloud-reminders-app: the window takes `open` and a reminder's id; the command line is `icloud reminders`"
+            );
+            std::process::exit(1);
+        }
     };
     let local = icloud_reminders::due::local_zone().unwrap_or_else(|e| {
         eprintln!("icloud-reminders: {e}");
@@ -116,7 +121,7 @@ mod tests {
         let entry = include_str!("../../../data/icloud-reminders.desktop");
         let lines: Vec<&str> = entry.lines().collect();
         for line in [
-            "Exec=icloud-reminders open",
+            "Exec=icloud reminders open",
             "Icon=icloud-reminders",
             "StartupWMClass=icloud-reminders",
         ] {

@@ -1,9 +1,9 @@
-//! The built binary's command line against the fake CloudKit server
+//! `icloud reminders` against the fake CloudKit server
 //! (examples/fake_reminders.rs) through `icloud-session`'s mock mode: no
 //! D-Bus, no Apple account, a temporary data directory, and a stand-in
 //! `omarchy-notification-send` that records what it was asked to show.
 
-#[path = "../examples/fake_reminders.rs"]
+#[path = "../../reminders/examples/fake_reminders.rs"]
 mod fake;
 
 use std::net::TcpListener;
@@ -11,10 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::Arc;
 
-use icloud_app::testing::{
-    assert_cli_links_no_gtk, assert_no_command_runs_the_app, code, command, envelope, failure, stderr, stdout,
-    write_script,
-};
+use icloud_app::testing::{app_command, code, envelope, failure, stderr, stdout, write_script};
 use icloud_reminders::cloudkit::Record;
 use icloud_reminders::model::{List, Parsed, Reminder};
 use icloud_reminders::store::Cache;
@@ -160,7 +157,7 @@ fn run_at(base: &str, tmp: &Path, args: &[&str]) -> Output {
 }
 
 fn command_at(base: &str, tmp: &Path, args: &[&str]) -> std::process::Command {
-    let mut c = command(env!("CARGO_BIN_EXE_icloud-reminders"), base, tmp);
+    let mut c = app_command(env!("CARGO_BIN_EXE_icloud"), "reminders", base, tmp);
     c.args(args)
         .env("TZ", "UTC")
         .env("PATH", tmp.join("bin"))
@@ -1602,7 +1599,7 @@ fn background_notifies_once_when_due() {
     assert_eq!(args[6], "Bread");
     assert!(args[7].starts_with("Groceries · "), "{args:?}");
     // A click opens the window through the one command on PATH.
-    assert_eq!(args[8..], ["--exec", "icloud-reminders", "open"]);
+    assert_eq!(args[8..], ["--exec", "icloud", "reminders", "open"]);
 
     // Once.
     assert_eq!(env.json(&["background", "--sync"])["notified"], json!([]));
@@ -1673,13 +1670,13 @@ fn background_leaves_the_bar_widget_its_line() {
             .collect()
     };
     let due = said["due"].as_u64().unwrap();
-    let out = env.as_the_timer(&["done", "REM-MILK", "--quiet"]);
+    let out = env.as_the_timer(&["edit", "REM-MILK", "--done", "--quiet"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(!named(&line).contains(&"REM-MILK".to_owned()));
     let after: Value = serde_json::from_str(&std::fs::read_to_string(&line).unwrap()).unwrap();
     assert_eq!(after["due"], due - 1);
     assert_eq!(after["open"], said["open"].as_u64().unwrap() - 1);
-    let out = env.as_the_timer(&["undone", "REM-MILK", "--quiet"]);
+    let out = env.as_the_timer(&["edit", "REM-MILK", "--undone", "--quiet"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(named(&line).contains(&"REM-MILK".to_owned()));
 }
@@ -1688,7 +1685,8 @@ impl Env {
     /// A run on the default data directory, as the timer's: the one that speaks for the bar widget.
     fn as_the_timer(&self, args: &[&str]) -> Output {
         let tmp = self.dir.path();
-        std::process::Command::new(env!("CARGO_BIN_EXE_icloud-reminders"))
+        std::process::Command::new(env!("CARGO_BIN_EXE_icloud"))
+            .arg("reminders")
             .args(args)
             .env("ICLOUD_SESSION_MOCK", "1")
             .env("ICLOUD_SESSION_MOCK_URL", &self.base)
@@ -1733,16 +1731,16 @@ fn background_without_a_session_still_notifies_from_the_cache() {
     );
 }
 
-/// The commands that edited reminders are gone: the files do that.
 #[test]
 fn usage_is_coded() {
     let env = start();
     for args in [
         &["frobnicate"][..],
         &["lists"],
-        &["add", "x"],
+        &["add"],
+        &["edit", "REM-MILK"],
         &["sync", "--bogus"],
-        &["list", "--done", "--all"],
+        &["list", "--done", "--include-done"],
         &["list", "--due-before", "someday"],
         &["show"],
     ] {
@@ -1754,28 +1752,11 @@ fn usage_is_coded() {
         assert!(!stderr(&out).is_empty(), "{args:?}");
     }
     let (_, err) = env.fails(&["frobnicate"]);
-    assert_eq!(err["hint"], "run `icloud-reminders --help`");
+    assert_eq!(err["hint"], "run `icloud reminders --help`");
     assert!(env.sent("records/modify").is_empty());
 }
 
-/// The timer runs `icloud-reminders` every minute: it must not load GTK.
-/// The window is omui's, and libadwaita in its process would style it over.
-#[test]
-fn the_command_line_binary_does_not_link_gtk() {
-    assert_cli_links_no_gtk(
-        env!("CARGO_BIN_EXE_icloud-reminders"),
-        option_env!("CARGO_BIN_EXE_icloud-reminders-app"),
-        &["libgtk-4."],
-        &["libadwaita-1."],
-    );
-}
-
-#[test]
-fn no_command_runs_the_app_beside_it() {
-    assert_no_command_runs_the_app(env!("CARGO_BIN_EXE_icloud-reminders"), "icloud-reminders");
-}
-
-/// `icloud-reminders open` (the desktop entry's Exec) becomes the window's
+/// `icloud reminders open` (the desktop entry's Exec) becomes the window's
 /// binary, the one `$ICLOUD_REMINDERS_APP` names here, with no arguments,
 /// in the same process; without one it fails as every command does.
 #[test]
@@ -1816,7 +1797,7 @@ fn open_runs_the_app() {
 #[test]
 fn help_and_version_work_without_a_display() {
     let env = start();
-    for args in [&["--help"][..], &["help"], &["--version"]] {
+    for args in [&["--help"][..], &["help"]] {
         let out = command_at(&env.base, env.dir.path(), args)
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
@@ -3356,14 +3337,14 @@ fn list_and_show_read_what_is_held_and_say_what_they_showed() {
         ]
     );
     assert_eq!(ids(&["list", "--done"]), ["REM-PAINT"]);
-    assert_eq!(ids(&["list", "--all"]).len(), 7);
+    assert_eq!(ids(&["list", "--include-done"]).len(), 7);
     assert_eq!(
         ids(&["list", "--list", "groceries"]),
         ["REM-MILK", "REM-TEA", "REM-EGGS", "REM-BAGS"]
     );
     assert_eq!(ids(&["list", "--flagged"]), ["REM-TEA"]);
-    assert_eq!(ids(&["list", "--query", "LOOSE green"]), ["REM-TEA"]);
-    assert_eq!(ids(&["list", "--query", "passport photos"]), ["REM-PASSPORT"]);
+    assert_eq!(ids(&["search", "LOOSE green"]), ["REM-TEA"]);
+    assert_eq!(ids(&["search", "passport photos"]), ["REM-PASSPORT"]);
     assert_eq!(ids(&["list", "--limit", "2"]), ["REM-MILK", "REM-CALL"]);
     // Due before a time, and at or after one; what has no due date is in neither.
     assert_eq!(ids(&["list", "--due-before", "+1h"]), ["REM-MILK"]);
@@ -3426,7 +3407,7 @@ fn list_and_show_read_what_is_held_and_say_what_they_showed() {
     let (_, e) = env.fails(&["show", "REM-NONE"]);
     assert_eq!(
         (&e["code"], &e["hint"]),
-        (&json!("not_found"), &json!("run `icloud-reminders list` for the ids"))
+        (&json!("not_found"), &json!("run `icloud reminders list` for the ids"))
     );
     for id in ["Reminder/REM-TEA", "two words", ""] {
         let (_, e) = env.fails(&["show", id]);
@@ -3544,7 +3525,7 @@ fn after_leaving_list_and_show_read_the_files() {
     assert!(!marker.exists());
 }
 
-/// `icloud-reminders open ID` becomes the window's binary with `open` and
+/// `icloud reminders open ID` becomes the window's binary with `open` and
 /// the id as one argument, for the ids `list` gives (the ones a line of
 /// `GHOST_SOURCES` records). Anything else after `open` opens nothing: an
 /// id not written as one is a usage error, one no reminder has not_found.
@@ -3560,7 +3541,7 @@ fn open_with_an_id_runs_the_app_at_that_reminder() {
         &format!("#!/bin/sh\necho \"$#\" \"$@\" > '{}'\nexit 7\n", marker.display()),
     );
     let vars = [("ICLOUD_REMINDERS_APP", app.to_str().unwrap())];
-    let listed = env.ok(&["list", "--all", "--ids-only"]);
+    let listed = env.ok(&["list", "--include-done", "--ids-only"]);
     assert_eq!(listed.lines().count(), 5);
     for id in listed.lines() {
         let _ = std::fs::remove_file(&marker);
@@ -3598,7 +3579,7 @@ fn done_completes_one_reminder_and_undone_reopens_it() {
     let sources = [("GHOST_SOURCES", file.to_str().unwrap())];
     let writes = modifies(&env);
 
-    let out = env.run_with(&["done", "REM-MILK"], &sources);
+    let out = env.run_with(&["edit", "REM-MILK", "--done"], &sources);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let v = envelope(&out.stdout);
     assert_eq!(
@@ -3608,7 +3589,7 @@ fn done_completes_one_reminder_and_undone_reopens_it() {
     assert_eq!(v["summary"], "Completed \"Milk\"");
     assert!(reminder(&env, "REM-MILK").completed);
     assert_eq!(modifies(&env), writes + 1);
-    assert_eq!(env.ok(&["done", "REM-EGGS", "--ids-only"]).trim(), "REM-EGGS");
+    assert_eq!(env.ok(&["edit", "REM-EGGS", "--done", "--ids-only"]).trim(), "REM-EGGS");
     assert_eq!(modifies(&env), writes + 2);
     // Held here at once: no sync is needed for `list` to agree.
     let open = env.ok(&["list", "--ids-only"]);
@@ -3616,9 +3597,9 @@ fn done_completes_one_reminder_and_undone_reopens_it() {
     assert!(env.ok(&["list", "--done", "--ids-only"]).contains("REM-MILK"));
 
     // Completed already: said, and nothing is sent.
-    let again = env.json(&["done", "REM-MILK"]);
+    let again = env.json(&["edit", "REM-MILK", "--done"]);
     assert_eq!((&again["done"], &again["changed"]), (&json!(true), &json!(false)));
-    assert_eq!(env.ok(&["done", "REM-MILK", "--count"]).trim(), "0");
+    assert_eq!(env.ok(&["edit", "REM-MILK", "--done", "--count"]).trim(), "0");
     assert_eq!(modifies(&env), writes + 2);
 
     // The timer's folder run ticks the lines, and takes the unticked ones it wrote before for no edit.
@@ -3630,7 +3611,7 @@ fn done_completes_one_reminder_and_undone_reopens_it() {
     assert_eq!(modifies(&env), writes + 2);
 
     // The way back, by the same id.
-    let back = env.run_with(&["undone", "REM-MILK"], &sources);
+    let back = env.run_with(&["edit", "REM-MILK", "--undone"], &sources);
     assert_eq!(code(&back), 0, "{}", stderr(&back));
     let v = envelope(&back.stdout);
     assert_eq!(
@@ -3640,7 +3621,7 @@ fn done_completes_one_reminder_and_undone_reopens_it() {
     assert_eq!(v["summary"], "Reopened \"Milk\"");
     assert!(!reminder(&env, "REM-MILK").completed);
     assert_eq!(modifies(&env), writes + 3);
-    let again = env.json(&["undone", "REM-MILK"]);
+    let again = env.json(&["edit", "REM-MILK", "--undone"]);
     assert_eq!((&again["done"], &again["changed"]), (&json!(false), &json!(false)));
     assert_eq!(modifies(&env), writes + 3);
     env.json(&["background", "--sync"]);
@@ -3650,15 +3631,15 @@ fn done_completes_one_reminder_and_undone_reopens_it() {
 
     // An id that is none: refused before anything is asked of iCloud.
     let asked = env.ops().len();
-    for command in ["done", "undone"] {
+    for flag in ["--done", "--undone"] {
         for (args, wanted) in [
-            (&[command, "REM-NONE"][..], "not_found"),
-            (&[command, "Reminder/REM-MILK"], "usage"),
-            (&[command, "two words"], "usage"),
-            (&[command, ""], "usage"),
-            (&[command], "usage"),
-            (&[command, "REM-MILK", "REM-EGGS"], "usage"),
-            (&[command, "--", "-REM-MILK"], "usage"),
+            (&["edit", "REM-NONE", flag][..], "not_found"),
+            (&["edit", "Reminder/REM-MILK", flag], "usage"),
+            (&["edit", "two words", flag], "usage"),
+            (&["edit", "", flag], "usage"),
+            (&["edit", flag], "usage"),
+            (&["edit", "REM-MILK", "REM-EGGS", flag], "usage"),
+            (&["edit", flag, "--", "-REM-MILK"], "usage"),
         ] {
             let (exit, error) = env.fails(args);
             assert_eq!((exit, error["code"].as_str()), (1, Some(wanted)), "{args:?}");
@@ -3667,7 +3648,7 @@ fn done_completes_one_reminder_and_undone_reopens_it() {
     assert_eq!(env.ops().len(), asked, "{:?}", env.ops());
     // Signed out: the write fails as every command's does, and nothing is taken as done.
     *env.state.signed_out.lock().unwrap() = true;
-    let (_, error) = env.fails(&["done", "REM-MILK"]);
+    let (_, error) = env.fails(&["edit", "REM-MILK", "--done"]);
     assert_eq!(error["code"], "sign_in_required");
     *env.state.signed_out.lock().unwrap() = false;
     assert!(!reminder(&env, "REM-MILK").completed);
@@ -3675,9 +3656,9 @@ fn done_completes_one_reminder_and_undone_reopens_it() {
     assert!(!file.exists(), "{:?}", said(&file));
 }
 
-/// Once the reminders left iCloud the files are the reminders: `done` and `undone` refuse, as `sync` does.
+/// Once the reminders left iCloud the files are the reminders: every write refuses, as `sync` does.
 #[test]
-fn after_leaving_done_and_undone_are_refused() {
+fn after_leaving_the_writes_are_refused() {
     let env = start();
     env.json(&["sync"]);
     std::fs::create_dir_all(env.data()).unwrap();
@@ -3688,9 +3669,196 @@ fn after_leaving_done_and_undone_are_refused() {
     )
     .unwrap();
     let writes = modifies(&env);
-    for command in ["done", "undone"] {
-        let (_, error) = env.fails(&[command, "REM-MILK"]);
-        assert_eq!(error["code"], "left_icloud", "{command}");
+    for args in [
+        &["edit", "REM-MILK", "--done"][..],
+        &["edit", "REM-MILK", "--undone"],
+        &["edit", "REM-MILK", "--title", "x"],
+        &["add", "x"],
+        &["delete", "REM-MILK", "--yes"],
+        &["lists", "add", "x"],
+        &["lists", "edit", "Groceries", "--name", "x"],
+        &["lists", "delete", "Groceries", "--yes"],
+    ] {
+        let (_, error) = env.fails(args);
+        assert_eq!(error["code"], "left_icloud", "{args:?}");
     }
     assert_eq!(modifies(&env), writes);
+}
+
+/// `add`, `edit` and `delete` change one reminder in iCloud at once, as the window does; the timer brings the file.
+#[test]
+fn add_edit_and_delete_change_one_reminder_in_icloud() {
+    let env = start();
+    env.json(&["sync"]);
+    // Two lists: one has to be named.
+    let (_, error) = env.fails(&["add", "Bread"]);
+    assert_eq!(error["code"], "usage");
+    let (_, error) = env.fails(&["add", "Bread", "--list", "Nowhere"]);
+    assert_eq!(error["code"], "not_found");
+    let writes = modifies(&env);
+    let dry = env.json(&["add", "Bread", "--list", "groceries", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(modifies(&env), writes, "a dry run sends nothing");
+
+    let added = env.json(&[
+        "add",
+        "Bread",
+        "--list",
+        "groceries",
+        "--notes",
+        "Rye",
+        "--due",
+        "2030-01-02 09:30",
+        "--priority",
+        "high",
+        "--flagged",
+        "--tag",
+        "bakery",
+    ]);
+    let id = added["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (&added["title"], &added["list"]),
+        (&json!("Bread"), &json!("Groceries"))
+    );
+    let bread = reminder(&env, &id);
+    assert_eq!((bread.notes.as_str(), bread.priority, bread.flagged), ("Rye", 1, true));
+    assert_eq!(bread.list_id, "List/LIST-GROCERIES");
+    assert!(bread.due.is_some());
+    // The cache has it at once: show and search find it, by the id add printed.
+    assert_eq!(env.json(&["show", &id])["tags"], json!(["bakery"]));
+    assert_eq!(env.ok(&["search", "rye", "--ids-only"]).trim(), id);
+
+    // A subtask is in its parent's list.
+    let sub = env.json(&["add", "Slice it", "--list", "Groceries", "--parent", &id]);
+    let sub_id = sub["id"].as_str().unwrap();
+    assert_eq!(
+        reminder(&env, sub_id).parent_id.as_deref(),
+        Some(format!("Reminder/{id}").as_str())
+    );
+    let (_, error) = env.fails(&["add", "Elsewhere", "--list", "Reminders", "--parent", &id]);
+    assert_eq!(error["code"], "usage");
+
+    // Only what the options name changes.
+    let edited = env.json(&[
+        "edit",
+        &id,
+        "--title",
+        "Sourdough",
+        "--no-due",
+        "--unflagged",
+        "--tags",
+        "",
+    ]);
+    assert_eq!(
+        (&edited["title"], &edited["changed"]),
+        (&json!("Sourdough"), &json!(true))
+    );
+    let bread = reminder(&env, &id);
+    assert_eq!(
+        (bread.title.as_str(), bread.notes.as_str(), bread.priority),
+        ("Sourdough", "Rye", 1)
+    );
+    assert!(!bread.flagged && bread.due.is_none());
+    assert_eq!(env.json(&["show", &id])["tags"], json!([]));
+    let (_, error) = env.fails(&["edit", &id]);
+    assert_eq!(error["code"], "usage", "nothing to change");
+    let (_, error) = env.fails(&["edit", &id, "--tags", "two words"]);
+    assert_eq!(error["code"], "usage");
+
+    // Delete asks; with --yes it is gone, from the cache too.
+    let (_, error) = env.fails(&["delete", &id]);
+    assert_eq!(error["code"], "usage");
+    assert_eq!(
+        error["hint"],
+        "pass --yes to icloud reminders delete when the person asked for it"
+    );
+    let writes = modifies(&env);
+    assert_eq!(env.json(&["delete", &id, "--dry-run"])["dry_run"], true);
+    assert_eq!(modifies(&env), writes);
+    let deleted = env.json(&["delete", &id, "--yes"]);
+    assert_eq!(
+        (&deleted["deleted"], &deleted["list"]),
+        (&json!(true), &json!("Groceries"))
+    );
+    assert!(in_icloud(&env).1.iter().all(|r| r.uuid() != id));
+    assert_eq!(env.fails(&["show", &id]).1["code"], "not_found");
+    // The timer writes the file as iCloud has it.
+    env.json(&["background", "--sync"]);
+    let groceries = std::fs::read_to_string(env.dir.path().join("home/Documents/Reminders/Groceries.md")).unwrap();
+    assert!(!groceries.contains("Sourdough"), "{groceries}");
+}
+
+/// The lists: listed from the cache, made, renamed and deleted (with their reminders) in iCloud at once.
+#[test]
+fn lists_are_listed_made_renamed_and_deleted() {
+    let env = start();
+    env.json(&["sync"]);
+    let lists = env.json(&["lists", "list"]);
+    let names: Vec<&str> = lists
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Groceries", "Reminders"]);
+    assert_eq!(lists[0]["id"], "LIST-GROCERIES");
+    assert_eq!(
+        env.ok(&["lists", "list", "--limit", "1", "--count"]).trim(),
+        "1",
+        "the page's"
+    );
+    let page = run_envelope(&env, &["lists", "list", "--limit", "1"]);
+    assert_eq!(page["meta"]["next_page_token"], "o1");
+    let rest = env.json(&["lists", "list", "--limit", "1", "--page-token", "o1"]);
+    assert_eq!(rest[0]["name"], "Reminders");
+
+    let (_, error) = env.fails(&["lists", "add", "groceries"]);
+    assert_eq!(error["code"], "exists");
+    let made = env.json(&["lists", "add", "Hardware"]);
+    let id = made["id"].as_str().unwrap().to_owned();
+    assert!(in_icloud(&env).0.iter().any(|l| l.name == "Hardware"));
+    env.json(&["add", "Nails", "--list", "Hardware"]);
+
+    let renamed = env.json(&["lists", "edit", &id, "--name", "Tools"]);
+    assert_eq!(
+        (&renamed["from"], &renamed["name"]),
+        (&json!("Hardware"), &json!("Tools"))
+    );
+    assert!(in_icloud(&env).0.iter().any(|l| l.name == "Tools"));
+
+    let (_, error) = env.fails(&["lists", "delete", "Tools"]);
+    assert_eq!(error["code"], "usage");
+    let deleted = env.json(&["lists", "delete", "tools", "--yes"]);
+    assert_eq!(deleted["reminders"], 1);
+    let (lists, reminders) = in_icloud(&env);
+    assert!(lists.iter().all(|l| l.name != "Tools"));
+    assert!(reminders.iter().all(|r| r.title != "Nails"));
+}
+
+/// `list` and `search` page: --limit, --page-token from meta.next_page_token, and --all.
+#[test]
+fn list_pages() {
+    let env = start();
+    env.json(&["sync"]);
+    let first = run_envelope(&env, &["list", "--include-done", "--limit", "3"]);
+    assert_eq!(first["data"].as_array().unwrap().len(), 3);
+    let token = first["meta"]["next_page_token"].as_str().unwrap().to_owned();
+    let total = env.json(&["list", "--include-done"]).as_array().unwrap().len();
+    assert!(total > 3, "{total}");
+    let rest = env.json(&["list", "--include-done", "--limit", "3", "--page-token", &token]);
+    assert_eq!(rest.as_array().unwrap().len(), (total - 3).min(3));
+    let all = run_envelope(&env, &["list", "--include-done", "--limit", "3", "--all"]);
+    assert_eq!(all["data"].as_array().unwrap().len(), total);
+    assert!(all.get("meta").is_none(), "{all}");
+    assert_eq!(env.fails(&["list", "--page-token", "zzz"]).1["code"], "usage");
+    let status = env.json(&["status"]);
+    assert_eq!((&status["lists"], &status["left_icloud"]), (&json!(2), &json!(false)));
+    assert!(status["synced_at"].is_i64());
+}
+
+/// The whole envelope of a run that worked.
+fn run_envelope(env: &Env, args: &[&str]) -> Value {
+    let out = env.run(args);
+    assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
+    envelope(&out.stdout)
 }

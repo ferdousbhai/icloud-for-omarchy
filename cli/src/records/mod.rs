@@ -6,9 +6,18 @@ mod calendar;
 mod contacts;
 mod mail;
 mod notes;
+mod reminders;
 mod top;
 
 use crate::schema::App;
 
 /// Every app's records, in the order of `icloud --help`.
-pub static APPS: &[App] = &[auth::APP, mail::APP, calendar::APP, contacts::APP, notes::APP, top::APP];
+pub static APPS: &[App] = &[
+    auth::APP,
+    mail::APP,
+    calendar::APP,
+    contacts::APP,
+    notes::APP,
+    reminders::APP,
+    top::APP,
+];
