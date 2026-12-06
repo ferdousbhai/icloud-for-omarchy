@@ -16,9 +16,9 @@ reference: `docs/CLI.md` in ferdousbhai/icloud-for-omarchy.
 ## Install when needed
 
 Check `command -v icloud` first. On Omarchy/Arch, install it (the windows of Notes, Photos, Find My,
-Reminders and Contacts, the Notes sync engine, the Reminders timer and the Drive service are the packages
-`icloud-notes`, `icloud-photos`, `icloud-findmy`, `icloud-reminders`, `icloud-contacts` and `icloud-drive`; install
-one only when its app is asked for):
+Reminders, Mail and Contacts, the Notes sync engine, the Reminders timer and the Drive service are the packages
+`icloud-notes`, `icloud-photos`, `icloud-findmy`, `icloud-reminders`, `icloud-mail`, `icloud-contacts` and
+`icloud-drive`; install one only when its app is asked for):
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
@@ -353,7 +353,8 @@ Ids are what the commands print: thread `t…`, message `t…/m…`, attachment
   without sending. `address list` lists what `--from` may be.
 - `watch` stays running and prints a JSON line for each Inbox thread as
   mail comes in: `{source:"mail", id, at, from, subject, text, unread}`.
-  `open ID` opens icloud.com's Mail in the browser: only when the user asks.
+  `open [ID]` opens the Mail window (icloud-mail), on that thread or draft; without it, icloud.com's Mail in the
+  browser. Only when the user asks: opening a thread there marks it read.
 
 Limits:
 - Missing: mailboxes other than Inbox, Archive, Sent and Drafts (the user's

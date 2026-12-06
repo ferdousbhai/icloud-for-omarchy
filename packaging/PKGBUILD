@@ -2,7 +2,7 @@
 # One committed workspace build emits the seven independently installable packages: `icloud` (the one command
 # line and the sign-in) and the apps beside it, each of which depends on it.
 pkgbase=icloud-for-omarchy
-pkgname=(icloud icloud-photos icloud-findmy icloud-notes icloud-drive icloud-reminders icloud-contacts)
+pkgname=(icloud icloud-photos icloud-findmy icloud-notes icloud-drive icloud-reminders icloud-mail icloud-contacts)
 _root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 _suite_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$_root/Cargo.toml")
 _rustflags=${RUSTFLAGS:-}
@@ -12,7 +12,7 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/ferdousbhai/icloud-for-omarchy'
 license=('MIT')
 options=('!debug' '!lto')
-makedepends=('rust' 'cargo' 'git' 'dbus' 'gtk4' 'libshumate')
+makedepends=('rust' 'cargo' 'git' 'dbus' 'gtk4' 'libshumate' 'webkitgtk-6.0')
 
 pkgver() {
   local description
@@ -242,6 +242,15 @@ package_icloud-reminders() {
   # Sync and due-time notifications every minute, window open or not.
   _install_background_timer reminders/data
   _check_links "${_gtk_links[@]}"
+}
+
+package_icloud-mail() {
+  pkgdesc='iCloud Mail on Omarchy: read, search, archive, write and send, in a window'
+  license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
+  # WebKitGTK draws a message's own markup, scripts off and pictures from the web blocked until asked for.
+  depends=('gtk4' 'webkitgtk-6.0' "icloud>=$pkgver" 'hicolor-icon-theme')
+  _package_gtk_app
+  _check_links "${_gtk_links[@]}" libwebkitgtk-6.0.so.4
 }
 
 package_icloud-contacts() {

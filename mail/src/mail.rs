@@ -569,7 +569,7 @@ pub fn forward(ctx: &Ctx, a: &ForwardArgs) -> Outcome {
 }
 
 /// "Fwd: " before a subject, unless it has it.
-pub(crate) fn forward_subject(subject: &str) -> String {
+pub fn forward_subject(subject: &str) -> String {
     let s = subject.trim();
     let lower = s.to_ascii_lowercase();
     if lower.starts_with("fwd:") || lower.starts_with("fw:") {
@@ -580,7 +580,7 @@ pub(crate) fn forward_subject(subject: &str) -> String {
 }
 
 /// The forwarded message as it goes below the sender's text: its headers, then its text.
-pub(crate) fn forwarded(m: &crate::types::Message) -> String {
+pub fn forwarded(m: &crate::types::Message) -> String {
     let list = |l: &[crate::types::Address]| l.iter().map(|a| a.formatted()).collect::<Vec<_>>().join(", ");
     let mut out = format!(
         "\n\n---------- Forwarded message ----------\nFrom: {}\nDate: {}\nSubject: {}\nTo: {}\n",
@@ -879,22 +879,43 @@ fn xdg_open(url: &str) -> Result<(), CliError> {
     }
 }
 
-/// `open ID`: iCloud Mail on the web, in the desktop's browser. The ID is held to its shape and asked of nobody.
-pub fn open(id: &str) -> Outcome {
-    let target = Target::parse(id).ok_or_else(|| {
-        usage(format!("{id} is not a thread's or a draft's ID"))
-            .hint("IDs are what `icloud mail list`, `search` and `draft list` print: t…, or draft:…")
-    })?;
+/// The Mail window's name: its package, and `icloud-mail-app`, its binary.
+const WINDOW: &str = "icloud-mail";
+
+/// Whether the Mail window is installed (the icloud-mail package; in a cargo build, built beside `icloud`).
+fn window_installed() -> bool {
+    icloud_app::cli::app_binary(WINDOW).is_file()
+}
+
+/// `open [ID]`: the Mail window, at the thread or the draft when one is given, in this process's place. Without the
+/// window (the icloud package alone), iCloud Mail on the web in the desktop's browser. The ID is held to its shape
+/// and asked of nobody: the window says so when no thread or draft has it.
+pub fn open(id: Option<&str>) -> Outcome {
+    let target = id
+        .map(|id| {
+            Target::parse(id).ok_or_else(|| {
+                usage(format!("{id} is not a thread's or a draft's ID"))
+                    .hint("IDs are what `icloud mail list`, `search` and `draft list` print: t…, or draft:…")
+            })
+        })
+        .transpose()?;
+    if window_installed() {
+        // Returns only when the window could not be started.
+        return Err(match id {
+            Some(id) => icloud_app::cli::open_app_at(WINDOW, id),
+            None => icloud_app::cli::open_app(WINDOW),
+        });
+    }
     xdg_open(open::URL)?;
-    let what = match target {
-        Target::Thread(_) => "thread",
-        Target::Draft(_) => "draft",
+    let summary = match (&target, id) {
+        (Some(Target::Thread(_)), Some(id)) => format!("Opened iCloud Mail in the browser for thread {id}"),
+        (Some(Target::Draft(_)), Some(id)) => format!("Opened iCloud Mail in the browser for draft {id}"),
+        _ => "Opened iCloud Mail in the browser".to_string(),
     };
-    Ok(Response::new(
-        json!({ "id": id, "url": open::URL, "opened": true }),
-        format!("Opened iCloud Mail in the browser for {what} {id}"),
+    Ok(
+        Response::new(json!({ "id": id, "url": open::URL, "opened": true }), summary)
+            .ids(id.map(str::to_string).into_iter().collect()),
     )
-    .ids(vec![id.to_string()]))
 }
 
 // ---------- watch ----------

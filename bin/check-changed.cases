@@ -11,9 +11,9 @@ app/src/store.rs                                        => everything
 app/README.md                                           => everything
 
 # What the four windows share.
-app/ui/src/banner.rs                                    => notes app-ui photos findmy reminders contacts cli qa-notes qa-photos qa-findmy qa-reminders qa-contacts
-app/ui/src/i18n/en.json                                 => notes app-ui photos findmy reminders contacts cli qa-notes qa-photos qa-findmy qa-reminders qa-contacts
-app/ui/Cargo.toml                                       => notes app-ui photos findmy reminders contacts cli qa-notes qa-photos qa-findmy qa-reminders qa-contacts packaging
+app/ui/src/banner.rs                                    => notes app-ui photos findmy reminders mail contacts cli qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts
+app/ui/src/i18n/en.json                                 => notes app-ui photos findmy reminders mail contacts cli qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts
+app/ui/Cargo.toml                                       => notes app-ui photos findmy reminders mail contacts cli qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts packaging
 
 # A crate nothing links: its own tests, and its window's QA where it has one.
 sessiond/src/daemon.rs                                  => sessiond cli
@@ -35,7 +35,8 @@ drive/src/plan.rs                                       => drive cli
 drive/tests/sync.rs                                     => drive cli
 reminders/src/folder.rs                                 => reminders cli qa-reminders
 reminders/dev/qa/lists.jsonl                            => reminders cli qa-reminders
-mail/src/cli.rs                                         => mail cli
+mail/src/cli.rs                                         => mail cli qa-mail
+mail/src/bin/app/window.rs                              => mail cli qa-mail
 calendar/src/watch.rs                                   => calendar cli
 contacts/examples/fake_contacts.rs                      => contacts cli qa-contacts
 cli/src/schema.rs                                       => notes cli
@@ -56,11 +57,11 @@ findmy/README.md                                        => findmy cli qa-findmy 
 notes/README.md                                         => notes cli qa-notes installer
 notes-sync/README.md                                    => notes-sync notes qa-notes installer
 reminders/README.md                                     => reminders cli qa-reminders installer
-mail/README.md                                          => mail cli installer
+mail/README.md                                          => mail cli qa-mail installer
 calendar/README.md                                      => calendar cli installer
 contacts/README.md                                      => contacts cli qa-contacts installer
 contacts/Cargo.toml                                     => contacts cli qa-contacts packaging
-bin/qa                                                  => qa-notes qa-photos qa-findmy qa-reminders qa-contacts
+bin/qa                                                  => qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts
 drive/Cargo.toml                                        => drive cli packaging
 notes-sync/Cargo.toml                                   => notes-sync notes qa-notes packaging
 session/Cargo.toml                                      => everything

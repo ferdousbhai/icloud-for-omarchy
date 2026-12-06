@@ -42,7 +42,7 @@ pub const APP: App = App {
             .data("no envelope: one JSON object a line, {source: \"mail\", id (the thread's), at (Unix ms, its last message), from (the sender's name, or address), subject, text (its first words), unread}"),
         Record::new("mail.open", Read)
             .local()
-            .data("{id, url, opened: true}"),
+            .data("nothing: the Mail window opens (at the thread or the draft), in this command's place; without the icloud-mail package, {id | null, url, opened: true} once iCloud Mail on the web is open in the browser"),
         Record::new("mail.draft.list", Read)
             .data("[the draft as mail.draft.add gives it, with snippet (its first words, where iCloud lists them) in place of text]")
             .meta(PAGE),

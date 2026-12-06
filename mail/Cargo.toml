@@ -2,14 +2,28 @@
 name = "icloud-mail"
 version.workspace = true
 edition.workspace = true
-description = "iCloud Mail on Omarchy, from the command line"
+description = "iCloud Mail on Omarchy: a window for the inbox, reading and writing, and the command line"
 license.workspace = true
 repository.workspace = true
 publish = false
 
-# The library alone: its command line is `icloud mail`, mounted by the `icloud` command (cli/).
+# The library: its command line is `icloud mail`, mounted by the `icloud` command (cli/), which links no GTK.
 [lib]
 name = "icloud_mail"
+
+# The window. Its code is in the binary, so none of it can reach the library the command line links.
+[[bin]]
+name = "icloud-mail-app"
+path = "src/bin/app/main.rs"
+required-features = ["ui"]
+
+# The library (the web service, the commands) needs no GTK, so `cargo test --no-default-features` runs on a machine
+# without the GTK stack. `ui` (gtk4, omui, WebKitGTK for a message's own markup) builds the window.
+[features]
+default = ["ui"]
+ui = ["dep:icloud-app-ui", "dep:gtk", "dep:omui", "dep:webkit6", "dep:ammonia"]
+# The window driven by a script (bin/qa): omui's scripted QA, which a release build leaves out.
+qa = ["ui", "omui/qa", "icloud-app-ui/qa"]
 
 [dependencies]
 # The workspace's session/ crate: the shared Apple sign-in.
@@ -29,6 +43,15 @@ serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 url.workspace = true
+# The GTK 4 omui is built on; cargo resolves both to one gtk4.
+gtk = { workspace = true, optional = true }
+omui = { workspace = true, optional = true }
+# What the apps' windows share (app/ui/): only `icloud-mail-app` uses it.
+icloud-app-ui = { workspace = true, optional = true }
+# A message's HTML, in a web view with no JavaScript, no network but images asked for, and an ephemeral session.
+webkit6 = { version = "0.6", optional = true }
+# That HTML through an allowlist before it is shown.
+ammonia = { version = "4.2.0", optional = true }
 
 [dev-dependencies]
 icloud-app = { workspace = true, features = ["testing"] }

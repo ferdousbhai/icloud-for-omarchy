@@ -1,10 +1,10 @@
 # icloud-for-omarchy
 
-Native iCloud apps for Omarchy/Arch — Notes, Photos, Find My, Reminders, Contacts, iCloud Drive — sharing one
+Native iCloud apps for Omarchy/Arch — Notes, Photos, Find My, Reminders, Mail, Contacts, iCloud Drive — sharing one
 Apple web sign-in held by the `icloud-sessiond` D-Bus daemon. One scriptable command, `icloud <app> <verb>`
-(`cli/`), drives every app with no toolkit; the windows of Notes, Photos, Find My, Reminders and Contacts are
-separate GTK programs it opens (`icloud <app> open`); iCloud Drive is a synced folder; iCloud Mail and Calendar are
-commands alone (`icloud mail`, `icloud calendar`).
+(`cli/`), drives every app with no toolkit; the windows of Notes, Photos, Find My, Reminders, Mail and Contacts are
+separate GTK programs it opens (`icloud <app> open`); iCloud Drive is a synced folder; iCloud Calendar is a
+command alone (`icloud calendar`).
 
 This file is for working on the code. For *using* the command as an agent, read
 [docs/CLI.md](docs/CLI.md) (the grammar, every command, JSON shape
@@ -127,14 +127,15 @@ Cargo workspace (`Cargo.toml`):
   top of `remote.rs` before changing how changes are detected.
 - `mail/`, `calendar/`, `contacts/` — `icloud mail`, `icloud calendar`, `icloud contacts`: iCloud Mail, Calendar and
   Contacts from the command line, for the owner and for an agent that works through a shell. A library each,
-  mounted by `icloud`; Mail and Calendar have no binary, no package, no window, no timer, no desktop entry
-  (Contacts' window is below). They are the iCloud halves of Cloudmail 0.9.0, Cloud
+  mounted by `icloud`; Calendar has no binary, no package, no window, no timer, no desktop entry (Mail's and
+  Contacts' windows are below). They are the iCloud halves of Cloudmail 0.9.0, Cloud
   Calendar 0.5.0 and Cloud Contacts 0.5.5, moved here on 2026-12-06 when those products stopped mixing iCloud with
-  Google and HEY: do not add a second provider, an account to link, or a merge across services to them.
+  Google and HEY: do not add a second provider, an account to link or a merge across services to them.
   Each reaches icloud.com's own web service through `icloud_session::Session` (the file that speaks to it has a
   header saying where every request shape comes from: read it before changing a request), prints the shared
-  contract, says what it showed where `GHOST_SOURCES` asks, and has `open ID`, which checks the id and (Mail and
-  Calendar) opens icloud.com's page for the app in the desktop's browser (`xdg-open`, a stand-in on `PATH` in the tests). Each
+  contract, says what it showed where `GHOST_SOURCES` asks, and has `open ID`, which checks the id and (Calendar)
+  opens icloud.com's page for the app in the desktop's browser (`xdg-open`, a stand-in on `PATH` in the tests; Mail's
+  opens its window where the icloud-mail package is, and the browser only without it). Each
   crate's `README.md` is its reference, installed as the icloud package's doc, with a Limits section that must stay
   true. `cli/tests/<app>.rs` runs the built `icloud` in icloud-session's mock mode against a fake of the web service.
   - `contacts/` — `api.rs` (the `contacts` web service), `model.rs` (a card kept whole as iCloud sent it, and
@@ -158,11 +159,19 @@ Cargo workspace (`Cargo.toml`):
     draft's id by its shape), `sources.rs`, `watch.rs` (`icloud mail watch`: Inbox threads as mail comes in, as JSON
     lines), `render.rs`, `cli.rs`. It keeps nothing on disk. `send`, `reply`, `forward` and `draft send` send (a terminal asks, `--yes` elsewhere): the
     skill tells an agent to draft by default, and that wording must stay. `tests/support/mod.rs` is the fake.
-- `packaging/PKGBUILD` — one split recipe for all seven packages (`icloud`: the command, the daemon, the sign-in
+    The window, the icloud-mail package, is `icloud-mail-app` (`src/bin/app/`: `window.rs` the mailboxes, list and
+    reading pane, `page.rs` a conversation as the page WebKitGTK shows, scripts off, its markup cleaned by ammonia and
+    pictures from the web blocked until L, `compose.rs` the writing window), built like Photos', Find My's and
+    Reminders' (feature `ui`, omui, `open [ID]` and nothing else, `app.show-mail` for a second launch), the last
+    Cloudmail GTK window (cloudmail-gtk 0.9.0) brought over for iCloud alone: it calls the library's `Mail` in its own
+    process for everything, never `icloud` and never a second implementation of the web service. Only what the
+    library does: no flags, no folders of the user's, no Junk or Trash, and no Screener, People or linked accounts
+    of Cloudmail's. `examples/fake_mail.rs` is the fake its QA scripts run on (made-up mail only).
+- `packaging/PKGBUILD` — one split recipe for all eight packages (`icloud`: the command, the daemon, the sign-in
   window, Mail's, Calendar's and Contacts' docs, providing and replacing icloud-session, which `install.sh` removes
-  first; `icloud-notes`, `icloud-photos`, `icloud-findmy`, `icloud-reminders`, `icloud-contacts`: each a window, its
-  desktop entry and units, depending on `icloud`; `icloud-drive`: the service; `icloud-contacts` is again the name of
-  the Contacts window, which 0.17.0's icloud replaced: nothing may replace or conflict with it now), built and tested together. Each package ends with
+  first; `icloud-notes`, `icloud-photos`, `icloud-findmy`, `icloud-reminders`, `icloud-mail`, `icloud-contacts`: each
+  a window, its desktop entry and units, depending on `icloud`; `icloud-drive`: the service; `icloud-contacts` is again
+  the name of the Contacts window, which 0.17.0's icloud replaced: nothing may replace or conflict with it now), built and tested together. Each package ends with
   `_check_links`, which refuses a binary linking a library the package does not name there, or needing a glibc above
   `_glibc_ceiling`: one build is installed on every Omarchy ring, where the libraries are older than the builder's, so
   a new library is named only if its soname is the same on all of them (never OpenSSL, Qt or libadwaita) and the
@@ -251,9 +260,9 @@ sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds th
   a note, a photo, a reminder or a Drive file calls `sources::say` with the id its own commands take; one that creates,
   changes, deletes, uploads, syncs, opens or reports a status does not. Shapes in docs/CLI.md, "Other conventions".
 - The id a line records, after `<app>:`, is the one `icloud <app> open <id>` takes, as one argument: Ghost's bar runs exactly that for a
-  card of the item. Mail and Calendar, which have no window, open icloud.com's page for the app in the browser. Notes, Reminders and Contacts show it in the window (`icloud_app::cli::open_app_at` hands the window's
-  binary `open` and the id; the window's `app.show-note` / `app.show-reminder` / `app.show-contact` action is what a second launch sends
-  the one already open), Photos and Drive open the file in the desktop's program for it. The command checks the id
+  card of the item. Calendar, which has no window, opens icloud.com's page for the app in the browser. Notes, Reminders, Mail and Contacts show it in the window (`icloud_app::cli::open_app_at` hands the window's
+  binary `open` and the id; the window's `app.show-note` / `app.show-reminder` / `app.show-mail` / `app.show-contact` action is what a second launch sends
+  the one already open; Mail without its window opens icloud.com's Mail in the browser), Photos and Drive open the file in the desktop's program for it. The command checks the id
   (not written as one: `usage`; none has it: `not_found`; neither opens anything) and the window checks what it is
   handed again, with the same function (`icloud_notes::cli::note_id`, `icloud_reminders::shown::valid_id`, `icloud_contacts::cli::valid_id`), or
   a window handed what is not an id would open nothing. A window binary takes `open [ID]` alone: anything else is
@@ -290,6 +299,6 @@ sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds th
   version and SHA-256 are in that project's README, checked there against its own tree; download the release file
   and hash it rather than copy), or when the pinned release is withdrawn. Moving one changes this file, so the
   README's command for it moves to the next version and the new SHA-256, and takes effect with that release.
-- The Notes, Photos, Find My, Reminders and Contacts windows hold omui's Strata-derived
+- The Notes, Photos, Find My, Reminders, Mail and Contacts windows hold omui's Strata-derived
   code and Lucide icons: a change of the omui `rev` keeps `NOTICE` (installed by the PKGBUILD) true.
 - `/target`, `/dist` and makepkg dirs are gitignored build output.

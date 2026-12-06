@@ -1,0 +1,25 @@
+# `icloud mail open ID` (open.args: the window started with `open` and the ferry conversation's ID, as that command
+# starts it): the window comes up on that conversation, read in the reading pane and chosen in the Inbox's list.
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","selected":true,"timeout_ms":15000}
+{"do":"wait","role":"button","name":"Reply (r)","sensitive":true}
+{"do":"wait","role":"button","name":"Archive (e)","visible":true,"sensitive":true}
+{"do":"wait","role":"button","name":"Move to Inbox (i)","visible":false}
+{"do":"wait","role":"list-item","name":"Inbox, 1","selected":true}
+{"do":"wait","role":"progress-bar","name":"Opening the conversation","visible":false,"timeout_ms":15000}
+{"do":"shot","path":"open.png"}
+
+# A second `open ID` reaches the window already open as the application's action: an archived conversation is shown
+# in the Archive, chosen there, with Move to Inbox in place of Archive.
+{"do":"action","name":"app.show-mail","parameter":"'teyJmIjoiQXJjaGl2ZSIsInQiOiJ0LXJlY2lwZSJ9'"}
+{"do":"wait","role":"list-item","name":"Archive","selected":true}
+{"do":"wait","role":"list-item","name":"The cardamom bun recipe","selected":true}
+{"do":"wait","role":"button","name":"Move to Inbox (i)","visible":true,"sensitive":true}
+{"do":"wait","role":"button","name":"Archive (e)","visible":false}
+
+# What is not written as an ID moves nothing; an ID no conversation has says so and moves nothing either.
+{"do":"action","name":"app.show-mail","parameter":"'--help'"}
+{"do":"action","name":"app.show-mail","parameter":"'teyJmIjoiSU5CT1giLCJ0IjoidC1ub25lIn0'"}
+{"do":"wait","role":"alert","name":"That is no longer there: it was moved or deleted, here or on another device.","visible":true}
+{"do":"wait","role":"list-item","name":"Archive","selected":true}
+{"do":"wait","role":"list-item","name":"The cardamom bun recipe","visible":true}
+{"do":"quit"}

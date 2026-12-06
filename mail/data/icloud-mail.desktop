@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Mail
+GenericName=iCloud Mail
+Comment=Read, write and search your iCloud Mail
+Exec=icloud mail open
+Icon=icloud-mail
+Terminal=false
+Categories=Network;Email;
+Keywords=mail;email;inbox;iCloud;message;
+StartupNotify=true
+StartupWMClass=icloud-mail

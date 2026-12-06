@@ -149,20 +149,23 @@ enum Command {
     /// since the last one. It only reads: nothing is marked read and nothing is saved. A look that fails is said on stderr
     /// and tried again, more slowly; signed out, it stops (sign_in_required). The lines are not an envelope.
     Watch(WatchArgs),
-    /// Open iCloud Mail on the web in the browser, for a thread or a draft
+    /// Open the Mail window, at a thread or a draft
     ///
-    /// There is no window here: ID (a thread's or a draft's, as the lists print them) is checked for its
-    /// shape only, then https://www.icloud.com/mail/ opens in the desktop's browser (xdg-open). An ID not
-    /// written as one is refused (usage) and nothing opens.
+    /// With no ID, the window opens on the Inbox; with one (a thread's or a draft's, as the lists print
+    /// them), on that thread, in its mailbox, or that draft, to write. The window is the icloud-mail
+    /// package: in the window already open when there is one, in this command's place otherwise. Without
+    /// it, https://www.icloud.com/mail/ opens in the desktop's browser (xdg-open). An ID not written as
+    /// one is refused (usage) and nothing opens.
     ///
     /// Examples:
+    ///   icloud mail open
     ///   icloud mail open teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ
     ///   icloud mail open draft:77
     #[command(verbatim_doc_comment)]
     Open {
         /// The thread or the draft, by the ID the lists print.
         #[arg(value_name = "ID")]
-        id: String,
+        id: Option<String>,
     },
     /// Messages written and not sent: list, show, add, edit, delete and send drafts
     #[command(subcommand)]
@@ -688,7 +691,7 @@ fn dispatch(ctx: &Ctx, command: Command) -> Outcome {
         Command::Forward(a) => mail::forward(ctx, &a),
         Command::Export(a) => mail::raw(ctx, &a),
         Command::Watch(a) => mail::watch(ctx, &a),
-        Command::Open { id } => mail::open(&id),
+        Command::Open { id } => mail::open(id.as_deref()),
         Command::Draft(d) => drafts::draft(ctx, d),
         Command::Attachment(a) => mail::attachment(ctx, a),
         Command::Address(AddressCommand::List { limit, paging }) => mail::own_addresses(ctx, limit, &paging),

@@ -1,0 +1,61 @@
+# What the keys do to the open conversation: e archives it, with an Undo; # deletes it, asking first, with an Undo,
+# and sends the delete once the toast has gone or the window closes; a file of it is saved in Downloads.
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","visible":true,"timeout_ms":15000}
+{"do":"key","keys":"j"}
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","selected":true}
+{"do":"wait","role":"button","name":"Archive (e)","sensitive":true}
+
+# Its file, as a click on it in the page saves it: in Downloads under its own name, and never over another.
+{"do":"action","name":"win.save-attachment","parameter":"'aeyJmIjoiSU5CT1giLCJ1IjoiMTAzIiwicCI6IjMiLCJ0IjoiYXBwbGljYXRpb24vcGRmIiwibiI6Iml0aW5lcmFyeS5wZGYifQ'"}
+{"do":"wait","role":"alert","name":"Saved itinerary.pdf in Downloads","visible":true}
+{"do":"action","name":"win.save-attachment","parameter":"'aeyJmIjoiSU5CT1giLCJ1IjoiMTAzIiwicCI6IjMiLCJ0IjoiYXBwbGljYXRpb24vcGRmIiwibiI6Iml0aW5lcmFyeS5wZGYifQ'"}
+{"do":"wait","role":"alert","name":"Saved itinerary (1).pdf in Downloads","visible":true}
+
+# e: out of the Inbox, with a toast (after the two above, which go first), and the next one opens. Undo puts it back
+# and opens it again; archived once more, it stays archived.
+{"do":"key","keys":"e"}
+{"do":"wait","role":"alert","name":"Archived","visible":true,"timeout_ms":15000}
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","visible":false}
+{"do":"wait","role":"list-item","name":"December at the garden: seed swap and winter beds","selected":true}
+{"do":"click","role":"button","name":"Undo","in":{"role":"alert","name":"Archived"}}
+{"do":"wait","role":"alert","name":"Undone","visible":true}
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","selected":true}
+{"do":"key","keys":"e"}
+{"do":"wait","role":"alert","name":"Archived","visible":true}
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","visible":false}
+
+# In the Archive it is there, with Move to Inbox.
+{"do":"key","keys":"2"}
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","visible":true}
+{"do":"wait","role":"list-item","name":"Your tickets: Oslo to Bergen","visible":true}
+{"do":"key","keys":"1"}
+{"do":"wait","role":"list-item","name":"Harbour Dental","visible":true}
+
+# # asks first: Escape keeps the conversation, and Delete takes it, with a toast whose Undo brings it back.
+{"do":"click","role":"list-item","name":"December at the garden: seed swap and winter beds"}
+{"do":"wait","role":"list-item","name":"December at the garden: seed swap and winter beds","selected":true}
+{"do":"wait","role":"button","name":"Delete (#)","sensitive":true}
+{"do":"key","keys":"numbersign"}
+{"do":"wait","dialog":"Delete this conversation?"}
+{"do":"shot","path":"delete.png"}
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":null}
+{"do":"wait","role":"list-item","name":"December at the garden: seed swap and winter beds","visible":true}
+{"do":"key","keys":"numbersign"}
+{"do":"wait","dialog":"Delete this conversation?"}
+{"do":"click","role":"button","name":"Delete","in":{"role":"dialog","name":"Delete this conversation?"}}
+{"do":"wait","dialog":null}
+{"do":"wait","role":"alert","name":"Deleted","visible":true}
+{"do":"wait","role":"list-item","name":"December at the garden: seed swap and winter beds","visible":false}
+{"do":"click","role":"button","name":"Undo","in":{"role":"alert","name":"Deleted"}}
+{"do":"wait","role":"list-item","name":"December at the garden: seed swap and winter beds","selected":true}
+
+# Deleted again and left alone: the window closes with its toast still up, and the delete is sent as it goes
+# (actions.after reads the fake's log).
+{"do":"key","keys":"numbersign"}
+{"do":"wait","dialog":"Delete this conversation?"}
+{"do":"click","role":"button","name":"Delete","in":{"role":"dialog","name":"Delete this conversation?"}}
+{"do":"wait","role":"alert","name":"Deleted","visible":true}
+{"do":"wait","role":"list-item","name":"December at the garden: seed swap and winter beds","visible":false}
+{"do":"close"}
+{"do":"wait","role":"button","name":"never there"}

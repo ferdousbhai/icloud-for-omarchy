@@ -1,0 +1,49 @@
+# Reading: j and k move through the list, each conversation read as it is chosen and marked read; a designed
+# newsletter keeps its remote pictures out until L; u marks unread again; a file is saved in Downloads.
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","visible":true,"timeout_ms":15000}
+{"do":"wait","role":"list-item","name":"Inbox, 2"}
+{"do":"wait","role":"button","name":"Reply (r)","sensitive":false}
+{"do":"key","keys":"j"}
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","selected":true}
+{"do":"wait","role":"button","name":"Reply (r)","sensitive":true}
+{"do":"wait","role":"list-item","name":"Inbox, 1"}
+{"do":"key","keys":"j"}
+{"do":"wait","role":"list-item","name":"December at the garden: seed swap and winter beds","selected":true}
+{"do":"wait","role":"button","name":"Reply (r)","sensitive":true}
+{"do":"wait","role":"list-item","name":"Inbox"}
+{"do":"wait","role":"progress-bar","name":"Opening the conversation","visible":false,"timeout_ms":15000}
+{"do":"shot","path":"newsletter.png"}
+{"do":"key","keys":"L"}
+{"do":"wait","role":"button","name":"Reply (r)","sensitive":true}
+
+# u: unread again, said, and counted again in the sidebar; u once more, read.
+{"do":"key","keys":"u"}
+{"do":"wait","role":"alert","name":"Marked as unread","visible":true}
+{"do":"wait","role":"list-item","name":"Inbox, 1"}
+{"do":"key","keys":"u"}
+{"do":"wait","role":"alert","name":"Marked as read","visible":true}
+{"do":"wait","role":"list-item","name":"Inbox"}
+
+# k goes back; the keys 1 to 5 open the mailboxes.
+{"do":"key","keys":"k"}
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","selected":true}
+{"do":"key","keys":"3"}
+{"do":"wait","role":"list-item","name":"Sent","selected":true}
+{"do":"wait","role":"list-item","name":"Kitchen tap","visible":true}
+{"do":"key","keys":"4"}
+{"do":"wait","role":"list-item","name":"All Mail","selected":true}
+{"do":"wait","role":"list-item","name":"Your tickets: Oslo to Bergen","visible":true}
+{"do":"wait","role":"list-item","name":"Photos from the lake","visible":true}
+{"do":"key","keys":"5"}
+{"do":"wait","role":"list-item","name":"Drafts","selected":true}
+{"do":"wait","role":"list-item","name":"Thank-you note for the dinner","visible":true}
+{"do":"key","keys":"1"}
+{"do":"wait","role":"list-item","name":"Inbox","selected":true}
+{"do":"wait","role":"list-item","name":"Photos from the lake","visible":true}
+
+# The shortcut overlay, on ? and closed again.
+{"do":"key","keys":"question"}
+{"do":"wait","dialog":"Keyboard shortcuts"}
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":null}
+{"do":"quit"}

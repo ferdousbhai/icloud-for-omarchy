@@ -126,6 +126,8 @@ impl Home {
             .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
             .env("PATH", tmp.join("bin"))
             .env("TZ", "UTC")
+            // No Mail window (the icloud package alone): `open` opens iCloud Mail on the web.
+            .env("ICLOUD_MAIL_APP", tmp.join("no-window/icloud-mail-app"))
             .stdin(Stdio::null());
         c
     }
@@ -1227,8 +1229,13 @@ fn what_a_command_showed_is_said_and_every_said_id_is_one_open_takes() {
         let e = h.fails(&["open", "--", other], "usage");
         assert!(e["hint"].as_str().unwrap().contains("draft list"), "{e}");
     }
-    h.fails(&["open"], "usage");
     assert_eq!(h.opened().len(), opened);
+    // With no ID, iCloud Mail on the web.
+    assert_eq!(
+        h.json(&["open"])["data"],
+        json!({ "id": null, "url": "https://www.icloud.com/mail/", "opened": true })
+    );
+    assert_eq!(h.opened().len(), opened + 1);
     assert_eq!(
         h.mail.state.lock().unwrap().log.len(),
         asked,
@@ -1238,6 +1245,51 @@ fn what_a_command_showed_is_said_and_every_said_id_is_one_open_takes() {
     // An opener that fails is a failure.
     write_script(&h.path("bin/xdg-open"), "#!/bin/sh\nexit 3\n");
     h.fails(&["open", &lunch], "error");
+}
+
+/// With the Mail window installed (the icloud-mail package; here the binary `$ICLOUD_MAIL_APP` names), `open`
+/// becomes the window, in the same process: with no arguments for the Inbox, with `open` and the ID for a thread or
+/// a draft, its ID checked first. The browser is not asked, nor iCloud.
+#[test]
+fn open_runs_the_window_where_it_is_installed() {
+    let h = home();
+    let app = h.path("icloud-mail-app");
+    let marker = h.path("ran");
+    write_script(
+        &app,
+        &format!("#!/bin/sh\necho \"$#\" \"$@\" > '{}'\nexit 7\n", marker.display()),
+    );
+    let run = |args: &[&str]| h.command(args).env("ICLOUD_MAIL_APP", &app).output().unwrap();
+    let out = run(&["open"]);
+    assert_eq!(code(&out), 7, "{}", stderr(&out));
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "0");
+    let lunch = "teyJmIjoiSU5CT1giLCJ0IjoidC1sdW5jaCJ9";
+    for id in [lunch, "draft:77"] {
+        let out = run(&["open", id]);
+        assert_eq!(code(&out), 7, "{}", stderr(&out));
+        assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), format!("2 open {id}"));
+    }
+    // Through `icloud open mail:<id>`, as Ghost's cards run it.
+    let out = h
+        .command_of(&["open", &format!("mail:{lunch}")])
+        .env("ICLOUD_MAIL_APP", &app)
+        .output()
+        .unwrap();
+    assert_eq!(code(&out), 7, "{}", stderr(&out));
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap().trim(),
+        format!("2 open {lunch}")
+    );
+    // What is not an ID starts nothing.
+    std::fs::remove_file(&marker).unwrap();
+    let e = failure(&run(&["--json", "open", "--", "inbox"]));
+    assert_eq!(e["error"]["code"], "usage");
+    assert!(!marker.exists());
+    assert!(h.opened().is_empty(), "the browser was asked: {:?}", h.opened());
+    assert!(
+        h.mail.state.lock().unwrap().log.is_empty(),
+        "`open` asks iCloud nothing"
+    );
 }
 
 #[test]

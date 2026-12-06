@@ -1,0 +1,18 @@
+# The window in another language: a made-up one (omui's QA `language`, `made_up`) whose every string of the app's
+# reads "[da] <English>", switched while it is open. The mail itself is the sender's and stays as it is.
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","visible":true,"timeout_ms":15000}
+{"do":"language","code":"da","made_up":true}
+{"do":"wait","role":"list-item","name":"[da] Archive","visible":true}
+{"do":"wait","role":"button","name":"[da] Reply (r)","sensitive":false}
+{"do":"wait","role":"search-box","name":"[da] Search Inbox, Archive and Sent","visible":true}
+{"do":"wait","role":"label","name":"[da] No Conversation Selected","visible":true}
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","visible":true}
+{"do":"key","keys":"c"}
+{"do":"wait","role":"text-box","name":"[da] To","focused":true}
+{"do":"wait","role":"button","name":"[da] Send","visible":true}
+{"do":"key","keys":"Escape"}
+{"do":"wait","role":"text-box","name":"[da] To","visible":false}
+{"do":"language","code":"en"}
+{"do":"wait","role":"list-item","name":"Archive","visible":true}
+{"do":"wait","role":"label","name":"No Conversation Selected","visible":true}
+{"do":"quit"}

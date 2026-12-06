@@ -1,9 +1,69 @@
-# iCloud Mail: `icloud mail`
+# iCloud Mail: Mail (icloud-mail) and `icloud mail`
 
-iCloud Mail on Omarchy from the command line, for a person at a terminal and for an agent that works through a
-shell. It reads, searches, drafts and sends the mail of the Apple account `icloud auth` is signed in to, as
-icloud.com's own Mail does. There is no window. It is a part of the one `icloud` command, installed with the suite: see the
-[repository's README](../README.md).
+iCloud Mail on Omarchy: a window, **Mail** in the app launcher, and the command line, for a person at a terminal and
+for an agent that works through a shell. Both read, search, draft and send the mail of the Apple account `icloud auth`
+is signed in to, as icloud.com's own Mail does. The command is a part of the one `icloud` command; the window is the
+icloud-mail package. Both are installed with the suite: see the [repository's README](../README.md).
+
+## The window
+
+Mailboxes on the left (Inbox with its unread count, Archive, Sent, All Mail, Drafts), the conversations of the one
+chosen in the middle, and the conversation chosen on the right, every message of it, newest last. In a narrow window
+the three are one at a time, with a back button (and Esc) to the one before. It looks and is keyed like Notes,
+Photos and Find My, in Omarchy's current theme and language.
+
+- A conversation is marked read as it is opened; **u** marks it unread again.
+- Designed mail is shown as its sender laid it out, in a page that runs no script and opens links in the browser.
+  Pictures from the web are blocked, so that a sender cannot tell you opened it, until **L** for that conversation.
+- **e** archives (and **i** moves back to the Inbox), with an Undo; **#** deletes, asking first, with an Undo, to
+  iCloud Mail's Trash.
+- **c** writes a new message, **r**, **a** and **f** reply, reply to all and forward, each in a window of its own,
+  with From (any of the account's addresses), To, Cc, Subject, files (**Attach**), plain text, **Ctrl+Enter** to send
+  and **Ctrl+S** to keep it in Drafts. A draft in Drafts opens in the same window, to change, send or discard.
+- A file in a message is saved in `~/Downloads` with a click, under its own name and never over another file.
+- **/** searches the Inbox, the Archive and Sent, as `icloud mail search WORDS` does.
+- The list is asked for again every minute while the window is on screen, and on **Ctrl+R**.
+- Signed out, a banner offers **Sign In**, the sign-in every iCloud app shares.
+
+```bash
+sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.18.0/install.sh &&
+  echo "e74cd2daf7437b2acdb2248cf99bafd667524fccc73553ca7a4c0b977dd02cad  $f" | sha256sum -c && bash "$f" icloud-mail'
+```
+
+`icloud mail open` opens the window, and `icloud mail open ID` opens it on that conversation or draft (in the window
+already open, when there is one): Ghost's cards for mail run `icloud open mail:<id>`, which is the same.
+
+| Key | Does |
+|---|---|
+| `j / k` | Next / previous conversation |
+| `Enter / o` | Read the conversation (arrows and Space scroll it) |
+| `e` | Archive |
+| `i` | Move to Inbox |
+| `#` | Delete (asks first; to Trash) |
+| `u` | Mark as unread or read |
+| `r` | Reply |
+| `a` | Reply all |
+| `f` | Forward |
+| `c` | New message |
+| `L` | Load remote images |
+| `R / Ctrl+R` | Refresh |
+| `1 2 3 4 5` | Inbox · Archive · Sent · All Mail · Drafts |
+| `/` | Search |
+| `Esc` | Clear the search; in a narrow window, back |
+| `Enter` | Drafts: open the draft, to change, send or discard it |
+| `Ctrl+Enter` | Send |
+| `Ctrl+S` | Save the draft in Drafts |
+| `Esc` | Close (asks first when there is something to lose) |
+| `Ctrl+W` | Close the window |
+| `Ctrl+Q` | Quit (every window) |
+| `? / F1` | Every shortcut (while typing: F1) |
+
+The window calls this crate's library in its own process (`src/bin/app/`, GTK 4 with omui and WebKitGTK for the
+messages); `icloud` links none of it. `dev/qa/*.jsonl` drive it on a made-up mailbox (`examples/fake_mail.rs`), run
+by `bin/qa mail`.
+
+## The command line
 
 Sending: `send`, `reply`, `forward` and `draft send` send mail: they ask at a terminal and need `--yes` anywhere else. An agent
 writes a draft by default, and sends only when the person asked for it to be sent.
@@ -36,7 +96,7 @@ icloud mail attachment export ATTACHMENT -o ~/Downloads/   # one file; -o FILE, 
 icloud mail export MESSAGE -o message.eml              # a message as it was sent
 icloud mail address list                               # the addresses the account sends from
 icloud mail watch                                   # a JSON line for each Inbox thread as mail comes into it
-icloud mail open THREAD                             # icloud.com's Mail in the browser, for a thread or a draft
+icloud mail open THREAD                             # the window, on a thread or a draft
 ```
 
 A thread's ID is `t…`, a message's `t…/m…` (`show` gives them), an attachment's `a…`, a draft's
@@ -46,7 +106,7 @@ thread is listed in the Archive under another ID; a changed draft gets a new ID,
 The text of a message comes from `-m TEXT`, `--message-file FILE`, or stdin when it is piped (`-m -` reads stdin
 too). At a terminal with none of them, `$VISUAL` or `$EDITOR` opens. Messages written here are plain text.
 
-## Commands
+### Commands
 
 | Command | Flags |
 |---|---|
@@ -69,7 +129,7 @@ too). At a terminal with none of them, `$VISUAL` or `$EDITOR` opens. Messages wr
 | `export MESSAGE` | `-o, --output FILE\|-` |
 | `address list` | |
 | `watch` | `--since UNIX_MS`, `--interval SECONDS` (30; 1 to 3600), `--max-polls N` |
-| `open ID` | |
+| `open [ID]` | |
 
 `search` asks iCloud Mail for one text in one field a request, as its own search does: each of the words, `--from`,
 `--to`, `--subject` and `--exact` is a request and a thread must be found by all of them; `--any` is a request a
@@ -79,9 +139,10 @@ cannot hold to is said in the summary and in `meta.notes` (the words of `--exact
 `reply` answers the latest message you received in the thread: to its sender (its Reply-To when it has one), from
 the address of yours it came to, with the message quoted below your text.
 
-`open ID` takes a thread's or a draft's ID, checks only how it is written, and opens `https://www.icloud.com/mail/`
-in the desktop's browser (`xdg-open`). icloud.com has no address for one thread that this tool knows of, so it opens
-Mail, not the thread.
+`open [ID]` takes a thread's or a draft's ID, checks only how it is written, and becomes the window (the
+icloud-mail package), on that thread or draft. Without the window installed it opens `https://www.icloud.com/mail/`
+in the desktop's browser (`xdg-open`) instead: icloud.com has no address for one thread that this tool knows of, so
+that opens Mail, not the thread.
 
 ## Output
 
@@ -171,7 +232,10 @@ are those you ask for: `attachment export` and `export -o`.
 - A search narrowed by several refinements, `--none` or `--attachment` looks at the newest 200 threads each request
   finds in a mailbox.
 - No offline use: without a network a command fails and says so; nothing is queued.
-- `open` opens icloud.com's Mail, not the one thread or draft.
+- Without the icloud-mail package, `open` opens icloud.com's Mail, not the one thread or draft.
+- The window has what the command has, and no more: no flags, folders of your own, Junk, Trash or VIP; a
+  conversation is marked read or unread whole; the Bcc of what you write is the command's alone (`send --bcc`,
+  `draft add --bcc`); and no notifications of new mail (`icloud mail watch` is there for a program to make them).
 - `watch` looks at the Inbox when iCloud's push says Mail changed (the WebSocket icloud.com keeps open, at
   `websocket.push.apple.com`, registered for the account as a browser tab registers), and every 15 minutes besides
   in case a push was lost. Push says only that something changed, so each look still asks for the Inbox. When push

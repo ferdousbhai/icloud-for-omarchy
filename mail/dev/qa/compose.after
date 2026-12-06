@@ -1,0 +1,9 @@
+# After compose.jsonl: the one message sent, to the one address typed, and the reply kept as a draft, not sent.
+set -euo pipefail
+for _ in {1..30}; do
+  grep -q '^draft saved: Re: Ferry' "$QA_FAKE_LOG" && break
+  sleep 0.1
+done
+sent=$(grep '^sent: ' "$QA_FAKE_LOG" || true)
+[[ $sent == 'sent: Dinner on Friday to Lena Ortiz <lena@example.org>' ]] || { printf 'compose.after: sent\n%s\n' "$sent" >&2; exit 1; }
+grep -q '^draft saved: Re: Ferry to the islands on Saturday$' "$QA_FAKE_LOG" || { echo 'compose.after: no draft saved' >&2; exit 1; }

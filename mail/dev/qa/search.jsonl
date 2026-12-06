@@ -1,0 +1,35 @@
+# Searching: / goes to the search field, Enter asks iCloud for the words across the Inbox, the Archive and Sent;
+# words nothing has say so; Escape leaves the search for the mailbox again.
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","visible":true,"timeout_ms":15000}
+{"do":"key","keys":"slash"}
+{"do":"wait","role":"search-box","name":"Search Inbox, Archive and Sent","focused":true}
+{"do":"type","text":"ferry"}
+{"do":"key","keys":"Return"}
+{"do":"wait","role":"label","name":"Search","visible":true}
+# The conversation, which iCloud finds in the Inbox and again in Sent (the answer), is one row.
+{"do":"wait","role":"label","name":"1 conversation · 1 unread","visible":true}
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","visible":true}
+{"do":"wait","role":"list-item","name":"Photos from the lake","visible":false}
+{"do":"shot","path":"search.png"}
+
+# The archived recipe is found too.
+{"do":"key","keys":"slash"}
+{"do":"key","keys":"<Ctrl>a"}
+{"do":"type","text":"cardamom"}
+{"do":"key","keys":"Return"}
+{"do":"wait","role":"list-item","name":"The cardamom bun recipe","visible":true}
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","visible":false}
+
+# Words nothing has.
+{"do":"key","keys":"slash"}
+{"do":"key","keys":"<Ctrl>a"}
+{"do":"type","text":"zeppelin"}
+{"do":"key","keys":"Return"}
+{"do":"wait","role":"label","name":"No Results","visible":true}
+
+# Escape: the Inbox again, whole.
+{"do":"key","keys":"Escape"}
+{"do":"wait","role":"label","name":"Search","visible":false}
+{"do":"wait","role":"list-item","name":"Photos from the lake","visible":true}
+{"do":"wait","role":"search-box","name":"Search Inbox, Archive and Sent","text":""}
+{"do":"quit"}

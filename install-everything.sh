@@ -1,6 +1,6 @@
 #!/bin/bash
-# iCloud on Omarchy in one go: Notes, Reminders, Photos, Find My and iCloud
-# Drive, with Mail, Calendar and Contacts as commands, then the one iCloud
+# iCloud on Omarchy in one go: Notes, Reminders, Photos, Find My, Mail and
+# iCloud Drive, with Calendar and Contacts as commands, then the one iCloud
 # sign in they all share.
 #
 #   sudo bash install-everything.sh           # once its SHA-256 is checked: README.md, Install
@@ -33,7 +33,7 @@ product() {
   NAME[$1]=$2 NEED[$1]=$3 CLI[$1]=$4 FROM[$1]=$5 SHA256[$1]=$6 OFFER[$1]=$7
 }
 # --- products ---
-product icloud 'iCloud for Omarchy' 'Apple Notes, Reminders, Photos, Find My and Contacts as native apps, iCloud Drive as a synced folder, and Mail and Calendar as commands, on one iCloud sign in' icloud \
+product icloud 'iCloud for Omarchy' 'Apple Notes, Reminders, Photos, Find My, Mail and Contacts as native apps, iCloud Drive as a synced folder, and Calendar as commands, on one iCloud sign in' icloud \
   https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.18.0/install.sh \
   1c5a98d0d29da5498b092075f3c41d56c62dddeb385d3d5e2318f27dde12485d \
   ''

@@ -1,0 +1,32 @@
+# Writing: c opens a new message in a window of its own; Send with no one to send to says so; with an address, a
+# subject and a line it is sent (compose.after reads the fake's log) and the window closes. r replies
+# to the open conversation, its fields filled in; Ctrl+S keeps it in Drafts, and Escape, nothing changed since, closes.
+{"do":"wait","role":"list-item","name":"Ferry to the islands on Saturday","visible":true,"timeout_ms":15000}
+{"do":"key","keys":"c"}
+{"do":"wait","role":"text-box","name":"To","focused":true}
+{"do":"click","role":"button","name":"Send"}
+{"do":"wait","role":"label","name":"Add someone to send it to.","visible":true}
+{"do":"type","text":"Lena Ortiz <lena@example.org>"}
+{"do":"focus","role":"text-box","name":"Subject"}
+{"do":"type","text":"Dinner on Friday"}
+{"do":"focus","role":"text-box","name":"Message"}
+{"do":"type","text":"Shall I bring the bread?"}
+{"do":"key","keys":"<Ctrl>Return"}
+{"do":"wait","role":"alert","name":"Sent","visible":true}
+{"do":"wait","role":"text-box","name":"To","visible":false}
+
+# r on the open conversation: a reply to Maya, Re: and the quote filled in; saved, it waits in Drafts.
+{"do":"key","keys":"1"}
+{"do":"click","role":"list-item","name":"Ferry to the islands on Saturday"}
+{"do":"wait","role":"button","name":"Reply (r)","sensitive":true}
+{"do":"key","keys":"r"}
+{"do":"wait","role":"text-box","name":"Subject","text":"Re: Ferry to the islands on Saturday"}
+{"do":"wait","role":"text-box","name":"To","text":"Maya Lindqvist <maya@example.com>"}
+{"do":"type","text":"Lovely, see you there."}
+{"do":"key","keys":"<Ctrl>s"}
+{"do":"wait","role":"alert","name":"Draft saved","visible":true}
+{"do":"key","keys":"Escape"}
+{"do":"wait","role":"text-box","name":"Subject","visible":false}
+{"do":"key","keys":"5"}
+{"do":"wait","role":"list-item","name":"Re: Ferry to the islands on Saturday","visible":true}
+{"do":"quit"}

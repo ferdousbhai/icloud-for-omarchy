@@ -9,13 +9,13 @@
 #   sessiond notes-sync notes app-ui photos findmy drive reminders mail calendar contacts cli
 #                 clippy and cargo test of that one crate (cli: the `icloud` command, with every app's CLI tests) (notes: with its black-box suite, on `icloud` and the
 #                 real engine built for it)
-#   qa-notes qa-photos qa-findmy qa-reminders qa-contacts
+#   qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts
 #                 that app's window built with feature `qa` and driven through its dev/qa scripts (bin/qa)
 #   installer     tests/install_test.sh: the scripts' syntax, the installers on a stubbed pacman
 #   packaging     tests/packaging_test.py: the recipe, the release and build scripts, the workflow
 #   plugin        tests/plugin_test.sh: the bar widget (manifest.json, plugin/) run with no display
 
-groups: sessiond notes-sync notes app-ui photos findmy drive reminders mail calendar contacts cli qa-notes qa-photos qa-findmy qa-reminders qa-contacts installer packaging plugin
+groups: sessiond notes-sync notes app-ui photos findmy drive reminders mail calendar contacts cli qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts installer packaging plugin
 
 # A crate, and the crates Cargo links it into: tests/check_changed_test.py holds these lines to `cargo metadata`, so
 # a dependency added between two crates fails the check until its line here follows. A new crate has no line, and
@@ -24,7 +24,7 @@ groups: sessiond notes-sync notes app-ui photos findmy drive reminders mail cale
 session/*                                 everything  # icloud-session: every crate links it
 app/Cargo.toml                            everything  # icloud-app: every crate but icloud-session links it
 app/src/*                                 everything
-app/ui/*                                  app-ui notes photos findmy reminders contacts cli qa-notes qa-photos qa-findmy qa-reminders qa-contacts  # icloud-app-ui: the five windows
+app/ui/*                                  app-ui notes photos findmy reminders mail contacts cli qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts  # icloud-app-ui: the windows
 sessiond/*                                sessiond cli  # the `icloud` crate builds the daemon and the sign-in window from it, and runs `icloud auth`
 notes-sync/*                              notes-sync
 notes/*                                   notes cli qa-notes
@@ -32,7 +32,7 @@ photos/*                                  photos cli qa-photos
 findmy/*                                  findmy cli qa-findmy
 drive/*                                   drive cli
 reminders/*                               reminders cli qa-reminders
-mail/*                                    mail cli
+mail/*                                    mail cli qa-mail
 calendar/*                                calendar cli
 contacts/*                                contacts cli qa-contacts
 cli/*                                     notes cli   # icloud: the one command, which links every app's library; Notes' black-box suite drives `icloud notes`
@@ -51,7 +51,7 @@ reminders/README.md                       installer
 mail/README.md                            installer
 calendar/README.md                        installer
 contacts/README.md                        installer cli  # cli/tests/contacts.rs holds the README to the commands
-bin/qa                                    qa-notes qa-photos qa-findmy qa-reminders qa-contacts  # the runner of every app's scripts, with Notes' seeded vault in it
+bin/qa                                    qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts  # the runner of every app's scripts, with Notes' seeded vault in it
 */Cargo.toml                              packaging   # the packaging test reads every crate's version
 */data/*                                  packaging   # the packaging test reads the desktop entries and icons the recipe installs
 packaging/*                               packaging installer  # bin/make-installers takes the apps from the recipe; the installer test parses it

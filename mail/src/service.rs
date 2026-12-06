@@ -1255,6 +1255,22 @@ impl Mail {
         .map(drop)
     }
 
+    /// The ID a thread has once [`Mail::move_thread`] has moved it to `folder` (`archive` or `inbox`): an ID names the
+    /// mailbox it was listed in, so the thread is known there by another one. None for what is not a thread's ID or
+    /// a folder threads move to.
+    pub fn moved_id(id: &str, folder: &str) -> Option<String> {
+        let key = id.split('/').next()?;
+        let r = decode::<ThreadRef>('t', key)?;
+        let f = mailbox_for(folder).filter(|_| matches!(folder, "archive" | "inbox"))?;
+        Some(encode(
+            't',
+            &ThreadRef {
+                f: f.to_string(),
+                t: r.t,
+            },
+        ))
+    }
+
     pub fn delete_thread(&self, id: &str) -> Result<()> {
         let (_, r) = self.thread_ref(id)?;
         self.call(
@@ -1453,6 +1469,16 @@ mod tests {
         );
         assert_eq!(ic.message_ref(&m).unwrap().1.u, "41");
         assert!(ic.message_ref(&t).is_err(), "a thread isn't a message");
+        // Moved, the thread is the same conversation, listed in its new mailbox.
+        let archived = Mail::moved_id(&t, "archive").unwrap();
+        let (_, r) = ic.thread_ref(&archived).unwrap();
+        assert_eq!((r.f.as_str(), r.t.as_str()), ("Archive", "a/b:c#d"));
+        assert_eq!(
+            Mail::moved_id(&archived, "inbox").map(|i| ic.thread_ref(&i).unwrap().1.f),
+            Some("INBOX".into())
+        );
+        assert_eq!(Mail::moved_id(&t, "sent"), None, "threads are not moved to Sent");
+        assert_eq!(Mail::moved_id("draft:7", "archive"), None);
     }
 
     #[test]

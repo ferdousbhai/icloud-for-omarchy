@@ -1,0 +1,17 @@
+# After actions.jsonl: the ferry conversation archived, put back by Undo and archived again; the newsletter deleted
+# once, as the window closed, and not for the Undo before it.
+set -euo pipefail
+# The fake says what it was asked a moment after it answers: given a few seconds to.
+for _ in {1..30}; do
+  moves=$(grep '^moved: ' "$QA_FAKE_LOG" || true)
+  [[ $moves != *'Deleted Messages'* ]] || break
+  sleep 0.1
+done
+expected='moved: Ferry to the islands on Saturday to Archive
+moved: Ferry to the islands on Saturday to INBOX
+moved: Ferry to the islands on Saturday to Archive
+moved: December at the garden: seed swap and winter beds to Deleted Messages'
+[[ $moves == "$expected" ]] || { printf 'actions.after: the moves were\n%s\n' "$moves" >&2; exit 1; }
+for file in itinerary.pdf 'itinerary (1).pdf'; do
+  [[ $(cat "$QA_ROOT/home/Downloads/$file") == '%PDF-1.4 made-up itinerary' ]] || { echo "actions.after: no $file" >&2; exit 1; }
+done

@@ -2,7 +2,8 @@
 //! command prints for it (and says to a harness, `GHOST_SOURCES`). From cloud-mail v0.9.0
 //! `crates/cloudmail-api/src/open.rs`.
 //!
-//! There is no window here, so either opens iCloud Mail on the web ([`URL`]) in the desktop's browser.
+//! The Mail window (`icloud-mail-app`, the icloud-mail package) shows either, and checks what it is handed with
+//! [`Target::parse`] again; without the window, either opens iCloud Mail on the web ([`URL`]) in the desktop's browser.
 
 /// iCloud Mail on the web.
 pub const URL: &str = "https://www.icloud.com/mail/";

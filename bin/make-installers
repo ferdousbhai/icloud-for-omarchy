@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Write the per-app installers into a directory, one for every package of the
-# recipe but icloud (which every app brings): install-notes.sh, install-photos.sh, ... install-reminders.sh. Each is
+# recipe but icloud (which every app brings): install-notes.sh, install-photos.sh, ... install-contacts.sh. Each is
 # install.sh with its
 # DEFAULT_PACKAGES line set to that one app, so a bare
 # `sudo bash install-photos.sh` installs only Photos; install.sh

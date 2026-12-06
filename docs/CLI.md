@@ -19,32 +19,34 @@ each command's options, effect, output and error codes, generated from
 | `icloud findmy <verb>` | icloud (the window: icloud-findmy) | Find My: devices (also as last heard, with no request), locate, sound, Lost Mode, history |
 | `icloud reminders <verb>` | icloud (the window and the timer: icloud-reminders) | Reminders: `list`, `search` and `show` (the reminders this computer holds), `add`, `edit` and `delete` (one reminder, in iCloud at once), `lists` (the reminder lists), `sync` (iCloud and the Markdown lists in `~/Documents/Reminders`); `background` is its notification timer; `leave` hands the folder to Omacloud for good |
 | `icloud drive <verb>` | icloud (the service: icloud-drive) | the sync of the folder `~/iCloud Drive`: status, a sync now, on and off; `list`, `search`, `show` and `open` name its files and open one (no window) |
-| `icloud mail <verb>` | icloud | iCloud Mail (no window): the Inbox, the Archive and Sent, a refined search, a thread and its attachments, drafts, replying and sending, read marks, archive and trash, and `watch` for a program that waits for mail; it asks iCloud each time and keeps nothing |
+| `icloud mail <verb>` | icloud (the window: icloud-mail) | iCloud Mail: the Inbox, the Archive and Sent, a refined search, a thread and its attachments, drafts, replying and sending, read marks, archive and trash, and `watch` for a program that waits for mail; it asks iCloud each time and keeps nothing |
 | `icloud calendar <verb>` | icloud | iCloud Calendar (no window): the calendars, the events of a range, a search, one event in full, adding, changing and deleting an event, and `watch` for a program that waits for events; it asks iCloud each time and keeps nothing |
 | `icloud contacts <verb>` | icloud | iCloud Contacts: list, search, show, add, edit, delete and export contacts, straight in iCloud, with a cache of the last fetch on this computer; `open` starts the window (icloud-contacts) |
 
 `icloud` is one program, `/usr/bin/icloud` in the icloud package, built from
 every app's library; it links no GTK, and `--help` needs no display. The
-windows of Notes, Photos, Find My, Reminders and Contacts are separate programs their
+windows of Notes, Photos, Find My, Reminders, Mail and Contacts are separate programs their
 packages install off `PATH`, as `/usr/lib/<name>/<name>-app`
 (`/usr/bin/<name>-app` is kept as a link to it), where `<name>` is the app's
 one name: its package, desktop entry, icon and window (Wayland app id,
 Hyprland's `class`). `icloud <app> open` starts the window (what the desktop
 entries run), and `open` with an item's id opens that item, and is what a
 card of the item runs (Ghost, and the bar widget's card): `icloud notes open
-Groceries.md`, `icloud reminders open ID`, `icloud contacts open ID` and `icloud findmy open ID`
-show the note, the reminder, the contact or the device in the window, which comes forward
-and moves to it when it is open already; `icloud photos open <id>` opens one
+Groceries.md`, `icloud reminders open ID`, `icloud contacts open ID`, `icloud findmy open ID` and
+`icloud mail open ID` show the note, the reminder, the contact, the device or the
+conversation (a draft: in a composer) in the window, which comes forward and
+moves to it when it is open already (without the icloud-mail package, `icloud
+mail open` opens icloud.com's Mail in the browser instead); `icloud photos open <id>` opens one
 photo in the default app (`--medium` without an id is a `usage` error), and
-`icloud drive open PATH` one file, iCloud Drive having no window; `icloud mail
-open ID` and `icloud calendar open ID`, which have
-no window either, check the id and open icloud.com's Mail or Calendar in the
-browser. The id is the one the app's `list` prints and its
+`icloud drive open PATH` one file, iCloud Drive having no window; `icloud
+calendar open ID`, which has no window either, checks the id and opens
+icloud.com's Calendar in the browser. The id is the one the app's `list` prints and its
 line of `GHOST_SOURCES` records. What is not written as an id is a `usage`
 error and an id nothing has is `not_found`; both exit 1 and open nothing.
 `icloud open <app>:<id>` is the same with the app in the one argument.
 
-Mail and Calendar are command lines alone, and Contacts has a window too: the iCloud halves of
+Calendar is a command line alone, and Mail and Contacts command lines with a
+window each: the iCloud halves of
 Cloudmail, Cloud Calendar and Cloud Contacts, which showed iCloud beside
 Google and HEY, moved here so that one set of commands reaches everything in
 iCloud. Nothing of the other services came with them: no accounts to link,
@@ -360,8 +362,8 @@ files as a file manager's iCloud column does.
 
 ### iCloud Mail, Calendar and Contacts (`mail/`, `calendar/`, `contacts/`)
 
-No windows but Contacts' (`icloud contacts open`). What icloud.com's own Mail, Calendar and Contacts do, as far as
-each tool goes:
+No windows but Mail's, whose keys are in [its README](../mail/README.md#the-window), and Contacts' (`icloud
+contacts open`). What icloud.com's own Mail, Calendar and Contacts do, as far as each tool goes:
 
 | On icloud.com | Command |
 |---|---|
@@ -2072,15 +2074,15 @@ effect: read; needs the sign-in.
 
 #### `icloud mail open`
 
-Open iCloud Mail on the web in the browser, for a thread or a draft
+Open the Mail window, at a thread or a draft
 
 effect: read; works without the sign-in.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `ID` (required) | string |  | The thread or the draft, by the ID the lists print |
+| `ID` | string |  | The thread or the draft, by the ID the lists print |
 
-- data: `{id, url, opened: true}`
+- data: `nothing: the Mail window opens (at the thread or the draft), in this command's place; without the icloud-mail package, {id | null, url, opened: true} once iCloud Mail on the web is open in the browser`
 - errors: `error`, `usage`
 
 #### `icloud mail draft list`

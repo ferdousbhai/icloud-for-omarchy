@@ -48,12 +48,13 @@ jobs:
     steps:
       # The build dependencies of packaging/PKGBUILD (makedepends), and what the tests run beside them: git and
       # python for the packaging tests, node for the sign-in page's script, sqlite for the catalog, and a font, without
-      # which the windows have no text to lay out. gtk4 brings gtk4-broadwayd, the QA scripts' display. quickshell,
-      # qt6-declarative (qmllint) and jq run the bar widget's test (tests/plugin_test.sh).
+      # which the windows have no text to lay out. gtk4 brings gtk4-broadwayd, the QA scripts' display; webkitgtk-6.0
+      # draws Mail's messages. quickshell, qt6-declarative (qmllint) and jq run the bar widget's test
+      # (tests/plugin_test.sh).
       - name: Install what the build and the tests need
         timeout-minutes: 10
         run: |
-          pacman -Syu --noconfirm --needed rust git dbus gtk4 libshumate \
+          pacman -Syu --noconfirm --needed rust git dbus gtk4 libshumate webkitgtk-6.0 \
             sqlite python nodejs util-linux procps-ng ttf-dejavu quickshell qt6-declarative jq
       # With its history, so that the commit main was at before a push is there to compare with.
       - uses: actions/checkout@v4
