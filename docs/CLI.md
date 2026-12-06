@@ -3568,6 +3568,135 @@ effect: write; works without the sign-in; --dry-run: echo.
 - data: `{library_dir, download ("on-demand", "all"), file, saved}`
 - errors: `error`, `io`, `left_icloud`, `photos_unavailable`, `usage`
 
+### icloud findmy
+
+#### `icloud findmy open`
+
+Open the Find My window; with a device's id, at that device
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` | string |  | The device to show, by the id list gives |
+| `--data-dir` | path |  | Keep history.db in DIR (default ~/.local/share/icloud-findmy) |
+
+- data: `nothing: the window opens in this command's place, at the device given`
+- errors: `error`, `find_my_auth_required`, `find_my_unavailable`, `io`, `not_found`, `usage`
+
+#### `icloud findmy list`
+
+List devices: model, battery, online, last fix
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--locate` | boolean |  | Ask every device for a fresh fix first (wakes them, like Refresh in the app) |
+| `--coords` | boolean |  | Include coordinates |
+| `--cached` | boolean |  | The devices as last heard of, from this computer alone: no request to Apple |
+| `--limit` | integer | `200` | At most N devices on this page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--data-dir` | path |  | Keep history.db in DIR (default ~/.local/share/icloud-findmy) |
+
+- data: `[{id, name, model, class, battery_percent, charging, online, lost_mode, can_play_sound, can_lost_mode, last_fix: {time, timestamp_ms, age_secs, accuracy_m, is_old, lat?, lon?} | null, as_of?, as_of_unix?}]; lat and lon with --coords; as_of and as_of_unix with --cached`
+- meta: `{next_page_token?}`
+- errors: `bad_response`, `error`, `find_my_auth_required`, `find_my_unavailable`, `http`, `io`, `keyring_unavailable`, `network`, `not_cached`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud findmy show`
+
+One device, as list gives it, with its coordinates
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NAME|ID` (required) | string |  | The device: a unique part of its name, or its id |
+| `--cached` | boolean |  | As last heard of, from this computer alone: no request to Apple |
+| `--data-dir` | path |  | Keep history.db in DIR (default ~/.local/share/icloud-findmy) |
+
+- data: `the device, as in findmy.list --coords (with --cached, as in findmy.list --cached)`
+- errors: `ambiguous`, `bad_response`, `error`, `find_my_auth_required`, `find_my_unavailable`, `http`, `io`, `keyring_unavailable`, `network`, `not_cached`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud findmy locate`
+
+Wait for one device's fresh fix and print it
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NAME|ID` (required) | string |  | The device: a unique part of its name, or its id |
+| `--wait` | integer | `30` | How long to wait for the fix, in seconds |
+| `--data-dir` | path |  | Keep history.db in DIR (default ~/.local/share/icloud-findmy) |
+
+- data: `the device, as in findmy.list --coords, with a fix newer than its last`
+- errors: `ambiguous`, `bad_response`, `error`, `find_my_auth_required`, `find_my_unavailable`, `http`, `io`, `keyring_unavailable`, `network`, `no_fix`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud findmy sound`
+
+Play a sound on a device
+
+effect: send; needs the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NAME|ID` (required) | string |  | The device: a unique part of its name, or its id |
+| `--yes`, `-y` | boolean |  | Do not ask; required when nobody can be asked (not a terminal, or a machine output mode) |
+| `--dry-run` | boolean |  | Say which device would ring, and ring none |
+| `--data-dir` | path |  | Keep history.db in DIR (default ~/.local/share/icloud-findmy) |
+
+- data: `{action: "play_sound", device: {id, name}}; --dry-run: the same with dry_run: true`
+- errors: `ambiguous`, `bad_response`, `cancelled`, `error`, `find_my_auth_required`, `find_my_unavailable`, `http`, `io`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `unsupported`, `usage`
+
+#### `icloud findmy lost-mode`
+
+Turn on Lost Mode (locks the device)
+
+effect: send; needs the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NAME|ID` (required) | string |  | The device: a unique part of its name, or its id |
+| `--phone` (required) | string |  | The number to call |
+| `--message` (required) | string |  | The text shown |
+| `--yes`, `-y` | boolean |  | Do not ask; required when nobody can be asked (not a terminal, or a machine output mode) |
+| `--dry-run` | boolean |  | Say which device would lock, and lock none |
+| `--data-dir` | path |  | Keep history.db in DIR (default ~/.local/share/icloud-findmy) |
+
+- data: `{action: "lost_mode", device: {id, name}}; --dry-run: the same with dry_run: true`
+- errors: `ambiguous`, `bad_response`, `cancelled`, `error`, `find_my_auth_required`, `find_my_unavailable`, `http`, `io`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `unsupported`, `usage`
+
+#### `icloud findmy history`
+
+Stored positions of one device, oldest first
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `NAME|ID` (required) | string |  | The device: a unique part of its name, or its id |
+| `--since` | integer | `24h` | How far back: e.g. 90m, 24h (the map's), 7d, 1w2d |
+| `--data-dir` | path |  | Keep history.db in DIR (default ~/.local/share/icloud-findmy) |
+
+- data: `{device: {id, name}, since, points: [{time, timestamp, lat, lon, accuracy_m, battery_percent}]}`
+- errors: `ambiguous`, `error`, `find_my_auth_required`, `find_my_unavailable`, `io`, `not_found`, `usage`
+
+#### `icloud findmy prune`
+
+Delete positions older than 30 days
+
+effect: write; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dry-run` | boolean |  | Say how many would go, and delete none |
+| `--data-dir` | path |  | Keep history.db in DIR (default ~/.local/share/icloud-findmy) |
+
+- data: `{deleted, remaining, retention_days}`
+- errors: `error`, `find_my_auth_required`, `find_my_unavailable`, `io`, `usage`
+
 ### icloud open
 
 #### `icloud open`

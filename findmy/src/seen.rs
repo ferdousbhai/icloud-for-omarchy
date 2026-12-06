@@ -1,7 +1,7 @@
 //! The devices as Find My last told of them, kept in
 //! `~/.local/share/icloud-findmy/devices.json` beside the history: written
 //! after every refresh, the window's and the command line's, and read by
-//! `icloud-findmy devices --cached` and `icloud-findmy open ID`, which ask
+//! `icloud findmy list --cached` and `icloud findmy open ID`, which ask
 //! Apple nothing. It is what the bar widget's card shows of the devices
 //! without waking any of them.
 //!

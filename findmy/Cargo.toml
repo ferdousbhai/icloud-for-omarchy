@@ -6,19 +6,13 @@ description = "Find My devices on Omarchy: locate, play a sound, lost mode, hist
 license.workspace = true
 repository.workspace = true
 publish = false
-default-run = "icloud-findmy"
 
 [lib]
 name = "icloud_findmy"
 
-# The command line. It never calls into GTK, so it links without GTK and
-# starts fast; with no command it runs icloud-findmy-app.
-[[bin]]
-name = "icloud-findmy"
-path = "src/main.rs"
+# The command line (`cli.rs`) is `icloud findmy`, of the `icloud` binary (cli/), which links no GTK.
 
-# The window (and, given a command, the command line too). Its code is in
-# the binary, so none of it can reach the library the command line links.
+# The window. Its code is in the binary, so none of it can reach the library the command line links.
 [[bin]]
 name = "icloud-findmy-app"
 path = "src/bin/app/main.rs"

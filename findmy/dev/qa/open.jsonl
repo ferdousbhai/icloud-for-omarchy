@@ -1,4 +1,4 @@
-# `icloud-findmy open ID` (open.args: the window started with `open` and the MacBook's id, as that command starts
+# `icloud findmy open ID` (open.args: the window started with `open` and the MacBook's id, as that command starts
 # it), before any device has arrived: the devices come up with that one selected, not the first located one.
 {"do":"wait","role":"list-item","name":"Test's MacBook Air","visible":true,"selected":true,"timeout_ms":15000}
 {"do":"wait","role":"list-item","name":"Test's iPhone","selected":false}

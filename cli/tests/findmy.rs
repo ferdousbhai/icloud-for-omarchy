@@ -2,7 +2,7 @@
 //! (examples/fake_findme.rs) through `icloud-session`'s mock mode: no D-Bus,
 //! no Apple account, and a temporary data directory for the history.
 
-#[path = "../examples/fake_findme.rs"]
+#[path = "../../findmy/examples/fake_findme.rs"]
 mod fake;
 
 use std::net::TcpListener;
@@ -10,10 +10,7 @@ use std::path::Path;
 use std::process::Output;
 use std::sync::Arc;
 
-use icloud_app::testing::{
-    assert_cli_links_no_gtk, assert_no_command_runs_the_app, code, command, envelope, failure, failure_code, stderr,
-    stdout,
-};
+use icloud_app::testing::{app_command, code, envelope, failure, failure_code, stderr, stdout};
 use icloud_findmy::history::{History, RETENTION_SECS};
 use icloud_findmy::models::Fix;
 use serde_json::Value;
@@ -70,7 +67,7 @@ impl Env {
 /// Runs the binary against the fake server (see [`command`]), so nothing
 /// reaches the real history.
 fn run_at(base: &str, tmp: &Path, args: &[&str]) -> Output {
-    command(env!("CARGO_BIN_EXE_icloud-findmy"), base, tmp)
+    app_command(env!("CARGO_BIN_EXE_icloud"), "findmy", base, tmp)
         .args(args)
         .output()
         .unwrap()
@@ -86,7 +83,7 @@ fn styled_at(base: &str, tmp: &Path, args: &[&str]) -> Output {
 #[test]
 fn devices_lists_every_field_and_coords_only_when_asked() {
     let env = start();
-    let out = env.styled(&["devices"]);
+    let out = env.styled(&["list"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let text = stdout(&out);
     for want in [
@@ -104,13 +101,13 @@ fn devices_lists_every_field_and_coords_only_when_asked() {
     }
     assert!(!text.contains("coords:"), "{text}");
     assert!(
-        env.styled(&["devices", "--coords"])
+        env.styled(&["list", "--coords"])
             .stdout
             .windows(7)
             .any(|w| w == b"coords:")
     );
 
-    let list = env.json(&["devices", "--json"]);
+    let list = env.json(&["list", "--json"]);
     let list = list.as_array().unwrap();
     assert_eq!(list.len(), 4);
     let phone = &list[0];
@@ -123,7 +120,7 @@ fn devices_lists_every_field_and_coords_only_when_asked() {
     assert!(phone["last_fix"].get("lat").is_none());
     assert!(list[3]["last_fix"].is_null());
 
-    let list = env.json(&["devices", "--json", "--coords"]);
+    let list = env.json(&["list", "--json", "--coords"]);
     assert!(list[0]["last_fix"]["lat"].is_f64());
 
     // Recorded in --data-dir, as the app records after a refresh.
@@ -134,8 +131,8 @@ fn devices_lists_every_field_and_coords_only_when_asked() {
 #[test]
 fn devices_locate_asks_for_a_fresh_fix() {
     let (a, b) = (start(), start());
-    let last = a.json(&["devices", "--json", "--coords"]);
-    let fresh = b.json(&["devices", "--json", "--coords", "--locate"]);
+    let last = a.json(&["list", "--json", "--coords"]);
+    let fresh = b.json(&["list", "--json", "--coords", "--locate"]);
     // Only the locating refreshClient walks the fake iPhone.
     assert_ne!(last[0]["last_fix"]["lat"], fresh[0]["last_fix"]["lat"]);
 }
@@ -173,12 +170,12 @@ fn locate_refuses_a_wait_too_long_to_count() {
 #[test]
 fn play_sound_needs_yes_without_a_terminal() {
     let env = start();
-    let out = env.styled(&["play-sound", "Test's iPhone"]);
+    let out = env.styled(&["sound", "Test's iPhone"]);
     assert_eq!(code(&out), 1);
     assert!(stderr(&out).contains("--yes"), "{}", stderr(&out));
     assert!(env.actions().is_empty());
 
-    let out = env.styled(&["play-sound", "TEST'S IPHONE", "--yes"]);
+    let out = env.styled(&["sound", "TEST'S IPHONE", "--yes"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(stdout(&out).trim(), "Playing a sound on Test's iPhone");
     let actions = env.actions();
@@ -186,7 +183,7 @@ fn play_sound_needs_yes_without_a_terminal() {
     assert_eq!(actions[0]["endpoint"], "playSound");
     assert_eq!(actions[0]["body"]["device"], IPHONE);
 
-    let done = env.json(&["play-sound", MAC, "--yes", "--json"]);
+    let done = env.json(&["sound", MAC, "--yes", "--json"]);
     assert!(done.get("ok").is_none(), "the envelope carries ok: {done}");
     assert_eq!(done["action"], "play_sound");
     assert_eq!(done["device"]["id"], MAC);
@@ -196,19 +193,19 @@ fn play_sound_needs_yes_without_a_terminal() {
 #[test]
 fn ambiguous_or_unknown_names_list_the_devices_and_act_on_none() {
     let env = start();
-    let out = env.styled(&["play-sound", "test's", "--yes"]);
+    let out = env.styled(&["sound", "test's", "--yes"]);
     assert_eq!(code(&out), 1);
     let err = stderr(&out);
     assert!(err.starts_with("error: \"test's\" matches 4 devices\nhint: "), "{err}");
     assert!(err.contains(IPHONE), "{err}");
 
-    let out = env.styled(&["play-sound", "nokia", "--yes"]);
+    let out = env.styled(&["sound", "nokia", "--yes"]);
     assert_eq!(code(&out), 1);
     assert!(stderr(&out).contains("no device matches"), "{}", stderr(&out));
     // Both exit 1; the machine-readable code tells them apart. The failure
     // object is on stderr in a machine mode, the device list in the hint.
     for (name, want) in [("nokia", "not_found"), ("test's", "ambiguous")] {
-        let out = env.run(&["play-sound", name, "--yes", "--json"]);
+        let out = env.run(&["sound", name, "--yes", "--json"]);
         let err = failure(&out);
         assert_eq!(err["error"]["code"].as_str(), Some(want), "{name}");
         assert!(!err["error"]["message"].as_str().unwrap().contains('\n'), "{err}");
@@ -256,10 +253,10 @@ fn lost_mode_sends_phone_and_message() {
 #[test]
 fn history_shows_the_trail_by_name_or_offline_by_id() {
     let env = start();
-    env.json(&["devices", "--json"]);
+    env.json(&["list", "--json"]);
     // History keeps whole seconds and skips a fix no newer than the last.
     std::thread::sleep(std::time::Duration::from_millis(1100));
-    env.json(&["devices", "--json", "--locate"]);
+    env.json(&["list", "--json", "--locate"]);
     let trail = env.json(&["history", "test's iphone", "--json"]);
     assert_eq!(trail["device"]["id"], IPHONE);
     let points = trail["points"].as_array().unwrap();
@@ -307,16 +304,16 @@ fn prune_history_deletes_rows_past_retention() {
         h.record("old", &fix(10.0, now - RETENTION_SECS - 60), None).unwrap();
         h.record("new", &fix(20.0, now - 60), None).unwrap();
     }
-    let out = env.run(&["prune-history"]);
+    let out = env.run(&["prune"]);
     let envelope = envelope(&out.stdout);
     assert_eq!(envelope["summary"], "Deleted 1 position");
     let out = &envelope["data"];
     assert_eq!(out["deleted"], 1);
     assert_eq!(out["remaining"], 1);
     assert_eq!(out["retention_days"], 30);
-    let out = env.styled(&["prune-history"]);
+    let out = env.styled(&["prune"]);
     assert_eq!(stdout(&out).trim(), "Deleted 0 positions older than 30 days; 1 remain.");
-    let out = env.run(&["prune-history", "--count"]);
+    let out = env.run(&["prune", "--count"]);
     assert_eq!(stdout(&out).trim(), "0");
 }
 
@@ -325,17 +322,18 @@ fn usage_errors_are_code_usage_and_exit_1() {
     let env = start();
     for args in [
         &["frobnicate"][..],
-        &["devices", "--wait", "3"],
+        &["list", "--wait", "3"],
         &["locate"],
         &["locate", "a", "b"],
-        &["devices", "--bogus"],
+        &["list", "--bogus"],
     ] {
         let out = env.run(args);
         assert_eq!(failure_code(&out), "usage", "{args:?}");
     }
     // Help never touches the network or the history.
     let help = |args: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_icloud-findmy"))
+        std::process::Command::new(env!("CARGO_BIN_EXE_icloud"))
+            .arg("findmy")
             .args(args)
             .env("ICLOUD_SESSION_MOCK", "1")
             .env("ICLOUD_SESSION_MOCK_URL", "http://127.0.0.1:9")
@@ -344,23 +342,16 @@ fn usage_errors_are_code_usage_and_exit_1() {
     };
     let out = help(&["help"]);
     assert_eq!(code(&out), 0);
-    assert!(stdout(&out).contains("play-sound"), "{}", stdout(&out));
+    assert!(stdout(&out).contains("sound"), "{}", stdout(&out));
     // Every command has its own --help (and `help COMMAND`), with its JSON
     // shape and the exit codes.
-    for cmd in [
-        "devices",
-        "locate",
-        "play-sound",
-        "lost-mode",
-        "history",
-        "prune-history",
-    ] {
+    for cmd in ["list", "locate", "sound", "lost-mode", "history", "prune"] {
         for args in [&[cmd, "--help"][..], &["help", cmd]] {
             let out = help(args);
             assert_eq!(code(&out), 0, "{args:?}");
             let text = stdout(&out);
             assert!(
-                text.contains(&format!("Usage: icloud-findmy {cmd}"))
+                text.contains(&format!("Usage: icloud findmy {cmd}"))
                     && text.contains("JSON:")
                     && text.contains("Exit codes: 0 ok, 1 any failure"),
                 "{text}"
@@ -374,7 +365,7 @@ fn usage_errors_are_code_usage_and_exit_1() {
     let env_err = failure(&out);
     assert_eq!(env_err["ok"], false);
     assert_eq!(env_err["error"]["code"], "usage");
-    assert_eq!(env_err["error"]["hint"], "run `icloud-findmy --help`");
+    assert_eq!(env_err["error"]["hint"], "run `icloud findmy locate --help`");
     assert_eq!(stderr(&out).lines().count(), 1, "{}", stderr(&out));
     // Piped with no flag is a machine too.
     let out = env.run(&["locate"]);
@@ -384,7 +375,7 @@ fn usage_errors_are_code_usage_and_exit_1() {
     assert_eq!(code(&out), 1);
     assert!(out.stdout.is_empty(), "{}", stdout(&out));
     assert!(stderr(&out).starts_with("error: "), "{}", stderr(&out));
-    let listed = env.json(&["--json", "devices"]);
+    let listed = env.json(&["--json", "list"]);
     assert!(listed.as_array().is_some_and(|a| !a.is_empty()));
 }
 
@@ -404,11 +395,11 @@ fn answering(status: u16) -> String {
 #[test]
 fn find_my_password_needed_is_find_my_auth_required() {
     let tmp = tempfile::tempdir().unwrap();
-    let out = styled_at(&answering(450), tmp.path(), &["devices"]);
+    let out = styled_at(&answering(450), tmp.path(), &["list"]);
     assert_eq!(code(&out), 1, "{}", stderr(&out));
     assert!(stderr(&out).contains("sign-in --find-my"), "{}", stderr(&out));
 
-    let out = run_at(&answering(450), tmp.path(), &["devices", "--json"]);
+    let out = run_at(&answering(450), tmp.path(), &["list", "--json"]);
     let err = failure(&out);
     assert_eq!(err["ok"], false);
     assert_eq!(err["error"]["code"], "find_my_auth_required");
@@ -426,11 +417,11 @@ fn find_my_password_needed_is_find_my_auth_required() {
 #[test]
 fn server_errors_are_http_with_a_hint_and_other_http_errors_without() {
     let tmp = tempfile::tempdir().unwrap();
-    let out = run_at(&answering(503), tmp.path(), &["devices"]);
+    let out = run_at(&answering(503), tmp.path(), &["list"]);
     let err = failure(&out);
     assert_eq!(err["error"]["code"], "http");
     assert!(err["error"]["hint"].is_string());
-    let out = run_at(&answering(404), tmp.path(), &["devices"]);
+    let out = run_at(&answering(404), tmp.path(), &["list"]);
     let err = failure(&out);
     assert_eq!(err["error"]["code"], "http");
     assert!(err["error"]["hint"].is_null(), "{err}");
@@ -439,14 +430,14 @@ fn server_errors_are_http_with_a_hint_and_other_http_errors_without() {
 #[test]
 fn offline_is_code_offline_with_a_hint() {
     let tmp = tempfile::tempdir().unwrap();
-    for args in [&["devices"][..], &["devices", "--json"], &["locate", "x", "--quiet"]] {
+    for args in [&["list"][..], &["list", "--json"], &["locate", "x", "--quiet"]] {
         let out = run_at("http://127.0.0.1:9", tmp.path(), args);
         let err = failure(&out);
         assert_eq!(err["error"]["code"], "offline", "{err}");
         assert!(err["error"]["hint"].is_string(), "{err}");
         assert_eq!(stderr(&out).lines().count(), 1, "{}", stderr(&out));
     }
-    let out = styled_at("http://127.0.0.1:9", tmp.path(), &["devices"]);
+    let out = styled_at("http://127.0.0.1:9", tmp.path(), &["list"]);
     assert_eq!(code(&out), 1);
     assert!(out.stdout.is_empty());
     assert!(stderr(&out).starts_with("error: offline: "), "{}", stderr(&out));
@@ -463,7 +454,7 @@ fn a_bad_answer_is_bad_response() {
         }
     });
     let tmp = tempfile::tempdir().unwrap();
-    let out = run_at(&base, tmp.path(), &["devices"]);
+    let out = run_at(&base, tmp.path(), &["list"]);
     let err = failure(&out);
     assert_eq!(err["error"]["code"], "bad_response");
     assert!(err["error"]["hint"].is_string());
@@ -473,12 +464,12 @@ fn a_bad_answer_is_bad_response() {
 fn signed_out_is_sign_in_required() {
     // Mock mode has no daemon to confirm a 421 with: it means signed out.
     let tmp = tempfile::tempdir().unwrap();
-    let out = styled_at(&answering(421), tmp.path(), &["devices"]);
+    let out = styled_at(&answering(421), tmp.path(), &["list"]);
     assert_eq!(code(&out), 1, "{}", stderr(&out));
     let err = stderr(&out);
     assert!(err.starts_with("error: sign in to iCloud required"), "{err}");
     assert!(err.contains("\nhint: run `icloud auth sign-in`"), "{err}");
-    let out = run_at(&answering(421), tmp.path(), &["devices"]);
+    let out = run_at(&answering(421), tmp.path(), &["list"]);
     let err = failure(&out);
     assert_eq!(err["error"]["code"], "sign_in_required");
     assert!(
@@ -492,7 +483,7 @@ fn signed_out_is_sign_in_required() {
 #[test]
 fn output_modes() {
     let env = start();
-    let out = env.run(&["devices"]);
+    let out = env.run(&["list"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(out.stderr.is_empty(), "{}", stderr(&out));
     let whole = envelope(&out.stdout);
@@ -514,7 +505,7 @@ fn output_modes() {
         }
         v
     };
-    let out = env.run(&["devices", "--quiet"]);
+    let out = env.run(&["list", "--quiet"]);
     assert_eq!(timeless(envelope(&out.stdout)), timeless(whole["data"].clone()));
 
     let ids: Vec<String> = whole["data"]
@@ -523,18 +514,18 @@ fn output_modes() {
         .iter()
         .map(|d| d["id"].as_str().unwrap().to_string())
         .collect();
-    let out = env.run(&["devices", "--ids-only"]);
+    let out = env.run(&["list", "--ids-only"]);
     assert_eq!(stdout(&out).lines().collect::<Vec<_>>(), ids);
-    let out = env.run(&["devices", "--count"]);
+    let out = env.run(&["list", "--count"]);
     assert_eq!(stdout(&out).trim(), "4");
 
     // Combinations are not usage errors: ids-only > count > quiet > json > styled.
     for (args, want) in [
-        (&["--json", "devices", "--quiet"][..], "quiet"),
-        (&["devices", "--ids-only", "--count"], "ids"),
-        (&["--styled", "--json", "devices"], "json"),
-        (&["devices", "--quiet", "--quiet"], "quiet"),
-        (&["--count", "devices", "--json", "--styled"], "count"),
+        (&["--json", "list", "--quiet"][..], "quiet"),
+        (&["list", "--ids-only", "--count"], "ids"),
+        (&["--styled", "--json", "list"], "json"),
+        (&["list", "--quiet", "--quiet"], "quiet"),
+        (&["--count", "list", "--json", "--styled"], "count"),
     ] {
         let out = env.run(args);
         assert_eq!(code(&out), 0, "{args:?}: {}", stdout(&out));
@@ -552,9 +543,9 @@ fn output_modes() {
     }
 
     // play-sound has the device's id.
-    let out = env.run(&["play-sound", MAC, "--yes", "--ids-only"]);
+    let out = env.run(&["sound", MAC, "--yes", "--ids-only"]);
     assert_eq!(stdout(&out).trim(), MAC);
-    let out = env.run(&["play-sound", MAC, "--yes"]);
+    let out = env.run(&["sound", MAC, "--yes"]);
     assert_eq!(
         envelope(&out.stdout)["summary"],
         "Playing a sound on Test's MacBook Air"
@@ -592,40 +583,22 @@ fn errors_go_where_the_mode_says() {
     assert!(err.starts_with("error: no device matches \"nokia\"\nhint: "), "{err}");
 }
 
-/// `icloud-findmy` is the command line only: GTK and libshumate are not
-/// among the libraries it needs, so commands do not load them. The app
-/// binary does need them, and neither needs libadwaita.
-#[test]
-fn the_command_line_binary_does_not_link_gtk() {
-    assert_cli_links_no_gtk(
-        env!("CARGO_BIN_EXE_icloud-findmy"),
-        option_env!("CARGO_BIN_EXE_icloud-findmy-app"),
-        &["libgtk-4.", "libshumate-1.0."],
-        &["libadwaita-1."],
-    );
-}
-
-#[test]
-fn no_command_runs_the_app_beside_it() {
-    assert_no_command_runs_the_app(env!("CARGO_BIN_EXE_icloud-findmy"), "icloud-findmy");
-}
-
-/// `devices --cached` prints the devices as this computer last heard of them, with when that was, and asks
+/// `list --cached` prints the devices as this computer last heard of them, with when that was, and asks
 /// Apple nothing: what the bar widget's card shows. The file it reads holds no position.
 #[test]
 fn devices_cached_reads_what_was_last_heard_and_asks_nothing() {
     use std::os::unix::fs::PermissionsExt;
     let env = start();
     // Nothing heard of yet: said, not an empty list.
-    let out = env.run(&["devices", "--cached", "--json"]);
+    let out = env.run(&["list", "--cached", "--json"]);
     assert_eq!(failure_code(&out), "not_cached");
     assert!(
         failure(&out)["error"]["hint"]
             .as_str()
             .unwrap()
-            .contains("icloud-findmy devices")
+            .contains("icloud findmy list")
     );
-    let live = env.json(&["devices", "--json"]);
+    let live = env.json(&["list", "--json"]);
     let file = env.data().join("devices.json");
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(!text.contains("latitude") && !text.contains("\"lat\""), "{text}");
@@ -635,7 +608,7 @@ fn devices_cached_reads_what_was_last_heard_and_asks_nothing() {
 
     // With the server gone it reads the same devices.
     let gone = "http://127.0.0.1:9";
-    let out = run_at(gone, env.dir.path(), &["devices", "--cached", "--json"]);
+    let out = run_at(gone, env.dir.path(), &["list", "--cached", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let v = envelope(&out.stdout);
     let cached = v["data"].as_array().unwrap();
@@ -662,30 +635,24 @@ fn devices_cached_reads_what_was_last_heard_and_asks_nothing() {
         assert!(is["as_of"].as_str().unwrap().ends_with('Z'));
         assert!(was.get("as_of").is_none());
     }
-    let out = run_at(gone, env.dir.path(), &["devices", "--cached", "--ids-only"]);
+    let out = run_at(gone, env.dir.path(), &["list", "--cached", "--ids-only"]);
     assert_eq!(stdout(&out).lines().next(), Some(IPHONE));
-    let out = styled_at(gone, env.dir.path(), &["devices", "--cached"]);
+    let out = styled_at(gone, env.dir.path(), &["list", "--cached"]);
     let text = stdout(&out);
     assert!(text.contains("Test's iPhone\t82%\tonline"), "{text}");
     assert!(text.lines().last().unwrap().starts_with("as of "), "{text}");
     // It is one thing or the other.
-    for args in [
-        &["devices", "--cached", "--locate"][..],
-        &["devices", "--cached", "--coords"],
-    ] {
+    for args in [&["list", "--cached", "--locate"][..], &["list", "--cached", "--coords"]] {
         assert_eq!(failure_code(&env.run(args)), "usage", "{args:?}");
     }
     // A file that does not read is none, and the next refresh writes it again.
     std::fs::write(&file, "half a li").unwrap();
-    assert_eq!(failure_code(&env.run(&["devices", "--cached"])), "not_cached");
-    env.json(&["devices", "--json"]);
-    assert_eq!(
-        env.json(&["devices", "--cached", "--json"]).as_array().unwrap().len(),
-        4
-    );
+    assert_eq!(failure_code(&env.run(&["list", "--cached"])), "not_cached");
+    env.json(&["list", "--json"]);
+    assert_eq!(env.json(&["list", "--cached", "--json"]).as_array().unwrap().len(), 4);
 }
 
-/// `icloud-findmy open ID` runs the window's binary with `open` and the id, as one argument, for a device this
+/// `icloud findmy open ID` runs the window's binary with `open` and the id, as one argument, for a device this
 /// computer has heard of. Anything else after `open` opens nothing, and nothing of it asks Apple.
 #[test]
 fn open_with_an_id_runs_the_app_at_that_device() {
@@ -697,8 +664,9 @@ fn open_with_an_id_runs_the_app_at_that_device() {
         &format!("#!/bin/sh\necho \"$#\" \"$@\" > '{}'\nexit 7\n", marker.display()),
     );
     let run = |args: &[&str]| {
-        command(
-            env!("CARGO_BIN_EXE_icloud-findmy"),
+        app_command(
+            env!("CARGO_BIN_EXE_icloud"),
+            "findmy",
             "http://127.0.0.1:9",
             env.dir.path(),
         )
@@ -709,7 +677,7 @@ fn open_with_an_id_runs_the_app_at_that_device() {
     };
     // Before any device was heard of, none is known.
     assert_eq!(failure_code(&run(&["open", MAC])), "not_found");
-    env.json(&["devices", "--json"]);
+    env.json(&["list", "--json"]);
     for id in [IPHONE, MAC] {
         let _ = std::fs::remove_file(&marker);
         let out = run(&["open", id]);
@@ -733,7 +701,7 @@ fn open_with_an_id_runs_the_app_at_that_device() {
     }
 }
 
-/// `icloud-findmy open` is what the desktop entry runs: it becomes the
+/// `icloud findmy open` is what the desktop entry runs: it becomes the
 /// window's binary (`$ICLOUD_FINDMY_APP` here, standing in for
 /// /usr/lib/icloud-findmy/icloud-findmy-app), with no arguments, and its
 /// exit is the window's. Help lists it, and help and the version need no
@@ -751,7 +719,8 @@ fn open_runs_the_window_and_help_needs_no_display() {
         // A test thread forking while the script was open for writing holds
         // its fd until that child execs: "Text file busy" for a moment.
         for _ in 0..50 {
-            let out = std::process::Command::new(env!("CARGO_BIN_EXE_icloud-findmy"))
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_icloud"))
+                .arg("findmy")
                 .args(args)
                 .env("ICLOUD_FINDMY_APP", app)
                 .env("ICLOUD_SESSION_MOCK", "1")
@@ -797,8 +766,65 @@ fn open_runs_the_window_and_help_needs_no_display() {
     }
     let out = run(&["open", "--help"], &app);
     assert_eq!(code(&out), 0);
-    assert!(stdout(&out).contains("Usage: icloud-findmy open"), "{}", stdout(&out));
-    let out = run(&["--version"], &app);
-    assert_eq!(code(&out), 0);
-    assert!(stdout(&out).starts_with("icloud-findmy "), "{}", stdout(&out));
+    assert!(stdout(&out).contains("Usage: icloud findmy open"), "{}", stdout(&out));
+}
+
+/// `show` is one device, live or as last heard of; `list` pages; `sound` and `lost-mode` take --dry-run,
+/// which names the device and sends nothing.
+#[test]
+fn show_pages_and_dry_runs() {
+    let env = start();
+    let all = env.json(&["list", "--json"]);
+    let n = all.as_array().unwrap().len();
+    assert!(n >= 2, "{all}");
+    let out = env.run(&["list", "--json", "--limit", "1"]);
+    let doc = envelope(&out.stdout);
+    assert_eq!(doc["data"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["meta"]["next_page_token"], "o1");
+    let second = env.json(&["list", "--json", "--limit", "1", "--page-token", "o1"]);
+    assert_eq!(second[0]["id"], all[1]["id"]);
+    assert_eq!(
+        env.json(&["list", "--json", "--limit", "1", "--all"])
+            .as_array()
+            .unwrap()
+            .len(),
+        n
+    );
+    assert_eq!(
+        env.json(&["list", "--json", "--cached", "--limit", "1"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let one = env.json(&["show", "--json", MAC]);
+    assert_eq!(one["id"], MAC);
+    assert!(one["last_fix"].get("lat").is_some(), "{one}");
+    let cached = env.json(&["show", "--json", "--cached", MAC]);
+    assert_eq!((cached["id"].as_str(), cached["as_of"].is_string()), (Some(MAC), true));
+    assert_eq!(failure_code(&env.run(&["show", "nokia"])), "not_found");
+
+    let before = env.actions().len();
+    let would = env.json(&["sound", "--json", MAC, "--dry-run"]);
+    assert_eq!(
+        (would["dry_run"].as_bool(), would["device"]["id"].as_str()),
+        (Some(true), Some(MAC))
+    );
+    let would = env.json(&[
+        "lost-mode",
+        "--json",
+        MAC,
+        "--phone",
+        "1",
+        "--message",
+        "m",
+        "--dry-run",
+    ]);
+    assert_eq!(would["action"], "lost_mode");
+    assert_eq!(env.actions().len(), before, "a dry run sent something");
+    // Without --yes and nobody to ask: refused before anything is asked of Apple.
+    let out = env.run(&["sound", MAC]);
+    assert_eq!(failure_code(&out), "usage");
+    assert!(failure(&out)["error"]["hint"].as_str().unwrap().contains("--yes"));
 }

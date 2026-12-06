@@ -457,7 +457,7 @@ impl Window {
         self.update_actions();
     }
 
-    /// `icloud-findmy open ID`: the device selected, as a click on its row
+    /// `icloud findmy open ID`: the device selected, as a click on its row
     /// selects it. Before the first answer the list is empty: the id is
     /// kept, and the devices that arrive are shown with it selected and the
     /// map on it ([`Window::show_devices`]). One no device has selects

@@ -1,9 +1,8 @@
 //! `icloud-findmy-app` opens the Find My window (GTK 4 with omui's look and
 //! widgets and Omarchy's current theme, and libshumate's map); the desktop
-//! entry runs it through `icloud-findmy open`, and so does `icloud-findmy`
-//! with no command; `icloud-findmy open ID` runs it with `open` and the ID,
-//! which selects that device, in the window that is already open when one
-//! is. Given a command it runs the command line, like `icloud-findmy`.
+//! entry runs it through `icloud findmy open`; `icloud findmy open ID` runs it
+//! with `open` and the ID, which selects that device, in the window that is
+//! already open when one is. The command line is `icloud findmy`.
 //!
 //! The window's code lives in this binary, not in the library: the command
 //! line links the library, so no GTK code may reach it (not even through
@@ -32,8 +31,8 @@ pub const APP_ID: &str = "com.ferdousbhai.IcloudFindMy";
 const SHOW_DEVICE: &str = "show-device";
 
 fn main() {
-    // `icloud-findmy open` runs this binary with no arguments; `open` given here too is the window, not a
-    // command, and so is `open` with one device's id, written as an id is. Anything else is the command line.
+    // `icloud findmy open` runs this binary with no arguments; `open` given here too is the window, and so is
+    // `open` with one device's id, written as an id is. Anything else is refused: the command line is `icloud`.
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let device = match args.as_slice() {
         [] => None,
@@ -41,7 +40,12 @@ fn main() {
         [open, id] if open == "open" && id.to_str().is_some_and(icloud_findmy::seen::valid_id) => {
             id.to_str().map(String::from)
         }
-        _ => std::process::exit(icloud_findmy::cli::run().into()),
+        _ => {
+            eprintln!(
+                "icloud-findmy-app: the window takes `open` and a device's id; the command line is `icloud findmy`"
+            );
+            std::process::exit(1);
+        }
     };
     // The one window, for the action below: the application keeps it, and it is gone once closed.
     let shown: Rc<RefCell<Weak<window::Window>>> = Rc::default();
@@ -104,7 +108,7 @@ mod tests {
     fn the_desktop_entry_is_the_one_name() {
         let entry = include_str!("../../../data/icloud-findmy.desktop");
         for line in [
-            "Exec=icloud-findmy open",
+            "Exec=icloud findmy open",
             "Icon=icloud-findmy",
             "StartupWMClass=icloud-findmy",
         ] {

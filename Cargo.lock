@@ -1026,6 +1026,7 @@ dependencies = [
  "icloud-calendar",
  "icloud-contacts",
  "icloud-drive",
+ "icloud-findmy",
  "icloud-mail",
  "icloud-notes",
  "icloud-photos",

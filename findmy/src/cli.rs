@@ -1,4 +1,4 @@
-//! The command line: `icloud-findmy <command>` runs one Find My action
+//! The command line: `icloud findmy <verb>` runs one Find My action
 //! without GTK, through the same [`FindMe`] client and [`History`] the app
 //! uses. Output follows the shared product contract
 //! ([`icloud_session::output`]): text on a terminal, the JSON envelope when
@@ -9,7 +9,7 @@
 //! tells the failures apart: `usage`, `ambiguous` (also an action without
 //! `--yes` when nobody can be asked is `usage`); `sign_in_required`,
 //! `find_my_auth_required` (Find My needs the Apple password, after
-//! `icloud-session`'s own re-authorization with a stored password failed),
+//! icloud-sessiond's own re-authorization with a stored password failed),
 //! `find_my_unavailable`, `session_rejected` (HTTP 401/421 that persists);
 //! `not_found`; `offline`, `network`, `session_service`,
 //! `keyring_unavailable`, `bad_response`, `http`. A failure in a machine
@@ -20,10 +20,11 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use clap::{Parser, Subcommand};
+use clap::Subcommand;
 use icloud_app::cli::{confirm, fold, no_data_dir, other, session_failure, usage, warning};
+use icloud_app::page::Paging;
 use icloud_session::cli::EXIT_ERROR;
-use icloud_session::output::{self, CliError, Mode, OutputFlags, Response, SERVICE_TROUBLE_HINT};
+use icloud_session::output::{CliError, Mode, Response, SERVICE_TROUBLE_HINT};
 use icloud_session::time::rfc3339;
 use serde_json::{Value, json};
 
@@ -47,8 +48,8 @@ enough); an ambiguous NAME lists the matches, use the ID then.
 Output: human-readable text on a terminal, a JSON envelope
 {\"ok\":true,\"data\",\"summary\",\"meta\"?} when piped. --json forces the
 envelope, --styled text, --quiet prints only the data, --ids-only the device
-ids (devices, locate, play-sound, lost-mode), --count the number of results
-(devices; positions for history; deleted for prune-history). Flags combine:
+ids (list, show, locate, sound, lost-mode), --count the number of results
+(list; positions for history; deleted for prune). Flags combine:
 ids-only > count > quiet > json > styled. A failure is
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
 stderr, or error:/hint: lines on stderr in text mode; stdout holds only
@@ -56,8 +57,8 @@ results.
 
 Exit codes: 0 ok, 1 any failure. The error code tells failures apart:
   unsupported, no_fix, cancelled, io, error, http (a 5xx with a hint);
-  usage (also play-sound/lost-mode without --yes when nobody can be asked),
-    ambiguous, not_found, not_cached (devices --cached before any device
+  usage (also sound/lost-mode without --yes when nobody can be asked),
+    ambiguous, not_found, not_cached (list --cached before any device
     was heard of on this computer);
   sign_in_required (icloud auth sign-in), find_my_auth_required
     (icloud auth sign-in --find-my), find_my_unavailable (Find My is not
@@ -66,16 +67,10 @@ Exit codes: 0 ok, 1 any failure. The error code tells failures apart:
   offline, network, session_service (icloud-sessiond unreachable),
     keyring_unavailable, bad_response";
 
-#[derive(Parser)]
-#[command(
-    name = "icloud-findmy",
-    version,
-    about = "Find My from the command line. `open`, or no command, opens the app.",
-    after_help = AFTER_HELP
-)]
-struct Args {
-    #[command(flatten)]
-    out: OutputFlags,
+/// Apple Find My: the devices, where they are, a sound, Lost Mode, the history trail, and the window
+#[derive(clap::Args)]
+#[command(after_help = AFTER_HELP)]
+pub struct Cli {
     /// Keep history.db in DIR (default ~/.local/share/icloud-findmy).
     #[arg(long, global = true, value_name = "DIR")]
     data_dir: Option<PathBuf>,
@@ -87,25 +82,24 @@ struct Args {
 enum Command {
     /// Open the Find My window; with a device's id, at that device
     ///
-    /// With no id it is what running icloud-findmy with no command does:
-    /// the window, icloud-findmy-app, in this command's place, as the
+    /// With no id: the window, icloud-findmy-app, in this command's place, as the
     /// desktop entry and the app launcher run it. It prints nothing and
     /// exits with the window; when the window cannot be started, the
     /// failure is reported as for any command (code error).
     ///
-    /// With ID (as devices gives it) the window opens, or the one already
+    /// With ID (as list gives it) the window opens, or the one already
     /// open comes forward, with that device selected and the map on it.
     /// The id is checked against the devices last heard of
-    /// (devices --cached), with no request to Apple: one not written as an
+    /// (list --cached), with no request to Apple: one not written as an
     /// id is refused (usage) and one no device heard of has is not_found;
     /// neither opens a window.
     ///
     /// Examples:
-    ///   icloud-findmy open
-    ///   icloud-findmy open aVBob25lMTUtZml4dHVyZS1kZXZpY2UtaWQ=
+    ///   icloud findmy open
+    ///   icloud findmy open aVBob25lMTUtZml4dHVyZS1kZXZpY2UtaWQ=
     #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
     Open {
-        /// The device to show, by the id devices gives.
+        /// The device to show, by the id list gives.
         #[arg(value_name = "ID")]
         id: Option<String>,
     },
@@ -125,7 +119,7 @@ enum Command {
     /// timestamp_ms, age_secs, accuracy_m, is_old, lat?, lon?} | null,
     /// as_of?, as_of_unix?}] (as_of and as_of_unix with --cached only)
     #[command(after_help = AFTER_HELP)]
-    Devices {
+    List {
         /// Ask every device for a fresh fix first (wakes them, like Refresh in the app).
         #[arg(long)]
         locate: bool,
@@ -135,17 +129,35 @@ enum Command {
         /// The devices as last heard of, from this computer alone: no request to Apple.
         #[arg(long, conflicts_with_all = ["locate", "coords"])]
         cached: bool,
+        /// At most N devices on this page.
+        #[arg(long, value_name = "N", default_value_t = PAGE)]
+        limit: usize,
+        #[command(flatten)]
+        paging: Paging,
+    },
+    /// One device, as list gives it, with its coordinates.
+    ///
+    /// JSON: the device, as in `list --coords` (with --cached, as in `list --cached`).
+    #[command(after_help = AFTER_HELP)]
+    Show {
+        /// The device: a unique part of its name, or its id.
+        #[arg(value_name = "NAME|ID")]
+        device: String,
+        /// As last heard of, from this computer alone: no request to Apple.
+        #[arg(long)]
+        cached: bool,
     },
     /// Wait for one device's fresh fix and print it.
     ///
     /// Asks for fresh fixes (the request goes to every device on the Apple
-    /// ID, as `devices --locate` does, and wakes them) and waits for one
+    /// ID, as `list --locate` does, and wakes them) and waits for one
     /// from this device newer than its last; prints it with its
     /// coordinates. No fresh fix in time is an error (code no_fix).
     ///
-    /// JSON: the device, as in `devices --coords`.
+    /// JSON: the device, as in `list --coords`.
     #[command(after_help = AFTER_HELP)]
     Locate {
+        /// The device: a unique part of its name, or its id.
         #[arg(value_name = "NAME|ID")]
         device: String,
         /// How long to wait for the fix, in seconds.
@@ -159,12 +171,16 @@ enum Command {
     ///
     /// JSON: {action: "play_sound", device: {id, name}}
     #[command(after_help = AFTER_HELP)]
-    PlaySound {
+    Sound {
+        /// The device: a unique part of its name, or its id.
         #[arg(value_name = "NAME|ID")]
         device: String,
         /// Do not ask; required when nobody can be asked (not a terminal, or a machine output mode).
         #[arg(long, short)]
         yes: bool,
+        /// Say which device would ring, and ring none.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Turn on Lost Mode (locks the device).
     ///
@@ -175,6 +191,7 @@ enum Command {
     /// JSON: {action: "lost_mode", device: {id, name}}
     #[command(after_help = AFTER_HELP)]
     LostMode {
+        /// The device: a unique part of its name, or its id.
         #[arg(value_name = "NAME|ID")]
         device: String,
         /// The number to call.
@@ -186,6 +203,9 @@ enum Command {
         /// Do not ask; required when nobody can be asked (not a terminal, or a machine output mode).
         #[arg(long, short)]
         yes: bool,
+        /// Say which device would lock, and lock none.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Stored positions of one device, oldest first.
     ///
@@ -196,6 +216,7 @@ enum Command {
     /// lon, accuracy_m, battery_percent}]}
     #[command(after_help = AFTER_HELP)]
     History {
+        /// The device: a unique part of its name, or its id.
         #[arg(value_name = "NAME|ID")]
         device: String,
         /// How far back: e.g. 90m, 24h (the map's), 7d, 1w2d.
@@ -209,8 +230,15 @@ enum Command {
     ///
     /// JSON: {deleted, remaining, retention_days}
     #[command(after_help = AFTER_HELP)]
-    PruneHistory,
+    Prune {
+        /// Say how many would go, and delete none.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
+
+/// The page `list` prints when no --limit says.
+const PAGE: usize = 200;
 
 /// A failure: the contract's error object; its process exits 1.
 type Failure = CliError;
@@ -259,32 +287,40 @@ fn parse_duration(s: &str) -> Result<i64, String> {
     Ok(total)
 }
 
-/// Runs the command line on the process arguments and returns the exit code.
-pub fn run() -> u8 {
-    let args = match output::parse::<Args>() {
-        Ok(args) => args,
-        Err(code) => return code,
-    };
-    let mode = args.out.mode();
-    let mut cli = Cli {
+/// Runs `icloud findmy` as parsed, in the output mode `icloud` chose; returns the exit code.
+pub fn run(args: Cli, mode: Mode) -> u8 {
+    let mut cli = Ctx {
         mode,
         data_dir: args.data_dir,
         fm: FindMe::new(SessionTransport::default()),
         history: None,
     };
     let result = match args.command {
-        Command::Devices { cached: true, .. } => cli.devices_cached(),
-        Command::Devices { locate, coords, .. } => cli.devices(locate, coords),
+        Command::List {
+            cached: true,
+            limit,
+            paging,
+            ..
+        } => cli.devices_cached(limit, &paging),
+        Command::List {
+            locate,
+            coords,
+            limit,
+            paging,
+            ..
+        } => cli.devices(locate, coords, limit, &paging),
+        Command::Show { device, cached } => cli.show(&device, cached),
         Command::Locate { device, wait } => cli.locate(&device, Duration::from_secs(wait)),
-        Command::PlaySound { device, yes } => cli.play_sound(&device, yes),
+        Command::Sound { device, yes, dry_run } => cli.play_sound(&device, yes, dry_run),
         Command::LostMode {
             device,
             phone,
             message,
             yes,
-        } => cli.lost_mode(&device, &phone, &message, yes),
+            dry_run,
+        } => cli.lost_mode(&device, &phone, &message, yes, dry_run),
         Command::History { device, since } => cli.history(&device, since),
-        Command::PruneHistory => cli.prune_history(),
+        Command::Prune { dry_run } => cli.prune_history(dry_run),
         // Only returns when the window could not be started.
         Command::Open { id: None } => return icloud_app::cli::open_app(NAME).report(mode),
         Command::Open { id: Some(id) } => cli.open(&id),
@@ -295,14 +331,14 @@ pub fn run() -> u8 {
     }
 }
 
-struct Cli<T: Transport> {
+struct Ctx<T: Transport> {
     mode: Mode,
     data_dir: Option<PathBuf>,
     fm: FindMe<T>,
     history: Option<History>,
 }
 
-impl<T: Transport> Cli<T> {
+impl<T: Transport> Ctx<T> {
     fn history_path(&self) -> Result<PathBuf, Failure> {
         match &self.data_dir {
             Some(dir) => Ok(dir.join("history.db")),
@@ -326,13 +362,16 @@ impl<T: Transport> Cli<T> {
             .map_err(|e| other(format!("cannot read {}: {e}", path.display())))?
             .ok_or_else(|| {
                 CliError::new("not_cached", EXIT_ERROR, "no devices heard of on this computer yet")
-                    .hint("run `icloud-findmy devices` once, or open Find My")
+                    .hint("run `icloud findmy list` once, or open Find My")
             })
     }
 
-    /// `devices --cached`: see [`Command::Devices`].
-    fn devices_cached(&self) -> Outcome {
-        let seen = self.seen()?;
+    /// `list --cached`: see [`Command::List`].
+    fn devices_cached(&self, limit: usize, paging: &Paging) -> Outcome {
+        let mut seen = self.seen()?;
+        let total = seen.devices.len();
+        let page = paging.page(std::mem::take(&mut seen.devices), limit)?;
+        seen.devices = page.items;
         let now = icloud_session::time::now_ms();
         let data: Vec<Value> = seen.devices.iter().map(|d| seen_json(d, seen.at, now)).collect();
         let ids: Vec<String> = seen.devices.iter().map(|d| d.id.clone()).collect();
@@ -348,18 +387,37 @@ impl<T: Transport> Cli<T> {
             lines.push(as_of.clone());
             lines.join("\n")
         };
-        let summary = match seen.devices.len() {
+        let summary = match total {
             1 => format!("1 device, {as_of}"),
             n => format!("{n} devices, {as_of}"),
         };
-        Ok(Response::new(data, summary).human(human).ids(ids))
+        let response = Response::new(data, summary).human(human).ids(ids);
+        Ok(icloud_app::page::next_meta(response, page.next.as_deref()))
+    }
+
+    /// `show`: one device, live with its coordinates, or as last heard of.
+    fn show(&mut self, query: &str, cached: bool) -> Outcome {
+        let now = icloud_session::time::now_ms();
+        if cached {
+            let seen = self.seen()?;
+            let d = resolve_seen(&seen.devices, query)?;
+            let text = format!("{}\nas of {}", seen_text(d), rfc3339(seen.at));
+            return Ok(Response::new(seen_json(d, seen.at, now), d.name.clone())
+                .human(text)
+                .ids(vec![d.id.clone()]));
+        }
+        let devices = self.fetch(false)?;
+        let d = resolve(&devices, query)?;
+        Ok(Response::new(device_json(d, true, now), d.name.clone())
+            .human(device_text(d, true, now).trim_end().to_string())
+            .ids(vec![d.id.clone()]))
     }
 
     /// `open ID`: the window at that device, in this process's place
     /// ([`Command::Open`]). Returns only to say why not: an id that is none,
     /// a device not heard of, or a window that cannot be started.
     fn open(&self, id: &str) -> Outcome {
-        const HINT: &str = "run `icloud-findmy devices` for the ids";
+        const HINT: &str = "run `icloud findmy list` for the ids";
         if !seen::valid_id(id) {
             return Err(usage(format!("{id:?} is not a device's id")).hint(HINT));
         }
@@ -398,8 +456,11 @@ impl<T: Transport> Cli<T> {
         Ok(devices)
     }
 
-    fn devices(&mut self, locate: bool, coords: bool) -> Outcome {
-        let devices = self.fetch(locate)?;
+    fn devices(&mut self, locate: bool, coords: bool, limit: usize, paging: &Paging) -> Outcome {
+        let all = self.fetch(locate)?;
+        let total = all.len();
+        let page = paging.page(all, limit)?;
+        let devices = page.items;
         let now = icloud_session::time::now_ms();
         let data: Vec<Value> = devices.iter().map(|d| device_json(d, coords, now)).collect();
         let ids: Vec<String> = devices.iter().map(|d| d.id.clone()).collect();
@@ -412,11 +473,12 @@ impl<T: Transport> Cli<T> {
                 .collect::<Vec<_>>()
                 .join("\n\n")
         };
-        let summary = match devices.len() {
+        let summary = match total {
             1 => "1 device".to_string(),
             n => format!("{n} devices"),
         };
-        Ok(Response::new(data, summary).human(human).ids(ids))
+        let response = Response::new(data, summary).human(human).ids(ids);
+        Ok(icloud_app::page::next_meta(response, page.next.as_deref()))
     }
 
     fn locate(&mut self, query: &str, wait: Duration) -> Outcome {
@@ -480,14 +542,17 @@ impl<T: Transport> Cli<T> {
             .ids(vec![d.id.clone()])
     }
 
-    fn play_sound(&mut self, query: &str, yes: bool) -> Outcome {
+    fn play_sound(&mut self, query: &str, yes: bool, dry_run: bool) -> Outcome {
         let devices = self.fetch(false)?;
         let device = resolve(&devices, query)?.clone();
         // Before asking: there is nothing to confirm on a device that cannot.
         device.check_play_sound().map_err(find_error)?;
+        if dry_run {
+            return self.would("play_sound", &device, &format!("Would play a sound on {}", device.name));
+        }
         confirm(
             self.mode,
-            "play-sound",
+            "icloud findmy sound",
             yes,
             &format!("Play a sound on {}?", device.name),
         )?;
@@ -495,7 +560,7 @@ impl<T: Transport> Cli<T> {
         self.done("play_sound", &device, &format!("Playing a sound on {}", device.name))
     }
 
-    fn lost_mode(&mut self, query: &str, phone: &str, message: &str, yes: bool) -> Outcome {
+    fn lost_mode(&mut self, query: &str, phone: &str, message: &str, yes: bool, dry_run: bool) -> Outcome {
         if phone.trim().is_empty() || message.trim().is_empty() {
             return Err(usage("lost-mode needs --phone P and --message M"));
         }
@@ -505,9 +570,16 @@ impl<T: Transport> Cli<T> {
         if device.lost_mode_enabled {
             return Err(other(format!("Lost Mode is already on for {}", device.name)));
         }
+        if dry_run {
+            return self.would(
+                "lost_mode",
+                &device,
+                &format!("Would turn on Lost Mode for {}", device.name),
+            );
+        }
         confirm(
             self.mode,
-            "lost-mode",
+            "icloud findmy lost-mode",
             yes,
             &format!(
                 "Turn on Lost Mode for {}? It locks and shows \"{}\" with a button to call {}.",
@@ -520,6 +592,14 @@ impl<T: Transport> Cli<T> {
             .lost_mode(&device, phone.trim(), message.trim())
             .map_err(find_error)?;
         self.done("lost_mode", &device, &format!("Lost Mode is on for {}", device.name))
+    }
+
+    /// What `--dry-run` says: the device the action would reach, and nothing sent to it.
+    fn would(&self, action: &str, d: &Device, text: &str) -> Outcome {
+        let data = json!({"dry_run": true, "action": action, "device": {"id": d.id, "name": d.name}});
+        Ok(Response::new(data, text.to_string())
+            .human(text.to_string())
+            .ids(vec![d.id.clone()]))
     }
 
     fn done(&self, action: &str, d: &Device, text: &str) -> Outcome {
@@ -569,7 +649,7 @@ impl<T: Transport> Cli<T> {
             .count(points.len()))
     }
 
-    fn prune_history(&mut self) -> Outcome {
+    fn prune_history(&mut self, _dry_run: bool) -> Outcome {
         let h = self.open_history()?;
         // Opening is what prunes.
         let deleted = h.pruned_on_open();
@@ -601,19 +681,29 @@ fn db(e: rusqlite::Error) -> Failure {
 /// Finds a device by exact ID, else by name ignoring case, else by a unique
 /// part of the name.
 fn resolve<'a>(devices: &'a [Device], query: &str) -> Result<&'a Device, Failure> {
-    if let Some(d) = devices.iter().find(|d| d.id == query) {
+    pick(devices, query, |d| (&d.id, &d.name))
+}
+
+/// [`resolve`] among the devices last heard of.
+fn resolve_seen<'a>(devices: &'a [SeenDevice], query: &str) -> Result<&'a SeenDevice, Failure> {
+    pick(devices, query, |d| (&d.id, &d.name))
+}
+
+/// The one item whose id is `query`, else whose name is it (folded), else whose name holds it.
+fn pick<'a, D>(devices: &'a [D], query: &str, key: impl Fn(&D) -> (&str, &str)) -> Result<&'a D, Failure> {
+    if let Some(d) = devices.iter().find(|d| key(d).0 == query) {
         return Ok(d);
     }
     let q = fold(query.trim());
-    let exact: Vec<&Device> = devices.iter().filter(|d| fold(&d.name) == q).collect();
+    let exact: Vec<&D> = devices.iter().filter(|d| fold(key(d).1) == q).collect();
     let matches = if exact.is_empty() && !q.is_empty() {
-        devices.iter().filter(|d| fold(&d.name).contains(&q)).collect()
+        devices.iter().filter(|d| fold(key(d).1).contains(&q)).collect()
     } else {
         exact
     };
-    let list = |ds: &[&Device]| {
+    let list = |ds: &[&D]| {
         ds.iter()
-            .map(|d| format!("\n  {}  ({})", d.name, d.id))
+            .map(|d| format!("\n  {}  ({})", key(d).1, key(d).0))
             .collect::<String>()
     };
     match matches.as_slice() {
@@ -762,8 +852,8 @@ mod tests {
 
     #[test]
     fn the_cli_definition_is_consistent() {
-        use clap::CommandFactory;
-        Args::command().debug_assert();
+        use clap::Args as _;
+        Cli::augment_args(clap::Command::new("findmy")).debug_assert();
     }
 
     #[test]

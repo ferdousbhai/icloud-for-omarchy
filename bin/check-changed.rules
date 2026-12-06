@@ -29,7 +29,7 @@ sessiond/*                                sessiond cli  # the `icloud` crate bui
 notes-sync/*                              notes-sync
 notes/*                                   notes cli qa-notes
 photos/*                                  photos cli qa-photos
-findmy/*                                  findmy qa-findmy
+findmy/*                                  findmy cli qa-findmy
 drive/*                                   drive cli
 reminders/*                               reminders cli qa-reminders
 mail/*                                    mail cli

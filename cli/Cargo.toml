@@ -37,6 +37,7 @@ icloud-notes = { path = "../notes", default-features = false }
 icloud-reminders = { path = "../reminders", default-features = false }
 icloud-drive = { path = "../drive" }
 icloud-photos = { path = "../photos", default-features = false }
+icloud-findmy = { path = "../findmy", default-features = false }
 clap.workspace = true
 serde_json.workspace = true
 
