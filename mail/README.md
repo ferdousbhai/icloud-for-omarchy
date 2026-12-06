@@ -28,7 +28,7 @@ Photos and Find My, in Omarchy's current theme and language.
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.18.0/install.sh &&
-  echo "e74cd2daf7437b2acdb2248cf99bafd667524fccc73553ca7a4c0b977dd02cad  $f" | sha256sum -c && bash "$f" icloud-mail'
+  echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f" icloud-mail'
 ```
 
 `icloud mail open` opens the window, and `icloud mail open ID` opens it on that conversation or draft (in the window

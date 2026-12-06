@@ -23,7 +23,7 @@ packages `icloud-notes`, `icloud-photos`, `icloud-findmy`, `icloud-reminders`, `
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.18.0/install.sh &&
-  echo "1c5a98d0d29da5498b092075f3c41d56c62dddeb385d3d5e2318f27dde12485d  $f" | sha256sum -c && bash "$f" icloud'
+  echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f" icloud'
 ```
 
 Root downloads the installer to a file of its own and runs that same file

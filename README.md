@@ -35,7 +35,7 @@ one Apple sign-in, published as one signed pacman repository.
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.18.0/install.sh &&
-  echo "1c5a98d0d29da5498b092075f3c41d56c62dddeb385d3d5e2318f27dde12485d  $f" | sha256sum -c && bash "$f"'
+  echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f"'
 ```
 
 | Directory | Package | What it is |
@@ -228,7 +228,7 @@ opens in a window from `icloud auth sign-in`.
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.18.0/install.sh &&
-  echo "1c5a98d0d29da5498b092075f3c41d56c62dddeb385d3d5e2318f27dde12485d  $f" | sha256sum -c && bash "$f"'
+  echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f"'
 ```
 
 Root downloads the installer to a file of its own, checks it is the file this
@@ -241,7 +241,7 @@ Coming from a Mac? One more script installs these, offers [Recall](https://githu
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.18.0/install-everything.sh &&
-  echo "3f64b3c5165fcaf6008b8c4e1bc7ce2c7c307856a03de862999c7fa1d2def629  $f" | sha256sum -c && bash "$f"'
+  echo "e58b223207df0de1b2e142e1f0768a0ff2ca43e15ccff16e0ce93dbe61070c01  $f" | sha256sum -c && bash "$f"'
 ```
 
 [install-everything.sh](install-everything.sh) runs each product's own installer: one release's `install.sh`, downloaded and run only if it has the SHA-256 written in the script. A file that differs is not run, and that product is reported as not installed. To install only one, name it after `bash "$f"`: `icloud` (the apps above) or `recall`, as in `bash "$f" icloud'`. At a terminal it asks one question: whether to add Recall, which searches these apps and your files by meaning. Without a terminal it asks nothing, leaves Recall out, and prints the sign in command to run as yourself. The apps' page is <https://ferdousbhai.com/icloud>.

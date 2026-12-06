@@ -11,9 +11,9 @@ app/src/store.rs                                        => everything
 app/README.md                                           => everything
 
 # What the four windows share.
-app/ui/src/banner.rs                                    => notes app-ui photos findmy reminders mail contacts calendar cli qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts qa-calendar
-app/ui/src/i18n/en.json                                 => notes app-ui photos findmy reminders mail contacts calendar cli qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts qa-calendar
-app/ui/Cargo.toml                                       => notes app-ui photos findmy reminders mail contacts calendar cli qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts qa-calendar packaging
+app/ui/src/banner.rs                                    => notes app-ui photos findmy reminders mail calendar contacts cli qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts qa-calendar
+app/ui/src/i18n/en.json                                 => notes app-ui photos findmy reminders mail calendar contacts cli qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts qa-calendar
+app/ui/Cargo.toml                                       => notes app-ui photos findmy reminders mail calendar contacts cli qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts qa-calendar packaging
 
 # A crate nothing links: its own tests, and its window's QA where it has one.
 sessiond/src/daemon.rs                                  => sessiond cli
