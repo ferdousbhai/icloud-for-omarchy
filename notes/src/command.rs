@@ -31,7 +31,7 @@ pub struct Cli {
 }
 
 /// NOTE, wherever a command takes one.
-const NOTE: &str = "a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it";
+const NOTE: &str = "a note's path in the vault (Groceries.md, Trips/Kyoto.md; .md optional), its apple-note-id, or its title when only one note has it";
 
 #[derive(Subcommand, Debug)]
 enum Command {
@@ -77,7 +77,7 @@ enum Command {
     Add {
         /// The note's title
         title: String,
-        /// The folder to make it in (the account's default, "Notes", unless given; "" is the vault root)
+        /// The folder to make it in (the vault root, which is the account's default folder, unless given)
         #[arg(long)]
         folder: Option<String>,
         #[command(flatten)]
@@ -142,7 +142,7 @@ enum Command {
     },
     /// The Notes window, or the window at one note (ID: its path in the vault, as `list` gives it)
     Open {
-        /// A note's path in the vault, as `list` gives it (Notes/Groceries.md)
+        /// A note's path in the vault, as `list` gives it (Groceries.md, Trips/Kyoto.md)
         id: Option<String>,
     },
     /// Save a note as a PDF next to it (never over an existing one)

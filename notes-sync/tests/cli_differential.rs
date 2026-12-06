@@ -563,7 +563,7 @@ fn dup_clone_writes_a_repeated_record_once() {
         .filter(|r| r["path"].as_str().is_some_and(|p| p.ends_with("/private/changes/zone")))
         .count();
     assert_eq!(zone_pages, 2);
-    assert_eq!(note_files(&expected("dup-clone/vault")), ["Notes/Test Note.md"]);
+    assert_eq!(note_files(&expected("dup-clone/vault")), ["Test Note.md"]);
     assert_eq!(
         vault_files(&expected("dup-clone/vault")),
         vault_files(&expected("tiny-clone/vault"))
@@ -589,11 +589,11 @@ fn assert_looks_up_fresh(name: &str) {
 fn assert_fresh_written(name: &str) {
     let vault = expected(name).join("vault");
     assert_eq!(
-        std::fs::read_to_string(vault.join("Notes/Fresh.md")).unwrap(),
+        std::fs::read_to_string(vault.join("Fresh.md")).unwrap(),
         format!("---\napple-note-id: {FRESH}\n---\n\n# Fresh\nA note made locally.")
     );
     let state = read_json(&vault.join(".icloud-notes/state.json"));
-    assert_eq!(state["notes"][FRESH]["file"], "Notes/Fresh.md");
+    assert_eq!(state["notes"][FRESH]["file"], "Fresh.md");
     assert_eq!(state["notes"][FRESH]["recordChangeTag"], "27a");
 }
 
@@ -668,10 +668,7 @@ fn bodyless_clone_unfilled_saves_no_private_sync_token() {
     );
     let state = read_json(&expected("bodyless-clone-unfilled/vault/.icloud-notes/state.json"));
     assert!(state.get("syncToken").is_none(), "{state}");
-    assert_eq!(
-        note_files(&expected("bodyless-clone-unfilled/vault")),
-        ["Notes/Test Note.md"]
-    );
+    assert_eq!(note_files(&expected("bodyless-clone-unfilled/vault")), ["Test Note.md"]);
 }
 
 /// `tiny-sync`: one run pushes the local edit, then pulls, over one
@@ -752,11 +749,11 @@ fn assert_attachments_batched(name: &str) {
     assert_eq!(downloads, 2, "{name}");
     let vault = expected(name).join("vault");
     assert_eq!(
-        std::fs::read(vault.join("Notes/attachments/Call with Janice Elkins.m4a")).unwrap(),
+        std::fs::read(vault.join("attachments/Call with Janice Elkins.m4a")).unwrap(),
         b"audio bytes"
     );
     assert_eq!(
-        std::fs::read(vault.join("Notes/attachments/_7130093.jpeg")).unwrap(),
+        std::fs::read(vault.join("attachments/_7130093.jpeg")).unwrap(),
         b"jpeg  bytes"
     );
     let state = read_json(&vault.join(".icloud-notes/state.json"));
@@ -936,7 +933,7 @@ fn read_only_commands_do_not_migrate_and_locked_ones_go_all_the_way() {
     assert_eq!(state_of("tiny-migrate-v2")["layoutVersion"], 4);
     assert_eq!(state_of("tiny-migrate-v2")["titleMode"], "in-body");
     assert!(
-        std::fs::read_to_string(expected("tiny-migrate-v2/vault/Notes/Test Note.md"))
+        std::fs::read_to_string(expected("tiny-migrate-v2/vault/Test Note.md"))
             .unwrap()
             .starts_with("---\napple-note-id: 03667d1d-eee8-4e98-82fb-8c5cd02fd9d1\n---\n")
     );
@@ -1051,7 +1048,7 @@ fn attach_push_uploads_the_file_and_creates_its_records_atomically() {
     assert!(fields.get("Width").is_none() && fields.get("PreviewImages").is_none());
 
     let state = state_of("attach-push");
-    assert_eq!(state["attachments"][attachment]["file"], "Notes/attachments/hello.txt");
+    assert_eq!(state["attachments"][attachment]["file"], "attachments/hello.txt");
     assert_eq!(state["attachments"][attachment]["mediaRecordName"], media);
     assert_eq!(
         state["notes"]["03667d1d-eee8-4e98-82fb-8c5cd02fd9d1"]["recordChangeTag"],
@@ -1115,8 +1112,8 @@ fn detach_push_marks_the_attachment_records_deleted_atomically() {
     let state = state_of("detach-push");
     assert_eq!(state["attachments"], serde_json::json!({}));
     assert_eq!(state["notes"][note]["recordChangeTag"], "27a");
-    assert!(!expected("detach-push/vault/Notes/attachments/hello.txt").exists());
-    assert!(expected("attach-push/vault/Notes/attachments/hello.txt").exists());
+    assert!(!expected("detach-push/vault/attachments/hello.txt").exists());
+    assert!(expected("attach-push/vault/attachments/hello.txt").exists());
     let stdout = read_json(&expected("detach-push/stdout.json"));
     assert_eq!(stdout["pushed"], 1);
     assert_eq!(stdout["entries"][0]["remark"], "removes the attachment hello.txt");
@@ -1131,7 +1128,7 @@ fn detach_push_marks_the_attachment_records_deleted_atomically() {
     );
     let status = read_json(&expected("detach-push-status/stdout.json"));
     assert_eq!(status["entries"][0]["remark"], "removes the attachment hello.txt");
-    assert!(expected("detach-push-status/vault/Notes/attachments/hello.txt").exists());
+    assert!(expected("detach-push-status/vault/attachments/hello.txt").exists());
     assert_eq!(
         state_of("detach-push-status")["attachments"],
         state_of("attach-push")["attachments"]
@@ -1152,5 +1149,5 @@ fn detach_push_marks_the_attachment_records_deleted_atomically() {
     let after = state_of("detach-pull");
     assert_eq!(after["attachments"], serde_json::json!({}));
     assert_eq!(after["notes"], state["notes"]);
-    assert!(!expected("detach-pull/vault/Notes/attachments").exists());
+    assert!(!expected("detach-pull/vault/attachments").exists());
 }

@@ -1183,7 +1183,9 @@ fn folders(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
             "folder": folder,
             "name": if folder.is_empty() { "All Notes" } else { split_path(folder).1 },
             "notes": notes,
-            "default": !folder.is_empty() && *folder == default,
+            // The default folder is the vault root since 0.18 (`Notes/` in a
+            // vault no pull has moved yet).
+            "default": *folder == default,
         }));
         lines.push(format!(
             "{notes}\t{}",
@@ -1913,7 +1915,7 @@ pub fn is_cli_invocation(arg: &str) -> bool {
 
 /// A note's id as `list`, `search` and `read` give it, and as a line of
 /// `GHOST_SOURCES` records it: its path in the vault, with its `.md`
-/// (`Notes/Groceries.md`). One argument that is no option and stays in the
+/// (`Groceries.md`, `Trips/Kyoto.md`). One argument that is no option and stays in the
 /// vault: no `.` or `..` step, no hidden name, one line. What `open` hands
 /// the window is held to this, by the command and by the window again.
 pub fn note_id(id: &str) -> bool {
@@ -1942,7 +1944,7 @@ pub fn open_request(argv: &[String]) -> Result<Option<String>, u8> {
         [id] if note_id(id) => id.as_str(),
         [id] => {
             let f = failure("usage", EXIT_ERROR, format!("{id:?} is not a note's id"))
-                .hint("open takes a note's path in the vault as `icloud notes list` gives it: Notes/Groceries.md");
+                .hint("open takes a note's path in the vault as `icloud notes list` gives it: Groceries.md");
             return Err(report(&f, mode));
         }
         _ => return Err(report(&usage_error("open takes one note's id, or nothing"), mode)),
@@ -2098,6 +2100,7 @@ mod tests {
     fn a_note_s_id_is_its_path_in_the_vault() {
         for id in [
             "Plan.md",
+            "Groceries.md",
             "Notes/Groceries.md",
             "Notes/Trips/Kyoto in spring.md",
             "Büro/Tee.md",

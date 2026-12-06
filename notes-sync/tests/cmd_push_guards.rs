@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 const PRIVATE: &str = "/database/1/com.apple.notes/production/private";
 const SHARED: &str = "/database/1/com.apple.notes/production/shared";
 const NOTE: &str = "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1";
-const NOTE_FILE: &str = "Notes/Test Note.md";
+const NOTE_FILE: &str = "Test Note.md";
 
 fn cassette(name: &str) -> Cassette {
     Cassette::load(
@@ -225,7 +225,7 @@ fn serve(server: &Arc<Server>) -> impl Connector + use<> {
     })
 }
 
-/// The `tiny-clone` vault: one plain note, "Notes/Test Note.md".
+/// The `tiny-clone` vault: one plain note, "Test Note.md".
 fn cloned_vault(dir: &Path) -> PathBuf {
     let vault = dir.join("vault");
     let clone = cassette("tiny-clone.json");
@@ -304,12 +304,12 @@ fn a_move_whose_lookup_answered_an_error_is_refused_not_read_as_gone() {
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     server.fail_lookup_of(NOTE, "TRY_AGAIN_LATER");
-    std::fs::rename(vault.join(NOTE_FILE), vault.join("Notes/Renamed.md")).unwrap();
+    std::fs::rename(vault.join(NOTE_FILE), vault.join("Renamed.md")).unwrap();
 
     let result = push(&server, &vault);
     assert_eq!(
         entries(&result),
-        [(PlanEntryKind::Move, "Notes/Renamed.md", PlanResolution::Refused)]
+        [(PlanEntryKind::Move, "Renamed.md", PlanResolution::Refused)]
     );
     let reason = result.entries[0].entry.reason.as_deref().unwrap();
     assert!(reason.contains("couldn't look this up (TRY_AGAIN_LATER)"), "{reason}");
@@ -338,9 +338,9 @@ fn a_copy_of_another_note_is_not_taken_for_a_deleted_note_of_the_same_name() {
     let dir = tempfile::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
-    // OTHER's file (at the top of the vault) is gone; the copy of NOTE sits
+    // OTHER's file (in a directory of its own) is gone; the copy of NOTE sits
     // in a new directory under the same name.
-    track_other(&vault, "Test Note.md", "The other note\n");
+    track_other(&vault, "Elsewhere/Test Note.md", "The other note\n");
     std::fs::create_dir_all(vault.join("Copies")).unwrap();
     std::fs::write(
         vault.join("Copies/Test Note.md"),
@@ -360,7 +360,7 @@ fn a_copy_of_another_note_is_not_taken_for_a_deleted_note_of_the_same_name() {
     .unwrap();
     let planned = entries(&result);
     assert!(
-        planned.contains(&(PlanEntryKind::Delete, "Test Note.md", PlanResolution::Ready)),
+        planned.contains(&(PlanEntryKind::Delete, "Elsewhere/Test Note.md", PlanResolution::Ready)),
         "{planned:?}"
     );
     assert!(
@@ -428,7 +428,7 @@ fn track_more(server: Option<&Server>, vault: &Path, count: usize) -> Vec<String
     let mut files = Vec::new();
     for n in 0..count {
         let record_name = format!("a1b2c3d4-0000-4000-8000-{n:012x}");
-        let file = format!("Notes/More {n}.md");
+        let file = format!("More {n}.md");
         let mut entry = state.notes[NOTE].clone();
         entry.file = file.clone();
         state.notes.insert(record_name.clone(), entry);
@@ -563,7 +563,7 @@ fn every_own_note_gone_is_refused_whatever_is_shared_with_the_account() {
     let mut with_shared = state(&vault);
     for n in 0..6 {
         let record_name = format!("5a5a5a5a-0000-4000-8000-{n:012x}");
-        let file = format!("Notes/Shared {n}.md");
+        let file = format!("Shared {n}.md");
         let mut entry = with_shared.notes[NOTE].clone();
         entry.file = file.clone();
         entry.shared_zone_owner = Some("_someone".into());
@@ -642,7 +642,7 @@ fn a_note_created_just_before_the_push_was_killed_is_not_created_twice() {
     let dir = tempfile::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = dies_after_creating("Note");
-    std::fs::write(vault.join("Notes/Fresh.md"), "Fresh\n\nA note made here.\n").unwrap();
+    std::fs::write(vault.join("Fresh.md"), "Fresh\n\nA note made here.\n").unwrap();
 
     killed_push(&server, &vault);
     assert_eq!(creates(&server, "Note"), 1);
@@ -652,16 +652,16 @@ fn a_note_created_just_before_the_push_was_killed_is_not_created_twice() {
         .as_object()
         .expect("the create was announced");
     let (record_name, create) = pending.iter().next().unwrap();
-    assert_eq!(create["file"], "Notes/Fresh.md");
+    assert_eq!(create["file"], "Fresh.md");
 
     let result = push(&server, &vault);
     assert!(result.failures().is_empty(), "{result:?}");
     assert_eq!(creates(&server, "Note"), 1, "not created again");
     let after = state(&vault);
-    assert_eq!(after.notes[record_name].file, "Notes/Fresh.md");
+    assert_eq!(after.notes[record_name].file, "Fresh.md");
     assert!(!after.extra.contains_key("pendingCreates"));
     assert!(
-        read(&vault, "Notes/Fresh.md").contains(record_name.as_str()),
+        read(&vault, "Fresh.md").contains(record_name.as_str()),
         "the file carries its id"
     );
 
@@ -707,11 +707,11 @@ fn a_create_announced_and_never_sent_is_created_by_the_next_push() {
     let dir = tempfile::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
-    std::fs::write(vault.join("Notes/Fresh.md"), "Fresh\n\nA note made here.\n").unwrap();
+    std::fs::write(vault.join("Fresh.md"), "Fresh\n\nA note made here.\n").unwrap();
     let mut announced = state(&vault);
     announced.extra.insert(
         "pendingCreates".into(),
-        json!({ "a1b2c3d4-0000-4000-8000-00000000dead": { "file": "Notes/Fresh.md" } }),
+        json!({ "a1b2c3d4-0000-4000-8000-00000000dead": { "file": "Fresh.md" } }),
     );
     write_clone_state(&vault, &announced).unwrap();
 
@@ -721,7 +721,7 @@ fn a_create_announced_and_never_sent_is_created_by_the_next_push() {
     let after = state(&vault);
     assert!(!after.extra.contains_key("pendingCreates"));
     assert!(!after.notes.contains_key("a1b2c3d4-0000-4000-8000-00000000dead"));
-    assert!(after.notes.values().any(|e| e.file == "Notes/Fresh.md"));
+    assert!(after.notes.values().any(|e| e.file == "Fresh.md"));
 }
 
 /// A pull between the killed push and the next one (a `pull` by itself, or
@@ -734,7 +734,7 @@ fn a_pull_before_the_next_push_does_not_make_the_created_note_two() {
     let dir = tempfile::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = dies_after_creating("Note");
-    std::fs::write(vault.join("Notes/Fresh.md"), "Fresh\n\nA note made here.\n").unwrap();
+    std::fs::write(vault.join("Fresh.md"), "Fresh\n\nA note made here.\n").unwrap();
     killed_push(&server, &vault);
 
     icloud_notes_sync::cmd::pull::run_pull_with(&serve(&server), &vault, &mut NoProgress, &mut |_| {}).unwrap();
@@ -746,17 +746,17 @@ fn a_pull_before_the_next_push_does_not_make_the_created_note_two() {
         .next()
         .unwrap()
         .clone();
-    assert_eq!(pulled.notes[&record_name].file, "Notes/Fresh 2.md");
+    assert_eq!(pulled.notes[&record_name].file, "Fresh 2.md");
 
     let result = push(&server, &vault);
     assert!(result.failures().is_empty(), "{result:?}");
     assert_eq!(creates(&server, "Note"), 1, "not created again");
     let after = state(&vault);
     assert_eq!(after.notes.len(), 2);
-    assert_eq!(after.notes[&record_name].file, "Notes/Fresh.md");
+    assert_eq!(after.notes[&record_name].file, "Fresh.md");
     assert!(!after.extra.contains_key("pendingCreates"));
-    assert!(read(&vault, "Notes/Fresh.md").contains(record_name.as_str()));
-    assert!(!vault.join("Notes/Fresh 2.md").exists(), "the pulled twin is gone");
+    assert!(read(&vault, "Fresh.md").contains(record_name.as_str()));
+    assert!(!vault.join("Fresh 2.md").exists(), "the pulled twin is gone");
 
     let again = push(&server, &vault);
     assert_eq!(again.entries.len(), 0, "{again:?}");
@@ -781,21 +781,21 @@ fn a_pull_and_a_push_clear_the_temporaries_a_killed_run_left() {
     // One past the largest pid Linux hands out: no process has it.
     let dead = 4_194_304u32;
     let stale = [
-        format!("Notes/attachments/.photo.jpeg.{dead}.3.tmp"),
-        format!("Notes/.{dead}.0.tmp"),
+        format!("attachments/.photo.jpeg.{dead}.3.tmp"),
+        format!(".{dead}.0.tmp"),
         format!(".{dead}.4.tmp"),
         format!(".icloud-notes/.{dead}.1.tmp"),
         format!(".icloud-notes/base/.{dead}.2.tmp"),
     ];
     let kept = [
-        format!("Notes/attachments/.syncthing.photo.jpeg.{dead}.3.tmp"),
-        "Notes/attachments/.mine.0123.4.tmp".to_owned(),
-        "Notes/attachments/.backup.20261114.120000.tmp".to_owned(),
-        format!("Notes/attachments/.live.jpeg.{}.0.tmp", std::process::id()),
-        format!("Notes/.photo.jpeg.{dead}.3.tmp"),
+        format!("attachments/.syncthing.photo.jpeg.{dead}.3.tmp"),
+        "attachments/.mine.0123.4.tmp".to_owned(),
+        "attachments/.backup.20261114.120000.tmp".to_owned(),
+        format!("attachments/.live.jpeg.{}.0.tmp", std::process::id()),
+        format!(".photo.jpeg.{dead}.3.tmp"),
     ];
     let litter = || {
-        std::fs::create_dir_all(vault.join("Notes/attachments")).unwrap();
+        std::fs::create_dir_all(vault.join("attachments")).unwrap();
         for file in stale.iter().chain(&kept) {
             std::fs::write(vault.join(file), "half").unwrap();
         }

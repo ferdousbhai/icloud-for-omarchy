@@ -129,8 +129,8 @@ fn a_note_created_before_the_push_failed_is_tracked_and_not_created_again() {
     )
     .unwrap();
     let token = read_clone_state(&vault).unwrap().unwrap().sync_token.unwrap();
-    std::fs::write(vault.join("Notes/A.md"), "A\nfirst").unwrap();
-    std::fs::write(vault.join("Notes/B.md"), "B\nsecond").unwrap();
+    std::fs::write(vault.join("A.md"), "A\nfirst").unwrap();
+    std::fs::write(vault.join("B.md"), "B\nsecond").unwrap();
 
     let server = Arc::new(Server {
         token,
@@ -146,7 +146,7 @@ fn a_note_created_before_the_push_failed_is_tracked_and_not_created_again() {
     let state = read_clone_state(&vault).unwrap().unwrap();
     let tracked = &state.notes[&created[0]];
     let first = tracked.file.clone();
-    assert!(first == "Notes/A.md" || first == "Notes/B.md", "{first}");
+    assert!(first == "A.md" || first == "B.md", "{first}");
     assert_eq!(tracked.record_change_tag, "c1");
 
     let preview = run_push_with(
@@ -164,11 +164,7 @@ fn a_note_created_before_the_push_failed_is_tracked_and_not_created_again() {
         .iter()
         .map(|e| (e.entry.file.clone(), e.entry.kind))
         .collect();
-    let second = if first == "Notes/A.md" {
-        "Notes/B.md"
-    } else {
-        "Notes/A.md"
-    };
+    let second = if first == "A.md" { "B.md" } else { "A.md" };
     assert_eq!(planned, vec![(second.to_owned(), PlanEntryKind::Create)]);
 }
 
@@ -187,8 +183,8 @@ fn a_note_created_before_the_push_was_killed_is_not_created_again() {
     )
     .unwrap();
     let token = read_clone_state(&vault).unwrap().unwrap().sync_token.unwrap();
-    std::fs::write(vault.join("Notes/A.md"), "A\nfirst").unwrap();
-    std::fs::write(vault.join("Notes/B.md"), "B\nsecond").unwrap();
+    std::fs::write(vault.join("A.md"), "A\nfirst").unwrap();
+    std::fs::write(vault.join("B.md"), "B\nsecond").unwrap();
 
     let server = Arc::new(Server {
         token: token.clone(),
@@ -217,8 +213,5 @@ fn a_note_created_before_the_push_was_killed_is_not_created_again() {
     assert_eq!(server.created.lock().unwrap().len(), 1, "only the second note");
     let state = read_clone_state(&vault).unwrap().unwrap();
     let files: Vec<&str> = state.notes.values().map(|e| e.file.as_str()).collect();
-    assert!(
-        files.contains(&"Notes/A.md") && files.contains(&"Notes/B.md"),
-        "{files:?}"
-    );
+    assert!(files.contains(&"A.md") && files.contains(&"B.md"), "{files:?}");
 }

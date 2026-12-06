@@ -175,7 +175,7 @@ fn pull_skips_a_note_whose_record_name_is_a_path_and_pulls_the_rest() {
     assert_contained(tmp.path());
     assert!(warned(&summary.notices, "../../../escape"), "{:?}", summary.notices);
     assert_eq!((summary.added, summary.updated), (0, 1));
-    assert!(read(&vault, "Notes/Test Note.md").contains("Edited remotely."));
+    assert!(read(&vault, "Test Note.md").contains("Edited remotely."));
     let state = read_clone_state(&vault).unwrap().unwrap();
     assert!(!state.notes.contains_key(CLIMBING));
     assert_eq!(state.notes[OWN].record_change_tag, "2b");
@@ -315,7 +315,7 @@ fn assert_folder_tombstone_drops_it(tombstone: Value) {
 
     let summary = pull(&vault, listing(vec![tombstone], None));
     assert!(!vault.join("Cooking").exists(), "{summary:?}");
-    assert!(vault.join("Notes/Test Note.md").exists());
+    assert!(vault.join("Test Note.md").exists());
     let folders = read_clone_state(&vault).unwrap().unwrap().folders.unwrap_or_default();
     assert!(!folders.contains_key("F-1"), "{folders:?}");
 }
@@ -355,7 +355,7 @@ fn filename_vault_named(title: &str) -> (tempfile::TempDir, PathBuf) {
         .filter(|l| !l.starts_with("apple-note-title:"))
         .collect();
     std::fs::remove_file(vault.join(&cloned)).unwrap();
-    let old = format!("Notes/{title}.md");
+    let old = format!("{title}.md");
     std::fs::write(vault.join(&old), text).unwrap();
     let entry = state.notes.get_mut(OWN).unwrap();
     entry.file = old;
@@ -368,7 +368,7 @@ fn filename_vault_named(title: &str) -> (tempfile::TempDir, PathBuf) {
 fn a_control_character_file_name_from_0_9_4_is_renamed_once_when_its_note_changes() {
     for title in ["Bell\u{7}", "Esc\u{1b}[2J", "Car\rriage", "Tab\u{b}vertical"] {
         let (_tmp, vault) = filename_vault_named(title);
-        let old = format!("Notes/{title}.md");
+        let old = format!("{title}.md");
 
         // Unchanged remotely: left as it is.
         let summary = pull(
@@ -392,11 +392,15 @@ fn a_control_character_file_name_from_0_9_4_is_renamed_once_when_its_note_change
             (0, 1, 0),
             "{summary:?}"
         );
-        assert_eq!(files_under(&vault.join("Notes")), ["Untitled.md"], "{title:?}");
-        let text = read(&vault, "Notes/Untitled.md");
+        let notes: Vec<String> = files_under(&vault)
+            .into_iter()
+            .filter(|f| !f.starts_with('.'))
+            .collect();
+        assert_eq!(notes, ["Untitled.md"], "{title:?}");
+        let text = read(&vault, "Untitled.md");
         assert!(text.contains("edited") && text.contains("apple-note-title:"), "{text}");
         let state = read_clone_state(&vault).unwrap().unwrap();
-        assert_eq!(state.notes[OWN].file, "Notes/Untitled.md");
+        assert_eq!(state.notes[OWN].file, "Untitled.md");
         assert_eq!(state.notes[OWN].frontmatter_title.as_deref(), Some(title));
     }
 }
@@ -406,17 +410,17 @@ fn a_control_character_file_name_from_0_9_4_is_renamed_once_when_its_note_change
 #[test]
 fn a_shared_note_named_like_an_own_note_leaves_the_own_note_alone() {
     let (tmp, vault, _) = clone_from(cassette());
-    let before = read(&vault, "Notes/Test Note.md");
+    let before = read(&vault, "Test Note.md");
     let summary = pull(
         &vault,
         listing(vec![], Some(vec![note(OWN, "Hijacked\n\nby the sharer", "zz")])),
     );
     assert_contained(tmp.path());
     assert!(warned(&summary.notices, OWNER), "{:?}", summary.notices);
-    assert_eq!(read(&vault, "Notes/Test Note.md"), before);
+    assert_eq!(read(&vault, "Test Note.md"), before);
     let state = read_clone_state(&vault).unwrap().unwrap();
     assert_eq!(state.notes[OWN].shared_zone_owner, None);
-    assert_eq!(state.notes[OWN].file, "Notes/Test Note.md");
+    assert_eq!(state.notes[OWN].file, "Test Note.md");
     assert_ne!(state.notes[OWN].record_change_tag, "zz");
 }
 
@@ -425,7 +429,7 @@ fn a_shared_deletion_named_like_an_own_note_deletes_nothing() {
     let (_tmp, vault, _) = clone_from(cassette());
     let deleted = json!({ "recordName": OWN, "recordType": "Note", "deleted": true });
     let summary = pull(&vault, listing(vec![], Some(vec![deleted])));
-    assert!(vault.join("Notes/Test Note.md").exists(), "{summary:?}");
+    assert!(vault.join("Test Note.md").exists(), "{summary:?}");
     assert_eq!(summary.removed, 0);
     assert!(read_clone_state(&vault).unwrap().unwrap().notes.contains_key(OWN));
 }
@@ -440,7 +444,7 @@ fn clone_keeps_the_own_note_when_a_shared_one_has_its_name() {
     assert_eq!(summary.written_shared, 0);
     let state = read_clone_state(&vault).unwrap().unwrap();
     assert_eq!(state.notes[OWN].shared_zone_owner, None);
-    assert!(!read(&vault, "Notes/Test Note.md").contains("Hijacked"));
+    assert!(!read(&vault, "Test Note.md").contains("Hijacked"));
     let base = read(&vault, &format!(".icloud-notes/base/{OWN}.md"));
     assert!(!base.contains("Hijacked"), "{base}");
 }

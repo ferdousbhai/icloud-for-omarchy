@@ -16,7 +16,7 @@
   "replicaId": "AQIDBAUGBwgJCgsMDQ4PEA==",
   "notes": {
     "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1": {
-      "file": "Notes/Test Note.md",
+      "file": "Test Note.md",
       "recordChangeTag": "27a",
       "modificationDate": 1789999990000,
       "folderRecordName": "DefaultFolder-CloudKit"
@@ -25,7 +25,7 @@
   "folders": {
     "DefaultFolder-CloudKit": {
       "name": "Notes",
-      "dirName": "Notes"
+      "dirName": ""
     }
   },
   "sharerHomes": {},

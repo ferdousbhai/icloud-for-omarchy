@@ -1001,6 +1001,11 @@ pub fn run_pull_with(
     ) {
         failure.get_or_insert(e);
     }
+    if failure.is_none()
+        && let Err(e) = lift_old_default_folder_dir(target_dir, &state, &layout, &tracked, &mut summary)
+    {
+        failure = Some(e);
+    }
     remove_stale_dirs(target_dir, &stale_dirs, &current);
 
     // What nothing would clear otherwise: a base copy (and a push's sent
@@ -1399,7 +1404,9 @@ fn rename_folder_dirs(
                     layout.sharer_home_dirs.get(&shared_zone_owner)
                 }
             }?;
-            (!dir.is_empty() && *now != dir).then(|| (dir, now.clone()))
+            // The default folder's old directory (`Notes` up to 0.17) is
+            // never renamed onto the vault's top: its notes move one by one.
+            (!dir.is_empty() && !now.is_empty() && *now != dir).then(|| (dir, now.clone()))
         })
         .collect();
     before.sort_by_key(|(dir, _)| dir.split('/').count());
@@ -1818,6 +1825,108 @@ fn handle_remote_deletion(
         let mut change = PullChange::new(PullChangeKind::Untrack, file);
         change.remarks = Some(vec![PullChangeRemark::new("note", remark.clone())]);
         summary.changes.push(change);
+    }
+    Ok(())
+}
+
+/// The default folder's own directory (`Notes`, up to 0.17) once its
+/// notes have moved to the vault's top, where the default folder is now: what
+/// nothing tracks in it goes up too, so that the directory goes and the next
+/// push makes no folder of it - a note made here and not pushed yet, a file
+/// put in its `attachments/`, a directory made for a new folder. A note file
+/// takes a free name; anything else whose name is taken at the top stays, and
+/// is said. Run by the pull that moves the notes, and by the next one while
+/// that one is cut short before its state is saved: moving is all it does.
+fn lift_old_default_folder_dir(
+    target_dir: &Path,
+    state: &CloneState,
+    layout: &VaultLayout,
+    tracked: &Tracked,
+    summary: &mut PullSummary,
+) -> Result<(), Error> {
+    let default = crate::doc::encode::DEFAULT_FOLDER_RECORD_NAME;
+    let Some(old) = state
+        .folders
+        .as_ref()
+        .and_then(|f| f.get(default))
+        .filter(|e| e.shared_zone_owner.is_none())
+        .map(|e| e.dir_name.clone())
+        .filter(|d| !d.is_empty())
+    else {
+        return Ok(());
+    };
+    if layout.folder_dirs.get(default).is_none_or(|d| !d.is_empty())
+        || layout
+            .all_dirs
+            .iter()
+            .any(|d| *d == old || d.starts_with(&format!("{old}/")))
+        || !target_dir.join(&old).is_dir()
+    {
+        return Ok(());
+    }
+    let tracked_files: HashSet<&str> = tracked
+        .notes
+        .values()
+        .map(|e| e.file.as_str())
+        .chain(tracked.attachments.values().map(|a| a.file.as_str()))
+        .collect();
+    let mut left: Vec<String> = Vec::new();
+    for sub in ["attachments", ""] {
+        let from_dir = posix::join(&[&old, sub]);
+        let mut names = match std::fs::read_dir(target_dir.join(&from_dir)) {
+            Ok(entries) => entries
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        names.sort();
+        let mut used: HashSet<String> = file_names_in(&target_dir.join(sub))?.into_iter().collect();
+        for name in names {
+            let from = posix::join(&[&from_dir, &name]);
+            // Temporaries a killed run left go with the directory.
+            let holds_tracked = |f: &&str| *f == from || f.starts_with(&format!("{from}/"));
+            if name.starts_with('.')
+                || (sub.is_empty() && name == "attachments")
+                || tracked_files.iter().any(holds_tracked)
+            {
+                continue;
+            }
+            let is_note = sub.is_empty() && name.ends_with(".md") && target_dir.join(&from).is_file();
+            let mut to_name = name.clone();
+            loop {
+                if is_note {
+                    to_name = unique_file_name(&name, &used);
+                }
+                let to = posix::join(&[sub, &to_name]);
+                if let Some(parent) = target_dir.join(&to).parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                match rename_no_replace(&target_dir.join(&from), &target_dir.join(&to)) {
+                    Ok(()) => {
+                        used.insert(to_name.clone());
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        used.insert(to_name.clone());
+                        if !is_note {
+                            left.push(from.clone());
+                            break;
+                        }
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+    }
+    for file in left {
+        summary.notices.push(SyncNotice {
+            level: NoticeLevel::Warn,
+            message: format!(
+                "{file}: notes outside any folder are at the top of the vault now, where this name is taken - move it yourself"
+            ),
+        });
     }
     Ok(())
 }

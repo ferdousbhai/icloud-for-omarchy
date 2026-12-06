@@ -8,11 +8,11 @@
       "entries": [
         {
           "kind": "update",
-          "file": "Notes/Test Note.md",
+          "file": "Test Note.md",
           "resolution": "ready",
           "outcome": {
             "succeeded": true,
-            "message": "Pushed Notes/Test Note.md"
+            "message": "Pushed Test Note.md"
           }
         }
       ],
@@ -20,10 +20,10 @@
       "notices": []
     },
     "lines": [
-      "Pushed Notes/Test Note.md",
+      "Pushed Test Note.md",
       "Pushed 1 note(s) from @OUT@/vault",
       "",
-      "        modified: vault/Notes/Test Note.md",
+      "        modified: vault/Test Note.md",
       "",
       "0 to create, 1 changed, 0 to delete."
     ]
@@ -55,11 +55,11 @@
     "stateDir": "@OUT@/vault/.icloud-notes",
     "stateFile": "@OUT@/vault/.icloud-notes/state.json",
     "titleMode": "in-body",
-    "defaultFolderDir": "Notes",
+    "defaultFolderDir": "",
     "notes": [
       {
         "id": "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1",
-        "file": "Notes/Test Note.md",
+        "file": "Test Note.md",
         "baseFile": ".icloud-notes/base/03667d1d-eee8-4e98-82fb-8c5cd02fd9d1.md"
       }
     ],

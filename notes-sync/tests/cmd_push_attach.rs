@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 const PRIVATE: &str = "/database/1/com.apple.notes/production/private";
 const SHARED: &str = "/database/1/com.apple.notes/production/shared";
 const NOTE: &str = "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1";
-const NOTE_FILE: &str = "Notes/Test Note.md";
+const NOTE_FILE: &str = "Test Note.md";
 const O: char = '\u{fffc}';
 
 fn cassette(name: &str) -> Cassette {
@@ -311,7 +311,7 @@ fn serve(server: &Arc<Server>) -> impl Connector + use<> {
     })
 }
 
-/// The `tiny-clone` vault: one plain note, "Notes/Test Note.md".
+/// The `tiny-clone` vault: one plain note, "Test Note.md".
 fn cloned_vault(dir: &Path) -> PathBuf {
     let vault = dir.join("vault");
     let clone = cassette("tiny-clone.json");
@@ -360,7 +360,7 @@ fn append(vault: &Path, file: &str, text: &str) {
 }
 
 fn attach(vault: &Path, name: &str, bytes: &[u8]) {
-    let dir = vault.join("Notes/attachments");
+    let dir = vault.join("attachments");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(name), bytes).unwrap();
 }
@@ -441,7 +441,7 @@ fn a_linked_file_is_uploaded_and_created_with_the_edit_in_one_atomic_request() {
     assert_eq!(result.pushed, Some(1));
     let outcome = result.entries[0].outcome.as_ref().unwrap();
     assert!(outcome.succeeded, "{outcome:?}");
-    assert_eq!(outcome.message, "Pushed Notes/Test Note.md, with its new attachment");
+    assert_eq!(outcome.message, "Pushed Test Note.md, with its new attachment");
 
     // The upload: a token for the new Media record's Asset, then the bytes.
     let modify = server.posts_to("/records/modify");
@@ -558,7 +558,7 @@ fn a_linked_file_is_uploaded_and_created_with_the_edit_in_one_atomic_request() {
         [(
             attachment.clone(),
             AttachmentEntry {
-                file: "Notes/attachments/pic.png".into(),
+                file: "attachments/pic.png".into(),
                 media_record_name: media.clone(),
                 media_file_checksum: format!("checksum-{}", image.len()),
                 note_record_name: NOTE.into(),
@@ -567,7 +567,7 @@ fn a_linked_file_is_uploaded_and_created_with_the_edit_in_one_atomic_request() {
     );
     assert_eq!(after.notes[NOTE].record_change_tag, "t1");
     assert_eq!(std::fs::read_to_string(vault.join(NOTE_FILE)).unwrap(), note_text);
-    assert_eq!(std::fs::read(vault.join("Notes/attachments/pic.png")).unwrap(), image);
+    assert_eq!(std::fs::read(vault.join("attachments/pic.png")).unwrap(), image);
     let base = read_base_copy(&vault, NOTE).unwrap().unwrap();
     assert!(base.ends_with("![pic.png](attachments/pic.png)\n"), "{base:?}");
     assert!(
@@ -590,7 +590,7 @@ fn a_linked_file_is_uploaded_and_created_with_the_edit_in_one_atomic_request() {
     let result = push(&server, &vault);
     assert_eq!(
         result.entries[0].outcome.as_ref().unwrap().message,
-        "Pushed Notes/Test Note.md"
+        "Pushed Test Note.md"
     );
     assert_eq!(server.uploads.lock().unwrap().len(), 1);
     let (text, slots) = server.note_text(NOTE);
@@ -626,7 +626,7 @@ fn a_second_attachment_goes_in_after_the_first_which_keeps_its_place() {
     let result = push(&server, &vault);
     assert_eq!(
         result.entries[0].outcome.as_ref().unwrap().message,
-        "Pushed Notes/Test Note.md, with its 2 new attachments"
+        "Pushed Test Note.md, with its 2 new attachments"
     );
 
     let (text, slots) = server.note_text(NOTE);
@@ -690,10 +690,7 @@ fn a_failed_upload_makes_and_tracks_nothing() {
     assert_eq!(server.uploads.lock().unwrap().len(), 1);
     assert_nothing_made(&server, &vault);
     assert_eq!(std::fs::read_to_string(vault.join(NOTE_FILE)).unwrap(), note_text);
-    assert_eq!(
-        std::fs::read(vault.join("Notes/attachments/plan.pdf")).unwrap(),
-        b"%PDF-1.7"
-    );
+    assert_eq!(std::fs::read(vault.join("attachments/plan.pdf")).unwrap(), b"%PDF-1.7");
     assert_eq!(read_base_copy(&vault, NOTE).unwrap(), base);
 
     // Still to push: the next run tries again.
@@ -721,7 +718,7 @@ fn a_rejected_request_makes_and_tracks_nothing() {
     // The record that was refused says why, not the ones refused with it.
     assert_eq!(
         outcome.message,
-        "Notes/Test Note.md: server rejected the update: BAD_REQUEST (refused by the test server)"
+        "Test Note.md: server rejected the update: BAD_REQUEST (refused by the test server)"
     );
     assert_eq!(result.failures().len(), 1);
 
@@ -746,14 +743,14 @@ fn links_that_cannot_be_attachments_are_still_refused() {
     let server = Arc::new(Server::with_note());
     let original = std::fs::read_to_string(vault.join(NOTE_FILE)).unwrap();
     std::fs::write(dir.path().join("secret.txt"), "outside the vault").unwrap();
-    std::fs::write(vault.join("Notes/beside.txt"), "outside attachments/").unwrap();
+    std::fs::write(vault.join("beside.txt"), "outside attachments/").unwrap();
     attach(&vault, "ok.txt", b"fine");
     attach(&vault, "empty.txt", b"");
-    std::fs::create_dir_all(vault.join("Notes/attachments/sub")).unwrap();
-    std::fs::write(vault.join("Notes/attachments/sub/deep.txt"), "deeper").unwrap();
-    std::os::unix::fs::symlink(dir.path().join("secret.txt"), vault.join("Notes/attachments/link.txt")).unwrap();
-    std::os::unix::fs::symlink("ok.txt", vault.join("Notes/attachments/inside-link.txt")).unwrap();
-    let huge = std::fs::File::create(vault.join("Notes/attachments/huge.zip")).unwrap();
+    std::fs::create_dir_all(vault.join("attachments/sub")).unwrap();
+    std::fs::write(vault.join("attachments/sub/deep.txt"), "deeper").unwrap();
+    std::os::unix::fs::symlink(dir.path().join("secret.txt"), vault.join("attachments/link.txt")).unwrap();
+    std::os::unix::fs::symlink("ok.txt", vault.join("attachments/inside-link.txt")).unwrap();
+    let huge = std::fs::File::create(vault.join("attachments/huge.zip")).unwrap();
     huge.set_len(100 * 1024 * 1024 + 1).unwrap();
 
     let refused = |link: &str| -> String {
@@ -768,7 +765,7 @@ fn links_that_cannot_be_attachments_are_still_refused() {
         assert_nothing_made(&server, &vault);
         reason
     };
-    let restore = " Run \"icloud notes revert Notes/Test Note.md\" to discard your local edit.";
+    let restore = " Run \"icloud notes revert Test Note.md\" to discard your local edit.";
 
     assert_eq!(
         refused("[gone.txt](attachments/gone.txt)"),
@@ -828,8 +825,8 @@ fn links_that_cannot_be_attachments_are_still_refused() {
     assert!(refused("[ok.txt](attachments/ok.txt").contains("isn't written the way this tool writes attachment"));
 
     // The `attachments` directory itself leading out of the vault.
-    std::fs::rename(vault.join("Notes/attachments"), dir.path().join("elsewhere")).unwrap();
-    std::os::unix::fs::symlink(dir.path().join("elsewhere"), vault.join("Notes/attachments")).unwrap();
+    std::fs::rename(vault.join("attachments"), dir.path().join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), vault.join("attachments")).unwrap();
     assert_eq!(refused("[ok.txt](attachments/ok.txt)"), outside("attachments/ok.txt"));
 }
 
@@ -845,7 +842,7 @@ fn a_file_that_is_already_an_attachment_is_not_attached_again() {
     tracked.attachments.get_or_insert_default().insert(
         "ATT-OTHER".into(),
         AttachmentEntry {
-            file: "Notes/attachments/theirs.png".into(),
+            file: "attachments/theirs.png".into(),
             media_record_name: "MEDIA-OTHER".into(),
             media_file_checksum: "x".into(),
             note_record_name: "another-note".into(),
@@ -875,6 +872,7 @@ fn a_shared_note_gets_no_attachment_from_here() {
     let mut folder = shared.folders.as_ref().unwrap()["DefaultFolder-CloudKit"].clone();
     folder.shared_zone_owner = Some("_sharer".into());
     folder.permission = Some("READ_WRITE".into());
+    folder.dir_name = "Shared".into();
     shared.folders.as_mut().unwrap().insert("F-SHARED".into(), folder);
     let note = shared.notes.get_mut(NOTE).unwrap();
     note.shared_zone_owner = Some("_sharer".into());
@@ -902,7 +900,7 @@ fn a_new_note_is_created_with_its_attachments() {
     let server = Arc::new(Server::with_note());
     attach(&vault, "hello.txt", b"hello");
     std::fs::write(
-        vault.join("Notes/Trip.md"),
+        vault.join("Trip.md"),
         "Trip\n\nThe ticket: [hello.txt](attachments/hello.txt)\n",
     )
     .unwrap();
@@ -919,7 +917,7 @@ fn a_new_note_is_created_with_its_attachments() {
     let result = push(&server, &vault);
     assert_eq!(
         result.entries[0].outcome.as_ref().unwrap().message,
-        "Created Notes/Trip.md, with its attachment"
+        "Created Trip.md, with its attachment"
     );
     let modify = server.posts_to("/records/modify");
     assert_eq!(modify.len(), 1);
@@ -952,13 +950,13 @@ fn a_new_note_is_created_with_its_attachments() {
     assert_eq!(slots, [slot(&attachment, "public.plain-text")]);
 
     let after = state(&vault);
-    assert_eq!(after.notes[&note].file, "Notes/Trip.md");
+    assert_eq!(after.notes[&note].file, "Trip.md");
     let tracked = &after.attachments.as_ref().unwrap()[&attachment];
-    assert_eq!(tracked.file, "Notes/attachments/hello.txt");
+    assert_eq!(tracked.file, "attachments/hello.txt");
     assert_eq!(tracked.note_record_name, note);
     assert_eq!(tracked.media_record_name, media);
     assert!(
-        std::fs::read_to_string(vault.join("Notes/Trip.md"))
+        std::fs::read_to_string(vault.join("Trip.md"))
             .unwrap()
             .contains(&format!("apple-note-id: {note}"))
     );
@@ -970,31 +968,27 @@ fn a_new_note_is_created_with_its_attachments() {
         ..Server::with_note()
     });
     attach(&vault, "more.txt", b"more");
-    std::fs::write(
-        vault.join("Notes/Second.md"),
-        "Second\n[more.txt](attachments/more.txt)\n",
-    )
-    .unwrap();
+    std::fs::write(vault.join("Second.md"), "Second\n[more.txt](attachments/more.txt)\n").unwrap();
     let result = push(&refusing, &vault);
     assert_eq!(result.pushed, Some(0));
     assert_eq!(
         result.entries[0].outcome.as_ref().unwrap().message,
-        "Notes/Second.md: server rejected the create: BAD_REQUEST (refused by the test server)"
+        "Second.md: server rejected the create: BAD_REQUEST (refused by the test server)"
     );
     assert_eq!(refusing.records.lock().unwrap().len(), 1);
     let after = state(&vault);
     assert_eq!(after.notes.len(), 2);
     assert_eq!(after.attachments.unwrap().len(), 1);
     assert!(
-        !std::fs::read_to_string(vault.join("Notes/Second.md"))
+        !std::fs::read_to_string(vault.join("Second.md"))
             .unwrap()
             .contains("apple-note-id")
     );
 
     // A new note linking to a file that isn't there is refused before
     // anything is asked of iCloud.
-    std::fs::remove_file(vault.join("Notes/Second.md")).unwrap();
-    std::fs::write(vault.join("Notes/Third.md"), "Third\n[no.txt](attachments/no.txt)\n").unwrap();
+    std::fs::remove_file(vault.join("Second.md")).unwrap();
+    std::fs::write(vault.join("Third.md"), "Third\n[no.txt](attachments/no.txt)\n").unwrap();
     let requests = server.posts.lock().unwrap().len();
     assert_eq!(
         refusal(&preview(&server, &vault)),
@@ -1019,7 +1013,7 @@ fn a_new_note_whose_push_was_killed_keeps_its_attachment_tracked() {
     });
     attach(&vault, "hello.txt", b"hello");
     std::fs::write(
-        vault.join("Notes/Trip.md"),
+        vault.join("Trip.md"),
         "Trip\n\nThe ticket: [hello.txt](attachments/hello.txt)\n",
     )
     .unwrap();
@@ -1043,9 +1037,9 @@ fn a_new_note_whose_push_was_killed_keeps_its_attachment_tracked() {
     assert_eq!(server.posts_to("/records/modify").len(), 1, "nothing more was sent");
     assert_eq!(server.uploads.lock().unwrap().len(), 1);
     let after = state(&vault);
-    assert_eq!(after.notes[&note].file, "Notes/Trip.md");
+    assert_eq!(after.notes[&note].file, "Trip.md");
     let tracked = &after.attachments.as_ref().unwrap()[&attachment];
-    assert_eq!(tracked.file, "Notes/attachments/hello.txt");
+    assert_eq!(tracked.file, "attachments/hello.txt");
     assert_eq!(tracked.note_record_name, note);
     assert_eq!(tracked.media_record_name, media);
     assert!(preview(&server, &vault).entries.is_empty());
@@ -1109,7 +1103,7 @@ fn an_edit_adding_an_attachment_whose_push_was_killed_is_settled_by_the_next_pus
     let after = state(&vault);
     assert!(!after.extra.contains_key("pendingCreates"));
     let tracked = &after.attachments.as_ref().unwrap()[&attachment];
-    assert_eq!(tracked.file, "Notes/attachments/hello.txt");
+    assert_eq!(tracked.file, "attachments/hello.txt");
     assert_eq!(
         (tracked.note_record_name.as_str(), tracked.media_record_name.as_str()),
         (NOTE, media.as_str())
@@ -1121,7 +1115,7 @@ fn an_edit_adding_an_attachment_whose_push_was_killed_is_settled_by_the_next_pus
 
     let pulled = run_pull_with(&serve(&server), &vault, &mut NoProgress, &mut |_| {}).unwrap();
     assert!(pulled.changes.is_empty() && pulled.conflicts.is_empty(), "{pulled:?}");
-    assert_eq!(names_in(&vault, "Notes/attachments"), ["hello.txt"]);
+    assert_eq!(names_in(&vault, "attachments"), ["hello.txt"]);
     assert_eq!(std::fs::read_to_string(vault.join(NOTE_FILE)).unwrap(), edited);
     assert!(preview(&server, &vault).entries.is_empty());
 }
@@ -1149,7 +1143,7 @@ fn a_killed_attachment_edit_followed_by_another_edit_merges_cleanly() {
     );
     let pulled = run_pull_with(&serve(&server), &vault, &mut NoProgress, &mut |_| {}).unwrap();
     assert!(pulled.conflicts.is_empty(), "{pulled:?}");
-    assert_eq!(names_in(&vault, "Notes/attachments"), ["hello.txt"]);
+    assert_eq!(names_in(&vault, "attachments"), ["hello.txt"]);
     let text = std::fs::read_to_string(vault.join(NOTE_FILE)).unwrap();
     assert!(!text.contains("<<<<<<<") && text.contains("# Test Note Two"), "{text}");
     assert_eq!(text.matches("attachments/hello.txt").count(), 1);
@@ -1171,7 +1165,7 @@ fn a_pull_before_the_next_push_leaves_the_new_notes_attachment_as_it_was_made() 
     let server = Arc::new(Server::with_note());
     attach(&vault, "hello.txt", b"hello");
     std::fs::write(
-        vault.join("Notes/Trip.md"),
+        vault.join("Trip.md"),
         "Trip\n\nThe ticket: [hello.txt](attachments/hello.txt)\n",
     )
     .unwrap();
@@ -1182,10 +1176,10 @@ fn a_pull_before_the_next_push_leaves_the_new_notes_attachment_as_it_was_made() 
 
     run_pull_with(&serve(&server), &vault, &mut NoProgress, &mut |_| {}).unwrap();
     let pulled = state(&vault);
-    assert_eq!(pulled.notes[&note].file, "Notes/Trip 2.md");
+    assert_eq!(pulled.notes[&note].file, "Trip 2.md");
     assert_eq!(
         pulled.attachments.as_ref().unwrap()[&attachment].file,
-        "Notes/attachments/hello 2.txt"
+        "attachments/hello 2.txt"
     );
 
     // The preview already shows what the push will do: nothing to send.
@@ -1197,7 +1191,7 @@ fn a_pull_before_the_next_push_leaves_the_new_notes_attachment_as_it_was_made() 
             .all(|e| e.entry.resolution == PlanResolution::Noop),
         "{planned:?}"
     );
-    assert!(vault.join("Notes/Trip 2.md").exists(), "a preview removes nothing");
+    assert!(vault.join("Trip 2.md").exists(), "a preview removes nothing");
 
     let result = push(&server, &vault);
     assert!(result.failures().is_empty(), "{result:?}");
@@ -1211,13 +1205,13 @@ fn a_pull_before_the_next_push_leaves_the_new_notes_attachment_as_it_was_made() 
     assert_eq!(server.posts_to("/records/modify").len(), 1, "nothing more was sent");
     assert_eq!(server.uploads.lock().unwrap().len(), 1);
     let after = state(&vault);
-    assert_eq!(after.notes[&note].file, "Notes/Trip.md");
+    assert_eq!(after.notes[&note].file, "Trip.md");
     assert_eq!(
         after.attachments.as_ref().unwrap()[&attachment].file,
-        "Notes/attachments/hello.txt"
+        "attachments/hello.txt"
     );
-    assert_eq!(names_in(&vault, "Notes/attachments"), ["hello.txt"]);
-    assert!(!vault.join("Notes/Trip 2.md").exists());
+    assert_eq!(names_in(&vault, "attachments"), ["hello.txt"]);
+    assert!(!vault.join("Trip 2.md").exists());
     assert!(preview(&server, &vault).entries.is_empty());
 }
 
@@ -1240,7 +1234,7 @@ fn attached(server: &Arc<Server>, vault: &Path, files: &[(&str, &[u8])]) -> Vec<
     files
         .iter()
         .map(|(name, _)| {
-            let file = format!("Notes/attachments/{name}");
+            let file = format!("attachments/{name}");
             let (attachment, entry) = tracked.iter().find(|(_, entry)| entry.file == file).unwrap();
             (attachment.clone(), entry.media_record_name.clone())
         })
@@ -1319,17 +1313,14 @@ fn a_link_gone_from_the_note_removes_the_attachment_in_one_atomic_request() {
         std::fs::read(vault.join(".icloud-notes/state.json")).unwrap(),
         state_before
     );
-    assert!(exists(&vault, "Notes/attachments/pic.png"));
+    assert!(exists(&vault, "attachments/pic.png"));
 
     let lookups_before = server.posts_to("/records/lookup").len();
     let result = push(&server, &vault);
     assert_eq!(result.pushed, Some(1));
     let outcome = result.entries[0].outcome.as_ref().unwrap();
     assert!(outcome.succeeded, "{outcome:?}");
-    assert_eq!(
-        outcome.message,
-        "Pushed Notes/Test Note.md, without its attachment pic.png"
-    );
+    assert_eq!(outcome.message, "Pushed Test Note.md, without its attachment pic.png");
 
     // Looked up: the note, then the attachment's two records in one lookup.
     let lookups = server.posts_to("/records/lookup");
@@ -1379,7 +1370,7 @@ fn a_link_gone_from_the_note_removes_the_attachment_in_one_atomic_request() {
     let after = state(&vault);
     assert!(after.attachments.unwrap_or_default().is_empty());
     assert_ne!(after.notes[NOTE].record_change_tag, note_tag);
-    assert!(!exists(&vault, "Notes/attachments/pic.png"));
+    assert!(!exists(&vault, "attachments/pic.png"));
     assert_eq!(std::fs::read_to_string(vault.join(NOTE_FILE)).unwrap(), note_text);
     let base = read_base_copy(&vault, NOTE).unwrap().unwrap();
     assert!(base.ends_with("\nFiles:\nThe end.\n"), "{base:?}");
@@ -1403,7 +1394,7 @@ fn a_link_gone_from_the_note_removes_the_attachment_in_one_atomic_request() {
     assert!(summary.changes.is_empty(), "{:?}", summary.changes);
     assert!(summary.conflicts.is_empty() && summary.notices.is_empty());
     assert_eq!(std::fs::read_to_string(vault.join(NOTE_FILE)).unwrap(), note_text);
-    assert!(!exists(&vault, "Notes/attachments/pic.png"));
+    assert!(!exists(&vault, "attachments/pic.png"));
     let pulled = state(&vault);
     assert!(pulled.attachments.clone().unwrap_or_default().is_empty());
     assert_eq!(pulled.sync_token.as_deref(), Some("after-the-push"));
@@ -1433,7 +1424,7 @@ fn a_device_that_pulls_the_removal_loses_the_link_and_the_file() {
     let text = std::fs::read_to_string(other.join(NOTE_FILE)).unwrap();
     assert!(!text.contains("plan.pdf"), "{text}");
     assert_eq!(text, std::fs::read_to_string(vault.join(NOTE_FILE)).unwrap());
-    assert!(!exists(&other, "Notes/attachments/plan.pdf"));
+    assert!(!exists(&other, "attachments/plan.pdf"));
     assert!(state(&other).attachments.unwrap_or_default().is_empty());
 }
 
@@ -1489,7 +1480,7 @@ fn removals_go_up_with_edits_and_additions_and_leave_the_others_in_place() {
     let result = push(&server, &vault);
     assert_eq!(
         result.entries[0].outcome.as_ref().unwrap().message,
-        "Pushed Notes/Test Note.md, with its new attachment, without its attachments one.txt, three.png"
+        "Pushed Test Note.md, with its new attachment, without its attachments one.txt, three.png"
     );
 
     let modify = server.posts_to("/records/modify");
@@ -1538,12 +1529,12 @@ fn removals_go_up_with_edits_and_additions_and_leave_the_others_in_place() {
     let tracked = state(&vault).attachments.unwrap();
     let mut files: Vec<&str> = tracked.values().map(|a| a.file.as_str()).collect();
     files.sort();
-    assert_eq!(files, ["Notes/attachments/four.txt", "Notes/attachments/two.pdf"]);
+    assert_eq!(files, ["attachments/four.txt", "attachments/two.pdf"]);
     assert!(tracked.contains_key(&ids[1].0) && tracked.contains_key(&new_attachment));
-    assert!(!exists(&vault, "Notes/attachments/one.txt"));
-    assert!(!exists(&vault, "Notes/attachments/three.png"));
-    assert!(exists(&vault, "Notes/attachments/two.pdf"));
-    assert!(exists(&vault, "Notes/attachments/four.txt"));
+    assert!(!exists(&vault, "attachments/one.txt"));
+    assert!(!exists(&vault, "attachments/three.png"));
+    assert!(exists(&vault, "attachments/two.pdf"));
+    assert!(exists(&vault, "attachments/four.txt"));
     for (attachment, media) in [&ids[0], &ids[2]] {
         assert_eq!(deleted_field(&server, attachment), 1);
         assert_eq!(deleted_field(&server, media), 1);
@@ -1566,12 +1557,7 @@ fn removals_go_up_with_edits_and_additions_and_leave_the_others_in_place() {
     assert!(text.ends_with("\nFiles, edited:\nThe very end.\n"), "{text:?}");
     assert_eq!(slots, []);
     assert!(state(&vault).attachments.unwrap_or_default().is_empty());
-    assert!(
-        std::fs::read_dir(vault.join("Notes/attachments"))
-            .unwrap()
-            .next()
-            .is_none()
-    );
+    assert!(std::fs::read_dir(vault.join("attachments")).unwrap().next().is_none());
 }
 
 /// A link to the attachment's file that is still in the note, changed or
@@ -1601,7 +1587,7 @@ fn a_link_changed_or_moved_is_still_refused() {
         assert!(reason.contains("put the link back as it was"), "{reason}");
         assert_eq!(server.posts_to("/records/modify").len(), modifies);
         assert_eq!(state(&vault).attachments.unwrap().len(), 2);
-        assert!(exists(&vault, "Notes/attachments/one.txt") && exists(&vault, "Notes/attachments/two.pdf"));
+        assert!(exists(&vault, "attachments/one.txt") && exists(&vault, "attachments/two.pdf"));
     }
 }
 
@@ -1618,6 +1604,7 @@ fn a_shared_note_loses_no_attachment_from_here() {
     let mut folder = shared.folders.as_ref().unwrap()["DefaultFolder-CloudKit"].clone();
     folder.shared_zone_owner = Some("_sharer".into());
     folder.permission = Some("READ_WRITE".into());
+    folder.dir_name = "Shared".into();
     shared.folders.as_mut().unwrap().insert("F-SHARED".into(), folder);
     let note = shared.notes.get_mut(NOTE).unwrap();
     note.shared_zone_owner = Some("_sharer".into());
@@ -1629,14 +1616,14 @@ fn a_shared_note_loses_no_attachment_from_here() {
     assert!(
         reason.starts_with(
             "attachments can't be removed from a shared note from here - remove them in Notes itself. Run \
-             \"icloud notes revert Notes/Test Note.md\""
+             \"icloud notes revert Test Note.md\""
         ),
         "{reason}"
     );
     assert_eq!(server.posts_to("/records/modify").len(), modifies);
     assert_eq!(deleted_field(&server, &ids[0].0), 0);
     assert!(state(&vault).attachments.unwrap().contains_key(&ids[0].0));
-    assert!(exists(&vault, "Notes/attachments/plan.pdf"));
+    assert!(exists(&vault, "attachments/plan.pdf"));
 }
 
 /// `attachments/` is one directory for all the notes of a folder. The
@@ -1654,16 +1641,12 @@ fn a_file_another_note_still_uses_is_kept() {
     );
     // Another note of the folder links to the first file; the second is
     // tracked as another note's attachment as well.
-    std::fs::write(
-        vault.join("Notes/Other.md"),
-        "Other\n\n[see it](attachments/linked.txt)\n",
-    )
-    .unwrap();
+    std::fs::write(vault.join("Other.md"), "Other\n\n[see it](attachments/linked.txt)\n").unwrap();
     let mut tracked = state(&vault);
     tracked.attachments.as_mut().unwrap().insert(
         "ATT-OTHER".into(),
         AttachmentEntry {
-            file: "Notes/attachments/tracked.txt".into(),
+            file: "attachments/tracked.txt".into(),
             media_record_name: "MEDIA-OTHER".into(),
             media_file_checksum: "x".into(),
             note_record_name: "another-note".into(),
@@ -1690,9 +1673,9 @@ fn a_file_another_note_still_uses_is_kept() {
     }
     let after = state(&vault).attachments.unwrap();
     assert_eq!(after.keys().collect::<Vec<_>>(), ["ATT-OTHER"]);
-    assert!(exists(&vault, "Notes/attachments/linked.txt"), "linked from Other.md");
-    assert!(exists(&vault, "Notes/attachments/tracked.txt"), "another attachment's");
-    assert!(!exists(&vault, "Notes/attachments/mine.txt"));
+    assert!(exists(&vault, "attachments/linked.txt"), "linked from Other.md");
+    assert!(exists(&vault, "attachments/tracked.txt"), "another attachment's");
+    assert!(!exists(&vault, "attachments/mine.txt"));
 }
 
 /// iCloud refusing any record of the request, or the request failing,
@@ -1724,7 +1707,7 @@ fn a_removal_that_fails_leaves_state_and_file_alone() {
                 assert!(!outcome.succeeded);
                 assert_eq!(
                     outcome.message,
-                    "Notes/Test Note.md: rejected by the server as a conflicting change (refused by the test \
+                    "Test Note.md: rejected by the server as a conflicting change (refused by the test \
                      server) - run \"pull\" first"
                 );
             }
@@ -1737,10 +1720,7 @@ fn a_removal_that_fails_leaves_state_and_file_alone() {
         assert_eq!(server.note_text(NOTE).1.len(), 1, "the note keeps its attachment");
         assert_eq!(deleted_field(&server, &ids[0].0), 0);
         assert_eq!(deleted_field(&server, &ids[0].1), 0);
-        assert_eq!(
-            std::fs::read(vault.join("Notes/attachments/plan.pdf")).unwrap(),
-            b"%PDF-1.7"
-        );
+        assert_eq!(std::fs::read(vault.join("attachments/plan.pdf")).unwrap(), b"%PDF-1.7");
         assert_eq!(std::fs::read_to_string(vault.join(NOTE_FILE)).unwrap(), note_text);
         assert_eq!(read_base_copy(&vault, NOTE).unwrap(), base);
         let again = preview(&good, &vault);
@@ -1789,7 +1769,7 @@ fn records_that_are_deleted_already_are_not_sent_again() {
     assert_eq!(names, [NOTE, ids[1].0.as_str(), ids[1].1.as_str()]);
     assert_eq!(server.note_text(NOTE).1, []);
     assert!(state(&vault).attachments.unwrap_or_default().is_empty());
-    assert!(!exists(&vault, "Notes/attachments/one.txt") && !exists(&vault, "Notes/attachments/two.txt"));
+    assert!(!exists(&vault, "attachments/one.txt") && !exists(&vault, "attachments/two.txt"));
 }
 
 /// iCloud answering an error for the attachment's record is not iCloud
@@ -1813,7 +1793,7 @@ fn a_removal_whose_lookup_answered_an_error_is_refused() {
         "{reason}"
     );
     assert_eq!(server.posts_to("/records/modify").len(), modifies);
-    assert!(exists(&vault, "Notes/attachments/one.txt"));
+    assert!(exists(&vault, "attachments/one.txt"));
     assert_eq!(state(&vault).attachments.unwrap().len(), 1);
 }
 
@@ -1841,7 +1821,7 @@ fn a_record_that_is_not_this_notes_attachment_is_not_touched() {
         "{reason}"
     );
     assert_eq!(server.posts_to("/records/modify").len(), modifies);
-    assert!(exists(&vault, "Notes/attachments/one.txt"));
+    assert!(exists(&vault, "attachments/one.txt"));
     assert_eq!(state(&vault).attachments.unwrap().len(), 1);
 }
 
@@ -1854,7 +1834,7 @@ fn a_renamed_notes_removal_goes_up_with_its_edit() {
     let server = Arc::new(Server::with_note());
     let ids = attached(&server, &vault, &[("one.txt", b"first")]);
     edit_note(&vault, |text| text.replace("[one.txt](attachments/one.txt)\n", ""));
-    std::fs::rename(vault.join(NOTE_FILE), vault.join("Notes/Renamed.md")).unwrap();
+    std::fs::rename(vault.join(NOTE_FILE), vault.join("Renamed.md")).unwrap();
 
     let result = push(&server, &vault);
     let outcome = result.entries[0].outcome.as_ref().unwrap();
@@ -1868,6 +1848,6 @@ fn a_renamed_notes_removal_goes_up_with_its_edit() {
     assert_eq!(deleted_field(&server, &ids[0].0), 1);
     assert_eq!(deleted_field(&server, &ids[0].1), 1);
     assert!(state(&vault).attachments.unwrap_or_default().is_empty());
-    assert!(!exists(&vault, "Notes/attachments/one.txt"));
+    assert!(!exists(&vault, "attachments/one.txt"));
     assert!(preview(&server, &vault).entries.is_empty());
 }

@@ -4,12 +4,12 @@
   "entries": [
     {
       "kind": "update",
-      "file": "Notes/Test Note.md",
+      "file": "Test Note.md",
       "resolution": "ready",
       "remark": "adds the attachment hello.txt",
       "outcome": {
         "succeeded": true,
-        "message": "Pushed Notes/Test Note.md, with its new attachment"
+        "message": "Pushed Test Note.md, with its new attachment"
       }
     }
   ],

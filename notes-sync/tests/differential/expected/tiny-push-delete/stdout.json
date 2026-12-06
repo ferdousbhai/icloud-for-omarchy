@@ -4,11 +4,11 @@
   "entries": [
     {
       "kind": "delete",
-      "file": "Notes/Test Note.md",
+      "file": "Test Note.md",
       "resolution": "ready",
       "outcome": {
         "succeeded": true,
-        "message": "Moved Notes/Test Note.md to Recently Deleted"
+        "message": "Moved Test Note.md to Recently Deleted"
       }
     }
   ],

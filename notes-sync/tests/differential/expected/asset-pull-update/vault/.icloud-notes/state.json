@@ -22,13 +22,13 @@
   },
   "notes": {
     "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1": {
-      "file": "Notes/Test Note.md",
+      "file": "Test Note.md",
       "recordChangeTag": "25q",
       "modificationDate": 1752564000000,
       "folderRecordName": "DefaultFolder-CloudKit"
     },
     "7c1e2d3f-4a5b-4c6d-8e7f-a0b1c2d3e4f5": {
-      "file": "Notes/Big Note.md",
+      "file": "Big Note.md",
       "recordChangeTag": "30b",
       "modificationDate": 1752600120000,
       "folderRecordName": "DefaultFolder-CloudKit"
@@ -43,7 +43,7 @@
   "folders": {
     "DefaultFolder-CloudKit": {
       "name": "Notes",
-      "dirName": "Notes"
+      "dirName": ""
     }
   },
   "sharerHomes": {

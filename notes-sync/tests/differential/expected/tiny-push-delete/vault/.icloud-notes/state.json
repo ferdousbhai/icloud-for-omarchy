@@ -18,7 +18,7 @@
   "folders": {
     "DefaultFolder-CloudKit": {
       "name": "Notes",
-      "dirName": "Notes"
+      "dirName": ""
     }
   },
   "sharerHomes": {},
@@ -26,7 +26,7 @@
   "tableAttachments": {},
   "trashed": {
     "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1": {
-      "file": "Notes/Test Note.md",
+      "file": "Test Note.md",
       "trashedAt": 1790000000000
     }
   }

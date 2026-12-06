@@ -563,16 +563,20 @@ fn assert_clone_state(value: &Value, file_path: &Path, target_dir: &Path) -> Res
     )?
     .unwrap_or_default();
 
-    // One directory name; the folder is laid out afresh otherwise.
+    // One directory name, or none for the default folder (the vault's top
+    // directory); the folder is laid out afresh otherwise.
     let folders = entries(
         root,
         "folders",
         &fp,
         "folder",
         &[("name", STRING), ("dirName", STRING)],
-        |_, m| {
+        |record_name, m| {
             let dir_name = str_of(m, "dirName");
-            is_single_component(&dir_name).then(|| FolderEntry {
+            let top = dir_name.is_empty()
+                && record_name == crate::doc::encode::DEFAULT_FOLDER_RECORD_NAME
+                && opt_str(m, "sharedZoneOwner").is_none();
+            (top || is_single_component(&dir_name)).then(|| FolderEntry {
                 name: str_of(m, "name"),
                 parent_record_name: opt_str(m, "parentRecordName"),
                 dir_name,

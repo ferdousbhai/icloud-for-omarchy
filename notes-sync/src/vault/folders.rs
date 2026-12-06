@@ -21,6 +21,7 @@ use crate::doc::embeds::{
 };
 use crate::js::{self, posix};
 use crate::md::filename::unique_file_name;
+use crate::md::frontmatter::{SplitOptions, read_note_id, split_frontmatter};
 
 // --- folder reconciliation (pull) ----------------------------------------------
 
@@ -71,6 +72,28 @@ fn move_to_free_name(
     }
 }
 
+/// The name in `to_dir` of the file of the note `record_name` that a run
+/// cut short moved there from where it is tracked: the first of `name` and
+/// the free names after it (`name 2.md`, ...) whose file carries the note's
+/// id. `None` when there is none.
+fn moved_note_file(target_dir: &Path, to_dir: &str, name: &str, record_name: &str) -> Result<Option<String>, Error> {
+    let mut names = HashSet::new();
+    for _ in 0..100 {
+        let candidate = unique_file_name(name, &names);
+        let path = target_dir.join(to_dir).join(&candidate);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let text = read_text(&path)?.unwrap_or_default();
+        let envelope = split_frontmatter(&text, SplitOptions::default());
+        if read_note_id(&envelope.frontmatter).as_deref() == Some(record_name) {
+            return Ok(Some(candidate));
+        }
+        names.insert(candidate);
+    }
+    Ok(None)
+}
+
 /// `reconcileNotePlacements`: move every tracked note (and its attachments)
 /// whose directory no longer matches the layout. Remote wins.
 pub fn reconcile_note_placements(
@@ -113,15 +136,25 @@ pub fn reconcile_note_placements(
         };
         let from_file = entry.file.clone();
         claim_names_on_disk(target_dir, to_dir, used_names_for(&mut claimed_names, to_dir))?;
-        let Some(base_name) = move_to_free_name(
-            target_dir,
-            &from_file,
-            to_dir,
-            posix::basename(&from_file),
-            used_names_for(&mut claimed_names, to_dir),
-            &mut |_| Ok(()),
-        )?
-        else {
+        // A run cut short after the move, before it saved the state, left
+        // the file where it was going: under its name or a free one there.
+        let already = if target_dir.join(&from_file).exists() {
+            None
+        } else {
+            moved_note_file(target_dir, to_dir, posix::basename(&from_file), record_name)?
+        };
+        let moved = match already {
+            Some(name) => Some(name),
+            None => move_to_free_name(
+                target_dir,
+                &from_file,
+                to_dir,
+                posix::basename(&from_file),
+                used_names_for(&mut claimed_names, to_dir),
+                &mut |_| Ok(()),
+            )?,
+        };
+        let Some(base_name) = moved else {
             used_names_for(&mut claimed_names, &note_dir_of(&from_file)).insert(posix::basename(&from_file).to_owned());
             continue;
         };
@@ -132,38 +165,13 @@ pub fn reconcile_note_placements(
             to: to_file.clone(),
         });
 
-        let attachment_names: Vec<String> = attachments
-            .iter()
-            .filter(|(_, a)| a.note_record_name == *record_name)
-            .map(|(k, _)| k.clone())
-            .collect();
-        let to_attachments = posix::join(&[to_dir, "attachments"]);
-        if !attachment_names.is_empty() {
-            // What is in the target's `attachments/` stays: a file no note
-            // tracks (put there to be attached), or one of a note that is
-            // itself still to move out.
-            claim_names_on_disk(
-                target_dir,
-                &to_attachments,
-                used_names_for(&mut claimed_attachment_names, to_dir),
-            )?;
-        }
-        for attachment_record_name in attachment_names {
-            let attachment = attachments[&attachment_record_name].clone();
-            let old_base = posix::basename(&attachment.file).to_owned();
-            let Some(new_base) = move_to_free_name(
-                target_dir,
-                &attachment.file,
-                &to_attachments,
-                &old_base,
-                used_names_for(&mut claimed_attachment_names, to_dir),
-                &mut links_follow(target_dir, &to_file, record_name, &old_base, attachments)?,
-            )?
-            else {
-                continue;
-            };
-            attachments[&attachment_record_name].file = posix::join(&[&to_attachments, &new_base]);
-        }
+        relocate_note_attachments_among(
+            target_dir,
+            record_name,
+            &to_file,
+            attachments,
+            used_names_for(&mut claimed_attachment_names, to_dir),
+        )?;
     }
     Ok(relocations)
 }

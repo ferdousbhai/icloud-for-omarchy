@@ -436,7 +436,7 @@ fn a_pull_adopts_the_files_an_earlier_pull_left_untracked() {
 
 /// Every file under `Notes/attachments`, sorted.
 fn attachment_files(vault: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(vault.join("Notes/attachments"))
+    let mut names: Vec<String> = std::fs::read_dir(vault.join("attachments"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
@@ -458,8 +458,8 @@ fn a_download_never_replaces_an_untracked_file_in_attachments() {
         &CloneOptions::default(),
     )
     .unwrap();
-    std::fs::create_dir_all(vault.join("Notes/attachments")).unwrap();
-    let mine = vault.join("Notes/attachments/_7130093.jpeg");
+    std::fs::create_dir_all(vault.join("attachments")).unwrap();
+    let mine = vault.join("attachments/_7130093.jpeg");
     std::fs::write(&mine, b"my own picture, to be attached").unwrap();
 
     pull(&vault, cassette("attach-clone.json"), dir.path().join("pull.json")).unwrap();
@@ -471,7 +471,7 @@ fn a_download_never_replaces_an_untracked_file_in_attachments() {
         .into_values()
         .find(|a| a.note_record_name == IMAGE_NOTE)
         .unwrap();
-    assert_eq!(image.file, "Notes/attachments/_7130093 2.jpeg");
+    assert_eq!(image.file, "attachments/_7130093 2.jpeg");
     assert!(vault.join(&image.file).exists());
 }
 

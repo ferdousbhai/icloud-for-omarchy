@@ -11,7 +11,7 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 const RECORD: &str = "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1";
-const FILE: &str = "Notes/Test Note.md";
+const FILE: &str = "Test Note.md";
 
 fn differential() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differential")
@@ -206,7 +206,7 @@ fn pull_merges_a_remote_edit_into_a_renamed_file_and_the_move_still_pairs() {
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
-    let renamed = "Notes/Renamed.md";
+    let renamed = "Renamed.md";
     let original = std::fs::read_to_string(vault.join(FILE)).unwrap();
     std::fs::write(vault.join(renamed), original).unwrap();
     std::fs::remove_file(vault.join(FILE)).unwrap();
@@ -257,7 +257,7 @@ fn pull_does_not_take_a_syncthing_conflict_copy_for_a_moved_note() {
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
     // The note's file is gone, and a conflict copy of it (same id) is there.
-    let copy = "Notes/Test Note.sync-conflict-20261114-103000-ABCDEFG.md";
+    let copy = "Test Note.sync-conflict-20261114-103000-ABCDEFG.md";
     let original = std::fs::read_to_string(vault.join(FILE)).unwrap();
     assert!(original.contains(RECORD), "the file carries the note's id");
     std::fs::write(vault.join(copy), &original).unwrap();
@@ -284,7 +284,7 @@ fn pull_never_overwrites_an_untracked_file_with_the_same_name() {
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
     let mine = "# Fresh\nMy own note, not pushed yet.";
-    std::fs::write(vault.join("Notes/Fresh.md"), mine).unwrap();
+    std::fs::write(vault.join("Fresh.md"), mine).unwrap();
 
     // The phone made a note called "Fresh" too.
     let (code, stdout, stderr) = run(
@@ -294,12 +294,12 @@ fn pull_never_overwrites_an_untracked_file_with_the_same_name() {
     );
     assert_eq!(code, 0, "{stdout}\n{stderr}");
     assert_eq!(stdout["added"], 1, "{stdout}");
-    assert_eq!(std::fs::read_to_string(vault.join("Notes/Fresh.md")).unwrap(), mine);
-    let theirs = std::fs::read_to_string(vault.join("Notes/Fresh 2.md")).unwrap();
+    assert_eq!(std::fs::read_to_string(vault.join("Fresh.md")).unwrap(), mine);
+    let theirs = std::fs::read_to_string(vault.join("Fresh 2.md")).unwrap();
     assert!(theirs.contains("A note made locally."), "{theirs}");
     assert_eq!(
         state(&vault)["notes"]["5f1d0c3a-7b2e-4c9a-9e61-2b8d4a6c0f17"]["file"],
-        "Notes/Fresh 2.md"
+        "Fresh 2.md"
     );
 }
 
@@ -430,7 +430,7 @@ fn a_rename_with_an_edit_goes_up_in_one_push() {
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
     let original = std::fs::read_to_string(vault.join(FILE)).unwrap();
-    let renamed = "Notes/Renamed.md";
+    let renamed = "Renamed.md";
     std::fs::write(vault.join(renamed), format!("{original}\n\nA line added here.")).unwrap();
     std::fs::remove_file(vault.join(FILE)).unwrap();
 
@@ -463,7 +463,7 @@ fn several_deletes_go_up_in_one_request() {
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
     // A second tracked note, a copy of the first under another record name.
-    let second = "Notes/Second.md";
+    let second = "Second.md";
     let other = "11111111-2222-3333-4444-555555555555";
     let mut state_json = state(&vault);
     let mut entry = state_json["notes"][RECORD].clone();
@@ -590,7 +590,7 @@ fn a_note_deleted_remotely_and_only_renamed_here_is_removed() {
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
-    let renamed = "Notes/Renamed.md";
+    let renamed = "Renamed.md";
     std::fs::rename(vault.join(FILE), vault.join(renamed)).unwrap();
 
     let (code, stdout, stderr) = run(
@@ -620,7 +620,7 @@ fn a_note_deleted_remotely_and_renamed_and_edited_here_is_kept_as_a_new_note() {
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
-    let renamed = "Notes/Renamed.md";
+    let renamed = "Renamed.md";
     let edited = std::fs::read_to_string(vault.join(FILE)).unwrap() + "\nA line added here.\n";
     std::fs::write(vault.join(renamed), edited).unwrap();
     std::fs::remove_file(vault.join(FILE)).unwrap();
@@ -752,12 +752,12 @@ fn a_pull_forgets_base_copies_and_kept_copies_no_file_carries() {
     std::fs::write(base.join(format!(".{GONE}.sent")), "Gone\n").unwrap();
     std::fs::write(base.join(format!("{LEFT}.md")), "Left\n").unwrap();
     std::fs::write(
-        vault.join("Notes/Left.md"),
+        vault.join("Left.md"),
         format!("---\napple-note-id: {LEFT}\n---\n\nLeft\nedited here\n"),
     )
     .unwrap();
     std::fs::write(
-        vault.join("Notes/Kept.md"),
+        vault.join("Kept.md"),
         format!("---\napple-note-id: {KEPT}\n---\n\nKept\n"),
     )
     .unwrap();

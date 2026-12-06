@@ -1348,7 +1348,7 @@ impl Ui {
     }
 
     /// Opens the note whose id is `path`, its path in the vault
-    /// (`Notes/Groceries.md`, as `icloud notes list` gives it): what
+    /// (`Groceries.md`, `Trips/Kyoto.md`, as `icloud notes list` gives it): what
     /// `icloud notes open ID` asks for. The vault is read again first, for a
     /// note written since. False when there is no such note, or edits that
     /// cannot be saved yet keep the open one.

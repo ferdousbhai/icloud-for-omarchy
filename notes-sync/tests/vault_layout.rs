@@ -6,6 +6,7 @@ use icloud_notes_sync::cloudkit::{CloudKitRecord, FieldValue, Participant};
 use icloud_notes_sync::vault::layout::{
     FolderInfo, FolderTree, NotePlacement, PreviousLayout, SharedZoneRecords, build_folder_tree, build_vault_layout,
     decode_folder_record, expected_note_dir, note_dir_of, place_note, sanitize_folder_dir_name, sharer_display_name,
+    state_dir_index,
 };
 use icloud_notes_sync::vault::state::{FolderEntry, NoteEntry, SharerHomeEntry};
 use indexmap::IndexMap;
@@ -353,7 +354,7 @@ fn prev<'a>(
 #[test]
 fn build_vault_layout_maps_own_folders_to_nested_dirs() {
     let layout = build_vault_layout(&own_records(), &[], PreviousLayout::default());
-    assert_eq!(layout.folder_dirs["DefaultFolder-CloudKit"], "Notes");
+    assert_eq!(layout.folder_dirs["DefaultFolder-CloudKit"], "");
     assert_eq!(layout.folder_dirs["F-DESSERTS"], "Recipes/Desserts");
     assert_eq!(
         layout.state_folders["F-DESSERTS"],
@@ -578,12 +579,54 @@ fn place_note_puts_own_note_in_folder() {
 }
 
 #[test]
+fn the_default_folder_is_the_vault_top_and_a_folder_in_it_sits_beside_the_others() {
+    let mut records = own_records();
+    records.push(folder_record("F-INSIDE", "Recipes", Some("DefaultFolder-CloudKit")));
+    records.push(folder_record("F-NOTES", "Notes", None));
+    // The default folder's directory up to 0.17 is not kept.
+    let f = folders(&[("DefaultFolder-CloudKit", FolderEntry::new("Notes", "Notes"))]);
+    let h = IndexMap::new();
+    let layout = build_vault_layout(&records, &[], prev(&f, &h));
+    assert_eq!(layout.folder_dirs["DefaultFolder-CloudKit"], "");
+    assert_eq!(
+        layout.state_folders["DefaultFolder-CloudKit"],
+        FolderEntry::new("Notes", "")
+    );
+    assert_eq!(layout.folder_dirs["F-NOTES"], "Notes");
+    // Named among the top-level directories (in title, then record name
+    // order), its parent kept.
+    assert_eq!(layout.folder_dirs["F-INSIDE"], "Recipes");
+    assert_eq!(layout.folder_dirs["F-RECIPES"], "Recipes 2");
+    assert_eq!(
+        layout.state_folders["F-INSIDE"].parent_record_name.as_deref(),
+        Some("DefaultFolder-CloudKit")
+    );
+    assert_eq!(
+        place_note(&layout, &note_record("N1", Some("DefaultFolder-CloudKit")), None),
+        NotePlacement {
+            dir: "".into(),
+            folder_record_name: Some("DefaultFolder-CloudKit".into()),
+        }
+    );
+    // And the state carried forward resolves them to the same directories.
+    let index = state_dir_index(prev(&layout.state_folders, &h));
+    assert_eq!(
+        index.get("Recipes").and_then(|i| i.folder_record_name()),
+        Some("F-INSIDE")
+    );
+    assert_eq!(
+        index.get("").and_then(|i| i.folder_record_name()),
+        Some("DefaultFolder-CloudKit")
+    );
+}
+
+#[test]
 fn place_note_falls_back_to_default_folder() {
     let layout = build_vault_layout(&own_records(), &[], PreviousLayout::default());
     assert_eq!(
         place_note(&layout, &note_record("N1", Some("F-UNKNOWN")), None),
         NotePlacement {
-            dir: "Notes".into(),
+            dir: "".into(),
             folder_record_name: None,
         }
     );
@@ -707,7 +750,7 @@ fn a_shared_folder_never_takes_an_own_folders_entry() {
         layout.state_folders["F-RECIPES"],
         FolderEntry::new("Recipes", "My Recipes")
     );
-    assert_eq!(layout.folder_dirs["DefaultFolder-CloudKit"], "Notes");
+    assert_eq!(layout.folder_dirs["DefaultFolder-CloudKit"], "");
     assert_eq!(layout.state_folders["DefaultFolder-CloudKit"].shared_zone_owner, None);
     assert!(!layout.folder_dirs.contains_key("TrashFolder-CloudKit"));
     // The sharer's folder whose parent was refused sits at the top of their area.
@@ -732,11 +775,11 @@ fn an_own_note_never_goes_in_a_sharers_folder() {
     assert_eq!(
         place_note(&layout, &note_record("N1", Some("F-SHARED")), None),
         NotePlacement {
-            dir: "Notes".into(),
+            dir: "".into(),
             folder_record_name: None,
         }
     );
     let mut entry = NoteEntry::new("Pat/Shared Recipes/Pie.md", "1a", 1);
     entry.folder_record_name = Some("F-SHARED".into());
-    assert_eq!(expected_note_dir(&layout, &entry).as_deref(), Some("Notes"));
+    assert_eq!(expected_note_dir(&layout, &entry).as_deref(), Some(""));
 }

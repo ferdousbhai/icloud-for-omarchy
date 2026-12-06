@@ -11,7 +11,7 @@ pub struct Spec {
     pub max_args: usize,
 }
 
-// NOTE is a note's vault-relative path ("Notes/Groceries.md", .md optional),
+// NOTE is a note's vault-relative path ("Groceries.md", "Trips/Kyoto.md", .md optional),
 // its apple-note-id, or its title (ignoring case) when exactly one note has it.
 pub const SPECS: [Spec; 27] = [
     Spec {

@@ -4,11 +4,11 @@
   "entries": [
     {
       "kind": "update",
-      "file": "Notes/Big Note.md",
+      "file": "Big Note.md",
       "resolution": "ready",
       "outcome": {
         "succeeded": true,
-        "message": "Pushed Notes/Big Note.md"
+        "message": "Pushed Big Note.md"
       }
     }
   ],

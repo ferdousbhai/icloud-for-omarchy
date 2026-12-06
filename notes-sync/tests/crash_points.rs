@@ -1325,6 +1325,86 @@ fn a_pull_that_moves_notes_cut_short_anywhere_is_finished_by_the_next_run() {
     crash_everywhere(&start, "pull", &[Then::Again, Then::Sync]);
 }
 
+/// The vault as 0.17 and earlier laid it out: the default folder's notes in
+/// `Notes/` (with its `attachments/`), not at the top. Then, before the
+/// upgrade, a note made in `Notes/` and not pushed yet, and at the top a
+/// note file and a file in `attachments/` named like ones of the default
+/// folder's: the pull after the upgrade moves the notes up, and nothing is
+/// written over, lost or made twice however it is cut short.
+fn default_folder_in_notes_dir() -> Start {
+    let mut start = cloned(4);
+    let vault = start.place.vault.clone();
+    let mut state = read_clone_state(&vault).unwrap().unwrap();
+    std::fs::create_dir(vault.join("Notes")).unwrap();
+    for entry in state.notes.values_mut().filter(|e| !e.file.contains('/')) {
+        std::fs::rename(vault.join(&entry.file), vault.join("Notes").join(&entry.file)).unwrap();
+        entry.file = format!("Notes/{}", entry.file);
+    }
+    std::fs::rename(vault.join("attachments"), vault.join("Notes/attachments")).unwrap();
+    for entry in state.attachments.as_mut().unwrap().values_mut() {
+        if entry.file.starts_with("attachments/") {
+            entry.file = format!("Notes/{}", entry.file);
+        }
+    }
+    state.folders.as_mut().unwrap()[DEFAULT_FOLDER].dir_name = "Notes".into();
+    icloud_notes_sync::vault::state::write_clone_state(&vault, &state).unwrap();
+
+    std::fs::write(vault.join("Notes/Draft.md"), "Draft\n\nwritten before the upgrade\n").unwrap();
+    let extra = state
+        .notes
+        .values()
+        .map(|e| e.file.clone())
+        .find(|f| f.starts_with("Notes/Extra"))
+        .unwrap();
+    let lookalike = extra.trim_start_matches("Notes/").to_owned();
+    std::fs::write(vault.join(&lookalike), "Lookalike\n\nmine, at the top\n").unwrap();
+    let (photo_name, _) = photo(&start.zone);
+    std::fs::create_dir(vault.join("attachments")).unwrap();
+    std::fs::write(vault.join("attachments").join(photo_name), b"my own picture").unwrap();
+    let expect = &mut start.expect;
+    expect.new_notes = 2;
+    expect
+        .edits
+        .push(("Draft.md".into(), "written before the upgrade".into()));
+    expect.edits.push((lookalike, "mine, at the top".into()));
+    start
+}
+
+#[test]
+fn a_pull_moving_the_default_folder_to_the_top_cut_short_anywhere_is_finished_by_the_next_run() {
+    let start = default_folder_in_notes_dir();
+    crash_everywhere(&start, "pull", &[Then::Again, Then::Sync]);
+
+    let fake = Fake::start(start.zone.clone());
+    let place = Place::copy_of(&start.place);
+    succeeded(&run(&fake, &place, "pull", &Crash::default()), "pull");
+    let vault = &place.vault;
+    let state = read_clone_state(vault).unwrap().unwrap();
+    assert_eq!(state.folders.as_ref().unwrap()[DEFAULT_FOLDER].dir_name, "");
+    assert!(!vault.join("Notes").exists());
+    assert!(state.notes.values().all(|e| !e.file.starts_with("Notes/")));
+    // The file at the top keeps its name; the default folder's note beside it
+    // takes the next one.
+    let (photo_name, bytes) = photo(&start.zone);
+    assert_eq!(
+        std::fs::read(vault.join("attachments").join(&photo_name)).unwrap(),
+        b"my own picture"
+    );
+    let photo_note = &state.notes["a1b2c3d4-0000-4000-8000-00000000196e"].file;
+    let moved = state
+        .attachments
+        .as_ref()
+        .unwrap()
+        .values()
+        .find(|a| std::fs::read(vault.join(&a.file)).is_ok_and(|b| b == bytes))
+        .unwrap();
+    assert_ne!(moved.file, format!("attachments/{photo_name}"));
+    let link = moved.file.replace(' ', "%20");
+    let text = std::fs::read_to_string(vault.join(photo_note)).unwrap();
+    assert!(text.contains(&link) || text.contains(&moved.file), "{text}");
+    assert!(vault.join("Draft.md").is_file());
+}
+
 /// What the user did in the vault: three new notes (one with a new
 /// attachment, one in a new folder), an edit, an edit that adds an
 /// attachment, a deleted note, a note moved to another folder, a removed
@@ -1343,13 +1423,13 @@ fn changed_here(start: &mut Start) {
         std::fs::write(vault.join(file), text.replacen(old, new, 1)).unwrap();
     };
     let expect = &mut start.expect;
-    write("Notes/Fresh.md", "Fresh\n\nmade here\n");
-    write("Notes/attachments/plan.txt", "the plan\n");
-    write("Notes/With file.md", "With file\n\n[plan.txt](attachments/plan.txt)\n");
+    write("Fresh.md", "Fresh\n\nmade here\n");
+    write("attachments/plan.txt", "the plan\n");
+    write("With file.md", "With file\n\n[plan.txt](attachments/plan.txt)\n");
     write("Projects/Kickoff.md", "Kickoff\n\nin a new folder\n");
     expect.new_notes = 3;
     expect.new_folders = 1;
-    expect.edits.push(("Notes/Fresh.md".into(), "made here".into()));
+    expect.edits.push(("Fresh.md".into(), "made here".into()));
     expect
         .edits
         .push(("Projects/Kickoff.md".into(), "in a new folder".into()));
@@ -1359,8 +1439,8 @@ fn changed_here(start: &mut Start) {
     expect.edits.push((edited, "typed here".into()));
 
     let gains = tracked_file(place, "E0000000-0000-4000-8000-000000000005");
-    let dir = Path::new(&gains).parent().unwrap().to_string_lossy().into_owned();
-    write(&format!("{dir}/attachments/extra.txt"), "an extra file\n");
+    let dir = Path::new(&gains).parent().unwrap();
+    write(&dir.join("attachments/extra.txt").to_string_lossy(), "an extra file\n");
     edit(
         &gains,
         "line of note 5",
@@ -1756,7 +1836,7 @@ fn a_note_deleted_in_icloud_takes_its_photo_along_from_its_folder_renamed_here()
 fn photo_moved_beside_its_note_with_a_download_in_flight(deleted: bool) {
     const PHOTO_NOTE: &str = "a1b2c3d4-0000-4000-8000-00000000196e";
     const CALL_NOTE: &str = "a1b2c3d4-0000-4000-8000-00000000a0d1";
-    const MOVED: &str = "Notes/Photo here.md";
+    const MOVED: &str = "Photo here.md";
     let mut zone = same_attachment_names();
     let mut photo_note = zone.live(PHOTO_NOTE).unwrap().clone();
     let reference = json!({ "recordName": WORK_FOLDER, "action": "VALIDATE", "zoneID": { "zoneName": "Notes" } });
@@ -1770,7 +1850,7 @@ fn photo_moved_beside_its_note_with_a_download_in_flight(deleted: bool) {
     let (photo_name, photo_bytes) = photo(&start.zone);
     let vault = start.place.vault.clone();
     std::fs::rename(vault.join(&file), vault.join(MOVED)).unwrap();
-    assert!(!vault.join("Notes/attachments").join(&photo_name).exists());
+    assert!(!vault.join("attachments").join(&photo_name).exists());
     let zone = &mut start.zone;
     let call_note = zone.records[CALL_NOTE].record.clone();
     zone.put(call_note);
@@ -1816,7 +1896,7 @@ fn photo_moved_beside_its_note_with_a_download_in_flight(deleted: bool) {
             .split(')')
             .next()
             .unwrap();
-        format!("Notes/attachments/{}", link.replace("%20", " "))
+        format!("attachments/{}", link.replace("%20", " "))
     } else {
         of(PHOTO_NOTE)
     };
@@ -2235,14 +2315,14 @@ fn a_clone_never_replaces_a_file_in_attachments_that_is_not_the_attachment() {
     let (name, _) = photo(&zone);
     let fake = Fake::start(zone);
     let place = Place::new();
-    let mine = place.vault.join("Notes/attachments").join(&name);
+    let mine = place.vault.join("attachments").join(&name);
     std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
     std::fs::write(&mine, b"my own picture").unwrap();
     succeeded(&run(&fake, &place, "clone", &Crash::default()), "clone");
     assert_eq!(std::fs::read(&mine).unwrap(), b"my own picture");
     let state = read_clone_state(&place.vault).unwrap().unwrap();
     let entry = &state.attachments.unwrap()["7ED80274-4400-4C02-87EA-F542F056FF02"];
-    assert_eq!(entry.file, "Notes/attachments/_7130093 2.jpeg");
+    assert_eq!(entry.file, "attachments/_7130093 2.jpeg");
     let (_, bytes) = photo(&fake.zone());
     assert_eq!(std::fs::read(place.vault.join(&entry.file)).unwrap(), bytes);
 }
@@ -2256,14 +2336,14 @@ fn a_clone_takes_a_file_in_attachments_that_is_the_attachment_for_it() {
     let (name, bytes) = photo(&zone);
     let fake = Fake::start(zone);
     let place = Place::new();
-    let left = place.vault.join("Notes/attachments").join(&name);
+    let left = place.vault.join("attachments").join(&name);
     std::fs::create_dir_all(left.parent().unwrap()).unwrap();
     std::fs::write(&left, &bytes).unwrap();
     succeeded(&run(&fake, &place, "clone", &Crash::default()), "clone");
     let state = read_clone_state(&place.vault).unwrap().unwrap();
     let entry = &state.attachments.unwrap()["7ED80274-4400-4C02-87EA-F542F056FF02"];
-    assert_eq!(entry.file, format!("Notes/attachments/{name}"));
-    assert!(!place.vault.join("Notes/attachments/_7130093 2.jpeg").exists());
+    assert_eq!(entry.file, format!("attachments/{name}"));
+    assert!(!place.vault.join("attachments/_7130093 2.jpeg").exists());
 }
 
 /// The account with the recording's file given the photo's name: two
@@ -2415,11 +2495,11 @@ fn retitled_both_sides() -> Start {
     let mut start = cloned_by(account(8), "clone-filename");
     let vault = start.place.vault.clone();
     let rename = |from: &str, to: &str| std::fs::rename(vault.join(from), vault.join(to)).unwrap();
-    rename("Notes/Extra 1.md", "Notes/Extra one.md");
-    rename("Notes/Extra 7.md", "Notes/Extra seven.md");
-    let text = std::fs::read_to_string(vault.join("Notes/Extra 5.md")).unwrap();
+    rename("Extra 1.md", "Extra one.md");
+    rename("Extra 7.md", "Extra seven.md");
+    let text = std::fs::read_to_string(vault.join("Extra 5.md")).unwrap();
     std::fs::write(
-        vault.join("Notes/Extra 5.md"),
+        vault.join("Extra 5.md"),
         text.replacen("line of note 5", "line of note 5, typed here", 1),
     )
     .unwrap();
@@ -2438,15 +2518,15 @@ fn retitled_both_sides() -> Start {
     }
     let expect = &mut start.expect;
     for (file, title) in [
-        ("Notes/Extra one.md", "Extra one"),
-        ("Notes/Extra four.md", "Extra four"),
-        ("Notes/Extra five.md", "Extra five"),
-        ("Notes/Extra seven.md", "Extra seven"),
+        ("Extra one.md", "Extra one"),
+        ("Extra four.md", "Extra four"),
+        ("Extra five.md", "Extra five"),
+        ("Extra seven.md", "Extra seven"),
     ] {
         expect.titles.push((file.into(), title.into()));
     }
-    expect.edits.push(("Notes/Extra five.md".into(), "typed here".into()));
-    expect.edits.push(("Notes/Extra seven.md".into(), "remote line".into()));
+    expect.edits.push(("Extra five.md".into(), "typed here".into()));
+    expect.edits.push(("Extra seven.md".into(), "remote line".into()));
     start
 }
 
@@ -2467,11 +2547,11 @@ fn a_note_retitled_in_icloud_and_edited_here_takes_the_new_title_as_its_file_nam
     succeeded(&run(&fake, &place, "push", &Crash::default()), "push");
     assert_eq!(
         tracked_file(&place, "E0000000-0000-4000-8000-000000000005"),
-        "Notes/Extra five.md"
+        "Extra five.md"
     );
-    let text = std::fs::read_to_string(place.vault.join("Notes/Extra five.md")).unwrap();
+    let text = std::fs::read_to_string(place.vault.join("Extra five.md")).unwrap();
     assert!(text.contains("typed here"), "{text}");
-    assert!(!place.vault.join("Notes/Extra 5.md").exists());
+    assert!(!place.vault.join("Extra 5.md").exists());
     let record = fake
         .zone()
         .live("E0000000-0000-4000-8000-000000000005")
@@ -2676,18 +2756,18 @@ fn a_note_renamed_here_and_edited_in_icloud_is_moved_and_merged_in_one_sync() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|e| e["file"] == "Notes/Extra seven.md" && e["resolution"] == "conflict");
+        .any(|e| e["file"] == "Extra seven.md" && e["resolution"] == "conflict");
     assert!(refused, "{}", says(&pushed));
 
     let fake = Fake::start(start.zone.clone());
     let place = Place::copy_of(&start.place);
     let synced = run(&fake, &place, "sync", &Crash::default());
     succeeded(&synced, "sync");
-    assert_eq!(tracked_file(&place, id), "Notes/Extra seven.md", "{}", says(&synced));
+    assert_eq!(tracked_file(&place, id), "Extra seven.md", "{}", says(&synced));
     let record = fake.zone().live(id).unwrap().clone();
     assert!(body_of(&record).starts_with("Extra seven\n"), "{}", body_of(&record));
     assert!(body_of(&record).contains("remote line"));
-    let text = std::fs::read_to_string(place.vault.join("Notes/Extra seven.md")).unwrap();
+    let text = std::fs::read_to_string(place.vault.join("Extra seven.md")).unwrap();
     assert!(text.contains("remote line"), "{text}");
 }
 
@@ -2699,19 +2779,19 @@ fn a_sync_that_pushes_twice_lists_each_refusal_once() {
     let start = retitled_both_sides();
     let fake = Fake::start(start.zone.clone());
     let place = Place::copy_of(&start.place);
-    let file = place.vault.join("Notes/Extra 2.md");
+    let file = place.vault.join("Extra 2.md");
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, text + "<<<<<<< ours\nmine\n=======\ntheirs\n>>>>>>> theirs\n").unwrap();
     let synced = run(&fake, &place, "sync", &Crash::default());
     let result: Value = serde_json::from_slice(&synced.stdout).unwrap();
     let push = &result["data"]["push"]["result"];
     let entries = push["entries"].as_array().unwrap();
-    let refused: Vec<&Value> = entries.iter().filter(|e| e["file"] == "Notes/Extra 2.md").collect();
+    let refused: Vec<&Value> = entries.iter().filter(|e| e["file"] == "Extra 2.md").collect();
     assert_eq!(refused.len(), 1, "{}", says(&synced));
     assert!(
         entries
             .iter()
-            .any(|e| e["file"] == "Notes/Extra seven.md" && e["resolution"] == "ready"),
+            .any(|e| e["file"] == "Extra seven.md" && e["resolution"] == "ready"),
         "{}",
         says(&synced)
     );
@@ -2757,15 +2837,15 @@ fn a_push_cut_short_before_more_was_typed_here_is_finished_by_the_next_run() {
     let mut start = cloned(9);
     changed_here(&mut start);
     let edited = tracked_file(&start.place, "E0000000-0000-4000-8000-000000000001");
-    assert_eq!(edited, "Notes/Extra 1.md");
+    assert_eq!(edited, "Extra 1.md");
     fn type_more(vault: &Path) {
-        for file in ["Notes/Fresh.md", "Notes/Extra 1.md"] {
+        for file in ["Fresh.md", "Extra 1.md"] {
             let text = std::fs::read_to_string(vault.join(file)).unwrap();
             std::fs::write(vault.join(file), text + "\ntyped after the push\n").unwrap();
         }
     }
     start.expect.between_here = Some(type_more);
-    for file in ["Notes/Fresh.md", "Notes/Extra 1.md"] {
+    for file in ["Fresh.md", "Extra 1.md"] {
         start.expect.edits.push((file.into(), "typed after the push".into()));
     }
     crash_everywhere(&start, "push", &[Then::Again, Then::Sync, Then::Pull]);
@@ -2910,14 +2990,14 @@ fn a_pull_cut_short_before_a_note_it_wrote_was_edited_on_the_phone_is_finished_b
 fn a_file_a_pull_cut_short_wrote_and_edited_here_since_is_kept_when_its_note_is_deleted() {
     let mut start = deleted_while_pulled();
     fn type_here(vault: &Path) {
-        let file = vault.join("Notes/Twin 2.md");
+        let file = vault.join("Twin 2.md");
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("written on the phone, 1"), "{text}");
         std::fs::write(&file, text + "\ntyped here\n").unwrap();
     }
     start.expect.between_here = Some(type_here);
     start.expect.new_notes = 1;
-    start.expect.edits.push(("Notes/Twin 2.md".into(), "typed here".into()));
+    start.expect.edits.push(("Twin 2.md".into(), "typed here".into()));
     for then in [Then::Again, Then::Sync] {
         one_case(
             &start,
@@ -2938,7 +3018,7 @@ fn a_file_a_pull_cut_short_wrote_and_edited_here_since_is_kept_when_its_note_is_
 fn two_untouched_copies_of_a_file_a_pull_cut_short_wrote_for_a_deleted_note_both_go() {
     let mut start = deleted_while_pulled();
     fn copy_here(vault: &Path) {
-        std::fs::copy(vault.join("Notes/Twin 2.md"), vault.join("Notes/Twin copy.md")).unwrap();
+        std::fs::copy(vault.join("Twin 2.md"), vault.join("Twin copy.md")).unwrap();
     }
     start.expect.between_here = Some(copy_here);
     for then in [Then::Again, Then::Sync] {
@@ -2950,8 +3030,8 @@ fn two_untouched_copies_of_a_file_a_pull_cut_short_wrote_for_a_deleted_note_both
             then,
             &format!("pull killed after the deleted note's file, copied, then {then:?}"),
         );
-        assert!(!place.vault.join("Notes/Twin copy.md").exists());
-        assert!(!place.vault.join("Notes/Twin 2.md").exists());
+        assert!(!place.vault.join("Twin copy.md").exists());
+        assert!(!place.vault.join("Twin 2.md").exists());
     }
 }
 
@@ -2997,12 +3077,12 @@ fn a_sync_whose_second_push_fails_keeps_what_the_first_one_did() {
     assert!(
         entries
             .iter()
-            .any(|e| e["file"] == "Notes/Extra one.md" && e["outcome"]["succeeded"] == true),
+            .any(|e| e["file"] == "Extra one.md" && e["outcome"]["succeeded"] == true),
         "{}",
         says(&synced)
     );
     assert!(
-        entries.iter().any(|e| e["file"] == "Notes/Extra seven.md"),
+        entries.iter().any(|e| e["file"] == "Extra seven.md"),
         "{}",
         says(&synced)
     );

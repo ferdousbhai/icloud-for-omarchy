@@ -957,6 +957,28 @@ fn tracked(file: &str) -> NoteEntry {
     }
 }
 
+/// The default folder is the vault's top directory: never renamed or
+/// deleted, whatever its notes do, and never planned as a folder to make.
+#[test]
+fn the_vault_top_is_never_a_folder_rename_delete_or_create() {
+    let index = folder_index(&[("", "DefaultFolder-CloudKit"), ("Travel", "F1")]);
+    let notes = IndexMap::from([("N1".to_string(), tracked("Iran.md"))]);
+    let moves = vec![("N1".to_string(), notes["N1"].clone(), "Trips/Iran.md".to_string())];
+    let (renames, deletes) = plan_folder_dir_changes(
+        &index,
+        &on_disk(&["Travel", "Trips"]),
+        &notes,
+        &moves,
+        &Default::default(),
+    );
+    assert!(renames.is_empty(), "{renames:?}");
+    assert!(deletes.is_empty(), "{deletes:?}");
+    let plan = icloud_notes_sync::vault::folders::plan_folder_creates(["", "Trips"], &index, &mut || "NEW".into());
+    assert_eq!(plan.folders.len(), 1);
+    assert_eq!(plan.folders[0].dir_path, "Trips");
+    assert_eq!(plan.folders[0].parent_record_name, None);
+}
+
 #[test]
 fn a_folder_directory_whose_notes_all_moved_beside_it_is_a_rename() {
     let index = folder_index(&[

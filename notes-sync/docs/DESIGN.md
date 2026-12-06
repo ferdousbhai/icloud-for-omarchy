@@ -23,6 +23,37 @@ helps explain a choice. The code derived from icloud-md is credited in
 
 ## 1. Behaviour decisions
 
+### Where notes go in the vault
+
+Each folder is a directory, a folder inside another a directory inside its
+(`src/vault/layout.rs`, `build_folder_tree`); a sharer's folders are under a
+top-level directory named for the sharer. The default folder
+(`DefaultFolder-CloudKit`, where Notes puts a note made outside any folder) is
+the vault's top directory itself: its notes are at the top, its attachments in
+the top `attachments/`, and its state entry has `dirName: ""` (the only folder
+whose `dirName` may be empty, `src/vault/state.rs`). It is never renamed, deleted or
+planned as a folder to make. A folder inside the default one, should iCloud
+hold one, is named among the top-level directories, beside the
+rest; its parent stays the default folder, in iCloud and in the state.
+Top-level directory names never take `attachments` or the state directories'.
+
+Up to 0.17 the default folder had a directory of its own, named for its title
+(`Notes/`). A vault laid out so needs no migration step: its state still says
+`dirName: "Notes"`, which the layout no longer keeps for the default folder,
+so the next pull moves its notes up as for any folder whose directory changed
+(`reconcile_note_placements`: each note to a free name, its attachments along,
+their links following), then `lift_old_default_folder_dir` (`src/cmd/pull.rs`)
+takes up what nothing tracks in the old directory - a note made here and not
+pushed yet (to a free name), a file in its `attachments/`, a directory made
+for a new folder - and a name already taken at the top leaves that file where
+it is, with a warning. The emptied directory goes. A pull cut short after
+moving some notes, before it saved the state, is finished by the next: a note
+gone from where it is tracked is found by its `apple-note-id` in the free names
+it was going to (`moved_note_file`). A push before that pull still reads the
+old layout (both the top and `Notes/` are the default folder's). Tests:
+tests/vault_layout.rs, and the crash point test
+`a_pull_moving_the_default_folder_to_the_top_cut_short_anywhere_is_finished_by_the_next_run`.
+
 ### The vault and its state directory (layout 4)
 
 A vault keeps the engine's state in `.icloud-notes/`: `state.json`,
@@ -663,8 +694,9 @@ Tests: tests/vault_history.rs, and the recorded scenarios `tiny-status` and
 Anything done to the vault's files is pushed as the same change made in
 Notes (icloud-md 0.6.2 refuses most of these, some forever):
 
-- A note file at the top level of the vault is created in (or moved to) the
-  default folder, where Notes puts a note made outside any folder.
+- A note file at the top level of the vault is a note of the default
+  folder, where Notes puts a note made outside any folder ("Where notes go
+  in the vault", above).
 - A copy of a tracked note's file (it carries the same `apple-note-id`) is
   a new note; the create gives it its own id.
 - Emptying a note moves it to Recently Deleted, as Notes discards a note
@@ -696,7 +728,8 @@ Notes (icloud-md 0.6.2 refuses most of these, some forever):
   (`Refusal::FolderChangedRemotely`), or a locked or unreadable note, which
   pull never tracks, so the directory looked empty
   (`Refusal::FolderHoldsUnsyncableNotes`).
-  The default folder and shared folders are never renamed or deleted.
+  The default folder (the vault's top) and shared folders are never renamed
+  or deleted.
 
 Tests: tests/cmd_local_delete.rs, tests/cmd_push.rs (folder planning),
 tests/cmd_push_folder_delete.rs,

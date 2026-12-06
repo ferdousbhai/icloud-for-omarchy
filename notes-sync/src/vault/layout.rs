@@ -133,6 +133,15 @@ pub fn build_folder_tree(folders: &[FolderInfo], preferred_dir_names: Option<&Ha
             _ => tree.roots.push(i),
         }
     }
+    // The default folder is the vault's top directory: a folder inside it is
+    // named among the top-level directories (its parent stays the default
+    // folder in iCloud and in the state).
+    if let Some(&default) = tree.by_record_name.get(DEFAULT_FOLDER_RECORD_NAME)
+        && tree.roots.contains(&default)
+    {
+        let children = std::mem::take(&mut tree.nodes[default].children);
+        tree.roots.extend(children);
+    }
 
     let mut reachable = collect_reachable(&tree, &tree.roots);
     let mut unreachable: Vec<usize> = order.iter().copied().filter(|i| !reachable.contains(i)).collect();
@@ -197,8 +206,12 @@ fn assign_dir_names(
         let (a, b) = (&tree.nodes[a].info, &tree.nodes[b].info);
         js::locale_compare(&a.title, &b.title).then_with(|| js_str_cmp(&a.record_name, &b.record_name))
     });
-    let has_pref =
-        |i: usize, tree: &FolderTree| preferred.is_some_and(|p| p.contains_key(&tree.nodes[i].info.record_name));
+    let has_pref = |i: usize, tree: &FolderTree| {
+        let record_name = &tree.nodes[i].info.record_name;
+        // The default folder's directory (`Notes` up to 0.17) is never kept.
+        !(parent_path.is_empty() && record_name == DEFAULT_FOLDER_RECORD_NAME)
+            && preferred.is_some_and(|p| p.contains_key(record_name))
+    };
     let with: Vec<usize> = ordered.iter().copied().filter(|&i| has_pref(i, tree)).collect();
     let without: Vec<usize> = ordered.iter().copied().filter(|&i| !has_pref(i, tree)).collect();
 
@@ -224,6 +237,11 @@ fn assign_dir_names(
         claim(tree, i, name, &mut claimed_lower);
     }
     for i in without {
+        if parent_path.is_empty() && tree.nodes[i].info.record_name == DEFAULT_FOLDER_RECORD_NAME {
+            // The vault's top directory: no name, and none claimed.
+            claim(tree, i, String::new(), &mut HashSet::new());
+            continue;
+        }
         let name = next_free_name(&sanitize_folder_dir_name(&tree.nodes[i].info.title), &claimed_lower);
         claim(tree, i, name, &mut claimed_lower);
     }
@@ -688,6 +706,8 @@ pub fn state_dir_index(previous: PreviousLayout<'_>) -> IndexMap<String, StateDi
             .as_ref()
             .and_then(|p| resolve(p, seen, memo, folders, previous));
         let dir = match (parent, home_prefix) {
+            // A folder inside the default one, which is the top directory.
+            (Some(parent), _) if parent.is_empty() => entry.dir_name.clone(),
             (Some(parent), _) => format!("{parent}/{}", entry.dir_name),
             (None, Some(home)) => format!("{home}/{}", entry.dir_name),
             (None, None) => entry.dir_name.clone(),

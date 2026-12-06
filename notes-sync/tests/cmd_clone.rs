@@ -88,10 +88,10 @@ fn clone_looks_up_a_note_listed_without_its_text() {
     let lookups = lookups(&logged(&log), "private");
     assert_eq!(lookups.len(), 1);
     assert_eq!(lookups[0]["body"]["records"], json!([{ "recordName": FRESH }]));
-    assert!(vault.join("Notes/Fresh.md").exists());
+    assert!(vault.join("Fresh.md").exists());
     let state = read_clone_state(&vault).unwrap().unwrap();
     assert_eq!(state.sync_token.as_deref(), Some("AQAAAAAAAAAB"));
-    assert_eq!(state.notes[FRESH].file, "Notes/Fresh.md");
+    assert_eq!(state.notes[FRESH].file, "Fresh.md");
 }
 
 #[test]
@@ -114,7 +114,7 @@ fn clone_saves_no_private_sync_token_past_a_note_still_without_text() {
     let state = read_clone_state(&vault).unwrap().unwrap();
     assert_eq!(state.sync_token, None);
     assert!(!state.notes.contains_key(FRESH));
-    assert!(!vault.join("Notes/Fresh.md").exists());
+    assert!(!vault.join("Fresh.md").exists());
 
     // The first pull walks the private zone from scratch, finds the note,
     // and (its lookup filling it this time) adds it and saves the token.
@@ -135,8 +135,8 @@ fn clone_saves_no_private_sync_token_past_a_note_still_without_text() {
     assert_eq!(lookups(&requests, "private").len(), 1);
     let state = read_clone_state(&vault).unwrap().unwrap();
     assert_eq!(state.sync_token.as_deref(), Some("AQAAAAAAAAAB"));
-    assert_eq!(state.notes[FRESH].file, "Notes/Fresh.md");
-    assert!(vault.join("Notes/Fresh.md").exists());
+    assert_eq!(state.notes[FRESH].file, "Fresh.md");
+    assert!(vault.join("Fresh.md").exists());
 }
 
 /// Shared zones already behaved: the fetch looks such notes up, and a zone

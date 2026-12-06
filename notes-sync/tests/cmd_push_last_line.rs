@@ -17,7 +17,7 @@ use icloud_notes_sync::js::base64_decode;
 use icloud_notes_sync::vault::state::Account;
 use serde_json::Value;
 
-const NOTE_FILE: &str = "Notes/Test Note.md";
+const NOTE_FILE: &str = "Test Note.md";
 
 fn replay(name: &str, log: PathBuf) -> impl Connector {
     let cassette = Cassette::load(

@@ -4,11 +4,11 @@
   "entries": [
     {
       "kind": "update",
-      "file": "Notes/Test Note.md",
+      "file": "Test Note.md",
       "resolution": "ready",
       "outcome": {
         "succeeded": true,
-        "message": "Pushed Notes/Test Note.md"
+        "message": "Pushed Test Note.md"
       }
     }
   ],

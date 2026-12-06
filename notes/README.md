@@ -329,7 +329,7 @@ engine are this one's.
 
 ```bash
 icloud notes open                         # the window
-icloud notes open Notes/Groceries.md      # the window at that note (its path, as list gives it)
+icloud notes open Groceries.md            # the window at that note (its path, as list gives it)
 icloud notes status                       # vault, sign-in, lock holder, flagged notes
 icloud notes list [--folder F] [--flag conflict] [--limit N]   # --limit: the N changed last
 icloud notes show "Groceries"             # a path in the vault, an apple-note-id, or a unique title
@@ -364,7 +364,14 @@ keeps Omacloud off it.
 
 ## Your files
 
-Each note is one `.md` file. Editing or deleting a file with any other
+Each note is one `.md` file. A note outside any folder (in Notes' default
+folder, the one Apple Notes calls Notes) is at the top of `~/Documents/Notes`;
+each folder is a directory there, a folder inside another a directory inside
+its. A file you put at the top goes up as a note outside any folder. (Up to
+0.17 the default folder had a `Notes/` directory of its own, so these notes
+were in `~/Documents/Notes/Notes`; the first sync after the upgrade moves them
+up, with their `attachments/`. A file of yours already at the top keeps its
+name, and the note that would take it gets the next free one, `Groceries 2.md`.) Editing or deleting a file with any other
 program counts as editing or deleting the note: the next sync pushes the
 edit, or moves the note to Recently Deleted in iCloud (even if another
 device changed it in the meantime). A small ID block at the top of every file

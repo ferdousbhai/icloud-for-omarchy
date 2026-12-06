@@ -2,7 +2,7 @@
   "entries": [
     {
       "kind": "update",
-      "file": "Notes/Test Note.md",
+      "file": "Test Note.md",
       "resolution": "ready",
       "remark": "removes the attachment hello.txt"
     }

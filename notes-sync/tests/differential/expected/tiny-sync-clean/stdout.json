@@ -41,11 +41,11 @@
     "stateDir": "@OUT@/vault/.icloud-notes",
     "stateFile": "@OUT@/vault/.icloud-notes/state.json",
     "titleMode": "in-body",
-    "defaultFolderDir": "Notes",
+    "defaultFolderDir": "",
     "notes": [
       {
         "id": "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1",
-        "file": "Notes/Test Note.md",
+        "file": "Test Note.md",
         "baseFile": ".icloud-notes/base/03667d1d-eee8-4e98-82fb-8c5cd02fd9d1.md"
       }
     ],

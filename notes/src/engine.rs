@@ -47,7 +47,8 @@ pub fn sync_tool_path() -> Option<PathBuf> {
 pub struct VaultInfo {
     /// "in-body" (a note's title is its first line) or "filename".
     pub title_mode: String,
-    /// The directory of the account's default folder ("Notes").
+    /// The directory of the account's default folder: "" (the vault root) since 0.18, `Notes` in a vault
+    /// no pull has moved yet.
     pub default_folder_dir: String,
     /// The vault-relative files the engine tracks.
     pub tracked: HashSet<String>,
@@ -260,10 +261,10 @@ mod tests {
     fn vault_info_is_read_from_the_engines_answer() {
         let answer = json!({
             "titleMode": "filename",
-            "defaultFolderDir": "Notes",
+            "defaultFolderDir": "",
             "vault": "/v",
             "notes": [
-                {"id": "a", "file": "Notes/A.md", "baseFile": ".icloud-notes/base/a.md"},
+                {"id": "a", "file": "Trips/A.md", "baseFile": ".icloud-notes/base/a.md"},
                 {"id": "b", "file": "B.md", "readOnlyReason": "is too large", "baseFile": ""},
                 {"id": "c", "file": ""},
                 "junk",
@@ -272,11 +273,11 @@ mod tests {
         let info = VaultInfo::from_answer(answer.as_object().unwrap());
         assert_eq!(
             (info.title_mode.as_str(), info.default_folder_dir.as_str()),
-            ("filename", "Notes")
+            ("filename", "")
         );
         assert_eq!(
             info.tracked,
-            HashSet::from(["Notes/A.md".to_string(), "B.md".to_string()])
+            HashSet::from(["Trips/A.md".to_string(), "B.md".to_string()])
         );
         assert_eq!(
             info.read_only,

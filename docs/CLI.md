@@ -32,7 +32,7 @@ one name: its package, desktop entry, icon and window (Wayland app id,
 Hyprland's `class`). `icloud <app> open` starts the window (what the desktop
 entries run), and `open` with an item's id opens that item, and is what a
 card of the item runs (Ghost, and the bar widget's card): `icloud notes open
-Notes/Groceries.md`, `icloud reminders open ID` and `icloud findmy open ID`
+Groceries.md`, `icloud reminders open ID` and `icloud findmy open ID`
 show the note, the reminder or the device in the window, which comes forward
 and moves to it when it is open already; `icloud photos open <id>` opens one
 photo in the default app (`--medium` without an id is a `usage` error), and
@@ -125,7 +125,7 @@ sent, and passes `--yes` only then.
 
 **Ids.** Every id a command prints is taken by `show`, `open` and the other
 verbs of its app. `icloud open <app>:<id>` opens any of them: the app's name,
-a colon, and the id exactly as printed (`icloud open notes:Notes/Groceries.md`,
+a colon, and the id exactly as printed (`icloud open notes:Groceries.md`,
 `icloud open mail:draft:77`): the first colon ends the app's name. The lines
 a command adds to `GHOST_SOURCES` carry `"app":"icloud"` and that same
 `"id":"<app>:<id>"`, so a card runs `icloud open <id>`.
@@ -215,7 +215,7 @@ not named stay as they were):
 | `icloud-contacts refresh` | `icloud contacts sync` |
 
 In `GHOST_SOURCES` a line's `app` was the program (`"icloud-notes"`) and its `id` the app's own; it is now
-`"app":"icloud"` and `"id":"<app>:<id>"` (`"notes:Notes/Groceries.md"`), which `icloud open` takes.
+`"app":"icloud"` and `"id":"<app>:<id>"` (`"notes:Groceries.md"`), which `icloud open` takes.
 
 ## The audit: GUI feature → command
 
@@ -471,7 +471,7 @@ Every `icloud` command, and the Notes engine `icloud-notes-sync`, follow the sam
   `--styled`.
 - `data` is the command's result; the [JSON shapes](#json-shapes) below
   describe `data`. `summary` is one line for people ("6 items", "Created
-  Notes/Packing.md"). `meta` is optional extra context (Notes' engine runs:
+  Packing.md"). `meta` is optional extra context (Notes' engine runs:
   `meta.lines`, the text report of clone, pull and push, and `meta.text`,
   diff's whole text, present for either kind of diff).
 - In a machine mode (everything but text) stdout is exactly one JSON
@@ -771,11 +771,11 @@ session from it and none signs in by itself.
 ### icloud notes
 
 ```console
-$ icloud notes --quiet list --folder Notes
-[{"path":"Notes/Groceries.md","folder":"Notes","file":"Groceries.md","title":"Groceries","snippet":"bread",
+$ icloud notes --quiet list --limit 1
+[{"path":"Groceries.md","folder":"","file":"Groceries.md","title":"Groceries","snippet":"bread",
   "modified":"2026-09-30T08:12:00Z","modified_ms":1790755920000,"id":"8C1F...","flags":[]}]
 $ icloud notes add --quiet "Packing" --body "- [ ] passport" --push
-{"action":"new","path":"Notes/Packing.md","folder":"Notes","file":"Packing.md","title":"Packing",
+{"action":"new","path":"Packing.md","folder":"","file":"Packing.md","title":"Packing",
  "sync":{"ok":true,"runs":[{"command":"push","ok":true,"exit_code":0,"result":{...}},{"command":"pull",...}],"log":"..."}}
 $ icloud notes --ids-only list --flag conflict
 Work/Plan.md
@@ -1458,13 +1458,15 @@ the last sign-in could not be kept.
 
 ### icloud notes
 
-NOTE is a vault path (`Notes/Groceries.md`, `.md` optional), an
-apple-note-id, or a title exactly one note has (ignoring case).
+NOTE is a vault path (`Groceries.md`, `Trips/Kyoto.md`; `.md` optional), an
+apple-note-id, or a title exactly one note has (ignoring case). A note outside
+any folder (in Notes' default folder) is at the top of the vault, and its path
+is its file name; a folder's notes are in its directory.
 
 | Command | `data` |
 |---|---|
 | `status` | `{vault, cloned, title_mode, sync_tool, sign_in_known, signed_in, apple_id, sign_in_days_left, lock:{held_by, app_open}, notes, folders, flagged:{FLAG:[path]}}` |
-| `folder list` | `[{folder, name, notes, default}]` (`folder` `""` is the vault root, All Notes; counts include descendants) |
+| `folder list` | `[{folder, name, notes, default}]` (`folder` `""` is the vault root, All Notes, which is also the default folder, so `default` is true on it; counts include descendants) |
 | `list` | `[{path, folder, file, title, snippet, modified, modified_ms, id, flags}]` (`--folder` includes descendants, matching the window and folder counts) |
 | `show` | `{path, folder, file, title, id, modified, modified_ms, flags, read_only, body, text?, attachments:[{name, path, image}], conflicts:[{local:[line], remote:[line], before:[line], after:[line]}], conflicts_unreadable, has_synced_copy}` |
 | `search` | `[{path, folder, file, title, snippet}]` |
@@ -1667,7 +1669,7 @@ like the others, and nothing else reads it.
 ```bash
 icloud notes --quiet sync                      # exit 1: .error.code sign_in_required: ask the user to sign in; offline: retry later
 icloud notes --ids-only search "dentist"       # the paths of matching notes
-icloud notes show --quiet "Notes/Dentist.md" | jq -r .body
+icloud notes show --quiet "Dentist.md" | jq -r .body
 ```
 
 **Add a note and push it**
@@ -1773,7 +1775,7 @@ icloud calendar show --quiet "$EVENT"
 **Open whatever a command listed**
 
 ```bash
-icloud open notes:Notes/Groceries.md           # the app's name, a colon, the id (as GHOST_SOURCES writes it)
+icloud open notes:Groceries.md                 # the app's name, a colon, the id (as GHOST_SOURCES writes it)
 ```
 
 **Every command, for a program**
@@ -2633,7 +2635,7 @@ effect: read; works without the sign-in.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `NOTE` (required) | string |  | a note's path in the vault (Groceries.md, Trips/Kyoto.md; .md optional), its apple-note-id, or its title when only one note has it |
 | `--raw` | boolean |  | The whole file, ID block and all |
 | `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
 | `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
@@ -2650,7 +2652,7 @@ effect: write; works without the sign-in; --dry-run: echo.
 | Argument | Type | Default | Description |
 |---|---|---|---|
 | `TITLE` (required) | string |  | The note's title |
-| `--folder` | string |  | The folder to make it in (the account's default, "Notes", unless given; "" is the vault root) |
+| `--folder` | string |  | The folder to make it in (the vault root, which is the account's default folder, unless given) |
 | `--body` | string |  | The text |
 | `--file` | string |  | The text, from this file |
 | `--stdin` | boolean |  | The text, from stdin |
@@ -2670,7 +2672,7 @@ effect: write; works without the sign-in; --dry-run: echo.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `NOTE` (required) | string |  | a note's path in the vault (Groceries.md, Trips/Kyoto.md; .md optional), its apple-note-id, or its title when only one note has it |
 | `--body` | string |  | The text |
 | `--file` | string |  | The text, from this file |
 | `--stdin` | boolean |  | The text, from stdin |
@@ -2696,7 +2698,7 @@ effect: delete; works without the sign-in; --dry-run: echo.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `NOTE` (required) | string |  | a note's path in the vault (Groceries.md, Trips/Kyoto.md; .md optional), its apple-note-id, or its title when only one note has it |
 | `--yes` | boolean |  | Delete without asking: only when the person asked |
 | `--push` | boolean |  | Sync afterwards (push, then pull) |
 | `--dry-run` | boolean |  | Print what would be deleted, and delete nothing |
@@ -2714,7 +2716,7 @@ effect: read; works without the sign-in.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `ID` | string |  | A note's path in the vault, as `list` gives it (Notes/Groceries.md) |
+| `ID` | string |  | A note's path in the vault, as `list` gives it (Groceries.md, Trips/Kyoto.md) |
 | `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
 | `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
 
@@ -2729,7 +2731,7 @@ effect: read; works without the sign-in.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `NOTE` (required) | string |  | a note's path in the vault (Groceries.md, Trips/Kyoto.md; .md optional), its apple-note-id, or its title when only one note has it |
 | `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
 | `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
 
@@ -2776,7 +2778,7 @@ effect: read; needs the sign-in.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `NOTE` (required) | string |  | a note's path in the vault (Groceries.md, Trips/Kyoto.md; .md optional), its apple-note-id, or its title when only one note has it |
 | `--records` | boolean |  | Every snapshot record instead of the epoch timeline |
 | `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
 | `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
@@ -2792,7 +2794,7 @@ effect: read; needs the sign-in.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `NOTE` (required) | string |  | a note's path in the vault (Groceries.md, Trips/Kyoto.md; .md optional), its apple-note-id, or its title when only one note has it |
 | `REF` (required) | string |  | A version id from `history`, or FROM..TO |
 | `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
 | `--wait` | string |  | How long to wait for the vault's lock, in seconds (30 when a background sync holds it; none while the Notes window holds it) |
@@ -2808,7 +2810,7 @@ effect: delete; needs the sign-in; --dry-run: echo.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `NOTE` (required) | string |  | a note's path in the vault (Groceries.md, Trips/Kyoto.md; .md optional), its apple-note-id, or its title when only one note has it |
 | `--yes` | boolean |  | Throw them away without asking: only when the person asked |
 | `--dry-run` | boolean |  | Print what would be thrown away, and change nothing |
 | `--vault` | string |  | The vault: a folder of notes other than ~/Documents/Notes |
@@ -2825,7 +2827,7 @@ effect: write; works without the sign-in; --dry-run: echo.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `NOTE` (required) | string |  | a note's path in the vault (Groceries.md, Trips/Kyoto.md; .md optional), its apple-note-id, or its title when only one note has it |
 | `--keep` | local \| remote \| both |  | Keep this version of every block |
 | `--choices` | string |  | Block by block, in order (`show` lists them): local, remote or both, comma-separated |
 | `--push` | boolean |  | Sync afterwards (push, then pull) |
@@ -2844,7 +2846,7 @@ effect: write; works without the sign-in; --dry-run: echo.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `NOTE` (required) | string |  | a note's path in the vault (Groceries.md, Trips/Kyoto.md; .md optional), its apple-note-id, or its title when only one note has it |
 | `--strip` | boolean |  | Drop only the marker lines and keep every other line |
 | `--synced` | boolean |  | Go back to the text last synced with iCloud |
 | `--push` | boolean |  | Sync afterwards (push, then pull) |
@@ -2951,7 +2953,7 @@ effect: write; works without the sign-in; --dry-run: echo.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `NOTE` (required) | string |  | a note's path in the vault (Groceries.md, Trips/Kyoto.md; .md optional), its apple-note-id, or its title when only one note has it |
 | `FILE` (required) | string |  | The file to attach |
 | `--push` | boolean |  | Sync afterwards (push, then pull) |
 | `--dry-run` | boolean |  | Print what would be added, and add nothing |
@@ -2969,7 +2971,7 @@ effect: delete; works without the sign-in; --dry-run: echo.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `NOTE` (required) | string |  | a note's path in the vault (Notes/Groceries.md, .md optional), its apple-note-id, or its title when only one note has it |
+| `NOTE` (required) | string |  | a note's path in the vault (Groceries.md, Trips/Kyoto.md; .md optional), its apple-note-id, or its title when only one note has it |
 | `FILE` (required) | string |  | The attachment's file name |
 | `--yes` | boolean |  | Remove it without asking: only when the person asked |
 | `--push` | boolean |  | Sync afterwards (push, then pull) |

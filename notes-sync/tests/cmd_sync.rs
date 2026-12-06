@@ -33,7 +33,7 @@ fn copy_dir(from: &Path, to: &Path) {
 fn edited_vault() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     copy_dir(&differential().join("expected/tiny-clone/vault"), tmp.path());
-    let note = tmp.path().join("Notes/Test Note.md");
+    let note = tmp.path().join("Test Note.md");
     let mut text = std::fs::read_to_string(&note).unwrap();
     text.push_str("\nA line added locally.");
     std::fs::write(&note, text).unwrap();

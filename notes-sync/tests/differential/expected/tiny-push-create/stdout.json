@@ -4,11 +4,11 @@
   "entries": [
     {
       "kind": "create",
-      "file": "Notes/Fresh.md",
+      "file": "Fresh.md",
       "resolution": "ready",
       "outcome": {
         "succeeded": true,
-        "message": "Created Notes/Fresh.md"
+        "message": "Created Fresh.md"
       }
     }
   ],

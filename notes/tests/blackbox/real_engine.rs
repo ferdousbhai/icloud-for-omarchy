@@ -9,7 +9,7 @@ use serde_json::json;
 
 use crate::world::{CASSETTE_DSID, Run, World, cassette, column};
 
-const NOTE: &str = "Notes/Test Note.md";
+const NOTE: &str = "Test Note.md";
 
 /// A world whose vault the real engine cloned from the recorded account.
 fn cloned() -> Option<World> {
@@ -51,9 +51,11 @@ fn clone_writes_the_vault_the_commands_then_read() {
     assert_eq!(list[0]["flags"], json!([]));
     assert!(list[0]["id"].is_string());
     let folders = replay(&w, &["folder", "list"], "tiny-lookup.json").ok();
+    // The default folder is the vault's top: no directory of its own.
+    assert_eq!(folders.as_array().unwrap().len(), 1, "{folders}");
     assert_eq!(
-        (&folders[1]["folder"], &folders[1]["default"]),
-        (&json!("Notes"), &json!(true))
+        (&folders[0]["folder"], &folders[0]["default"]),
+        (&json!(""), &json!(true))
     );
     let status = replay(&w, &["status"], "tiny-lookup.json").ok();
     assert_eq!(
@@ -62,7 +64,7 @@ fn clone_writes_the_vault_the_commands_then_read() {
     );
     assert_eq!(
         replay(&w, &["add", "Beside"], "tiny-lookup.json").ok()["path"],
-        "Notes/Beside.md"
+        "Beside.md"
     );
 }
 
@@ -103,7 +105,7 @@ fn a_local_edit_is_planned_by_the_engines_dry_run() {
     let Some(w) = cloned() else { return };
     // A Syncthing conflict copy beside the note is no second note: to the
     // engine a warning, here a flag, and the note itself is still written.
-    let copy = "Notes/Test Note.sync-conflict-20261114-101500-ABCDEF7.md";
+    let copy = "Test Note.sync-conflict-20261114-101500-ABCDEF7.md";
     w.write(copy, w.read(NOTE));
     w.write(NOTE, format!("{}\nA line added locally.", w.read(NOTE)));
     let dry = replay(&w, &["--quiet", "sync", "--dry-run"], "tiny-lookup.json");

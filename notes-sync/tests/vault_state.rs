@@ -425,7 +425,7 @@ fn corrupt_for_a_malformed_trashed_entry() {
 
 /// What a clone of the tiny cassette writes.
 fn tiny_clone_state() -> CloneState {
-    let mut entry = NoteEntry::new("Notes/Test Note.md", "25q", 1_752_564_000_000);
+    let mut entry = NoteEntry::new("Test Note.md", "25q", 1_752_564_000_000);
     entry.folder_record_name = Some("DefaultFolder-CloudKit".into());
     CloneState {
         account: Some(Account {
@@ -442,7 +442,7 @@ fn tiny_clone_state() -> CloneState {
         }),
         notes: notes(vec![("03667d1d-eee8-4e98-82fb-8c5cd02fd9d1", entry)]),
         folders: Some(
-            [("DefaultFolder-CloudKit".to_owned(), FolderEntry::new("Notes", "Notes"))]
+            [("DefaultFolder-CloudKit".to_owned(), FolderEntry::new("Notes", ""))]
                 .into_iter()
                 .collect(),
         ),
@@ -491,7 +491,7 @@ fn writes_keys_in_field_order() {
   "replicaId": "AQIDBAUGBwgJCgsMDQ4PEA==",
   "notes": {{
     "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1": {{
-      "file": "Notes/Test Note.md",
+      "file": "Test Note.md",
       "recordChangeTag": "25q",
       "modificationDate": 1752564000000,
       "folderRecordName": "DefaultFolder-CloudKit",
@@ -502,7 +502,7 @@ fn writes_keys_in_field_order() {
   "folders": {{
     "DefaultFolder-CloudKit": {{
       "name": "Notes",
-      "dirName": "Notes"
+      "dirName": ""
     }}
   }},
   "sharerHomes": {{}},
@@ -609,4 +609,18 @@ fn nested_maps_serialize_in_field_order() {
         "\"A\": {\n      \"file\": \"Notes/attachments/x.jpeg\",\n      \"mediaRecordName\": \"M\",\n      \"mediaFileChecksum\": \"C\",\n      \"noteRecordName\": \"N\"\n    }"
     ));
     assert!(text.contains("\"_o\": {\n      \"name\": \"Pat\",\n      \"dirName\": \"Pat\"\n    }"));
+}
+
+#[test]
+fn only_the_default_folder_may_have_no_directory_name() {
+    let dir = tempfile::tempdir().unwrap();
+    write_raw(
+        dir.path(),
+        &format!(
+            r#"{{"layoutVersion":{CURRENT_LAYOUT_VERSION},"notes":{{}},"folders":{{"DefaultFolder-CloudKit":{{"name":"Notes","dirName":""}},"F-1":{{"name":"Other","dirName":""}}}}}}"#
+        ),
+    );
+    let folders = read_clone_state(dir.path()).unwrap().unwrap().folders.unwrap();
+    assert_eq!(folders.keys().collect::<Vec<_>>(), ["DefaultFolder-CloudKit"]);
+    assert_eq!(folders["DefaultFolder-CloudKit"].dir_name, "");
 }

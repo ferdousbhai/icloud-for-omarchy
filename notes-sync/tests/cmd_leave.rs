@@ -183,7 +183,7 @@ fn leave_syncs_once_more_then_hands_the_folder_over() {
             .is_file()
     );
     assert!(!vault.join(".nosync").exists());
-    assert!(vault.join("Notes/Test Note.md").is_file());
+    assert!(vault.join("Test Note.md").is_file());
     assert_eq!(
         std::fs::read_to_string(out.join("omacloud.log")).unwrap().trim(),
         "sync --json"
@@ -196,7 +196,7 @@ fn leave_syncs_once_more_then_hands_the_folder_over() {
         vec!["--json", "pull", v],
         vec!["--json", "push", v],
         vec!["--json", "status", v],
-        vec!["--json", "history", "Notes/Test Note.md", v],
+        vec!["--json", "history", "Test Note.md", v],
         vec!["--json", "clone", v],
     ] {
         let (exit, json) = run(out, &bin, &args);
