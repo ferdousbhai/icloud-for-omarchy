@@ -164,7 +164,7 @@ are those you ask for: `attachment save` and `raw -o`.
 - A draft that shows a picture in its text cannot be changed here (`usage`): change it in iCloud Mail. One of two
   drafts answering the same thread cannot be deleted alone (`usage`): iCloud moves a conversation's drafts together.
 - A list is at most 200 threads a mailbox a request (page with `--before`), `draft list` the newest 50
-  conversations of Drafts. Attachments are 14 MB in all a message. A file or message above 64 MB is not downloaded.
+  drafts. Attachments are 14 MB in all a message. A file or message above 64 MB is not downloaded.
 - A search narrowed by several refinements, `--none` or `--attachment` looks at the newest 200 threads each request
   finds in a mailbox.
 - No offline use: without a network a command fails and says so; nothing is queued.

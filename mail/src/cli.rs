@@ -473,7 +473,7 @@ pub enum DraftCommand {
     ///   icloud-mail draft create --reply-to teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ -m "Friday it is."
     #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
     Create(DraftCreateArgs),
-    /// List the drafts in iCloud Mail's Drafts mailbox, newest first (the newest 50 conversations)
+    /// List the drafts in iCloud Mail's Drafts mailbox, newest first (the newest 50)
     ///
     /// JSON: [the draft as create gives it, with snippet (its first words, where iCloud lists them) in
     /// place of text]

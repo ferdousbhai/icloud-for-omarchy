@@ -319,7 +319,7 @@ Limits:
   its text, and one of two drafts answering the same thread, can only be
   changed or deleted in iCloud Mail (`usage`).
 - Bounds: 200 threads a request (page with `--before` from
-  `meta.next_before`), the newest 50 conversations of Drafts, 14 MB of
+  `meta.next_before`), the newest 50 drafts, 14 MB of
   attachments a message.
 - Never saved: mail, attachments (but those `attachment save` and `raw -o`
   write where asked), addresses, the session. Nothing works offline.

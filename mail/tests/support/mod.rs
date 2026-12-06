@@ -160,6 +160,94 @@ impl FakeMail {
     }
 }
 
+/// The mailboxes by their ids in the query service (made up, as all of this).
+const MAILBOX_IDS: [(&str, &str); 5] = [
+    ("INBOX", "101"),
+    ("Archive", "102"),
+    ("Deleted Messages", "103"),
+    ("Drafts", "104"),
+    ("Sent Messages", "105"),
+];
+
+fn mailbox_id(folder: &str) -> &'static str {
+    MAILBOX_IDS.iter().find(|(f, _)| *f == folder).map_or("", |(_, id)| id)
+}
+
+/// Whether a message meets a query-service condition (`message/list`), as far as icloud-mail asks: `None` for one
+/// this fake does not know, which the real service would answer otherwise.
+fn holds(p: &Value, m: &FMessage) -> Option<bool> {
+    let e = &p["expression"];
+    let this = match (p["type"].as_str()?, e["type"].as_str(), e["property"].as_str()?) {
+        ("eq", None, "mboxRef") => p["value"].as_str()? == mailbox_id(&m.folder),
+        // Nothing here is marked deleted.
+        ("eq", Some("fieldOf"), "flags") if e["value"] == "DELETED" && p["value"] == json!(false) => true,
+        ("in", None, "uid") => p["value"]
+            .as_array()?
+            .iter()
+            .any(|u| u.as_u64().map(|u| u.to_string()) == Some(m.uid.clone())),
+        ("in", None, "appleThrid") => p["value"]
+            .as_array()?
+            .iter()
+            .any(|t| t.as_str() == Some(m.thread.as_str())),
+        _ => return None,
+    };
+    let mut all = this;
+    for q in p["and"].as_array().into_iter().flatten() {
+        all &= holds(q, m)?;
+    }
+    Some(all)
+}
+
+/// A message as `message/list` gives the properties asked for.
+fn listed(m: &FMessage, properties: &[Value]) -> Value {
+    let mut o = serde_json::Map::new();
+    for p in properties {
+        let (key, v) = match p {
+            Value::String(name) => (
+                name.clone(),
+                match name.as_str() {
+                    "uid" => json!(m.uid.parse::<u64>().unwrap()),
+                    "appleThrid" => json!(m.thread),
+                    "mboxRef" => {
+                        json!({ "id": mailbox_id(&m.folder), "type": if m.folder == "Drafts" { "VALIDATING" } else { "OWNING" } })
+                    }
+                    "stateInternalDate" => json!(m.date as f64 / 1000.0),
+                    "previewId" => json!(format!("{}-1", m.uid)),
+                    // `attach` where `thread/get` says `isAttach`.
+                    "parts" => json!(
+                        m.parts()
+                            .into_iter()
+                            .map(|mut p| {
+                                let o = p.as_object_mut().unwrap();
+                                o.remove("jsonType");
+                                let attach = o.remove("isAttach").unwrap();
+                                o.insert("attach".into(), attach);
+                                p
+                            })
+                            .collect::<Vec<_>>()
+                    ),
+                    other => panic!("message/list asked for {other}, which this fake does not give"),
+                },
+            ),
+            // A header, whole, or null.
+            _ => {
+                let alias = p["alias"].as_str().unwrap().to_string();
+                let line = match p["value"].as_str().unwrap() {
+                    "From" => m.from.clone(),
+                    "To" => m.to.join(", "),
+                    "Cc" => m.cc.join(", "),
+                    "Bcc" => m.bcc.join(", "),
+                    "Subject" => m.subject.clone(),
+                    other => panic!("message/list asked for the header {other}"),
+                };
+                (alias, if line.is_empty() { Value::Null } else { json!(line) })
+            }
+        };
+        o.insert(key, v);
+    }
+    Value::Object(o)
+}
+
 fn thread_digest(list: &[&FMessage], folder: &str) -> Value {
     let latest = list.iter().max_by_key(|m| m.date).unwrap();
     let mut flags = Vec::new();
@@ -169,8 +257,14 @@ fn thread_digest(list: &[&FMessage], folder: &str) -> Value {
     if list.iter().any(|m| m.attachment.is_some()) {
         flags.push("\\HasAttachment");
     }
+    // A conversation of the Drafts mailbox is counted as none, as iCloud counts it.
+    let (count, in_folder) = if folder == "Drafts" {
+        (0, 0)
+    } else {
+        (list.len(), list.iter().filter(|m| m.folder == folder).count())
+    };
     json!({
-        "jsonType": "thread", "threadId": latest.thread, "timestamp": latest.date, "count": list.len(), "folderMessageCount": list.iter().filter(|m| m.folder == folder).count(),
+        "jsonType": "thread", "threadId": latest.thread, "timestamp": latest.date, "count": count, "folderMessageCount": in_folder,
         "senders": list.iter().map(|m| m.from.clone()).collect::<Vec<_>>(), "subject": list.iter().min_by_key(|m| m.date).unwrap().subject, "flags": flags,
         "preview": latest.text, "modseq": 1,
     })
@@ -227,10 +321,11 @@ fn answer(st: &mut MailState, r: &Request) -> (u16, Vec<u8>) {
         }
         ("POST", "/mailws2/v1/thread/get") => {
             let t = r.body["threadId"].as_str().unwrap_or("");
+            // iCloud gives no draft here: a conversation of the Drafts mailbox comes back empty.
             let list: Vec<Value> = st
                 .messages
                 .iter()
-                .filter(|m| m.thread == t)
+                .filter(|m| m.thread == t && m.folder != "Drafts")
                 .map(|m| {
                     json!({
                         "uid": m.uid, "folder": m.folder, "messageId": m.message_id, "from": [m.from], "to": m.to, "cc": m.cc, "bcc": m.bcc, "subject": m.subject, "date": m.date,
@@ -269,6 +364,59 @@ fn answer(st: &mut MailState, r: &Request) -> (u16, Vec<u8>) {
             ok(
                 json!({ "guid": format!("message:{folder}/{uid}"), "longHeader": header, "to": to, "from": from, "cc": [], "bcc": [], "contentType": "multipart/mixed", "bimi": {}, "smime": {}, "parts": parts, "sessionHeaders": headers, "events": [] }),
             )
+        }
+        // The newer query service takes the query alone: a `sessionHeaders` beside it, or the query wrapped, is
+        // refused as iCloud refuses it.
+        ("POST", "/mailws2/v1/geqs/query" | "/mailws2/v1/message/list")
+            if r.body.get("sessionHeaders").is_some() || r.body.get("query").is_some() =>
+        {
+            (
+                400,
+                br#"{"errorCode":"BAD_REQUEST","errorDescription":"{\"status\":\"Bad Request\",\"response\":\"malformed request body\"}"}"#.to_vec(),
+            )
+        }
+        ("POST", "/mailws2/v1/geqs/query") => {
+            assert_eq!(r.body["domain"], "mailbox");
+            let list: Vec<Value> = MAILBOX_IDS
+                .iter()
+                .enumerate()
+                .map(|(n, (name, id))| json!({ "identifier": id, "name": name, "uidValidity": n + 1 }))
+                .collect();
+            ok(json!({ "domainObjects": list }))
+        }
+        ("POST", "/mailws2/v1/message/list") => {
+            assert_eq!(r.body["domain"], "email");
+            let mut found = Vec::new();
+            for m in &st.messages {
+                match holds(&r.body["predicate"], m) {
+                    Some(true) => found.push(m),
+                    Some(false) => {}
+                    None => return (400, br#"{"errorCode":"BAD_REQUEST","errorDescription":"unknown predicate"}"#.to_vec()),
+                }
+            }
+            if r.body["orderby"]["expressions"][0]["property"] == "stateInternalDate" {
+                found.sort_by_key(|m| m.date);
+                if r.body["orderby"]["ascending"] == json!(false) {
+                    found.reverse();
+                }
+            }
+            found.truncate(r.body["limit"].as_u64().unwrap_or(500) as usize);
+            let properties = r.body["properties"].as_array().cloned().unwrap_or_default();
+            let list: Vec<Value> = found.iter().map(|m| listed(m, &properties)).collect();
+            ok(json!({ "domainObjects": list }))
+        }
+        ("POST", "/mailws2/v1/message/preview") => {
+            let list: Vec<Value> = r.body["previewIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| {
+                    let uid = p.as_str()?.strip_suffix("-1")?;
+                    let m = st.messages.iter().find(|m| m.uid == uid && m.folder == folder)?;
+                    Some(json!({ "messageGuid": format!("{folder}/{uid}"), "preview": m.text.chars().take(100).collect::<String>() }))
+                })
+                .collect();
+            ok(json!({ "result": list, "sessionHeaders": headers, "events": [] }))
         }
         ("POST", "/mailws2/v1/thread/flag") => {
             let ids: Vec<String> = r.body["threadIds"]
