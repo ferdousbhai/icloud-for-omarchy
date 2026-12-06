@@ -1657,8 +1657,8 @@ dependencies = [
 
 [[package]]
 name = "omui"
-version = "0.6.0"
-source = "git+https://github.com/ferdousbhai/omui?rev=40737b7a74567654fc3fa7ac8c1037b42255afd4#40737b7a74567654fc3fa7ac8c1037b42255afd4"
+version = "0.6.3"
+source = "git+https://github.com/ferdousbhai/omui?rev=54aaf9cde3ef1d77dc2e959d1c3c09acdb77fd37#54aaf9cde3ef1d77dc2e959d1c3c09acdb77fd37"
 dependencies = [
  "gdk4-wayland",
  "glib-build-tools",
