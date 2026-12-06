@@ -562,6 +562,57 @@ fn threads_are_read_and_replied_to_like_the_web_app() {
 }
 
 #[test]
+fn a_thread_is_forwarded_with_its_files() {
+    let h = home();
+    let id = id_of(&h.json(&["list"]), "Lunch?");
+    let fwd = ["forward", id.as_str(), "--to", "carol@example.com", "-m", "See below."];
+    let e = h.fails(&fwd, "usage");
+    assert!(e["message"].as_str().unwrap().contains("asks before it sends"), "{e}");
+
+    let v = h.json(&[&fwd[..], &["--dry-run"]].concat());
+    let request = &v["data"]["request"];
+    assert_eq!(request["to"], json!(["carol@example.com"]));
+    assert_eq!(request["subject"], "Fwd: Re: Lunch?");
+    assert_eq!(request["reply_to_message_id"], Value::Null);
+    let text = request["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("See below.\n\n---------- Forwarded message ----------\n"),
+        "{text}"
+    );
+    assert!(text.contains("From: Bob Lee <bob@example.com>\n"), "{text}");
+    assert!(text.contains("Subject: Re: Lunch?\n"), "{text}");
+    assert_eq!(
+        request["attachments"],
+        json!([{ "filename": "menu.pdf", "mime_type": "application/pdf", "size": 13 }])
+    );
+    assert!(h.mail.log("/message/savedraft").is_empty(), "a dry run sends nothing");
+    let v = h.json(&[&fwd[..], &["--dry-run", "--no-attachments"]].concat());
+    assert_eq!(v["data"]["request"].get("attachments"), None, "{v}");
+
+    let v = h.json(&[&fwd[..], &["--yes"]].concat());
+    assert_eq!(
+        v["summary"],
+        "Sent \"Fwd: Re: Lunch?\" to carol@example.com with 1 attachment"
+    );
+    {
+        let st = h.mail.state.lock().unwrap();
+        assert_eq!(st.uploads[0].1.as_slice(), &b"%PDF-1.4 fake"[..]);
+        assert_eq!(st.sent.len(), 1);
+    }
+
+    // As a draft: saved, not sent.
+    let v = h.json(&["draft", "add", "--forward", &id, "--to", "dan@example.com"]);
+    assert_eq!(v["data"]["subject"], "Fwd: Re: Lunch?");
+    assert!(
+        v["summary"].as_str().unwrap().starts_with("Draft saved, not sent"),
+        "{v}"
+    );
+    assert_eq!(h.mail.state.lock().unwrap().sent.len(), 1);
+    h.fails(&["draft", "add", "--forward", &id, "--reply-to", &id], "usage");
+    h.fails(&["forward", "tnonsense", "--to", "x@example.com", "--yes"], "not_found");
+}
+
+#[test]
 fn threads_are_marked_and_moved() {
     let h = home();
     let id = id_of(&h.json(&["list"]), "Lunch?");
@@ -1282,6 +1333,7 @@ fn every_command_has_help_that_states_the_contract() {
         &["delete"],
         &["send"],
         &["reply"],
+        &["forward"],
         &["export"],
         &["watch"],
         &["open"],

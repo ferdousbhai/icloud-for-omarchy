@@ -31,6 +31,10 @@ pub const APP: App = App {
             .data(SENT)
             .errors(&["io", "cancelled", "not_found"])
             .native(),
+        Record::new("mail.forward", Send)
+            .data(SENT)
+            .errors(&["io", "cancelled", "not_found"])
+            .native(),
         Record::new("mail.export", Read)
             .data("with -o FILE {id, path, size}; otherwise the message's bytes on stdout, no envelope")
             .errors(&["io", "not_found"]),

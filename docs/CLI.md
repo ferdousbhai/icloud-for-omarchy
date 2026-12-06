@@ -95,7 +95,7 @@ wherever the thing it names exists:
 | `export` | write a thing out to a file (a PDF, a vCard, an original, an attachment, a message's `.eml`) | reads |
 
 An app keeps a verb of its own only for an act no shared verb names:
-`mail send`, `mail reply`, `mail draft send`; `notes resolve`, `recover`,
+`mail send`, `mail reply`, `mail forward`, `mail draft send`; `notes resolve`, `recover`,
 `revert`, `history`, `diff`, `clone`; `photos undelete`, `copy`,
 `wallpaper`, `config`, `prune`; `findmy locate`, `sound`, `lost-mode`,
 `history`, `prune`; `drive start`, `stop`; `auth sign-in`, `sign-out`,
@@ -118,7 +118,7 @@ schema` with `"hidden": true`; they are not for people.
 `meta.next_page_token` is absent on the last page. A token is opaque: pass
 it back unchanged with the same command and options.
 
-**Sending mail is like deleting.** `mail send`, `mail reply` and `mail draft
+**Sending mail is like deleting.** `mail send`, `mail reply`, `mail forward` and `mail draft
 send` need `--yes` (or a yes at a terminal), as a `delete` does: an agent
 drafts (`mail draft add`) unless the person asked for the message to be
 sent, and passes `--yes` only then.
@@ -375,7 +375,8 @@ each tool goes:
 | Mail: the addresses you send from | `icloud mail address list` |
 | New mail, for a program that reads a pipe | `icloud mail watch`: stays running and prints one JSON object a line for each Inbox thread as mail comes into it; `--since <unix ms>` starts from then. It only reads: nothing is marked read or saved |
 | (a card of a thread or a draft, in Ghost) | `icloud mail open ID` opens icloud.com's Mail in the browser |
-| Mail: your own folders, Junk, the Trash, flags, forwarding, formatted text, rules | not here (see the README's Limits) |
+| Mail: Forward | `icloud mail forward THREAD --to A [-m TEXT] [--no-attachments] --yes` (the thread's latest message, its files sent again), or `icloud mail draft add --forward THREAD --to A` |
+| Mail: your own folders, Junk, the Trash, flags, formatted text, rules | not here (see the README's Limits) |
 | Calendar: the sidebar's calendars | `icloud calendar calendar list` |
 | Calendar: the day, week and list views | `icloud calendar list --range today`, `icloud calendar list --range week [DAY]`, `icloud calendar list [--from DAY] [--days N]` |
 | Calendar: the search field | `icloud calendar search [WORDS...] [--calendar ID\|NAME] [--since DAY] [--before DAY] [--limit N]` |
@@ -539,7 +540,7 @@ are for people. Remediation commands (`run icloud auth sign-in`) are in
   terminal.** Every command that deletes or sends (`icloud notes delete`, `folder delete`,
   `revert`, `attachment delete`, and an `edit` that empties a note, which the next push deletes;
   `icloud photos delete`; `icloud findmy sound`, `lost-mode`; `icloud reminders delete`, `lists delete`;
-  `icloud mail send`, `reply`, `delete`, `draft send`, `draft delete`; `icloud calendar delete`;
+  `icloud mail send`, `reply`, `forward`, `delete`, `draft send`, `draft delete`; `icloud calendar delete`;
   `icloud contacts delete`; `icloud auth password delete`; every `leave`) asks there; anywhere else it refuses
   with `usage` unless `--yes` is given.
 - **`--dry-run`** on every command that changes something: it says what would change, as the command's own data or
@@ -602,7 +603,7 @@ are for people. Remediation commands (`run icloud auth sign-in`) are in
 | findmy | `list`, `show`, `locate`, `sound`, `lost-mode`: device ids | `list`: devices; `history`: positions; `prune`: positions deleted |
 | reminders | `list`, `search`, `show`, `add`, `edit`, `delete`: reminder ids; `lists list`: list ids; `background`: the reminders it notified about | `list`, `search`: reminders; `edit`: reminders changed (0 when it was so already); `lists list`: lists; `sync`: records changed; `background`: notifications sent |
 | drive | `list`, `search`, `show`, `open`: item paths; `sync`: one line per change made (or planned) | `list`, `search`: items; `sync`: changes made (or planned) |
-| mail | `list` and `search`: thread ids; `show`: its messages' ids; `edit`, `delete`, `draft delete`: the ids done; `send`, `reply`, `draft send`: the thread a reply went into; `draft add\|show\|edit`: the draft's id; `draft list`: draft ids; `attachment list\|export`: attachment ids; `export -o`: the message; `address list`: addresses; `open`: the id; `watch`: ignored (it prints lines) | the same, counted |
+| mail | `list` and `search`: thread ids; `show`: its messages' ids; `edit`, `delete`, `draft delete`: the ids done; `send`, `reply`, `forward`, `draft send`: the thread a reply went into; `draft add\|show\|edit`: the draft's id; `draft list`: draft ids; `attachment list\|export`: attachment ids; `export -o`: the message; `address list`: addresses; `open`: the id; `watch`: ignored (it prints lines) | the same, counted |
 | calendar | `calendar list`: calendar ids; `list`, `search`: event ids; `show`, `add`, `edit`, `delete`, `open`: the event's id; `watch`: ignored (it prints lines) | `calendar list`: calendars; `list`, `search`: events; `show`, `add`, `edit`, `delete`, `open`: 1 |
 | contacts | `list`, `search`, `show`, `export`: contact ids; `add`, `edit`, `delete`, `open`: the contact's id | `list`, `search`, `export`: contacts; `sync`: contacts changed since the last fetch; `status`: contacts in the cache |
 
@@ -1325,7 +1326,7 @@ $ icloud mail list --quiet --limit 1
   id names the mailbox it was listed in, so the same conversation has
   another id in the Archive; a changed draft has a new id, which `draft
   edit` prints.
-- **Sending asks first.** `send`, `reply` and `draft send` ask on a terminal and need `--yes` anywhere else;
+- **Sending asks first.** `send`, `reply`, `forward` and `draft send` ask on a terminal and need `--yes` anywhere else;
   `--dry-run` prints the request instead. An agent writes a draft (`draft
   add`, `draft add --reply-to THREAD`) and sends only when the person
   asked for it to be sent.
@@ -1595,8 +1596,8 @@ Its error codes are in the table under [Error codes](#error-codes).
 | `search` | `[thread]`, with `meta: {query, refinements?, notes?}` |
 | `show` | `{thread, messages:[message]}`; a message is `{id, thread_id, outgoing, from:{name, email}, to:[…], cc:[…], reply_to:[…], subject, date, text, has_html, message_id, attachments:[attachment]}` (`date` in Unix ms; with `--html`, `html` in place of `has_html`); an attachment is `{id, filename, mime_type, size, inline}` |
 | `edit`, `delete`, `draft delete` | `{done:[id], failed:[{id, error:{code, message}}]}`; exit 1 with the data when `failed` is not empty |
-| `send`, `reply`, `draft send` | `{thread_id}`: the thread a reply went into, null for a new message |
-| `send --dry-run`, `reply --dry-run` | `{dry_run: true, request:{from?, to, cc, bcc, subject, text, reply_to_message_id?, attachments?:[{filename, mime_type, size}]}}` |
+| `send`, `reply`, `forward`, `draft send` | `{thread_id}`: the thread a reply went into, null for a new message |
+| `send --dry-run`, `reply --dry-run`, `forward --dry-run` | `{dry_run: true, request:{from?, to, cc, bcc, subject, text, reply_to_message_id?, attachments?:[{filename, mime_type, size}]}}` |
 | `draft add`, `draft show`, `draft edit` | the draft: `{id, from, to:[{name, email}], cc, bcc, subject, text, thread_id \| null, attachments:[attachment], updated_at}`; a file just attached has an empty `id` until `draft show` |
 | `draft list` | `[draft]`, each with `snippet` in place of `text` |
 | `attachment list` | `[{message_id, attachment}]` |
@@ -2003,6 +2004,29 @@ effect: send; needs the sign-in; --dry-run: native.
 - data: `{thread_id: the thread a reply went into | null}; with --dry-run {dry_run: true, request: {from?, to, cc, bcc, subject, text, reply_to_message_id?, attachments?: [{filename, mime_type, size}]}}`
 - errors: `bad_response`, `cancelled`, `error`, `http`, `io`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
 
+#### `icloud mail forward`
+
+Forward a thread's latest message, with its attachments
+
+effect: send; needs the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `THREAD_ID` (required) | string |  | Thread ID (t…): its latest message is forwarded |
+| `--to` (required) | string, repeatable |  | Recipient(s); repeat or comma-separate. "Name <a@example.org>" works |
+| `--cc` | string, repeatable |  | Cc recipient(s); repeat or comma-separate |
+| `--bcc` | string, repeatable |  | Bcc recipient(s); repeat or comma-separate |
+| `--from` | string |  | One of your addresses (see `icloud mail address list`); defaults to the first |
+| `--message`, `-m` | string |  | Message body (plain text); use - to read it from stdin |
+| `--message-file` | path |  | Read the message body from a file (- for stdin) |
+| `--no-attachments` | boolean |  | Leave the forwarded message's attachments out |
+| `--attach` | path, repeatable |  | Attach a file besides; repeat for more (14 MB in all, the forwarded ones included) |
+| `--dry-run` | boolean |  | Show the request that would be sent, without sending |
+| `--yes`, `-y` | boolean |  | Send without asking (required where nobody can be asked) |
+
+- data: `{thread_id: the thread a reply went into | null}; with --dry-run {dry_run: true, request: {from?, to, cc, bcc, subject, text, reply_to_message_id?, attachments?: [{filename, mime_type, size}]}}`
+- errors: `bad_response`, `cancelled`, `error`, `http`, `io`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
 #### `icloud mail export`
 
 Download a message as it was sent (.eml)
@@ -2093,6 +2117,7 @@ effect: write; needs the sign-in; --dry-run: echo.
 | `--reply-to` | string |  | Draft a reply to this thread's latest incoming message: addressed, quoted and threaded as `reply` does |
 | `--all`, `-a` | boolean |  | With --reply-to: reply to everyone on the latest message |
 | `--no-quote` | boolean |  | With --reply-to: don't quote the original message |
+| `--forward` | string |  | Draft a forward of this thread's latest message, with its attachments, as `forward` does |
 | `--dry-run` | boolean |  | Say what would be saved, and save nothing |
 
 - data: `{id, from, to: [{name, email}], cc, bcc, subject, text, thread_id (the thread a reply answers) | null, attachments: [{id, filename, mime_type, size, inline}], updated_at (Unix ms)}`

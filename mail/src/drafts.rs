@@ -8,7 +8,8 @@ use serde_json::json;
 use crate::attach;
 use crate::cli::{Ctx, DraftCommand, DraftCreateArgs, DraftEditArgs, Outcome, failure, usage};
 use crate::mail::{
-    ReplyTo, addresses, attachments, batch, body, missing, reply_request, with_attachments as with_files,
+    ReplyTo, addresses, attachments, batch, body, forward_request, missing, reply_request,
+    with_attachments as with_files,
 };
 use crate::render::{self, bold, clean, clean_line, dim, pad, plural, truncate};
 use crate::sources::{self, How};
@@ -40,44 +41,57 @@ fn to_text(d: &Draft) -> String {
 fn create(ctx: &Ctx, a: &DraftCreateArgs) -> Outcome {
     let files = attachments(&a.attach)?;
     let mail = &ctx.mail;
-    let mut req = match &a.reply_to {
-        Some(thread_id) => {
-            let wanted = ReplyTo {
-                thread_id,
-                all: a.all,
-                from: a.from.as_deref(),
-                no_quote: a.no_quote,
-            };
-            let mut req = reply_request(ctx, &wanted, &a.body, "the reply is empty; nothing saved")?;
-            // A reply is addressed by what it answers; anyone named is added, and a subject replaces its own.
-            if !a.to.is_empty() {
-                req.to = addresses(&a.to);
-            }
-            req.cc.extend(addresses(&a.cc));
-            req.bcc.extend(addresses(&a.bcc));
+    let mut req = match (&a.reply_to, &a.forward) {
+        (None, Some(thread_id)) => {
+            let mut req = forward_request(ctx, thread_id, a.from.as_deref(), &a.body, true)?;
+            req.to = addresses(&a.to);
+            req.cc = addresses(&a.cc);
+            req.bcc = addresses(&a.bcc);
             if let Some(subject) = &a.subject {
                 req.subject = subject.clone();
             }
             req
         }
-        None => {
-            let (text, _) = body(ctx, &a.body, "")?;
-            if text.trim().is_empty() {
-                return Err(usage("the message body is empty; nothing saved"));
+        _ => match &a.reply_to {
+            Some(thread_id) => {
+                let wanted = ReplyTo {
+                    thread_id,
+                    all: a.all,
+                    from: a.from.as_deref(),
+                    no_quote: a.no_quote,
+                };
+                let mut req = reply_request(ctx, &wanted, &a.body, "the reply is empty; nothing saved")?;
+                // A reply is addressed by what it answers; anyone named is added, and a subject replaces its own.
+                if !a.to.is_empty() {
+                    req.to = addresses(&a.to);
+                }
+                req.cc.extend(addresses(&a.cc));
+                req.bcc.extend(addresses(&a.bcc));
+                if let Some(subject) = &a.subject {
+                    req.subject = subject.clone();
+                }
+                req
             }
-            SendRequest {
-                from: a.from.clone(),
-                to: addresses(&a.to),
-                cc: addresses(&a.cc),
-                bcc: addresses(&a.bcc),
-                subject: a.subject.clone().unwrap_or_default(),
-                text,
-                reply_to_message_id: None,
-                attachments: Vec::new(),
+            None => {
+                let (text, _) = body(ctx, &a.body, "")?;
+                if text.trim().is_empty() {
+                    return Err(usage("the message body is empty; nothing saved"));
+                }
+                SendRequest {
+                    from: a.from.clone(),
+                    to: addresses(&a.to),
+                    cc: addresses(&a.cc),
+                    bcc: addresses(&a.bcc),
+                    subject: a.subject.clone().unwrap_or_default(),
+                    text,
+                    reply_to_message_id: None,
+                    attachments: Vec::new(),
+                }
             }
-        }
+        },
     };
-    req.attachments = files;
+    req.attachments.extend(files);
+    crate::attach::check_limit(&req.attachments, crate::attach::LIMIT).map_err(failure)?;
     let n = req.attachments.len();
     let saved = mail.create_draft(&req).map_err(failure)?;
     let summary = clean_line(&format!(

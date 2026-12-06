@@ -10,8 +10,8 @@ use crate::attach;
 use icloud_app::page::{Paging, next_meta};
 
 use crate::cli::{
-    AttachmentCommand, AttachmentKind, BodyArgs, ComposeArgs, Ctx, EditArgs, Folder, ListArgs, MoveTo, Outcome,
-    RawArgs, ReplyArgs, SearchArgs, WatchArgs, failure, not_found, other, usage,
+    AttachmentCommand, AttachmentKind, BodyArgs, ComposeArgs, Ctx, EditArgs, Folder, ForwardArgs, ListArgs, MoveTo,
+    Outcome, RawArgs, ReplyArgs, SearchArgs, WatchArgs, failure, not_found, other, usage,
 };
 use crate::error::Error;
 use crate::open::{self, Target};
@@ -550,6 +550,116 @@ pub fn reply(ctx: &Ctx, a: &ReplyArgs) -> Outcome {
     let mut req = reply_request(ctx, &wanted, &a.body, "the reply is empty; nothing sent")?;
     req.attachments = files;
     send_or_preview(ctx, req, a.dry_run, a.yes)
+}
+
+pub fn forward(ctx: &Ctx, a: &ForwardArgs) -> Outcome {
+    let to = addresses(&a.to);
+    if to.is_empty() {
+        return Err(usage("--to needs at least one address"));
+    }
+    let mut files = attachments(&a.attach)?;
+    let mut req = forward_request(ctx, &a.thread_id, a.from.as_deref(), &a.body, !a.no_attachments)?;
+    req.to = to;
+    req.cc = addresses(&a.cc);
+    req.bcc = addresses(&a.bcc);
+    req.attachments.append(&mut files);
+    attach::check_limit(&req.attachments, attach::LIMIT).map_err(failure)?;
+    send_or_preview(ctx, req, a.dry_run, a.yes)
+}
+
+/// "Fwd: " before a subject, unless it has it.
+pub(crate) fn forward_subject(subject: &str) -> String {
+    let s = subject.trim();
+    let lower = s.to_ascii_lowercase();
+    if lower.starts_with("fwd:") || lower.starts_with("fw:") {
+        s.to_string()
+    } else {
+        format!("Fwd: {s}")
+    }
+}
+
+/// The forwarded message as it goes below the sender's text: its headers, then its text.
+pub(crate) fn forwarded(m: &crate::types::Message) -> String {
+    let list = |l: &[crate::types::Address]| l.iter().map(|a| a.formatted()).collect::<Vec<_>>().join(", ");
+    let mut out = format!(
+        "\n\n---------- Forwarded message ----------\nFrom: {}\nDate: {}\nSubject: {}\nTo: {}\n",
+        m.from.formatted(),
+        crate::text::long_time(m.date),
+        m.subject,
+        list(&m.to)
+    );
+    if !m.cc.is_empty() {
+        out += &format!("Cc: {}\n", list(&m.cc));
+    }
+    out += "\n";
+    out += m.plain_text().trim_end();
+    out += "\n";
+    out
+}
+
+/// A forward of a thread's latest message, unaddressed: subject, the text above the forwarded one, and (with
+/// `files`) its attachments, each downloaded to be sent again.
+pub(crate) fn forward_request(
+    ctx: &Ctx,
+    thread_id: &str,
+    from: Option<&str>,
+    text: &BodyArgs,
+    files: bool,
+) -> Result<SendRequest, CliError> {
+    let mail: &Mail = &ctx.mail;
+    let detail = mail
+        .thread(thread_id)
+        .map_err(missing("thread", thread_id, THREAD_HINT))?;
+    let latest = detail
+        .messages
+        .last()
+        .ok_or_else(|| not_found("the thread has no messages"))?;
+    if let Some(f) = from {
+        let own: Vec<String> = mail
+            .identities()
+            .map_err(failure)?
+            .iter()
+            .map(|i| i.email.to_ascii_lowercase())
+            .collect();
+        if !own.contains(&bare_email(f)) {
+            return Err(
+                usage(format!("{f} is not one of your iCloud Mail addresses")).hint("see `icloud mail address list`")
+            );
+        }
+    }
+    let block = forwarded(latest);
+    let (note, edited) = body(ctx, text, &format!("\n{block}"))?;
+    let text = if edited {
+        note
+    } else {
+        format!("{}{block}", note.trim_end())
+    };
+    let mut attachments = Vec::new();
+    if files {
+        for a in latest.attachments.iter().filter(|a| !a.inline) {
+            let d = mail.download_attachment(&a.id).map_err(failure)?;
+            attachments.push(OutgoingAttachment {
+                filename: attach::safe_filename(&a.filename),
+                mime_type: if a.mime_type.is_empty() {
+                    attach::mime_type(&a.filename).to_string()
+                } else {
+                    a.mime_type.clone()
+                },
+                content: d.bytes,
+            });
+        }
+        attach::check_limit(&attachments, attach::LIMIT).map_err(failure)?;
+    }
+    Ok(SendRequest {
+        from: from.map(str::to_string),
+        to: Vec::new(),
+        cc: Vec::new(),
+        bcc: Vec::new(),
+        subject: forward_subject(&latest.subject),
+        text,
+        reply_to_message_id: None,
+        attachments,
+    })
 }
 
 /// What a reply answers and how: `reply`'s arguments, and `draft create --reply-to`'s.

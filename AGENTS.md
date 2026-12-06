@@ -146,7 +146,7 @@ Cargo workspace (`Cargo.toml`):
     moves, sending, drafts, attachments), `mail.rs` (reading and sending commands), `drafts.rs`, `search.rs` (the
     refinements, a field a request), `attach.rs`, `address.rs`, `text.rs`, `types.rs`, `open.rs` (a thread's or a
     draft's id by its shape), `sources.rs`, `watch.rs` (`icloud mail watch`: Inbox threads as mail comes in, as JSON
-    lines), `render.rs`, `cli.rs`. It keeps nothing on disk. `send`, `reply` and `draft send` send (a terminal asks, `--yes` elsewhere): the
+    lines), `render.rs`, `cli.rs`. It keeps nothing on disk. `send`, `reply`, `forward` and `draft send` send (a terminal asks, `--yes` elsewhere): the
     skill tells an agent to draft by default, and that wording must stay. `tests/support/mod.rs` is the fake.
 - `packaging/PKGBUILD` — one split recipe for all six packages (`icloud`: the command, the daemon, the sign-in
   window, Mail's, Calendar's and Contacts' docs, providing and replacing icloud-session; `icloud-notes`,

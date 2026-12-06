@@ -5,7 +5,7 @@ shell. It reads, searches, drafts and sends the mail of the Apple account `iclou
 icloud.com's own Mail does. There is no window. It is a part of the one `icloud` command, installed with the suite: see the
 [repository's README](../README.md).
 
-Sending: `send`, `reply` and `draft send` send mail: they ask at a terminal and need `--yes` anywhere else. An agent
+Sending: `send`, `reply`, `forward` and `draft send` send mail: they ask at a terminal and need `--yes` anywhere else. An agent
 writes a draft by default, and sends only when the person asked for it to be sent.
 
 ```sh
@@ -30,6 +30,7 @@ icloud mail draft delete draft:78 --yes             # to the Trash; asks on a te
 icloud mail send --to ann@example.com --subject "Ferry" -m "Two for the 9:10." --dry-run   # what would be sent
 icloud mail send --to ann@example.com --subject "Plan" --message-file plan.txt --attach plan.pdf --yes   # sends
 icloud mail reply THREAD -m "Friday it is." --dry-run   # a reply to the latest incoming message; -a to all
+icloud mail forward THREAD --to sam@example.com -m "See below." --dry-run   # its latest message, with its files
 icloud mail attachment list THREAD                  # the files of a thread
 icloud mail attachment export ATTACHMENT -o ~/Downloads/   # one file; -o FILE, -o DIR/ or -o - (stdout)
 icloud mail export MESSAGE -o message.eml              # a message as it was sent
@@ -56,7 +57,8 @@ too). At a terminal with none of them, `$VISUAL` or `$EDITOR` opens. Messages wr
 | `delete ID...` | `-y, --yes`, `--dry-run` |
 | `send` | `--to` (required), `--cc`, `--bcc`, `--from ADDRESS`, `-s, --subject` (required), `-m, --message`, `--message-file`, `--attach FILE` (repeat), `--dry-run`, `-y, --yes` |
 | `reply THREAD` | `-a, --all`, `--from ADDRESS`, `-m`, `--message-file`, `--no-quote`, `--attach FILE`, `--dry-run`, `-y, --yes` |
-| `draft add` | `--to`, `--cc`, `--bcc`, `--from`, `-s, --subject`, `-m`, `--message-file`, `--attach FILE`, `--reply-to THREAD` (with `-a, --all`, `--no-quote`) |
+| `forward THREAD` | `--to` (required), `--cc`, `--bcc`, `--from ADDRESS`, `-m`, `--message-file`, `--no-attachments`, `--attach FILE`, `--dry-run`, `-y, --yes` |
+| `draft add` | `--to`, `--cc`, `--bcc`, `--from`, `-s, --subject`, `-m`, `--message-file`, `--attach FILE`, `--reply-to THREAD` or `--forward THREAD` (with `-a, --all`, `--no-quote`) |
 | `draft list` | |
 | `draft show ID` | |
 | `draft edit ID` | `--to`, `--cc`, `--bcc` (each replaces; `""` clears), `--from`, `-s`, `-m`, `--message-file`, `--attach FILE`, `--detach NAME` |
@@ -94,7 +96,7 @@ lines in text mode. A command given several IDs that failed for some of them pri
 | `search` | `[thread]`; `meta: {query, refinements?, notes?}` | threads |
 | `show` | `{thread, messages: [message]}` | messages |
 | `thread archive\|unarchive\|unread\|markread\|delete`, `draft delete` | `{done: [id], failed: [{id, error: {code, message}}]}` | those done |
-| `send`, `reply`, `draft send` | `{thread_id}`: the thread a reply went into, `null` for a new message | that thread |
+| `send`, `reply`, `forward`, `draft send` | `{thread_id}`: the thread a reply went into, `null` for a new message | that thread |
 | `compose --dry-run`, `reply --dry-run` | `{dry_run: true, request: {from?, to, cc, bcc, subject, text, reply_to_message_id?, attachments?: [{filename, mime_type, size}]}}` | none |
 | `draft add`, `draft show`, `draft edit` | `draft` | the draft |
 | `draft list` | `[draft]`, each with `snippet` (its first words) in place of `text` | drafts |
@@ -156,7 +158,8 @@ are those you ask for: `attachment export` and `export -o`.
 
 - Missing, next to icloud.com's Mail: mailboxes other than the Inbox, the Archive, Sent and Drafts (your own folders,
   Junk, the Trash and VIP are not listed or searched, and a thread cannot be moved to a folder of yours); flags;
-  marking or moving one message of a thread (iCloud's web service works on the thread); forwarding; formatted text,
+  marking or moving one message of a thread (iCloud's web service works on the thread), and forwarding any but its
+  latest message; formatted text,
   signatures and pictures in the text of what is written here (plain text only, though a draft written in iCloud
   Mail keeps its formatting until its text is replaced); Hide My Email, Mail Drop, send later and undo send; rules,
   automatic replies and the other settings; restoring from the Trash, emptying it, and deleting for good.

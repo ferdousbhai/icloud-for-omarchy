@@ -123,6 +123,17 @@ enum Command {
     ///   icloud mail reply teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ -m "Friday it is." --dry-run
     #[command(verbatim_doc_comment)]
     Reply(ReplyArgs),
+    /// Forward a thread's latest message, with its attachments
+    ///
+    /// To whom --to names, with "Fwd:" before the subject, your text (if any) above the forwarded message's
+    /// headers and text, and its attachments sent again (--no-attachments leaves them out). It asks first at a
+    /// terminal, and needs --yes anywhere else: use `icloud mail draft add --forward` unless the person asked
+    /// for it to be sent.
+    ///
+    /// Examples:
+    ///   icloud mail forward teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ --to sam@example.com -m "See below." --dry-run
+    #[command(verbatim_doc_comment)]
+    Forward(ForwardArgs),
     /// Download a message as it was sent (.eml)
     ///
     /// To stdout when it is piped, or to -o FILE.
@@ -389,6 +400,38 @@ pub struct ReplyArgs {
     pub yes: bool,
 }
 
+#[derive(ClapArgs, Debug)]
+pub struct ForwardArgs {
+    /// Thread ID (t…): its latest message is forwarded
+    pub thread_id: String,
+    /// Recipient(s); repeat or comma-separate. "Name <a@example.org>" works
+    #[arg(long, required = true, num_args = 1..)]
+    pub to: Vec<String>,
+    /// Cc recipient(s); repeat or comma-separate
+    #[arg(long, num_args = 1..)]
+    pub cc: Vec<String>,
+    /// Bcc recipient(s); repeat or comma-separate
+    #[arg(long, num_args = 1..)]
+    pub bcc: Vec<String>,
+    /// One of your addresses (see `icloud mail address list`); defaults to the first
+    #[arg(long)]
+    pub from: Option<String>,
+    #[command(flatten)]
+    pub body: BodyArgs,
+    /// Leave the forwarded message's attachments out
+    #[arg(long)]
+    pub no_attachments: bool,
+    /// Attach a file besides; repeat for more (14 MB in all, the forwarded ones included)
+    #[arg(long, value_name = "FILE")]
+    pub attach: Vec<PathBuf>,
+    /// Show the request that would be sent, without sending
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Send without asking (required where nobody can be asked)
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+}
+
 #[derive(Subcommand)]
 pub enum DraftCommand {
     /// List the drafts in iCloud Mail's Drafts mailbox, newest first (the newest 50)
@@ -482,6 +525,9 @@ pub struct DraftCreateArgs {
     /// With --reply-to: don't quote the original message
     #[arg(long, requires = "reply_to")]
     pub no_quote: bool,
+    /// Draft a forward of this thread's latest message, with its attachments, as `forward` does
+    #[arg(long, value_name = "THREAD_ID", conflicts_with = "reply_to")]
+    pub forward: Option<String>,
     /// Say what would be saved, and save nothing
     #[arg(long)]
     pub dry_run: bool,
@@ -638,6 +684,7 @@ fn dispatch(ctx: &Ctx, command: Command) -> Outcome {
         Command::Delete { ids, yes, dry_run: _ } => mail::delete_threads(ctx, &ids, yes),
         Command::Send(a) => mail::compose(ctx, &a),
         Command::Reply(a) => mail::reply(ctx, &a),
+        Command::Forward(a) => mail::forward(ctx, &a),
         Command::Export(a) => mail::raw(ctx, &a),
         Command::Watch(a) => mail::watch(ctx, &a),
         Command::Open { id } => mail::open(&id),
