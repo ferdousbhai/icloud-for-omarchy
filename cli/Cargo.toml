@@ -35,6 +35,7 @@ icloud-contacts = { path = "../contacts" }
 # The apps with a window: their libraries only, without the window's toolkit (feature `ui`).
 icloud-notes = { path = "../notes", default-features = false }
 icloud-reminders = { path = "../reminders", default-features = false }
+icloud-drive = { path = "../drive" }
 clap.workspace = true
 serde_json.workspace = true
 

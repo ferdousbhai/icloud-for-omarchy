@@ -3118,6 +3118,180 @@ effect: delete; needs the sign-in; --dry-run: echo.
 - data: `{id, name, reminders (deleted), warning?}`
 - errors: `ambiguous`, `bad_response`, `cancelled`, `error`, `http`, `keyring_unavailable`, `left_icloud`, `network`, `not_found`, `offline`, `read_only`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
 
+### icloud drive
+
+#### `icloud drive status`
+
+Whether the sync is on, when it last ran, and what it left out
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dir` | path |  | The local folder for `status` and `sync` (default: ~/iCloud Drive, the one the background sync keeps) |
+| `--state-dir` | path |  | Where the sync state is kept (default: ~/.local/state/icloud-drive). One state serves one folder |
+| `--top` | string |  | Sync one folder of iCloud Drive (its drivewsid) instead of all of it |
+
+- data: `{sync ("on", "off"), starts_at_login, signed_in, folder, files, folders, last_sync, ...}; once left: {sync: "off", left: {at, folder}, folder}; signed out, the same and exit 1`
+- errors: `error`, `folder_missing`, `io`, `left_icloud`, `usage`
+
+#### `icloud drive sync`
+
+Sync once, now
+
+effect: write; needs the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dry-run` | boolean |  | Say what would be done, and do nothing |
+| `--yes` | boolean |  | Go ahead with a sync that removes many items at once |
+| `--dir` | path |  | The local folder for `status` and `sync` (default: ~/iCloud Drive, the one the background sync keeps) |
+| `--state-dir` | path |  | Where the sync state is kept (default: ~/.local/state/icloud-drive). One state serves one folder |
+| `--top` | string |  | Sync one folder of iCloud Drive (its drivewsid) instead of all of it |
+
+- data: `what the sync did (or with --dry-run would do), and what it left out; a sync that left items for later exits 1`
+- errors: `bad_response`, `busy`, `drive_unavailable`, `error`, `folder_missing`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `offline`, `other_account`, `other_folder`, `other_top`, `session_rejected`, `session_service`, `sign_in_required`, `too_many_deletions`, `usage`
+
+#### `icloud drive start`
+
+Turn the background sync on, now and at every login
+
+effect: write; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dry-run` | boolean |  | Say what would be done, and do nothing |
+| `--dir` | path |  | The local folder for `status` and `sync` (default: ~/iCloud Drive, the one the background sync keeps) |
+| `--state-dir` | path |  | Where the sync state is kept (default: ~/.local/state/icloud-drive). One state serves one folder |
+| `--top` | string |  | Sync one folder of iCloud Drive (its drivewsid) instead of all of it |
+
+- data: `{sync: "on", ...}`
+- errors: `error`, `folder_missing`, `io`, `left_icloud`, `usage`
+
+#### `icloud drive stop`
+
+Turn the background sync off
+
+effect: write; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dry-run` | boolean |  | Say what would be done, and do nothing |
+| `--dir` | path |  | The local folder for `status` and `sync` (default: ~/iCloud Drive, the one the background sync keeps) |
+| `--state-dir` | path |  | Where the sync state is kept (default: ~/.local/state/icloud-drive). One state serves one folder |
+| `--top` | string |  | Sync one folder of iCloud Drive (its drivewsid) instead of all of it |
+
+- data: `{sync: "off", ...}`
+- errors: `error`, `folder_missing`, `io`, `left_icloud`, `usage`
+
+#### `icloud drive leave`
+
+Leave iCloud Drive for Omacloud on this computer: a last sync, then the folder syncs through Omacloud only
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--to` | path |  | Move the folder here first: a folder that does not exist yet (or is empty), in one Omacloud syncs, on the same disk |
+| `--yes` | boolean |  | Leave without asking |
+| `--dry-run` | boolean |  | Say what would be done, and do nothing |
+| `--dir` | path |  | The local folder for `status` and `sync` (default: ~/iCloud Drive, the one the background sync keeps) |
+| `--state-dir` | path |  | Where the sync state is kept (default: ~/.local/state/icloud-drive). One state serves one folder |
+| `--top` | string |  | Sync one folder of iCloud Drive (its drivewsid) instead of all of it |
+
+- data: `{folder, left_at, already, omacloud_synced, ...}`
+- errors: `bad_response`, `cancelled`, `error`, `folder_missing`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `offline`, `omacloud_folder_off`, `omacloud_missing`, `omacloud_not_set_up`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud drive list`
+
+The files and folders in iCloud Drive's folder, or in FOLDER of it
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `FOLDER` | string |  | A folder's path below ~/iCloud Drive (default: the folder itself) |
+| `--recursive` | boolean |  | Also what is in the folders below it |
+| `--limit` | integer | `500` | At most this many on this page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--dir` | path |  | The local folder for `status` and `sync` (default: ~/iCloud Drive, the one the background sync keeps) |
+| `--state-dir` | path |  | Where the sync state is kept (default: ~/.local/state/icloud-drive). One state serves one folder |
+| `--top` | string |  | Sync one folder of iCloud Drive (its drivewsid) instead of all of it |
+
+- data: `[{path, name, kind ("file", "folder"), size (bytes) | null, modified (RFC 3339) | null, downloaded, local_path | null, reason?}]: path is the item's id, below the folder`
+- meta: `{next_page_token?}`
+- errors: `error`, `folder_missing`, `io`, `left_icloud`, `not_found`, `usage`
+
+#### `icloud drive search`
+
+The files and folders with each of these words in the name, in every folder (or below --in FOLDER)
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `WORDS` (required) | string |  | The words (case aside) |
+| `--in` | string |  | Only below this folder (its path below ~/iCloud Drive) |
+| `--limit` | integer | `500` | At most this many on this page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--dir` | path |  | The local folder for `status` and `sync` (default: ~/iCloud Drive, the one the background sync keeps) |
+| `--state-dir` | path |  | Where the sync state is kept (default: ~/.local/state/icloud-drive). One state serves one folder |
+| `--top` | string |  | Sync one folder of iCloud Drive (its drivewsid) instead of all of it |
+
+- data: `[item], as drive.list gives them`
+- meta: `{next_page_token?}`
+- errors: `error`, `folder_missing`, `io`, `left_icloud`, `not_found`, `usage`
+
+#### `icloud drive show`
+
+One file's or folder's facts, by its path below the folder
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `PATH` (required) | string |  | Its path below ~/iCloud Drive, as list gives it (Docs/Plan.pdf) |
+| `--dir` | path |  | The local folder for `status` and `sync` (default: ~/iCloud Drive, the one the background sync keeps) |
+| `--state-dir` | path |  | Where the sync state is kept (default: ~/.local/state/icloud-drive). One state serves one folder |
+| `--top` | string |  | Sync one folder of iCloud Drive (its drivewsid) instead of all of it |
+
+- data: `the item, as in drive.list`
+- errors: `error`, `folder_missing`, `io`, `left_icloud`, `not_found`, `usage`
+
+#### `icloud drive open`
+
+Open a file or a folder in the desktop's program for it
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `PATH` (required) | string |  | Its path below ~/iCloud Drive, as list gives it (Docs/Plan.pdf) |
+| `--dir` | path |  | The local folder for `status` and `sync` (default: ~/iCloud Drive, the one the background sync keeps) |
+| `--state-dir` | path |  | Where the sync state is kept (default: ~/.local/state/icloud-drive). One state serves one folder |
+| `--top` | string |  | Sync one folder of iCloud Drive (its drivewsid) instead of all of it |
+
+- data: `{path, local_path, opened: true}: a file only in iCloud is downloaded first, that one file`
+- errors: `bad_response`, `error`, `folder_missing`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `not_downloaded`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud drive run` (hidden: for a timer or a service)
+
+Sync again and again (what the background service runs)
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dry-run` | boolean |  | Say what would be done, and do nothing |
+| `--dir` | path |  | The local folder for `status` and `sync` (default: ~/iCloud Drive, the one the background sync keeps) |
+| `--state-dir` | path |  | Where the sync state is kept (default: ~/.local/state/icloud-drive). One state serves one folder |
+| `--top` | string |  | Sync one folder of iCloud Drive (its drivewsid) instead of all of it |
+
+- data: `nothing: syncs every half minute until stopped (the service)`
+- errors: `bad_response`, `error`, `folder_missing`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
 ### icloud open
 
 #### `icloud open`

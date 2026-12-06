@@ -1,6 +1,6 @@
-//! The command line. iCloud Drive is a folder, so there is nothing here for
+//! `icloud drive <verb>`, as the `icloud` binary (`cli/`) mounts it. iCloud Drive is a folder, so there is nothing here for
 //! reading or writing files: `status`, a sync on demand, turning the
-//! background service on and off, and `list`, `show` and `open`, which name
+//! background service on and off, and `list`, `search`, `show` and `open`, which name
 //! the files by their paths below the folder ([`crate::shown`]), say what
 //! is here and what is still only in iCloud, and open one in the desktop's
 //! program for it. Output follows the shared product
@@ -14,11 +14,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use clap::{Parser, Subcommand};
+use clap::Subcommand;
 use icloud_app::leave::{self, Left};
+use icloud_app::page::Paging;
 use icloud_app::sources::{self, How};
 use icloud_session::cli::EXIT_ERROR;
-use icloud_session::output::{self, CliError, Mode, OutputFlags, Response};
+use icloud_session::output::{self, CliError, Mode, Response};
 use icloud_session::time::rfc3339;
 use serde_json::json;
 
@@ -56,8 +57,8 @@ moves the folder into one Omacloud already syncs instead.
 
 Output: text on a terminal, a JSON envelope {\"ok\":true,\"data\",\"summary\"}
 when piped. --json forces the envelope, --styled text, --quiet prints only
-the data, --ids-only one line per change a sync made (list, show, open: the
-paths), --count their number. A
+the data, --ids-only one line per change a sync made (list, search, show,
+open: the paths), --count their number. A
 failure prints nothing on stdout: it is
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
 stderr, or error:/hint: lines on stderr in text mode.
@@ -65,8 +66,8 @@ stderr, or error:/hint: lines on stderr in text mode.
 Exit codes: 0 ok; 1 any failure, a sync that left some items for later, or
 status while signed out (the status is printed all the same). The error's
 code says what failed:
-  usage, too_many_deletions (run `icloud-drive sync --yes` after checking
-    `icloud-drive sync --dry-run`), other_account, other_folder, other_top
+  usage, too_many_deletions (run `icloud drive sync --yes` after checking
+    `icloud drive sync --dry-run`), other_account, other_folder, other_top
   sign_in_required, session_rejected, drive_unavailable
   left_icloud (sync, start or leave after leaving); omacloud_missing,
     omacloud_not_set_up, omacloud_folder_off (leave: what Omacloud lacks)
@@ -77,16 +78,10 @@ code says what failed:
   offline, network, session_service, keyring_unavailable, bad_response, http
   io, error, busy";
 
-#[derive(Parser)]
-#[command(
-    name = "icloud-drive",
-    version,
-    about = "Keeps ~/iCloud Drive in sync with iCloud Drive",
-    after_help = AFTER_HELP
-)]
-struct Args {
-    #[command(flatten)]
-    out: OutputFlags,
+/// iCloud Drive: keeps ~/iCloud Drive in sync with iCloud, and names and opens its files
+#[derive(clap::Args)]
+#[command(after_help = AFTER_HELP)]
+pub struct Cli {
     /// The local folder for `status` and `sync` (default: ~/iCloud Drive,
     /// the one the background sync keeps).
     #[arg(long, global = true, value_name = "DIR")]
@@ -116,9 +111,17 @@ enum Cmd {
         allow_deletes: bool,
     },
     /// Turn the background sync on, now and at every login.
-    Start,
+    Start {
+        /// Say what would be done, and do nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Turn the background sync off.
-    Stop,
+    Stop {
+        /// Say what would be done, and do nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Leave iCloud Drive for Omacloud on this computer: a last sync, then
     /// the folder syncs through Omacloud only.
     Leave {
@@ -129,6 +132,9 @@ enum Cmd {
         /// Leave without asking.
         #[arg(long)]
         yes: bool,
+        /// Say what would be done, and do nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// The files and folders in iCloud Drive's folder, or in FOLDER of it
     ///
@@ -144,9 +150,8 @@ enum Cmd {
     /// the folder (Docs/Plan.pdf)
     ///
     /// Examples:
-    ///   icloud-drive list
-    ///   icloud-drive list Docs --recursive
-    ///   icloud-drive list --recursive --query "plan pdf" --limit 10
+    ///   icloud drive list
+    ///   icloud drive list Docs --recursive
     #[command(verbatim_doc_comment)]
     List {
         /// A folder's path below ~/iCloud Drive (default: the folder itself).
@@ -155,12 +160,34 @@ enum Cmd {
         /// Also what is in the folders below it.
         #[arg(long)]
         recursive: bool,
-        /// Only items with each of these words in the name.
-        #[arg(long, value_name = "WORDS")]
-        query: Option<String>,
-        /// At most this many.
-        #[arg(long, value_name = "N")]
-        limit: Option<usize>,
+        /// At most this many on this page.
+        #[arg(long, value_name = "N", default_value_t = PAGE)]
+        limit: usize,
+        #[command(flatten)]
+        paging: Paging,
+    },
+    /// The files and folders with each of these words in the name, in every folder (or below --in FOLDER)
+    ///
+    /// As list --recursive reads: no network, nothing changed.
+    ///
+    /// JSON: as list.
+    ///
+    /// Examples:
+    ///   icloud drive search "plan pdf"
+    ///   icloud drive search invoice --in Docs --limit 10
+    #[command(verbatim_doc_comment)]
+    Search {
+        /// The words (case aside).
+        #[arg(value_name = "WORDS")]
+        query: String,
+        /// Only below this folder (its path below ~/iCloud Drive).
+        #[arg(long = "in", value_name = "FOLDER")]
+        folder: Option<String>,
+        /// At most this many on this page.
+        #[arg(long, value_name = "N", default_value_t = PAGE)]
+        limit: usize,
+        #[command(flatten)]
+        paging: Paging,
     },
     /// One file's or folder's facts, by its path below the folder
     ///
@@ -171,7 +198,7 @@ enum Cmd {
     /// JSON: the item, as in list.
     ///
     /// Examples:
-    ///   icloud-drive show Docs/Plan.pdf
+    ///   icloud drive show Docs/Plan.pdf
     #[command(verbatim_doc_comment)]
     Show {
         /// Its path below ~/iCloud Drive, as list gives it (Docs/Plan.pdf).
@@ -193,7 +220,7 @@ enum Cmd {
     /// JSON: {path, local_path, opened: true}
     ///
     /// Examples:
-    ///   icloud-drive open Docs/Plan.pdf
+    ///   icloud drive open Docs/Plan.pdf
     #[command(verbatim_doc_comment)]
     Open {
         /// Its path below ~/iCloud Drive, as list gives it (Docs/Plan.pdf).
@@ -202,8 +229,15 @@ enum Cmd {
     },
     /// Sync again and again (what the background service runs).
     #[command(hide = true)]
-    Run,
+    Run {
+        /// Say what would be done, and do nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
+
+/// The page `list` and `search` print when no --limit says.
+const PAGE: usize = 500;
 
 struct Paths {
     folder: PathBuf,
@@ -212,7 +246,7 @@ struct Paths {
 }
 
 impl Paths {
-    fn of(args: &Args) -> Paths {
+    fn of(args: &Cli) -> Paths {
         Paths {
             folder: args.dir.clone().unwrap_or_else(engine::default_folder),
             state_dir: args.state_dir.clone().unwrap_or_else(engine::default_state_dir),
@@ -221,35 +255,45 @@ impl Paths {
     }
 }
 
-pub fn run() -> u8 {
-    let args = match output::parse::<Args>() {
-        Ok(args) => args,
-        Err(code) => return code,
-    };
-    let mode = args.out.mode();
+/// Runs `icloud drive` as parsed, in the output mode `icloud` chose; returns the exit code.
+pub fn run(args: Cli, mode: Mode) -> u8 {
     let paths = Paths::of(&args);
     // The service runs with no options, so it only ever keeps the default
     // folder: saying "on" for another one would be untrue.
     let own_folder = args.dir.is_some() || args.state_dir.is_some() || args.top.is_some();
     let result = match args.command {
-        Cmd::Start | Cmd::Stop | Cmd::Leave { .. } if own_folder => Err(CliError::new(
+        Cmd::Start { .. } | Cmd::Stop { .. } | Cmd::Leave { .. } if own_folder => Err(CliError::new(
             "usage",
             EXIT_ERROR,
             "the background sync keeps ~/iCloud Drive only; --dir does not apply to start, stop and leave",
         )
-        .hint("sync another folder by hand: `icloud-drive --dir DIR --state-dir DIR sync`")),
+        .hint("sync another folder by hand: `icloud drive --dir DIR --state-dir DIR sync`")),
         Cmd::Status => status(&paths),
         Cmd::List {
             folder,
             recursive,
-            query,
             limit,
+            paging,
         } => list(
             &shown_paths(&paths, own_folder),
             folder.as_deref(),
             recursive,
-            query.as_deref(),
+            None,
             limit,
+            &paging,
+        ),
+        Cmd::Search {
+            query,
+            folder,
+            limit,
+            paging,
+        } => list(
+            &shown_paths(&paths, own_folder),
+            folder.as_deref(),
+            true,
+            Some(&query),
+            limit,
+            &paging,
         ),
         Cmd::Show { path } => show(&shown_paths(&paths, own_folder), &path),
         Cmd::Open { path } => {
@@ -268,11 +312,11 @@ pub fn run() -> u8 {
                 xdg_open,
             )
         }
-        Cmd::Sync { .. } | Cmd::Start if left_here().is_some() => {
+        Cmd::Sync { .. } | Cmd::Start { .. } if left_here().is_some() => {
             Err(leave::left_error("iCloud Drive", &left_here().expect("checked")))
         }
         Cmd::Sync { dry_run, allow_deletes } => sync_once(&paths, dry_run, allow_deletes, mode),
-        Cmd::Leave { to, yes } => leave_icloud(
+        Cmd::Leave { to, yes, .. } => leave_icloud(
             &paths,
             to.as_deref(),
             yes,
@@ -285,9 +329,9 @@ pub fn run() -> u8 {
             },
             || service(&["disable", "--now", SERVICE], "off", &paths).map(|_| ()),
         ),
-        Cmd::Start => service(&["enable", "--now", SERVICE], "on", &paths),
-        Cmd::Stop => service(&["disable", "--now", SERVICE], "off", &paths).inspect(|_| record(&paths, None)),
-        Cmd::Run => run_forever(&paths, INTERVAL),
+        Cmd::Start { .. } => service(&["enable", "--now", SERVICE], "on", &paths),
+        Cmd::Stop { .. } => service(&["disable", "--now", SERVICE], "off", &paths).inspect(|_| record(&paths, None)),
+        Cmd::Run { .. } => run_forever(&paths, INTERVAL),
     };
     match result {
         Ok(response) => response.print(mode),
@@ -328,14 +372,14 @@ fn shown_failure(e: shown::Error) -> CliError {
 }
 
 fn not_found(message: String) -> CliError {
-    CliError::new("not_found", EXIT_ERROR, message).hint("run `icloud-drive list --recursive` for the paths")
+    CliError::new("not_found", EXIT_ERROR, message).hint("run `icloud drive list --recursive` for the paths")
 }
 
 /// A path as `list` gives one, or the usage error for what is none.
 fn item_path(path: &str) -> Result<String, CliError> {
     shown::clean(path).ok_or_else(|| {
         icloud_app::cli::usage(format!("{path:?} is not a path below iCloud Drive's folder"))
-            .hint("give it as `icloud-drive list` does: Docs/Plan.pdf")
+            .hint("give it as `icloud drive list` does: Docs/Plan.pdf")
     })
 }
 
@@ -347,13 +391,14 @@ fn folder_there(paths: &Paths) -> Result<(), CliError> {
     }
 }
 
-/// `list`: see [`Cmd::List`].
+/// `list` and `search`: see [`Cmd::List`].
 fn list(
     paths: &Paths,
     folder: Option<&str>,
     recursive: bool,
     query: Option<&str>,
-    limit: Option<usize>,
+    limit: usize,
+    paging: &Paging,
 ) -> Result<Response, CliError> {
     let folder = folder.map(item_path).transpose()?.unwrap_or_default();
     folder_there(paths)?;
@@ -365,8 +410,8 @@ fn list(
         .iter()
         .filter(|item| query.is_none_or(|words| shown::named(item.name(), words)))
         .collect();
-    let total = kept.len();
-    let rows: Vec<&Shown> = kept.into_iter().take(limit.unwrap_or(usize::MAX)).collect();
+    let page = paging.page(kept, limit)?;
+    let (total, rows) = (page.total, page.items);
     sources::say(APP, How::Listed, rows.iter().map(|item| item.source(&paths.folder)));
     let summary = if rows.len() < total {
         format!("{} of {total} items", rows.len())
@@ -376,9 +421,10 @@ fn list(
         format!("{total} items")
     };
     let data: Vec<_> = rows.iter().map(|item| item.json()).collect();
-    Ok(Response::new(data, summary)
+    let response = Response::new(data, summary)
         .human(rows.iter().map(|item| item.line()).collect::<Vec<_>>().join("\n"))
-        .ids(rows.iter().map(|item| item.path.clone()).collect()))
+        .ids(rows.iter().map(|item| item.path.clone()).collect());
+    Ok(icloud_app::page::next_meta(response, page.next.as_deref()))
 }
 
 /// The item at `path`, or why none.
@@ -463,7 +509,7 @@ fn open(
                 EXIT_ERROR,
                 format!("{} is still only in iCloud: {why}", found.path),
             )
-            .hint("see `icloud-drive status` for what the sync leaves out, and why"));
+            .hint("see `icloud drive status` for what the sync leaves out, and why"));
         }
     }
     let local = found.local_path.clone().expect("a downloaded item is here");
@@ -498,16 +544,16 @@ fn failure(e: &engine::Error) -> CliError {
             folder.display()
         )),
         E::TooManyDeletions { .. } => CliError::new("too_many_deletions", EXIT_ERROR, e.to_string())
-            .hint("see them with `icloud-drive sync --dry-run`, then run `icloud-drive sync --yes`"),
+            .hint("see them with `icloud drive sync --dry-run`, then run `icloud drive sync --yes`"),
         E::OtherAccount { .. } => CliError::new("other_account", EXIT_ERROR, e.to_string()).hint(
             "sign in to that account again, or sync this one into a folder of its own: \
-             `icloud-drive --dir DIR --state-dir DIR sync`",
+             `icloud drive --dir DIR --state-dir DIR sync`",
         ),
         E::OtherFolder { .. } => CliError::new("other_folder", EXIT_ERROR, e.to_string())
-            .hint("give this folder a state of its own: `icloud-drive --dir DIR --state-dir DIR sync`"),
+            .hint("give this folder a state of its own: `icloud drive --dir DIR --state-dir DIR sync`"),
         E::OtherTop { .. } => CliError::new("other_top", EXIT_ERROR, e.to_string()).hint(
             "give this folder of iCloud Drive a local folder and a state of its own: \
-             `icloud-drive --top ID --dir DIR --state-dir DIR sync`",
+             `icloud drive --top ID --dir DIR --state-dir DIR sync`",
         ),
         E::Io(_) => CliError::new("io", EXIT_ERROR, e.to_string()),
         _ => CliError::new("error", EXIT_ERROR, e.to_string()),
@@ -576,7 +622,7 @@ fn fetch_one(paths: &Paths, path: &str) -> Result<(), CliError> {
             EXIT_ERROR,
             format!("{path} is still only in iCloud: {why}"),
         )
-        .hint("see `icloud-drive status` for what the sync leaves out, and why")),
+        .hint("see `icloud drive status` for what the sync leaves out, and why")),
     }
 }
 
@@ -688,7 +734,7 @@ fn leave_icloud(
                 outcome.problems.len()
             ),
         )
-        .hint("see `icloud-drive sync`, then leave again"));
+        .hint("see `icloud drive sync`, then leave again"));
     }
     let mut warnings = Vec::new();
     if let Err(e) = stop() {
@@ -748,7 +794,7 @@ fn leave_icloud(
         icloud_app::cli::warning(w);
     }
     let summary = format!("iCloud Drive left iCloud: Omacloud syncs {} now", target.display());
-    let text = format!("{summary}\nOn your other computers, run `icloud-drive leave` too.");
+    let text = format!("{summary}\nOn your other computers, run `icloud drive leave` too.");
     Ok(Response::new(
         json!({
             "folder": target,
@@ -927,7 +973,7 @@ fn status(paths: &Paths) -> Result<Response, CliError> {
             if running {
                 "on"
             } else {
-                "off (turn it on with `icloud-drive start`)"
+                "off (turn it on with `icloud drive start`)"
             }
         ),
         format!("Folder: {}", paths.folder.display()),

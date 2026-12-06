@@ -11,9 +11,7 @@ publish = false
 name = "icloud_drive"
 path = "src/lib.rs"
 
-[[bin]]
-name = "icloud-drive"
-path = "src/main.rs"
+# The command line (`cli.rs`) is `icloud drive`, of the `icloud` binary (cli/); the service runs `icloud drive run`.
 
 [dependencies]
 # The shared iCloud sign-in (a D-Bus client for icloud-sessiond).

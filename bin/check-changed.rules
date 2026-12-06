@@ -30,7 +30,7 @@ notes-sync/*                              notes-sync
 notes/*                                   notes cli qa-notes
 photos/*                                  photos qa-photos
 findmy/*                                  findmy qa-findmy
-drive/*                                   drive
+drive/*                                   drive cli
 reminders/*                               reminders cli qa-reminders
 mail/*                                    mail cli
 calendar/*                                calendar cli

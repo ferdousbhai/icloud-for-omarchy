@@ -1,4 +1,4 @@
-//! The files of iCloud Drive as `icloud-drive list` and `show` give them,
+//! The files of iCloud Drive as `icloud drive list` and `show` give them,
 //! read from what this computer holds and nothing else: the folder itself,
 //! and the last listing of iCloud Drive the sync kept ([`State`]), which
 //! says what is in iCloud and not here yet. Nothing here syncs, asks iCloud

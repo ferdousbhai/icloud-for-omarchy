@@ -1,4 +1,4 @@
-//! The built `icloud-drive` on a scratch home: `list`, `show` and `open` read
+//! `icloud drive` on a scratch home: `list`, `show` and `open` read
 //! the folder and the state the sync keeps, with no iCloud, no session bus
 //! and a stand-in `xdg-open` that records what it was asked to open.
 
@@ -89,8 +89,9 @@ impl Home {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_icloud-drive"));
-        c.args(args)
+        let mut c = Command::new(env!("CARGO_BIN_EXE_icloud"));
+        c.arg("drive")
+            .args(args)
             .env_clear()
             .env("HOME", self.path().join("home"))
             .env("XDG_STATE_HOME", self.path().join("state"))
@@ -193,11 +194,18 @@ fn list_and_show_read_the_folder_and_the_last_listing_of_icloud() {
     );
     let all = ["Budget.numbers", "Deck.key", "Docs", "Docs/Plan.pdf", "Docs/Taxes.pdf"];
     assert_eq!(paths(&home.json(&["list", "--recursive"])), all);
-    assert_eq!(
-        paths(&home.json(&["list", "--recursive", "--query", "PDF plan"])),
-        ["Docs/Plan.pdf"]
-    );
+    assert_eq!(paths(&home.json(&["search", "PDF plan"])), ["Docs/Plan.pdf"]);
     assert_eq!(paths(&home.json(&["list", "--recursive", "--limit", "2"])), all[..2]);
+    let page: Value = serde_json::from_str(&home.text(&["list", "--recursive", "--limit", "2", "--json"])).unwrap();
+    assert_eq!(page["meta"]["next_page_token"], "o2");
+    assert_eq!(
+        paths(&home.json(&["list", "--recursive", "--limit", "2", "--page-token", "o2"])),
+        all[2..4]
+    );
+    assert_eq!(
+        paths(&home.json(&["list", "--recursive", "--limit", "2", "--all"])),
+        all
+    );
     assert_eq!(
         home.text(&["list", "Docs", "--ids-only"]),
         "Docs/Plan.pdf\nDocs/Taxes.pdf\n"
@@ -275,7 +283,7 @@ fn a_listed_path_is_said_and_is_what_open_takes() {
             .collect()
     };
     let run = |args: &[&str]| home.command(args).env("GHOST_SOURCES", &file).output().unwrap();
-    assert!(run(&["list", "--recursive", "--query", "plan budget"]).status.success());
+    assert!(run(&["search", "plan budget"]).status.success());
     assert!(said().is_empty(), "nothing shown, nothing said");
     assert!(run(&["list", "--limit", "1"]).status.success());
     assert!(run(&["show", "Docs/Plan.pdf", "--count"]).status.success());

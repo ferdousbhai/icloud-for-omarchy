@@ -4,6 +4,7 @@
 mod auth;
 mod calendar;
 mod contacts;
+mod drive;
 mod mail;
 mod notes;
 mod reminders;
@@ -19,5 +20,6 @@ pub static APPS: &[App] = &[
     contacts::APP,
     notes::APP,
     reminders::APP,
+    drive::APP,
     top::APP,
 ];
