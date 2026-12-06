@@ -6,7 +6,7 @@
 # What bin/check runs whatever changed is not here: the shared support and its test, rustfmt and the tests of these
 # rules, a few seconds together.
 #
-#   sessiond notes-sync notes app-ui photos findmy drive reminders
+#   sessiond notes-sync notes app-ui photos findmy drive reminders mail calendar contacts
 #                 clippy and cargo test of that one crate (notes: with its black-box suite, on the binary and the
 #                 real engine built for it)
 #   qa-notes qa-photos qa-findmy qa-reminders
@@ -15,7 +15,7 @@
 #   packaging     tests/packaging_test.py: the recipe, the release and build scripts, the workflow
 #   plugin        tests/plugin_test.sh: the bar widget (manifest.json, plugin/) run with no display
 
-groups: sessiond notes-sync notes app-ui photos findmy drive reminders qa-notes qa-photos qa-findmy qa-reminders installer packaging plugin
+groups: sessiond notes-sync notes app-ui photos findmy drive reminders mail calendar contacts qa-notes qa-photos qa-findmy qa-reminders installer packaging plugin
 
 # A crate, and the crates Cargo links it into: tests/check_changed_test.py holds these lines to `cargo metadata`, so
 # a dependency added between two crates fails the check until its line here follows. A new crate has no line, and
@@ -32,6 +32,9 @@ photos/*                                  photos qa-photos
 findmy/*                                  findmy qa-findmy
 drive/*                                   drive
 reminders/*                               reminders qa-reminders
+mail/*                                    mail
+calendar/*                                calendar
+contacts/*                                contacts
 
 # What Cargo does not know of.
 notes-sync/*                              notes qa-notes  # Notes runs the engine as a separate process: its black-box suite drives the real one and reads tests/differential/cassettes, and the QA's stub engine hands on to it
@@ -44,6 +47,9 @@ notes/README.md                           installer
 notes-sync/README.md                      installer
 photos/README.md                          installer
 reminders/README.md                       installer
+mail/README.md                            installer
+calendar/README.md                        installer
+contacts/README.md                        installer
 bin/qa                                    qa-notes qa-photos qa-findmy qa-reminders  # the runner of every app's scripts, with Notes' seeded vault in it
 */Cargo.toml                              packaging   # the packaging test reads every crate's version
 */data/*                                  packaging   # the packaging test reads the desktop entries and icons the recipe installs

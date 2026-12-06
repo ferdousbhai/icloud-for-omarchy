@@ -1,0 +1,40 @@
+[package]
+name = "icloud-mail"
+version.workspace = true
+edition.workspace = true
+description = "iCloud Mail on Omarchy, from the command line"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "icloud_mail"
+
+# The command line; there is no window.
+[[bin]]
+name = "icloud-mail"
+path = "src/main.rs"
+
+[dependencies]
+# The workspace's session/ crate: the shared Apple sign-in.
+icloud-session = { workspace = true, features = ["clap"] }
+# What the iCloud tools' command lines share (app/).
+icloud-app.workspace = true
+# IDs are base64url of a mailbox and its ids.
+base64.workspace = true
+clap.workspace = true
+# Times as this computer's zone shows them, and a draft's date.
+jiff = "0.2"
+# A message's header block: Message-ID, References, In-Reply-To, Reply-To.
+mail-parser = { version = "0.11", default-features = false, features = ["full_encoding"] }
+serde.workspace = true
+serde_json.workspace = true
+# A file on its way to a draft is posted from a private temporary file.
+tempfile.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+icloud-app = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+tiny_http.workspace = true

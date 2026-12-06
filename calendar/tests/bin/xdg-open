@@ -1,0 +1,6 @@
+#!/bin/sh
+# The tests' stand-in for the desktop's xdg-open: it writes down what it was asked to open, and opens nothing.
+# Checked in, never written by a test: a test that wrote a program and ran it would race another test's fork
+# holding the file open for writing ("Text file busy").
+printf '%s\n' "$@" >> "$FAKE_OPEN_LOG"
+exit "${FAKE_OPEN_EXIT:-0}"

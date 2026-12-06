@@ -20,13 +20,17 @@ one Apple sign-in, published as one signed pacman repository.
   an agent or Syncthing can change.
 - **iCloud Drive**: `~/iCloud Drive`, a folder kept in sync both ways. No
   app: use your file manager.
+- **Mail, Calendar and Contacts**, from the terminal: `icloud-mail`,
+  `icloud-calendar` and `icloud-contacts` read and change your iCloud Mail,
+  calendars and contacts. No windows: they are commands, for you and for an
+  agent that works through a shell.
 - Every window action also works from the terminal (for Reminders, in
   its Markdown files), with JSON output for scripts and AI agents.
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh &&
-  echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  $f" | sha256sum -c && bash "$f"'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install.sh &&
+  echo "97c04ebbffc280d890f359247160e5ef1690d4f7112b26c6948297d5d0970858  $f" | sha256sum -c && bash "$f"'
 ```
 
 | Directory | Package | What it is |
@@ -145,19 +149,20 @@ entry sees the new one as new. The `<name>-app` commands keep working.
 
 ## Calendar, Mail and the rest of iCloud
 
-Three more iCloud apps live in their own repositories, because they also
-show other accounts in the same window. All use this project's
-icloud-session sign-in, so you don't sign in again:
+iCloud Mail, Calendar and Contacts are here as command-line tools, on the
+same sign-in as the apps:
 
-- **iCloud Calendar**: [Cloud Calendar](https://github.com/ferdousbhai/cloud-calendar)
-  (`cloud-calendar account add icloud`) shows your iCloud, Google and HEY
-  calendars together, with event notifications.
-- **iCloud Mail**: [Cloudmail](https://github.com/ferdousbhai/cloud-mail)
-  (`cloudmail account add icloud`) reads, sends and searches iCloud Mail
-  next to your own domains' mail, HEY and Gmail.
-- **Contacts**: [Cloud Contacts](https://github.com/ferdousbhai/cloud-contacts)
-  shows your iCloud and Google contacts together, with this project's
-  sign-in. It replaces the icloud-contacts app this project had.
+- **iCloud Mail**: [`icloud-mail`](mail/README.md) reads the inbox and the
+  other mailboxes, searches, drafts, replies, sends, and files mail.
+- **iCloud Calendar**: [`icloud-calendar`](calendar/README.md) lists the
+  calendars and their events, finds and shows one, and adds, changes and
+  deletes events.
+- **iCloud Contacts**: [`icloud-contacts`](contacts/README.md) lists,
+  searches, shows, adds, edits, deletes and exports contacts.
+
+They came from Cloudmail, Cloud Calendar and Cloud Contacts, which showed
+iCloud next to Google and HEY; here each speaks to iCloud alone. Each
+tool's README has a Limits section that says what it does not do.
 
 Messages, Phone and Maps are not covered. iMessage and phone calls need an
 Apple device: iCloud has no web service for them. Apple Maps' saved places
@@ -165,7 +170,7 @@ aren't available from iCloud on the web either.
 
 ## Command line and agents
 
-Notes, Photos, Find My, Reminders, iCloud Drive and the shared sign-in have scriptable CLIs with one
+Notes, Photos, Find My, Reminders, iCloud Drive, Mail, Calendar, Contacts and the shared sign-in have scriptable CLIs with one
 output contract: text on a terminal, a JSON envelope when piped (`--quiet`
 for the bare result), JSON errors with stable codes on stderr, and exit 0 on success, 1 on any failure;
 see [docs/CLI.md](docs/CLI.md).
@@ -209,21 +214,21 @@ opens in a window from `icloud-session sign-in`.
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh &&
-  echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  $f" | sha256sum -c && bash "$f"'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install.sh &&
+  echo "97c04ebbffc280d890f359247160e5ef1690d4f7112b26c6948297d5d0970858  $f" | sha256sum -c && bash "$f"'
 ```
 
 Root downloads the installer to a file of its own, checks it is the file this
 page was written for (its SHA-256), and runs that same file, so nothing
 unchecked runs as root, and nothing can change it in between. It
-installs Notes, Photos, Find My, Reminders and iCloud Drive (icloud-notes, icloud-photos, icloud-findmy, icloud-reminders, icloud-drive), which pull in icloud-session. iCloud Drive syncs nothing until you run `icloud-drive start`. To install only some, name them after `bash "$f"`, as in `bash "$f" icloud-photos icloud-findmy'`.
+installs Notes, Photos, Find My, Reminders and iCloud Drive (icloud-notes, icloud-photos, icloud-findmy, icloud-reminders, icloud-drive) and the command-line tools for Mail, Calendar and Contacts (icloud-mail, icloud-calendar, icloud-contacts), which pull in icloud-session. iCloud Drive syncs nothing until you run `icloud-drive start`. To install only some, name them after `bash "$f"`, as in `bash "$f" icloud-photos icloud-findmy'`.
 
-Coming from a Mac? One more script installs these together with Mail, Calendar and Contacts (the [Cloud apps](#calendar-mail-and-the-rest-of-icloud)), then signs you in to iCloud once for all of them:
+Coming from a Mac? One more script installs these together with [Cloudmail](https://github.com/ferdousbhai/cloud-mail), [Cloud Calendar](https://github.com/ferdousbhai/cloud-calendar) and [Cloud Contacts](https://github.com/ferdousbhai/cloud-contacts) (windows that show iCloud beside other accounts), then signs you in to iCloud once for all of them:
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install-everything.sh &&
-  echo "2cf944f0320d346edde539863d86c8d4ad5f8dbe8a719f6ee3b67e47187bcf5c  $f" | sha256sum -c && bash "$f"'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install-everything.sh &&
+  echo "7a05d8deb228c065db011f7f364e7bef16b37bff769c6911f69676312820ce4f  $f" | sha256sum -c && bash "$f"'
 ```
 
 [install-everything.sh](install-everything.sh) runs each app's own installer: one release's `install.sh`, downloaded and run only if it has the SHA-256 written in the script. A file that differs is not run, and that app is reported as not installed. To install only some, name them after `bash "$f"`, from `icloud` (the apps above), `cloudmail`, `cloud-calendar`, `cloud-contacts` and `recall`: `bash "$f" icloud cloud-calendar'`. At a terminal it asks one question: whether to add [Recall](https://github.com/ferdousbhai/recall-for-omarchy), which searches these apps and your files by meaning. Without a terminal it asks nothing, and prints the sign in commands to run as yourself. The apps' page is <https://ferdousbhai.com/icloud>.
@@ -283,14 +288,16 @@ Machines set up from earlier Notes releases, which had a repository of
 their own (`[icloud-notes]`), are migrated: once `[icloud-for-omarchy]` is
 added, the script removes `/etc/pacman.d/icloud-notes.conf`, its `Include`
 line and its Omarchy hook.
-Machines with icloud-contacts from earlier releases keep it working; the
-script says how to install Cloud Contacts, whose package replaces it.
+The icloud-contacts package is this suite's again, as a command line: a
+machine that kept the window of an earlier release gets the command in its
+place with the next update.
 The icloud-notes-sync package of earlier releases needs nothing from the
 script: icloud-notes now carries the engine and `replaces` it, so the next
 `omarchy update` swaps it out.
 
 Every release also carries `install-everything.sh` (above) and one installer per app, `install-notes.sh`,
-`install-photos.sh`, `install-findmy.sh`, `install-drive.sh` and `install-reminders.sh`: install.sh with its default
+`install-photos.sh`, `install-findmy.sh`, `install-drive.sh`, `install-reminders.sh`, `install-mail.sh`,
+`install-calendar.sh` and `install-contacts.sh`: install.sh with its default
 set to that one app, generated by `bin/make-installers`. The website (not
 in this repository) redirects
 `https://ferdousbhai.com/icloud-<app>/install.sh` to that app's installer
@@ -306,7 +313,7 @@ on aarch64), its `Include` line in `/etc/pacman.conf`, and
 ## Layout
 
 ```
-Cargo.toml, Cargo.lock   one Cargo workspace: session, sessiond, notes, notes-sync, app, app/ui, photos, findmy, drive, reminders
+Cargo.toml, Cargo.lock   one Cargo workspace: session, sessiond, notes, notes-sync, app, app/ui, photos, findmy, drive, reminders, mail, calendar, contacts
 session/  sessiond/      icloud-session: client crate / daemon, sign-in window, CLI
 notes/                   icloud-notes: the vault, the command line and the window (its timer in notes/data/)
 notes-sync/              icloud-notes-sync, the sync engine the icloud-notes package ships
@@ -314,7 +321,8 @@ app/  app/ui/            icloud-app, icloud-app-ui: what the GTK apps share (int
 photos/  findmy/         icloud-photos, icloud-findmy
 drive/                   icloud-drive: the sync of ~/iCloud Drive and its service
 reminders/               icloud-reminders (its systemd timer in reminders/data/)
-packaging/PKGBUILD       one split recipe builds all six packages
+mail/  calendar/  contacts/   icloud-mail, icloud-calendar, icloud-contacts: command lines alone
+packaging/PKGBUILD       one split recipe builds all nine packages
 install.sh               the one installer (per-app copies are generated at release)
 bin/                     build, check, build-packages, arch-run, collect-packages, make-installers, release, verify-release; dev-install/dev-uninstall for the daemon
 tests/                   the add_signed_repo hash pin; install_test.sh (installers against stubbed pacman); packaging_test.py

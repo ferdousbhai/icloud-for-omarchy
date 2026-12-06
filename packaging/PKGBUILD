@@ -1,7 +1,8 @@
 # Maintainer: Ferdous Bhai <https://github.com/ferdousbhai>
-# One committed workspace build emits the six independently installable packages.
+# One committed workspace build emits the nine independently installable packages.
 pkgbase=icloud-for-omarchy
-pkgname=(icloud-session icloud-photos icloud-findmy icloud-notes icloud-drive icloud-reminders)
+pkgname=(icloud-session icloud-photos icloud-findmy icloud-notes icloud-drive icloud-reminders icloud-mail icloud-calendar
+         icloud-contacts)
 _root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 _suite_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$_root/Cargo.toml")
 _rustflags=${RUSTFLAGS:-}
@@ -138,6 +139,16 @@ _package_gtk_app() {
   _install_licenses
 }
 
+# A tool that is a command line alone (icloud-mail): the one binary, its
+# README, and nothing it may link beyond glibc and libgcc_s.
+_package_cli() {
+  local app=${pkgname#icloud-}
+  cd "$srcdir/icloud-for-omarchy"
+  _release_bin "$pkgname" "usr/bin/$pkgname"
+  install -Dm644 "$app/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+  _install_licenses
+}
+
 package_icloud-session() {
   pkgdesc='D-Bus service, sign-in window and CLI that own one iCloud web sign-in for all apps'
   # The sign-in window is a Chromium-family browser the system has, run by icloud-session-signin (a program,
@@ -231,3 +242,27 @@ package_icloud-reminders() {
   _check_links "${_gtk_links[@]}"
 }
 
+
+package_icloud-mail() {
+  pkgdesc='iCloud Mail on Omarchy from the command line: read, search, draft, send and file mail'
+  depends=("icloud-session>=$pkgver" 'gcc-libs' 'glibc')
+  optdepends=('xdg-utils: icloud-mail open (icloud.com in the browser)')
+  _package_cli
+  _check_links
+}
+
+package_icloud-calendar() {
+  pkgdesc='iCloud Calendar on Omarchy from the command line: calendars, agenda, search and events'
+  depends=("icloud-session>=$pkgver" 'gcc-libs' 'glibc')
+  optdepends=('xdg-utils: icloud-calendar open (icloud.com in the browser)')
+  _package_cli
+  _check_links
+}
+
+package_icloud-contacts() {
+  pkgdesc='iCloud Contacts on Omarchy from the command line: list, search, add, edit, delete and export'
+  depends=("icloud-session>=$pkgver" 'gcc-libs' 'glibc')
+  optdepends=('xdg-utils: icloud-contacts open (icloud.com in the browser)')
+  _package_cli
+  _check_links
+}

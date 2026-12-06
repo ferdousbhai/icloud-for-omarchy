@@ -17,6 +17,9 @@ is the short version for an agent.
 | `icloud-findmy <command>` | icloud-findmy | the Find My app: devices (also as last heard, with no request), locate, sound, Lost Mode, history |
 | `icloud-reminders <command>` | icloud-reminders | the Reminders app: `list` and `show` (the reminders this computer holds, read only), `done` and `undone` (one reminder's check box), `sync` (iCloud and the Markdown lists in `~/Documents/Reminders`, where reminders are otherwise changed); `background` is its notification timer; `leave` hands the folder to Omacloud for good |
 | `icloud-drive <command>` | icloud-drive | the sync of the folder `~/iCloud Drive`: status, a sync now, on and off; `list`, `show` and `open` name its files and open one (no window) |
+| `icloud-mail <command>` | icloud-mail | iCloud Mail (no window): the Inbox, the Archive and Sent, a refined search, a thread and its attachments, drafts, replying and sending, read marks, archive and trash, and `watch` for a program that waits for mail; it asks iCloud each time and keeps nothing |
+| `icloud-calendar <command>` | icloud-calendar | iCloud Calendar (no window): the calendars, the events of a range, a search, one event in full, adding, changing and deleting an event, and `watch` for a program that waits for events; it asks iCloud each time and keeps nothing |
+| `icloud-contacts <command>` | icloud-contacts | iCloud Contacts (no window): list, search, show, add, edit, delete and export contacts, straight in iCloud, with a cache of the last fetch on this computer |
 
 `icloud-notes`, `icloud-photos`, `icloud-findmy` and `icloud-reminders`
 open their window with `open` (what their desktop entries run) or without
@@ -32,13 +35,19 @@ one argument): `icloud-notes open Notes/Groceries.md`, `icloud-reminders open
 ID` and `icloud-findmy open ID` show the note, the reminder or the device in
 the window, which comes forward and moves to it when it is open already; `icloud-photos open <id>` opens one photo in the default app
 (`--medium` without an id is a `usage` error), and `icloud-drive open PATH`
-one file, iCloud Drive having no window. The id is the one the command's `list` prints and its
+one file, iCloud Drive having no window; `icloud-mail open ID`, `icloud-calendar open ID` and `icloud-contacts open ID`,
+which have no window either, check the id and open icloud.com's Mail, Calendar or Contacts in the browser. The id is the one the command's `list` prints and its
 line of `GHOST_SOURCES` records (Find My's is the one `devices` prints, and
 `open ID` knows the devices `devices --cached` does). What is not written as an id is a `usage`
 error and an id nothing has is `not_found`; both exit 1 and open nothing.
-Contacts is
-[Cloud Contacts](https://github.com/ferdousbhai/cloud-contacts) now
-(`cloud-contacts`, iCloud and Google together; it replaces `icloud-contacts`).
+
+`icloud-mail`, `icloud-calendar` and `icloud-contacts` are command lines
+alone: the iCloud halves of Cloudmail, Cloud Calendar and Cloud Contacts,
+which showed iCloud beside Google and HEY, moved here so that one set of
+commands reaches everything in iCloud. Nothing of the other services came
+with them: no accounts to link, no merged lists. Each has its reference in
+its own README ([mail](../mail/README.md), [calendar](../calendar/README.md),
+[contacts](../contacts/README.md)), with what it cannot do under Limits.
 
 ## The audit: GUI feature → command
 
@@ -176,6 +185,44 @@ files as a file manager's iCloud column does.
 | Confirm a large removal | `icloud-drive sync --yes` |
 | Leave iCloud Drive for Omacloud | `icloud-drive leave [--to DIR] [--yes]` |
 
+### iCloud Mail, Calendar and Contacts (`mail/`, `calendar/`, `contacts/`)
+
+No windows. What icloud.com's own Mail, Calendar and Contacts do, as far as
+each tool goes:
+
+| On icloud.com | Command |
+|---|---|
+| Mail: the Inbox, Archive and Sent lists | `icloud-mail inbox`, `icloud-mail archive`, `icloud-mail sent`, `icloud-mail threads list --folder inbox\|archive\|sent\|all` (`--limit N`, `--unread`, `--since MS`, `--before MS`) |
+| Mail: the search field and its refinements | `icloud-mail search [WORDS...] [--from WHO] [--to WHO] [--subject WORDS] [--exact PHRASE] [--any WORDS] [--none WORDS] [--date last_7_days\|last_30_days\|last_90_days\|YEAR] [--in inbox\|archive\|sent] [--attachment KIND]` |
+| Mail: a conversation | `icloud-mail thread read THREAD [--html] [--mark-read]` (it marks nothing read unless asked) |
+| Mail: mark read or unread, archive, move back to the Inbox, delete | `icloud-mail thread markread\|unread\|archive\|unarchive\|delete THREAD...` (delete moves to the Trash) |
+| Mail: an attachment, a message's source | `icloud-mail attachment list THREAD`, `icloud-mail attachment save ATTACHMENT [-o FILE\|DIR/\|-]`, `icloud-mail raw MESSAGE [-o FILE]` |
+| Mail: Drafts | `icloud-mail draft list`, `draft show ID`, `draft create [--to A] [--subject S] [-m TEXT] [--attach FILE] [--reply-to THREAD]`, `draft edit ID ...` (the draft gets a new id), `draft delete ID... --yes` |
+| Mail: Send (a new message, a reply, a draft) | `icloud-mail compose --to A --subject S [-m TEXT] [--attach FILE]`, `icloud-mail reply THREAD [-a] [-m TEXT]`, `icloud-mail draft send ID`: sent at once, nothing asks; `--dry-run` on `compose` and `reply` prints what would be sent |
+| Mail: the addresses you send from | `icloud-mail addresses` |
+| New mail, for a program that reads a pipe | `icloud-mail watch`: stays running and prints one JSON object a line for each Inbox thread as mail comes into it; `--since <unix ms>` starts from then. It only reads: nothing is marked read or saved |
+| (a card of a thread or a draft, in Ghost) | `icloud-mail open ID` opens icloud.com's Mail in the browser |
+| Mail: your own folders, Junk, the Trash, flags, forwarding, formatted text, rules | not here (see the README's Limits) |
+| Calendar: the sidebar's calendars | `icloud-calendar calendars` |
+| Calendar: the day, week and list views | `icloud-calendar today`, `icloud-calendar week [DAY]`, `icloud-calendar agenda [--from DAY] [--days N]` |
+| Calendar: the search field | `icloud-calendar search [WORDS...] [--calendar ID\|NAME] [--since DAY] [--before DAY] [--limit N]` |
+| Calendar: an event's details (invitees, alarms, repeat, link) | `icloud-calendar event show ID` |
+| Calendar: New Event | `icloud-calendar event add --calendar ID --title T --start WHEN [--end WHEN \| --length L] [--location T] [--notes T]` |
+| Calendar: change an event | `icloud-calendar event edit ID [--title T] [--start WHEN] [--end WHEN] [--location T] [--notes T]` (not a repeating one: `read_only`) |
+| Calendar: Delete Event | `icloud-calendar event delete ID --yes` (asks on a terminal; not a repeating one) |
+| An event coming up, for a program that reads a pipe | `icloud-calendar watch [--minutes-before M[,M...]]`: stays running and prints one JSON object a line as a timed event reaches the lead time (10 minutes by default); `--since <unix ms>` also prints what was reached since then (a day back at most). It only reads: no notification, nothing saved |
+| (a card of an event, in Ghost) | `icloud-calendar open ID` opens icloud.com's Calendar in the browser |
+| Calendar: invitations, alarms, repeating events, calendars themselves | shown, not changed (see the README's Limits) |
+| Contacts: the list, and the search field | `icloud-contacts list [QUERY]`, `icloud-contacts search QUERY` (a name, nickname, company or email; digits match phone numbers) |
+| Contacts: one card | `icloud-contacts show CONTACT` (an id, `me`, a name or a unique part of one, an email, a phone number) |
+| Contacts: New Contact | `icloud-contacts add [--first N] [--last N] [--company N] [--phone [LABEL=]P] [--email [LABEL=]E] [--url [LABEL=]U] [--birthday D] [--notes T] [--is-company]` (also `--middle`, `--nickname`, `--job-title`, `--department`) |
+| Contacts: Edit | `icloud-contacts edit CONTACT` with the same fields (an empty value removes one) and `--remove-phone`, `--remove-email`, `--remove-url` |
+| Contacts: Delete | `icloud-contacts delete CONTACT --yes` (asks on a terminal) |
+| Contacts: Export vCard | `icloud-contacts export [CONTACT...] [-o FILE]` |
+| (the cache) | `icloud-contacts refresh` fetches every contact; `--cached` on a reading command reads the last fetch instead; `icloud-contacts status` |
+| (a card of a contact, in Ghost) | `icloud-contacts open CONTACT_ID` opens icloud.com's Contacts in the browser |
+| Contacts: photos, groups, addresses, My Card, import | not here (see the README's Limits) |
+
 ### Sign-in (`sessiond`)
 
 | In the window / daemon | Command | |
@@ -232,8 +279,9 @@ PATH (a development build).
 
 ## Conventions every tool follows
 
-All seven tools (`icloud-session`, `icloud-notes`, `icloud-notes-sync`,
-`icloud-photos`, `icloud-findmy`, `icloud-reminders`, `icloud-drive`) follow the same output contract
+All ten tools (`icloud-session`, `icloud-notes`, `icloud-notes-sync`,
+`icloud-photos`, `icloud-findmy`, `icloud-reminders`, `icloud-drive`, `icloud-mail`, `icloud-calendar`,
+`icloud-contacts`) follow the same output contract
 (`session/src/output.rs`; `notes/src/cli.rs` mirrors it).
 
 ### Output modes
@@ -339,7 +387,21 @@ are for people. Remediation commands (`run icloud-session sign-in`) are in
   reminder's id, `from` its list, `at` its due time, `text` its notes.
   `icloud-drive`: `list` (`listed`) and `show` (`read`), `id` the item's
   path below the folder, `title` its name, `from` the folder it is in
-  (`iCloud Drive` at the top), `at` when it was last changed. Every `id` is
+  (`iCloud Drive` at the top), `at` when it was last changed.
+  `icloud-contacts`: `list` and `search` (`listed`), `show` and an `export`
+  of named contacts to stdout (`read`), `id` the contact's id, `title` the
+  name its list shows, `from` its company, `text` its first phone numbers
+  and email addresses, and no `at`.
+  `icloud-mail`: `inbox`, `archive`, `sent`, `threads list`, `search` and
+  `draft list` (`listed`) and `thread read` and `draft show` (`read`), `id`
+  the thread's or the draft's id, `title` its subject, `from` its sender (a
+  draft: "Draft to" whom), `at` when its last message came, `text` its
+  first words.
+  `icloud-calendar`: `agenda`, `today`, `week` and `search` (`listed`) and
+  `event show` (`read`), `id` the event's id (an occurrence of a repeating
+  event has its own), `from` its calendar, `at` its start, `text` where it
+  is, else its notes' first words; with `--count` nothing is said.
+  Every `id` is
   the one the command's `open` takes. A command that opens, changes, syncs
   or reports a status says nothing. Without the variable nothing is
   written; a file that cannot be written changes nothing.
@@ -362,6 +424,9 @@ are for people. Remediation commands (`run icloud-session sign-in`) are in
 | icloud-findmy | `devices`, `locate`, `play-sound`, `lost-mode`: device ids | `devices`: devices; `history`: positions; `prune-history`: positions deleted |
 | icloud-reminders | `list`, `show`, `done`, `undone`: reminder ids; `background`: the reminders it notified about | `list`: reminders; `done`, `undone`: reminders changed (0 when it was so already); `sync`: records changed; `background`: notifications sent |
 | icloud-drive | `list`, `show`, `open`: item paths; `sync`: one line per change made (or planned) | `list`: items; `sync`: changes made (or planned) |
+| icloud-mail | lists and `search`: thread ids; `thread read`: its messages' ids; `thread archive\|unarchive\|unread\|markread\|delete`, `draft delete`: the ids done; `compose`, `reply`, `draft send`: the thread a reply went into; `draft create\|show\|edit`: the draft's id; `draft list`: draft ids; `attachment list\|save`: attachment ids; `raw -o`: the message; `addresses`: addresses; `open`: the id; `watch`: ignored (it prints lines) | the same, counted |
+| icloud-calendar | `calendars`: calendar ids; `agenda`, `today`, `week`, `search`: event ids; `event show\|add\|edit\|delete`, `open`: the event's id; `watch`: ignored (it prints lines) | `calendars`: calendars; `agenda`, `today`, `week`, `search`: events; an `event` command and `open`: 1 |
+| icloud-contacts | `list`, `search`, `show`, `export`: contact ids; `add`, `edit`, `delete`, `open`: the contact's id | `list`, `search`, `export`: contacts; `refresh`: contacts changed since the last fetch; `status`: contacts in the cache |
 
 ### Exit codes
 
@@ -461,6 +526,36 @@ they are: their edits are sent by the next sync that works.
 | usage | `usage`, `too_many_deletions` (look with `sync --dry-run`, confirm with `sync --yes`), `other_account` (the folder was synced with another Apple ID), `other_folder` (`--dir` names a folder other than the one the sync state belongs to; give it its own with `--state-dir`), `other_top` (`--top` names a folder of iCloud Drive other than the one the sync state belongs to; give it its own `--dir` and `--state-dir`), `start`/`stop`/`leave` with `--dir` (`usage`: the background sync keeps `~/iCloud Drive` only), `list`, `show` or `open` with a path that is not below the folder (absolute, with a `..` or a hidden step), `exists` (`leave --to` a folder that is not empty); `leave` without `--yes` where nobody can be asked |
 | a person acts | `sign_in_required`, `session_rejected`, `drive_unavailable` (iCloud Drive is not on for this Apple ID); `status` while signed out (with data); `left_icloud` (`sync`, `start` or `leave` once iCloud Drive left iCloud on this computer); `omacloud_missing`, `omacloud_not_set_up`, `omacloud_folder_off` (`leave`: Omacloud is not installed, not set up, or does not sync the folder; the hint is the command that fixes it, and nothing changed) |
 | not found | `folder_missing` (the local folder is gone, so nothing is synced or listed; `leave --to` into a folder that is not there); `not_found` (`list`, `show`, `open`: no such folder or file, here or in the last listing of iCloud); `not_downloaded` (`open`: the file is still only in iCloud and stays there: the sync leaves it, as it does a package or an app's folder, or it is a folder, or something is in its way here) |
+| unavailable | `offline`, `network`, `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx) |
+
+**icloud-mail**
+
+| Kind | Codes |
+|---|---|
+| other | `error` (also `open` when `xdg-open` is missing or fails), `io` (a file could not be read or written), `http` (a 4xx: the message carries iCloud Mail's own error), `cancelled` (a question answered no, or the editor failed); a command given several ids that failed for some of them (with data: `failed`) |
+| usage | `usage` (also an id of the wrong kind, an address that is not one of yours, nothing to send or change, a draft only iCloud Mail can change or delete, `draft delete` without `--yes` where nobody can be asked) |
+| a person acts | `sign_in_required`, `session_rejected` |
+| not found | `not_found` (the thread, message, draft or attachment is not there: moved, sent or deleted) |
+| unavailable | `offline`, `network`, `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx) |
+
+**icloud-calendar**
+
+| Kind | Codes |
+|---|---|
+| other | `error` (also when this computer's time zone cannot be told, and `open` when `xdg-open` is missing or fails), `http` (a 4xx), `read_only` (a repeating event, or a calendar that takes no changes), `conflict` (the event changed elsewhere since it was read: read it again), `cancelled` (the question `event delete` asked was answered no) |
+| usage | `usage` (also what is not written as an event's id, a day, time or length that does not read, `event edit` with nothing to change, `event delete` without `--yes` where nobody can be asked) |
+| a person acts | `sign_in_required`, `session_rejected` |
+| not found | `not_found` (no such event, or no such calendar for `event add` and `search --calendar`) |
+| unavailable | `offline`, `network`, `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx) |
+
+**icloud-contacts**
+
+| Kind | Codes |
+|---|---|
+| other | `error` (also a card iCloud refused, and a file `export` could not write), `http` (a 4xx), `cancelled` (the question `delete` asked was answered no) |
+| usage | `usage` (also `delete` without `--yes` where nobody can be asked, `add` that names nobody, `open` with what is not written as a contact's id), `ambiguous` (CONTACT matches several: the hint lists them with their ids) |
+| a person acts | `sign_in_required`, `session_rejected`; `status` while signed out (with data) |
+| not found | `not_found` (no contact matches; `open` with an id the cache does not hold: `list` first) |
 | unavailable | `offline`, `network`, `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx) |
 
 In mock mode (`ICLOUD_SESSION_MOCK=1`) there is no daemon to confirm a
@@ -1036,6 +1131,122 @@ The window shows where the files are, with Open Folder. Leave on each
 computer: one still on iCloud keeps its folder out of Omacloud until it
 leaves too, and then the two copies are joined, deleting nothing.
 
+### icloud-mail
+
+```console
+$ icloud-mail --quiet inbox --limit 1
+[{"folder":"inbox","from":{"email":"ann@example.com","name":"Ann Example"},"has_attachments":false,"id":"tSU5CT1gvMTIz",
+  "last_at":1796572800000,"message_count":2,"snippet":"Two for the 9:10, then.","subject":"Ferry","to_address":null,"unread":true}]
+```
+
+- Nothing is kept on this computer: every command asks iCloud then, so none
+  works offline, and there is no `--data-dir`.
+- Ids are what the commands print: a thread `t…`, a message `t…/m…` (from
+  `thread read`), an attachment `a…`, a draft `draft:<number>`. A thread's
+  id names the mailbox it was listed in, so the same conversation has
+  another id in the Archive; a changed draft has a new id, which `draft
+  edit` prints.
+- **Sending is at once.** `compose`, `reply` and `draft send` ask nothing.
+  `--dry-run` prints the request instead. An agent writes a draft (`draft
+  create`, `draft create --reply-to THREAD`) and sends only when the person
+  asked for it to be sent.
+- A message's text is `-m TEXT`, `--message-file FILE`, or stdin when piped
+  (`-m -` too); on a terminal with none, `$VISUAL` or `$EDITOR` opens. What
+  is written here is plain text. `reply` answers the latest message
+  received in the thread, quoted below (`--no-quote`), `-a` to everyone.
+- `search` asks iCloud Mail for one text in one field a request, as its own
+  search does: each word, `--from`, `--to`, `--subject` and `--exact` is a
+  request and a thread must be found by all; `--any` is a request a word,
+  `--none` leaves out what its words find, `--attachment` reads each found
+  thread for its files. What iCloud cannot hold to is said in the summary
+  and `meta.notes`.
+- A list is 25 threads unless `--limit` (200 at most a request);
+  `meta.next_before` is the `--before` of the next page. `thread read`
+  marks nothing read without `--mark-read`.
+- `thread delete` and `draft delete` move to iCloud Mail's Trash. A command
+  given several ids prints `{done, failed}` and exits 1 when any failed.
+- `watch` looks at the Inbox every `--interval` seconds (30) and prints
+  `{source:"mail", id, at, from, subject, text, unread}` for each thread
+  with mail since the last look, oldest first: `id` the thread's, `at` when
+  its last message came in Unix ms, `from` the sender. It starts from the
+  newest mail there is, or from `--since`. A look that fails is said on
+  stderr and tried again; signed out, it stops (`sign_in_required`).
+- `open ID` takes a thread's or a draft's id, checks how it is written,
+  asks iCloud nothing, and opens icloud.com's Mail with `xdg-open`.
+
+### icloud-calendar
+
+```console
+$ icloud-calendar --quiet agenda --days 2
+[{"all_day":false,"calendar":"Home","calendar_id":"home","end":"2026-12-07T15:00:00-07:00","id":"home/1F2E3D4C-0000-4000-8000-000000000000",
+  "location":"Main St","recurring":false,"start":"2026-12-07T14:00:00-07:00","title":"Dentist"}]
+```
+
+- Nothing is kept on this computer: every command asks iCloud then, so none
+  works offline, and there is no `--data-dir`.
+- Ids: a calendar is its `id` from `calendars`; an event is
+  `<calendar>/<event>`, and an occurrence of a repeating event
+  `<calendar>/<event>~<start>` (`~20261207T210000Z`, or `~20261207` for a
+  whole day). What is not written so is `usage`.
+- A DAY is `YYYY-MM-DD`, `today`, `tomorrow`, `yesterday`, `+N` or `-N`; a
+  WHEN is a DAY (an all-day event), `DAY HH:MM`, `YYYY-MM-DDTHH:MM`,
+  `HH:MM` (today) or RFC 3339; a length is `30m`, `1h30m`, `2d`. Times are
+  read and printed in this computer's time zone.
+- `agenda` covers `--days` (7) from `--from` (today), `week` Monday to
+  Sunday around a day. `search` matches every word in the title, location
+  or notes (attendees are not searched) over a year back and a year ahead
+  unless `--since`/`--before` say otherwise, what is ahead first.
+- `event add` needs `--calendar`, `--title` and `--start`; without `--end`
+  or `--length` it lasts an hour, or a day when all-day. `event edit`
+  changes what it names (`--location ""` clears; `--start` alone keeps the
+  length). A repeating event, one occurrence or the series, is `read_only`
+  for `edit` and `delete`. An event changed on another device since it was
+  read is `conflict`.
+- `watch` reads the coming events every ten minutes, in memory, and prints
+  `{source:"calendar", id, at, from, title, text, event, start, end, location?, minutes_before}`
+  for each timed event as it reaches each lead of `--minutes-before`: `at`
+  is that moment in Unix ms, `event` the event's id, `from` its calendar,
+  `id` the event, its start and the lead together. All-day events are not
+  printed. A first read that fails ends it; a later one is a `warning:` on
+  stderr and is tried again.
+- `open ID` checks how the id is written, asks iCloud nothing, and opens
+  icloud.com's Calendar with `xdg-open`.
+
+### icloud-contacts
+
+```console
+$ icloud-contacts --quiet show "ann lee"
+{"addresses":[],"birthday":"1990-05-01","company":"Acme","department":null,"emails":[{"label":"work","value":"ann@acme.example"}],
+ "first":"Ann","has_photo":false,"id":"1F2E3D4C-0000-4000-8000-000000000000","is_company":false,"job_title":null,"last":"Lee",
+ "me":false,"middle":null,"name":"Ann Lee","nickname":null,"notes":null,"phones":[{"label":"mobile","value":"+1 555 010 0100"}],"urls":[]}
+```
+
+- A reading command (`list`, `search`, `show`, `export`, and the lookup
+  `edit` and `delete` begin with) fetches every contact first, in one
+  request, and leaves them in `~/.local/share/icloud-contacts/cache.json`;
+  `--cached` reads that file instead, with no network. `--data-dir DIR`
+  keeps it elsewhere.
+- CONTACT is an id, `me` (the account's own card), an exact name whatever
+  its case, an email address, a phone number by its digits, or a part of a
+  name only one contact has. Several matches are `ambiguous`, and the hint
+  lists them with their ids.
+- `add` needs a name, a company, a phone or an email. `--phone`, `--email`
+  and `--url` repeat and take `LABEL=VALUE` (`work=+1 555 0100`); without a
+  label a phone is mobile, an email home, a URL homepage.
+- `edit` sends field-level changes: what it does not name stays, what this
+  tool does not show (photo, social profiles, related names, dates) is sent
+  back untouched, and a card another device changed meanwhile keeps that
+  change wherever the edit named another field. An empty value removes a
+  field; `--remove-phone` matches by digits.
+- `delete` cannot be undone from here: iCloud has no Recently Deleted for
+  contacts. Only with `--yes` where nobody can be asked.
+- `export` writes vCard 3.0, without photos: to `-o FILE` (replaced in one
+  step), or to stdout, as the cards themselves with `--styled` and inside
+  the JSON otherwise.
+- `open CONTACT_ID` takes an id only, looks for it in the cache (no
+  request) and opens icloud.com's Contacts with `xdg-open`.
+- There is no `watch`: nothing in an address book happens at a time.
+
 ## JSON shapes
 
 These are the `data` of the envelope (what `--quiet` prints). Stable:
@@ -1190,6 +1401,49 @@ Its error codes are in the table under [Error codes](#error-codes).
 | `background` (after `leave`) | `{synced: false, sync_error: null, notified:[{list, title}], folder: null, left: true, pinned:[file]}`: no request to iCloud; `pinned` names the files whose relative due dates were written as dates |
 | `leave` | `{folder, left_at, already, omacloud_synced, lost}`: `left_at` in seconds since the epoch; `already` when it had left before (then `lost` is null); `lost` is `{completed_long_ago, alerts, priority, flagged, lists_with_colour, shared_lists, groups, lists_shared_with_you}`, what stays behind in iCloud (`lists_shared_with_you`: others' lists, whose files stay as they were) |
 | (syncs) | `sync` and `background` also carry `warning` naming the records (`Reminder/<UUID>: why`) a sync skipped because it couldn't read them; the rest synced, the skipped ones keep their cached copy; that alone still exits 0. It also says when lists shared with you could not be read: they keep their cached copy, your own lists synced, and that alone exits 0 too |
+
+### icloud-mail
+
+| Command | `data` |
+|---|---|
+| `inbox`, `archive`, `sent`, `threads list` | `[thread]`, newest first, with `meta: {folder, next_before?}`; a thread is `{id, subject, folder:"inbox"\|"archive"\|"sent", snippet, from:{name, email} \| null, to_address, message_count, unread, has_attachments, last_at}`: `last_at` when its last message came, in Unix ms; `to_address` the address of yours it came to, null in a list |
+| `search` | `[thread]`, with `meta: {query, refinements?, notes?}` |
+| `thread read` | `{thread, messages:[message]}`; a message is `{id, thread_id, outgoing, from:{name, email}, to:[…], cc:[…], reply_to:[…], subject, date, text, has_html, message_id, attachments:[attachment]}` (`date` in Unix ms; with `--html`, `html` in place of `has_html`); an attachment is `{id, filename, mime_type, size, inline}` |
+| `thread archive\|unarchive\|unread\|markread\|delete`, `draft delete` | `{done:[id], failed:[{id, error:{code, message}}]}`; exit 1 with the data when `failed` is not empty |
+| `compose`, `reply`, `draft send` | `{thread_id}`: the thread a reply went into, null for a new message |
+| `compose --dry-run`, `reply --dry-run` | `{dry_run: true, request:{from?, to, cc, bcc, subject, text, reply_to_message_id?, attachments?:[{filename, mime_type, size}]}}` |
+| `draft create`, `draft show`, `draft edit` | the draft: `{id, from, to:[{name, email}], cc, bcc, subject, text, thread_id \| null, attachments:[attachment], updated_at}`; a file just attached has an empty `id` until `draft show` |
+| `draft list` | `[draft]`, each with `snippet` in place of `text` |
+| `attachment list` | `[{message_id, attachment}]` |
+| `attachment save` | `{id, path, size, content_type}`; with `-o -` the bytes alone on stdout |
+| `raw -o FILE` | `{id, path, size}`; without `-o FILE` the message alone on stdout |
+| `addresses` | `[{name, email}]` |
+| `open` | `{id, url, opened: true}` |
+| `watch` | no envelope: one object a line (see [icloud-mail](#icloud-mail)) |
+
+### icloud-calendar
+
+| Command | `data` |
+|---|---|
+| `calendars` | `[calendar]`, by name; a calendar is `{id, name, color?, writable}` |
+| `agenda`, `today`, `week`, `search` | `[event]`; an event is `{id, calendar_id, calendar, color?, title, start, end, all_day, location?, notes?, recurring}`: `start` and `end` in RFC 3339 in this computer's zone, or `YYYY-MM-DD` with the end exclusive for an all-day one |
+| `event show` | the event with `{repeat?, attendees:[{name?, email?, answer, organizer}], alarms:[{minutes_before, how?}], link?}`: `answer` is `accepted`, `declined`, `tentative` or `pending`, else iCloud's own word |
+| `event add`, `event edit`, `event delete` | `{id}` |
+| `open` | `{id, url, opened: true}` |
+| `watch` | no envelope: one object a line (see [icloud-calendar](#icloud-calendar)) |
+
+### icloud-contacts
+
+| Command | `data` |
+|---|---|
+| `list`, `search` | `[contact]`, by last name; a contact is `{id, name, first, middle, last, nickname, company, job_title, department, is_company, me, phones:[{label, value}], emails:[{label, value}], urls:[{label, value}], addresses:[{label, street, city, state, postal_code, country, country_code}], birthday, notes, has_photo}`: a field the card lacks is null, `name` is what the list shows (the company's for a company card), `me` marks the account's own card, `birthday` is `YYYY-MM-DD` or `MM-DD` without a year |
+| `show` | the contact |
+| `add`, `edit` | `{action:"add"\|"edit", contact, warning?}`: the contact as iCloud saved it; `warning` when iCloud took the change and this computer's cache could not be updated |
+| `delete` | `{action:"delete", contact:{id, name}, warning?}` |
+| `export` | `{action:"export", count, file?, vcard?}`: `vcard` (the text) when there is no `-o` |
+| `refresh` | `{contacts, changed}` |
+| `status` | `{signed_in, contacts}`: `contacts` counts the cache; exit 1 with the data when signed out |
+| `open` | `{id, url, opened: true}` |
 
 ### Status files for the bar widget
 

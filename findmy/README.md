@@ -27,8 +27,8 @@ apps and what they share), and installs the app:
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh &&
-  echo "f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8  $f" | sha256sum -c && bash "$f" icloud-findmy'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install.sh &&
+  echo "97c04ebbffc280d890f359247160e5ef1690d4f7112b26c6948297d5d0970858  $f" | sha256sum -c && bash "$f" icloud-findmy'
 ```
 
 Root downloads the installer to a file of its own, checks it is the file this

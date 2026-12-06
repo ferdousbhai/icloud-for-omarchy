@@ -1,0 +1,1323 @@
+//! The built `icloud-mail` against a fake of iCloud Mail's web services (`tests/support`), through
+//! icloud-session's mock mode: no D-Bus, no Apple account, a scratch home, and a stand-in `xdg-open` that only
+//! records what it was asked to open. The iCloud Mail tests of cloud-mail v0.9.0 `crates/cloudmail/tests/cli.rs`.
+
+mod support;
+
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+use base64::Engine;
+use icloud_app::testing::{code, envelope, failure, stderr, stdout, write_script};
+use serde_json::{Value, json};
+use support::{FMessage, FakeMail};
+
+const BIN: &str = env!("CARGO_BIN_EXE_icloud-mail");
+const T0: i64 = 1_790_000_000_000;
+const HOUR: i64 = 3_600_000;
+
+/// Bob's lunch conversation (his message, your reply in Sent, his answer with a PDF), a newsletter, an offer
+/// and an archived receipt.
+fn messages() -> Vec<FMessage> {
+    let bob = "Bob Lee <bob@example.com>";
+    let mut reply = FMessage::new(
+        "11",
+        "Sent Messages",
+        "t-lunch",
+        "Ann Example <ann@icloud.com>",
+        "Re: Lunch?",
+        T0 + HOUR,
+    );
+    reply.to = vec![bob.into()];
+    let mut answer = FMessage::new("12", "INBOX", "t-lunch", bob, "Re: Lunch?", T0 + 2 * HOUR);
+    answer.seen = false;
+    answer.html = Some("<p>See the <b>menu</b>.</p>".into());
+    answer.attachment = Some((
+        "3".into(),
+        "menu.pdf".into(),
+        "application/pdf".into(),
+        b"%PDF-1.4 fake".to_vec(),
+    ));
+    answer.references = "<10.t-lunch@example.com> <11.t-lunch@example.com>".into();
+    let mut news = FMessage::new(
+        "20",
+        "INBOX",
+        "t-news",
+        "News <news@example.org>",
+        "Weekly news",
+        T0 + 3 * HOUR,
+    );
+    news.seen = false;
+    vec![
+        FMessage::new("10", "INBOX", "t-lunch", bob, "Lunch?", T0),
+        reply,
+        answer,
+        news,
+        FMessage::new(
+            "30",
+            "INBOX",
+            "t-offer",
+            "Offers <offers@example.net>",
+            "Win big",
+            T0 + 4 * HOUR,
+        ),
+        FMessage::new(
+            "50",
+            "Archive",
+            "t-receipt",
+            "Shop <shop@example.com>",
+            "Your receipt",
+            T0 - HOUR,
+        ),
+    ]
+}
+
+struct Home {
+    mail: FakeMail,
+    dir: tempfile::TempDir,
+}
+
+fn home() -> Home {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    // The stand-in for the desktop's opener: what it was asked to open, a line each.
+    write_script(
+        &bin.join("xdg-open"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\n",
+            dir.path().join("opened.log").display()
+        ),
+    );
+    Home {
+        mail: support::icloud_mail(messages()),
+        dir,
+    }
+}
+
+impl Home {
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// The command as a test runs it: icloud-session's mock mode sending every request to the fake, a home and
+    /// the XDG directories in the scratch directory, no session bus, stdin not a terminal, and a `PATH` that
+    /// holds the stand-in `xdg-open` and nothing else.
+    fn command(&self, args: &[&str]) -> Command {
+        let tmp = self.dir.path();
+        let mut c = Command::new(BIN);
+        c.args(args)
+            .current_dir(tmp)
+            .env_remove("GHOST_SOURCES")
+            .env_remove("NO_COLOR")
+            .env_remove("VISUAL")
+            .env_remove("EDITOR")
+            .env("ICLOUD_SESSION_MOCK", "1")
+            .env("ICLOUD_SESSION_MOCK_URL", &self.mail.url)
+            .env("HOME", tmp.join("home"))
+            .env("XDG_DATA_HOME", tmp.join("xdg"))
+            .env("XDG_RUNTIME_DIR", tmp.join("run"))
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+            .env("PATH", tmp.join("bin"))
+            .env("TZ", "UTC")
+            .stdin(Stdio::null());
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// A run with `GHOST_SOURCES` naming the scratch directory's `sources.jsonl`.
+    fn run_said(&self, args: &[&str]) -> Output {
+        let out = self
+            .command(args)
+            .env("GHOST_SOURCES", self.path("sources.jsonl"))
+            .output()
+            .unwrap();
+        assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
+        out
+    }
+
+    /// What the commands said they showed.
+    fn said(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.path("sources.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// The envelope of a run that worked.
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.run(args);
+        assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
+        let v = envelope(&out.stdout);
+        assert_eq!(v["ok"], true, "{args:?}");
+        assert!(v["summary"].is_string(), "{args:?}");
+        v
+    }
+
+    /// The `error` of a run that failed (exit 1, nothing on stdout).
+    fn fails(&self, args: &[&str], code: &str) -> Value {
+        let out = self.run(args);
+        let error = failure(&out)["error"].clone();
+        assert_eq!(error["code"], code, "{args:?}: {error}");
+        error
+    }
+
+    fn opened(&self) -> Vec<String> {
+        std::fs::read_to_string(self.path("opened.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+}
+
+fn ids(v: &Value) -> Vec<String> {
+    v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn subjects(v: &Value) -> Vec<String> {
+    v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["subject"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn id_of(v: &Value, subject: &str) -> String {
+    v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["subject"] == subject)
+        .unwrap_or_else(|| panic!("no {subject} in {v}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// A thread's ID as the command writes one, for a thread the fake does not have.
+fn thread_id(folder: &str, thread: &str) -> String {
+    let json = serde_json::to_vec(&json!({ "f": folder, "t": thread })).unwrap();
+    format!("t{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json))
+}
+
+#[test]
+fn the_mailboxes_are_listed_newest_first() {
+    let h = home();
+    let v = h.json(&["inbox"]);
+    assert_eq!(subjects(&v), ["Win big", "Weekly news", "Lunch?"]);
+    assert_eq!(v["summary"], "3 threads in inbox");
+    assert_eq!(v["meta"]["folder"], "inbox");
+    assert!(v["meta"].get("next_before").is_none(), "{v}");
+    let lunch = &v["data"][2];
+    assert_eq!(lunch["from"], json!({ "name": "Bob Lee", "email": "bob@example.com" }));
+    assert_eq!(
+        (
+            lunch["folder"].as_str(),
+            lunch["unread"].as_bool(),
+            lunch["has_attachments"].as_bool(),
+            lunch["last_at"].as_i64(),
+            lunch["snippet"].as_str(),
+        ),
+        (
+            Some("inbox"),
+            Some(true),
+            Some(true),
+            Some(T0 + 2 * HOUR),
+            Some("Text of Re: Lunch?")
+        )
+    );
+    assert!(lunch["id"].as_str().unwrap().starts_with('t'), "{lunch}");
+    assert!(lunch.get("account").is_none(), "there is one account: {lunch}");
+    // As the web app asks: the mailbox by its full path, and no sync state.
+    let asked = h.mail.log("/mailws2/v1/thread/search").pop().unwrap();
+    assert_eq!(
+        asked.body["sessionHeaders"],
+        json!({ "folder": "INBOX", "modseq": null, "threadmodseq": null, "condstore": 1, "qresync": 1, "threadmode": 1 })
+    );
+    assert_eq!(asked.body["responseType"], "THREAD_DIGEST");
+    assert_eq!(asked.content_type, "application/json");
+    assert_eq!(asked.accept, "application/json");
+    assert_eq!(asked.origin, "https://www.icloud.com");
+    for param in ["clientBuildNumber", "clientMasteringNumber", "clientId", "dsid"] {
+        assert!(asked.query.contains_key(param), "{param}: {:?}", asked.query);
+    }
+
+    // A page, and where the next one starts.
+    let v = h.json(&["inbox", "--limit", "2"]);
+    assert_eq!(subjects(&v), ["Win big", "Weekly news"]);
+    assert_eq!(v["meta"]["next_before"], T0 + 3 * HOUR);
+    let next = (T0 + 3 * HOUR).to_string();
+    assert_eq!(subjects(&h.json(&["inbox", "-n", "2", "--before", &next])), ["Lunch?"]);
+    assert_eq!(subjects(&h.json(&["inbox", "--since", &next])), ["Win big"]);
+    assert_eq!(subjects(&h.json(&["inbox", "--unread"])), ["Weekly news", "Lunch?"]);
+
+    assert_eq!(subjects(&h.json(&["archive"])), ["Your receipt"]);
+    assert_eq!(subjects(&h.json(&["sent"])), ["Lunch?"]);
+    assert_eq!(
+        h.mail.log("/thread/search").pop().unwrap().body["sessionHeaders"]["folder"],
+        "Sent Messages"
+    );
+    assert_eq!(
+        subjects(&h.json(&["threads", "list", "--folder", "archive"])),
+        ["Your receipt"]
+    );
+    let all = h.json(&["threads", "list", "--folder", "all"]);
+    let mut folders: Vec<&str> = all["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["folder"].as_str().unwrap())
+        .collect();
+    folders.sort();
+    folders.dedup();
+    assert_eq!(folders, ["archive", "inbox", "sent"]);
+
+    // The output modes.
+    let listed = ids(&h.json(&["inbox"]));
+    assert_eq!(
+        stdout(&h.run(&["inbox", "--ids-only"])),
+        format!("{}\n", listed.join("\n"))
+    );
+    assert_eq!(stdout(&h.run(&["inbox", "--count"])), "3\n");
+    let quiet: Value = serde_json::from_slice(&h.run(&["inbox", "--quiet"]).stdout).unwrap();
+    assert_eq!(quiet.as_array().map(Vec::len), Some(3), "only the data: {quiet}");
+    let text = stdout(&h.run(&["inbox", "--styled"]));
+    assert!(text.contains("Weekly news") && text.contains("Bob Lee"), "{text}");
+    assert!(!text.contains('\u{1b}'), "no colour into a pipe: {text:?}");
+}
+
+#[test]
+fn threads_are_read_and_replied_to_like_the_web_app() {
+    let h = home();
+    let id = id_of(&h.json(&["inbox"]), "Lunch?");
+    let v = h.json(&["thread", "read", &id, "--html"]);
+    let msgs = v["data"]["messages"].as_array().unwrap();
+    assert_eq!(
+        msgs.iter()
+            .map(|m| m["outgoing"].as_bool().unwrap())
+            .collect::<Vec<_>>(),
+        [false, true, false],
+        "your reply from Sent Messages in between"
+    );
+    assert_eq!(msgs[2]["html"], "<p>See the <b>menu</b>.</p>");
+    assert_eq!(v["data"]["thread"]["id"], id.as_str());
+    assert_eq!(v["data"]["thread"]["to_address"], "ann@icloud.com");
+    let message_id = msgs[0]["id"].as_str().unwrap().to_string();
+    assert!(message_id.starts_with(&format!("{id}/m")), "{message_id}");
+    assert_eq!(msgs[0]["thread_id"], id.as_str());
+    let att = msgs[2]["attachments"][0].clone();
+    assert_eq!(
+        (
+            att["filename"].as_str(),
+            att["mime_type"].as_str(),
+            att["size"].as_i64()
+        ),
+        (Some("menu.pdf"), Some("application/pdf"), Some(13))
+    );
+    let attachment_id = att["id"].as_str().unwrap().to_string();
+    assert!(attachment_id.starts_with('a'), "{attachment_id}");
+    assert!(
+        h.mail
+            .log("/message/get")
+            .iter()
+            .all(|r| r.body["dontMarkAsRead"] == true),
+        "reading never marks read"
+    );
+    assert!(!h.mail.seen("12"), "`thread read` leaves it unread");
+
+    // Without --html the text alone, and whether there was markup.
+    let v = h.json(&["thread", "read", &id]);
+    let last = &v["data"]["messages"][2];
+    assert!(last.get("html").is_none(), "{last}");
+    assert_eq!(
+        (last["has_html"].as_bool(), last["text"].as_str()),
+        (Some(true), Some("Text of Re: Lunch?"))
+    );
+    assert_eq!(v["summary"], "Lunch? · Bob Lee · 3 messages");
+    let listed = stdout(&h.run(&["thread", "read", &id, "--ids-only"]));
+    assert_eq!(listed.lines().count(), 3, "the messages' IDs: {listed}");
+    assert_eq!(listed.lines().next(), Some(message_id.as_str()));
+    assert_eq!(stdout(&h.run(&["thread", "read", &id, "--count"])), "3\n");
+    let text = stdout(&h.run(&["thread", "read", &id, "--styled"]));
+    assert!(text.contains("Lunch?") && text.contains("menu.pdf"), "{text}");
+    // Marked read only when asked.
+    h.json(&["thread", "read", &id, "--mark-read"]);
+    assert!(h.mail.seen("12"));
+
+    // The thread's files, and one saved: to stdout, to a named file, into a directory.
+    let v = h.json(&["attachment", "list", &id]);
+    assert_eq!(v["data"][0]["attachment"], att);
+    assert_eq!(v["data"][0]["message_id"], msgs[2]["id"]);
+    assert_eq!(v["summary"], "1 attachment in Lunch?");
+    assert_eq!(
+        stdout(&h.run(&["attachment", "list", &id, "--ids-only"])),
+        format!("{attachment_id}\n")
+    );
+    let o = h.run(&["attachment", "save", &attachment_id, "-o", "-"]);
+    assert_eq!(o.stdout, b"%PDF-1.4 fake", "{}", stderr(&o));
+    let part = h.mail.log("/message/part").pop().unwrap();
+    assert_eq!(
+        (
+            part.method.as_str(),
+            part.query["guid"].as_str(),
+            part.query["type"].as_str(),
+            part.query["name"].as_str()
+        ),
+        ("GET", "messagepart:INBOX/12-3", "application/pdf", "menu.pdf")
+    );
+    let v = h.json(&["attachment", "save", &attachment_id]);
+    assert_eq!(
+        (
+            v["data"]["path"].as_str(),
+            v["data"]["size"].as_i64(),
+            v["data"]["content_type"].as_str()
+        ),
+        (Some("menu.pdf"), Some(13), Some("application/pdf"))
+    );
+    assert_eq!(std::fs::read(h.path("menu.pdf")).unwrap(), b"%PDF-1.4 fake");
+    // A name the sender chose never replaces a file.
+    let dir = format!("{}/", h.dir.path().display());
+    let v = h.json(&["attachment", "save", &attachment_id, "-o", &dir]);
+    assert!(v["data"]["path"].as_str().unwrap().ends_with("menu (1).pdf"), "{v}");
+
+    // The message as it was sent.
+    let o = h.run(&["raw", &message_id]);
+    assert!(stdout(&o).contains("Text of Lunch?"), "{}", stderr(&o));
+    let download = h.mail.log("/message/download").pop().unwrap();
+    assert_eq!(
+        (download.query["guid"].as_str(), download.query["dsid"].as_str()),
+        ("message:INBOX/10", "mock")
+    );
+    let v = h.json(&["raw", &message_id, "-o", "first.eml"]);
+    assert_eq!(v["data"]["path"], "first.eml");
+    assert!(
+        std::fs::read_to_string(h.path("first.eml"))
+            .unwrap()
+            .contains("Subject: Lunch?")
+    );
+
+    // A reply shown first, then sent: saved as the app saves a draft, then `draft/send`.
+    let v = h.json(&["reply", &id, "-m", "Friday it is", "--dry-run"]);
+    assert_eq!(v["data"]["dry_run"], true);
+    let request = &v["data"]["request"];
+    assert_eq!(request["to"], json!(["Bob Lee <bob@example.com>"]));
+    assert_eq!(request["subject"], "Re: Lunch?");
+    assert_eq!(request["from"], "ann@icloud.com");
+    assert_eq!(request["reply_to_message_id"], msgs[2]["id"]);
+    assert!(
+        request["text"].as_str().unwrap().starts_with("Friday it is\n\nOn "),
+        "{request}"
+    );
+    assert!(request["text"].as_str().unwrap().contains("> Text of Re: Lunch?"));
+    assert!(h.mail.log("/message/savedraft").is_empty(), "a dry run sends nothing");
+
+    let v = h.json(&["reply", &id, "--no-quote", "-m", "Friday it is"]);
+    assert_eq!(v["data"]["thread_id"], id.as_str());
+    assert_eq!(v["summary"], "Sent \"Re: Lunch?\" to Bob Lee <bob@example.com>");
+    {
+        let st = h.mail.state.lock().unwrap();
+        let d = &st.drafts[0];
+        assert_eq!(
+            d["from"], "Mock User <ann@icloud.com>",
+            "named by icloud-session's full name, as Mail names you"
+        );
+        assert_eq!(d["to"], json!(["Bob Lee <bob@example.com>"]));
+        assert_eq!(d["headerInReplyTo"], "<12.t-lunch@example.com>");
+        assert_eq!(
+            d["headerReferences"],
+            "<10.t-lunch@example.com> <11.t-lunch@example.com> <12.t-lunch@example.com>"
+        );
+        assert_eq!(
+            (d["subject"].as_str(), d["textBody"].as_str()),
+            (Some("Re: Lunch?"), Some("Friday it is"))
+        );
+        assert_eq!(st.sent.len(), 1, "sent by draft/send of Drafts/<uid>");
+    }
+    assert_eq!(
+        h.mail.log("/draft/send").pop().unwrap().body["messageGuid"],
+        "Drafts/77"
+    );
+    h.fails(&["reply", &id, "--from", "someone@example.com", "-m", "x"], "usage");
+    h.fails(&["reply", &id], "usage");
+
+    // A new message from another address of yours, with a file.
+    std::fs::write(h.path("plan.txt"), "the plan").unwrap();
+    let compose = [
+        "compose",
+        "--from",
+        "hi@ann.example",
+        "--to",
+        "carol@example.com",
+        "--bcc",
+        "dave@example.com",
+        "--subject",
+        "Plan",
+        "-m",
+        "Attached.",
+        "--attach",
+        "plan.txt",
+    ];
+    let v = h.json(&[&compose[..], &["--dry-run"]].concat());
+    assert_eq!(
+        v["data"]["request"]["attachments"],
+        json!([{ "filename": "plan.txt", "mime_type": "text/plain", "size": 8 }])
+    );
+    assert_eq!(h.mail.state.lock().unwrap().uploads.len(), 0);
+    let v = h.json(&compose);
+    assert_eq!(v["data"], json!({ "thread_id": null }));
+    assert_eq!(v["summary"], "Sent \"Plan\" to carol@example.com with 1 attachment");
+    {
+        let st = h.mail.state.lock().unwrap();
+        let (q, bytes) = &st.uploads[0];
+        assert_eq!(
+            (
+                q["X-name"].as_str(),
+                q["X-type"].as_str(),
+                q["X-size"].as_str(),
+                bytes.as_slice()
+            ),
+            ("plan.txt", "text/plain", "8", &b"the plan"[..])
+        );
+        assert!(q["X-id"].starts_with("icloud-mail-"), "{q:?}");
+        let d = &st.drafts[1];
+        assert_eq!(d["from"], "Ann at Home <hi@ann.example>");
+        assert_eq!(
+            (d["bcc"].clone(), d["attachments"][0]["guid"].clone()),
+            (json!(["dave@example.com"]), json!("cachedpart:1"))
+        );
+        assert_eq!(st.sent.len(), 2);
+    }
+    let upload = h
+        .mail
+        .log("/message/part")
+        .into_iter()
+        .find(|r| r.method == "POST")
+        .unwrap();
+    assert_eq!(upload.content_type, "application/octet-stream");
+    assert!(upload.query.contains_key("clientId"), "{:?}", upload.query);
+
+    // What cannot be sent is refused before anything is asked of iCloud.
+    let saves = h.mail.log("/message/savedraft").len();
+    h.fails(&["compose", "--to", "carol@example.com", "-s", "Plan"], "usage");
+    h.fails(
+        &[
+            "compose",
+            "--to",
+            "carol@example.com",
+            "-s",
+            "Plan",
+            "-m",
+            "x",
+            "--attach",
+            "nope.txt",
+        ],
+        "usage",
+    );
+    h.fails(
+        &[
+            "compose",
+            "--to",
+            "carol@example.com",
+            "-s",
+            "Plan",
+            "-m",
+            "x",
+            "--from",
+            "bob@example.com",
+        ],
+        "usage",
+    );
+    assert_eq!(h.mail.log("/message/savedraft").len(), saves);
+}
+
+#[test]
+fn threads_are_marked_and_moved() {
+    let h = home();
+    let id = id_of(&h.json(&["inbox"]), "Lunch?");
+    let v = h.json(&["thread", "markread", &id]);
+    assert_eq!(v["data"], json!({ "done": [id], "failed": [] }));
+    assert_eq!(v["summary"], "1 thread marked read");
+    let flag = h.mail.log("/thread/flag");
+    assert_eq!(
+        (
+            flag[0].body["method"].as_str(),
+            flag[0].body["sessionHeaders"]["folder"].as_str()
+        ),
+        (Some("ADD"), Some("INBOX"))
+    );
+    assert!(h.mail.seen("12"));
+    h.json(&["thread", "unread", &id]);
+    assert!(!h.mail.seen("12"));
+    assert_eq!(h.mail.log("/thread/flag")[1].body["method"], "REMOVE");
+
+    h.json(&["thread", "archive", &id]);
+    assert_eq!(
+        (h.mail.folder_of("10"), h.mail.folder_of("12"), h.mail.folder_of("11")),
+        ("Archive".into(), "Archive".into(), "Sent Messages".into()),
+        "your reply stays in Sent"
+    );
+    let moved = h.mail.log("/thread/move").pop().unwrap();
+    assert_eq!(
+        (
+            moved.body["moveMethod"].as_str(),
+            moved.body["destFolder"].as_str(),
+            moved.body["threadIds"].clone()
+        ),
+        (Some("MOVE"), Some("Archive"), json!(["t-lunch"]))
+    );
+    let archived = id_of(&h.json(&["archive"]), "Lunch?");
+    assert_ne!(archived, id, "an ID names the mailbox the thread was listed in");
+    h.json(&["thread", "unarchive", &archived]);
+    assert_eq!(h.mail.folder_of("12"), "INBOX");
+
+    // Several at once: what failed is said beside what was done, and the exit is 1.
+    let news = id_of(&h.json(&["inbox"]), "Weekly news");
+    let o = h.run(&["thread", "markread", &news, "nonsense"]);
+    assert_eq!(code(&o), 1);
+    let v = envelope(&o.stdout);
+    assert_eq!(v["data"]["done"], json!([news]));
+    assert_eq!(v["data"]["failed"][0]["id"], "nonsense");
+    assert_eq!(v["data"]["failed"][0]["error"]["code"], "not_found");
+    h.fails(&["thread", "markread", "nonsense"], "not_found");
+    h.fails(&["thread", "archive"], "usage");
+
+    // Deleting moves it to iCloud's Trash, where it can be restored for 30 days: nothing asks.
+    let v = h.json(&["thread", "delete", &id]);
+    assert_eq!(v["summary"], "1 thread moved to the Trash");
+    assert_eq!(h.mail.folder_of("12"), "Deleted Messages");
+    h.json(&["thread", "delete", &news, "--yes"]);
+    assert_eq!(h.mail.folder_of("20"), "Deleted Messages");
+}
+
+#[test]
+fn what_is_not_there_and_a_failing_icloud_are_told_apart() {
+    let h = home();
+    let lunch = id_of(&h.json(&["inbox"]), "Lunch?");
+    let gone = thread_id("INBOX", "t-gone");
+    let e = h.fails(&["thread", "read", &gone], "not_found");
+    assert_eq!(e["message"], format!("no thread {gone}"));
+    assert!(e["hint"].as_str().unwrap().contains("icloud-mail inbox"), "{e}");
+    h.fails(&["thread", "read", "nonsense"], "not_found");
+    h.fails(&["attachment", "list", &gone], "not_found");
+    h.fails(&["attachment", "save", "nonsense"], "not_found");
+    // A thread's ID where a message's is wanted.
+    let e = h.fails(&["raw", &lunch], "usage");
+    assert!(e["message"].as_str().unwrap().contains("not a message"), "{e}");
+    h.fails(&["reply", &gone, "-m", "x"], "not_found");
+    h.fails(&["draft", "show", "draft:404"], "not_found");
+    h.fails(&["draft", "show", "nonsense"], "not_found");
+    h.fails(&["draft", "send", "draft:404"], "not_found");
+    h.fails(&["draft", "edit", "draft:404", "-s", "x"], "not_found");
+    h.fails(&["draft", "delete", "draft:404", "--yes"], "not_found");
+
+    // An answer that is not what the web app is given.
+    h.mail.state.lock().unwrap().garbage = true;
+    let e = h.fails(&["inbox"], "bad_response");
+    assert!(e["message"].as_str().unwrap().contains("doesn't understand"), "{e}");
+    h.fails(&["addresses"], "bad_response");
+    h.mail.state.lock().unwrap().garbage = false;
+
+    // iCloud refusing the request, and having trouble.
+    h.mail.state.lock().unwrap().status = Some(400);
+    let e = h.fails(&["thread", "read", &lunch], "http");
+    assert!(e["message"].as_str().unwrap().contains("HTTP 400"), "{e}");
+    h.mail.state.lock().unwrap().status = Some(503);
+    let e = h.fails(&["search", "lunch"], "http");
+    assert!(e["hint"].is_string(), "{e}");
+
+    // Apple says the session ended: every command that asks iCloud says to sign in.
+    h.mail.state.lock().unwrap().status = Some(421);
+    for args in [
+        &["inbox"][..],
+        &["archive"],
+        &["sent"],
+        &["threads", "list"],
+        &["search", "lunch"],
+        &["thread", "read", &lunch],
+        &["thread", "markread", &lunch],
+        &["thread", "archive", &lunch],
+        &["thread", "delete", &lunch],
+        &["compose", "--to", "bob@example.com", "-s", "Hi", "-m", "x"],
+        &["reply", &lunch, "-m", "x"],
+        &["draft", "list"],
+        &["draft", "show", "draft:77"],
+        &["draft", "create", "--to", "bob@example.com", "-m", "x"],
+        &["draft", "send", "draft:77"],
+        &["draft", "delete", "draft:77", "--yes"],
+        &["attachment", "list", &lunch],
+        &["addresses"],
+        &["watch", "--max-polls", "1"],
+    ] {
+        let e = h.fails(args, "sign_in_required");
+        assert!(
+            e["hint"].as_str().unwrap().contains("icloud-session sign-in"),
+            "{args:?}: {e}"
+        );
+    }
+    // In text mode the same on stderr, as lines.
+    let o = h.run(&["inbox", "--styled"]);
+    assert_eq!(code(&o), 1);
+    assert!(o.stdout.is_empty());
+    assert!(stderr(&o).starts_with("error: "), "{}", stderr(&o));
+    h.mail.state.lock().unwrap().status = None;
+
+    // Nothing answering at all.
+    let mut dead = h.command(&["inbox"]);
+    dead.env("ICLOUD_SESSION_MOCK_URL", "http://127.0.0.1:9");
+    let e = failure(&dead.output().unwrap())["error"].clone();
+    assert_eq!(e["code"], "offline", "{e}");
+}
+
+#[test]
+fn search_asks_a_field_at_a_time() {
+    let h = home();
+    let found = |args: &[&str]| {
+        let v = h.json(&[&["search"], args].concat());
+        let mut list: Vec<String> = v["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                format!(
+                    "{} in {}",
+                    t["subject"].as_str().unwrap(),
+                    t["folder"].as_str().unwrap()
+                )
+            })
+            .collect();
+        list.sort();
+        (list, v)
+    };
+    let asked = |from: usize| -> Vec<(String, String, String)> {
+        h.mail.log("/mailws2/v1/thread/search")[from..]
+            .iter()
+            .filter_map(|r| {
+                Some((
+                    r.body["sessionHeaders"]["folder"].as_str()?.to_string(),
+                    r.body["searchType"].as_str()?.to_string(),
+                    r.body["searchText"].as_str()?.to_string(),
+                ))
+            })
+            .collect()
+    };
+
+    // Words, anywhere.
+    let (list, v) = found(&["lunch"]);
+    assert_eq!(list, ["Lunch? in inbox", "Lunch? in sent"]);
+    assert_eq!(v["meta"]["query"], "lunch");
+    assert_eq!(v["summary"], "2 threads matching \"lunch\"");
+    assert!(asked(0).contains(&("INBOX".into(), "anyfield".into(), "lunch".into())));
+
+    // A sender and words in the subject: a request each, and a thread both found.
+    let start = h.mail.log("/mailws2/v1/thread/search").len();
+    let (list, v) = found(&["--from", "shop", "--subject", "receipt"]);
+    assert_eq!(list, ["Your receipt in archive"]);
+    assert_eq!(
+        v["meta"]["refinements"],
+        json!({ "from": "shop", "subject": "receipt" })
+    );
+    let requests = asked(start);
+    assert!(
+        requests.contains(&("Archive".into(), "from".into(), "shop".into())),
+        "{requests:?}"
+    );
+    assert!(
+        requests.contains(&("Archive".into(), "subject".into(), "receipt".into())),
+        "{requests:?}"
+    );
+    assert_eq!(found(&["--from", "bob", "--subject", "receipt"]).0, [] as [&str; 0]);
+
+    // A recipient, in one mailbox.
+    let start = h.mail.log("/mailws2/v1/thread/search").len();
+    assert_eq!(found(&["--to", "bob", "--in", "sent"]).0, ["Lunch? in sent"]);
+    assert_eq!(
+        asked(start),
+        [("Sent Messages".to_string(), "recipient".to_string(), "bob".to_string())]
+    );
+
+    // One of several words, less what other words find.
+    assert_eq!(
+        found(&["--any", "news receipt"]).0,
+        ["Weekly news in inbox", "Your receipt in archive"]
+    );
+    assert_eq!(
+        found(&["--any", "news receipt", "--none", "weekly"]).0,
+        ["Your receipt in archive"]
+    );
+
+    // The kind of a file is read from the thread's parts; a time is the service's own.
+    let read = h.mail.log("/mailws2/v1/thread/get").len();
+    assert_eq!(
+        found(&["lunch", "--attachment", "pdfs", "--in", "inbox"]).0,
+        ["Lunch? in inbox"]
+    );
+    assert!(h.mail.log("/mailws2/v1/thread/get").len() > read);
+    assert_eq!(
+        found(&["lunch", "--attachment", "images", "--in", "inbox"]).0,
+        [] as [&str; 0]
+    );
+    assert_eq!(found(&["--attachment", "any", "--in", "inbox"]).0, ["Lunch? in inbox"]);
+    let (list, v) = found(&[
+        "--in",
+        "archive",
+        "--since",
+        &(T0 - 2 * HOUR).to_string(),
+        "--before",
+        &T0.to_string(),
+    ]);
+    assert_eq!(list, ["Your receipt in archive"]);
+    let last = h.mail.log("/mailws2/v1/thread/search").pop().unwrap();
+    assert_eq!(
+        (last.body["since"].as_i64(), last.body["before"].as_i64()),
+        (Some(T0 - 2 * HOUR), Some(T0))
+    );
+    assert!(v["meta"].get("notes").is_none(), "{v}");
+    // What the service cannot hold to is said.
+    let (_, v) = found(&["--exact", "weekly news"]);
+    assert!(
+        v["summary"]
+            .as_str()
+            .unwrap()
+            .contains("iCloud Mail finds the words of --exact in any order"),
+        "{v}"
+    );
+    assert!(v["meta"]["notes"][0].is_string(), "{v}");
+
+    // The output modes, and what is no search.
+    let listed = ids(&h.json(&["search", "lunch"]));
+    assert_eq!(
+        stdout(&h.run(&["search", "lunch", "--ids-only"])),
+        format!("{}\n", listed.join("\n"))
+    );
+    assert_eq!(stdout(&h.run(&["search", "lunch", "--count"])), "2\n");
+    let asks = h.mail.log("/thread/search").len();
+    h.fails(&["search"], "usage");
+    h.fails(&["search", "--date", "yesterday"], "usage");
+    h.fails(&["search", "x", "--in", "trash"], "usage");
+    assert_eq!(h.mail.log("/thread/search").len(), asks);
+}
+
+#[test]
+fn drafts_are_in_the_drafts_mailbox_and_sent_only_when_asked() {
+    let h = home();
+    std::fs::write(h.path("report.pdf"), [0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0x10]).unwrap();
+
+    // Saved as the web app saves one (`message/savedraft`), and not sent.
+    let v = h.json(&[
+        "draft",
+        "create",
+        "--from",
+        "ann@icloud.com",
+        "--to",
+        "Bob Lee <bob@example.com>",
+        "--subject",
+        "Menu",
+        "-m",
+        "First go.",
+        "--attach",
+        "report.pdf",
+    ]);
+    let id = v["data"]["id"].as_str().unwrap().to_string();
+    assert_eq!(id, "draft:77");
+    assert_eq!(
+        v["summary"],
+        "Draft saved, not sent: \"Menu\" to Bob Lee with 1 attachment (draft:77)"
+    );
+    assert!(v["data"].get("account").is_none(), "{v}");
+    assert_eq!(h.mail.log("/message/savedraft").len(), 1);
+    assert!(h.mail.log("/draft/send").is_empty(), "nothing is sent");
+    assert_eq!(h.mail.folder_of("77"), "Drafts");
+    assert_eq!(stdout(&h.run(&["draft", "list", "--ids-only"])), "draft:77\n");
+    assert_eq!(stdout(&h.run(&["draft", "list", "--count"])), "1\n");
+
+    // Listed from the Drafts mailbox and read whole, with its file.
+    let v = h.json(&["draft", "list"]);
+    assert_eq!(ids(&v), ["draft:77"]);
+    assert_eq!(v["summary"], "1 draft");
+    assert_eq!(v["data"][0]["to"][0]["email"], "bob@example.com");
+    assert_eq!(v["data"][0]["snippet"], "First go.");
+    assert!(v["data"][0].get("text").is_none(), "a listing carries no whole text");
+    let v = h.json(&["draft", "show", &id]);
+    let d = &v["data"];
+    assert_eq!(d["text"], "First go.");
+    assert_eq!(d["subject"], "Menu");
+    assert_eq!(d["thread_id"], Value::Null);
+    assert_eq!(d["to"], json!([{ "name": "Bob Lee", "email": "bob@example.com" }]));
+    let file = &d["attachments"][0];
+    assert_eq!(
+        (file["filename"].as_str(), file["size"].as_i64()),
+        (Some("report.pdf"), Some(7))
+    );
+    h.json(&["attachment", "save", file["id"].as_str().unwrap(), "-o", "saved.pdf"]);
+    assert_eq!(
+        std::fs::read(h.path("saved.pdf")).unwrap(),
+        [0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0x10]
+    );
+    let text = stdout(&h.run(&["draft", "show", &id, "--styled"]));
+    assert!(
+        text.contains("To: Bob Lee <bob@example.com>") && text.contains("First go.") && text.contains("report.pdf"),
+        "{text}"
+    );
+
+    // A change saves the draft again in the old one's place: a new ID, the unnamed fields and the file kept.
+    let v = h.json(&["draft", "edit", &id, "--subject", "Menu, final"]);
+    assert_eq!(v["data"]["id"], "draft:78");
+    assert!(v["summary"].as_str().unwrap().contains("its ID was draft:77"), "{v}");
+    let saved = h.mail.log("/message/savedraft").pop().unwrap();
+    assert_eq!(saved.body["draftGuid"], "Drafts/77");
+    assert_eq!(saved.body["subject"], "Menu, final");
+    assert_eq!(saved.body["textBody"], "First go.");
+    assert_eq!(saved.body["to"], json!(["Bob Lee <bob@example.com>"]));
+    assert_eq!(saved.body["attachments"][0]["name"], "report.pdf");
+    assert_eq!(h.mail.folder_of("77"), "", "the old draft is gone");
+    h.fails(&["draft", "show", &id], "not_found");
+    let v = h.json(&["draft", "show", "draft:78"]);
+    assert_eq!(v["data"]["attachments"][0]["filename"], "report.pdf");
+    // A change that names nothing, or a file the draft has not, changes nothing.
+    let saves = h.mail.log("/message/savedraft").len();
+    h.fails(&["draft", "edit", "draft:78"], "usage");
+    let e = h.fails(&["draft", "edit", "draft:78", "--detach", "nope.pdf"], "usage");
+    assert!(e["hint"].as_str().unwrap().contains("report.pdf"), "{e}");
+    assert_eq!(h.mail.log("/message/savedraft").len(), saves);
+
+    // A reply's draft lies in the conversation it answers, and is not read as mail of that thread.
+    let lunch = id_of(&h.json(&["inbox"]), "Lunch?");
+    let v = h.json(&["draft", "create", "--reply-to", &lunch, "-m", "See you there."]);
+    assert_eq!(v["data"]["id"], "draft:79");
+    let saved = h.mail.log("/message/savedraft").pop().unwrap();
+    assert_eq!(saved.body["headerInReplyTo"], "<12.t-lunch@example.com>");
+    assert_eq!(saved.body["subject"], "Re: Lunch?");
+    let v = h.json(&["draft", "show", "draft:79"]);
+    assert!(v["data"]["thread_id"].as_str().unwrap().starts_with('t'), "{v}");
+    assert!(v["data"]["text"].as_str().unwrap().starts_with("See you there.\n\nOn "));
+    let read = h.json(&["thread", "read", &lunch]);
+    assert_eq!(
+        read["data"]["messages"].as_array().unwrap().len(),
+        3,
+        "the draft is no message of it"
+    );
+    // Its reply headers outlive a change.
+    let v = h.json(&["draft", "edit", "draft:79", "-m", "See you at noon."]);
+    assert_eq!(v["data"]["id"], "draft:80");
+    let saved = h.mail.log("/message/savedraft").pop().unwrap();
+    assert_eq!(saved.body["headerInReplyTo"], "<12.t-lunch@example.com>");
+    assert!(
+        saved.body["headerReferences"]
+            .as_str()
+            .unwrap()
+            .ends_with("<12.t-lunch@example.com>")
+    );
+
+    // Sent by `draft/send`, only when asked, and not while nobody is named; then the draft is gone from Drafts.
+    let v = h.json(&["draft", "create", "-s", "To nobody", "-m", "Soon."]);
+    let unaddressed = v["data"]["id"].as_str().unwrap().to_string();
+    let e = h.fails(&["draft", "send", &unaddressed], "usage");
+    assert!(e["message"].as_str().unwrap().contains("no recipient"), "{e}");
+    assert!(
+        e["hint"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("icloud-mail draft edit {unaddressed} --to")),
+        "{e}"
+    );
+    assert!(h.mail.log("/draft/send").is_empty());
+    let v = h.json(&["draft", "send", "draft:78"]);
+    assert_eq!(v["summary"], "Sent draft draft:78");
+    assert_eq!(v["data"], json!({ "thread_id": null }));
+    let sends = h.mail.log("/draft/send");
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].body["messageGuid"], "Drafts/78");
+    assert_eq!(h.mail.state.lock().unwrap().sent[0]["subject"], "Menu, final");
+    h.fails(&["draft", "send", "draft:78"], "not_found");
+
+    // Deleted to iCloud Mail's Trash: only with --yes where nobody can be asked.
+    let e = h.fails(&["draft", "delete", "draft:80"], "usage");
+    assert!(e["hint"].as_str().unwrap().contains("--yes"), "{e}");
+    assert_eq!(h.mail.folder_of("80"), "Drafts");
+    let v = h.json(&["draft", "delete", "draft:80", &unaddressed, "--yes"]);
+    assert_eq!(v["data"]["done"], json!(["draft:80", unaddressed]));
+    assert_eq!(v["summary"], "2 drafts deleted");
+    assert_eq!(h.mail.folder_of("80"), "Deleted Messages");
+    assert_eq!(
+        h.mail.folder_of("12"),
+        "INBOX",
+        "the mail it answered stays where it was"
+    );
+    assert_eq!(h.json(&["draft", "list"])["summary"], "0 drafts");
+    assert_eq!(h.mail.log("/draft/send").len(), 1);
+
+    // iCloud moves a conversation's drafts together, so one of two in a conversation is not deleted alone: the
+    // other, which was not named, would go with it.
+    let first = h.json(&["draft", "create", "--reply-to", &lunch, "-m", "One."]);
+    let second = h.json(&["draft", "create", "--reply-to", &lunch, "-m", "Two."]);
+    let (first, second) = (
+        first["data"]["id"].as_str().unwrap().to_string(),
+        second["data"]["id"].as_str().unwrap().to_string(),
+    );
+    let moves = h.mail.log("/thread/move").len();
+    let e = h.fails(&["draft", "delete", &first, "--yes"], "usage");
+    let message = e["message"].as_str().unwrap();
+    assert!(
+        message.contains(&second) && message.contains("deletes a conversation's drafts together"),
+        "{message}"
+    );
+    assert_eq!(h.mail.log("/thread/move").len(), moves, "nothing was moved");
+    for id in [&first, &second] {
+        assert_eq!(h.mail.folder_of(id.rsplit(':').next().unwrap()), "Drafts");
+    }
+}
+
+/// A draft written in iCloud Mail: `htmlBody` goes back as it was unless a new text is given, and one that shows
+/// a picture in its text is left to iCloud Mail.
+#[test]
+fn a_change_keeps_a_draft_s_formatting() {
+    let h = home();
+    let html = "<div>See the <b>menu</b>.</div>";
+    {
+        let mut st = h.mail.state.lock().unwrap();
+        let mut written = FMessage::new(
+            "60",
+            "Drafts",
+            "draft-thread-60",
+            "Ann Example <ann@icloud.com>",
+            "Menu",
+            1_790_900_000_000,
+        );
+        written.to = vec!["Bob Lee <bob@example.com>".into()];
+        written.text = "See the menu.".into();
+        written.html = Some(html.into());
+        let mut pictured = FMessage::new(
+            "61",
+            "Drafts",
+            "draft-thread-61",
+            "Ann Example <ann@icloud.com>",
+            "Lake",
+            1_790_900_001_000,
+        );
+        pictured.to = vec!["Bob Lee <bob@example.com>".into()];
+        pictured.inline = Some("lake.png".into());
+        st.messages.extend([written, pictured]);
+    }
+    let v = h.json(&["draft", "edit", "draft:60", "--subject", "Menu, final"]);
+    let id = v["data"]["id"].as_str().unwrap().to_string();
+    let saved = h.mail.log("/message/savedraft").pop().unwrap();
+    assert_eq!(saved.body["subject"], "Menu, final");
+    assert_eq!(saved.body["textBody"], "See the menu.");
+    assert_eq!(saved.body["htmlBody"], html);
+
+    h.json(&["draft", "edit", &id, "-m", "Plain now."]);
+    let saved = h.mail.log("/message/savedraft").pop().unwrap();
+    assert_eq!(saved.body["htmlBody"], "<div>Plain now.</div>");
+
+    let saves = h.mail.log("/message/savedraft").len();
+    let e = h.fails(&["draft", "edit", "draft:61", "--subject", "Lake, final"], "usage");
+    let message = e["message"].as_str().unwrap();
+    assert!(
+        message.contains("lake.png") && message.contains("change it in iCloud Mail"),
+        "{message}"
+    );
+    assert_eq!(h.mail.log("/message/savedraft").len(), saves, "nothing was saved");
+    assert_eq!(h.mail.folder_of("61"), "Drafts");
+}
+
+#[test]
+fn what_a_command_showed_is_said_and_every_said_id_is_one_open_takes() {
+    let h = home();
+    let lunch = id_of(&h.json(&["inbox"]), "Lunch?");
+    assert!(h.said().is_empty(), "nothing is said where nobody asked");
+    h.json(&[
+        "draft",
+        "create",
+        "--to",
+        "Bob Lee <bob@example.com>",
+        "-s",
+        "Menu",
+        "-m",
+        "First go.",
+    ]);
+
+    // The commands that list.
+    h.run_said(&["inbox"]);
+    let said = h.said();
+    assert_eq!(said.len(), 3);
+    assert_eq!(
+        said[2],
+        json!({ "app": "icloud-mail", "id": lunch, "how": "listed", "title": "Lunch?", "from": "Bob Lee",
+            "at": T0 + 2 * HOUR, "text": "Text of Re: Lunch?" })
+    );
+    for (args, how) in [
+        (&["archive"][..], "listed"),
+        (&["sent"], "listed"),
+        (&["threads", "list", "--folder", "all"], "listed"),
+        (&["search", "receipt"], "listed"),
+        (&["draft", "list"], "listed"),
+        (&["thread", "read", &lunch], "read"),
+        (&["draft", "show", "draft:77"], "read"),
+    ] {
+        let before = h.said().len();
+        h.run_said(args);
+        let said = h.said();
+        assert!(said.len() > before, "{args:?} says what it showed");
+        assert!(said[before..].iter().all(|l| l["how"] == how), "{args:?}");
+    }
+    let said = h.said();
+    let draft = said
+        .iter()
+        .find(|l| l["id"] == "draft:77" && l["how"] == "listed")
+        .unwrap();
+    assert_eq!(
+        (draft["title"].as_str(), draft["from"].as_str(), draft["text"].as_str()),
+        (Some("Menu"), Some("Draft to Bob Lee"), Some("First go."))
+    );
+    let read = said.iter().find(|l| l["how"] == "read").unwrap();
+    assert_eq!(
+        (read["id"].as_str(), read["title"].as_str()),
+        (Some(lunch.as_str()), Some("Lunch?"))
+    );
+
+    // Those that send, change, move, delete or only name things say nothing.
+    let before = said.len();
+    let news = id_of(&h.json(&["inbox"]), "Weekly news");
+    for args in [
+        &["thread", "markread", &news][..],
+        &["thread", "unread", &news],
+        &["thread", "archive", &news],
+        &["attachment", "list", &lunch],
+        &["addresses"],
+        &["compose", "--to", "bob@example.com", "-s", "Hi", "-m", "x"],
+        &["reply", &lunch, "-m", "x", "--dry-run"],
+        &["draft", "create", "-s", "Later", "-m", "x"],
+        &["draft", "edit", "draft:77", "-s", "Menu, final"],
+        &["draft", "send", "draft:80"],
+        &["draft", "delete", "draft:79", "--yes"],
+        &["watch", "--max-polls", "1", "--since", "0"],
+        &["open", &lunch],
+    ] {
+        h.run_said(args);
+    }
+    assert_eq!(h.said().len(), before, "{:?}", &h.said()[before..]);
+
+    // Every ID said is one `open` takes, as one argument: iCloud Mail on the web, by the desktop's opener.
+    let mut said_ids: Vec<String> = h.said().iter().map(|l| l["id"].as_str().unwrap().to_string()).collect();
+    said_ids.sort();
+    said_ids.dedup();
+    assert!(said_ids.iter().any(|id| id.starts_with("draft:")), "{said_ids:?}");
+    assert!(said_ids.iter().any(|id| id.starts_with('t')), "{said_ids:?}");
+    std::fs::remove_file(h.path("opened.log")).unwrap();
+    let asked = h.mail.state.lock().unwrap().log.len();
+    for id in &said_ids {
+        let v = h.json(&["open", id]);
+        assert_eq!(
+            v["data"],
+            json!({ "id": id, "url": "https://www.icloud.com/mail/", "opened": true })
+        );
+    }
+    assert_eq!(h.opened(), vec!["https://www.icloud.com/mail/"; said_ids.len()]);
+    assert_eq!(stdout(&h.run(&["open", &lunch, "--ids-only"])), format!("{lunch}\n"));
+
+    // What is not written as a thread's or a draft's ID opens nothing.
+    let opened = h.opened().len();
+    for other in [
+        "inbox",
+        "draft:",
+        "https://example.com/",
+        "-t",
+        "t a",
+        &format!("{lunch}/m1"),
+    ] {
+        let e = h.fails(&["open", "--", other], "usage");
+        assert!(e["hint"].as_str().unwrap().contains("draft list"), "{e}");
+    }
+    h.fails(&["open"], "usage");
+    assert_eq!(h.opened().len(), opened);
+    assert_eq!(
+        h.mail.state.lock().unwrap().log.len(),
+        asked,
+        "`open` asks iCloud nothing"
+    );
+
+    // An opener that fails is a failure.
+    write_script(&h.path("bin/xdg-open"), "#!/bin/sh\nexit 3\n");
+    h.fails(&["open", &lunch], "error");
+}
+
+#[test]
+fn watch_prints_a_line_for_each_thread_with_new_mail() {
+    let h = home();
+    // From a time: what came since, oldest first, a JSON object a line.
+    let since = (T0 + HOUR).to_string();
+    let o = h.run(&["watch", "--since", &since, "--max-polls", "1", "--interval", "1"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let lines: Vec<Value> = stdout(&o).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    let lunch = id_of(&h.json(&["inbox"]), "Lunch?");
+    assert_eq!(
+        lines[0],
+        json!({ "source": "mail", "id": lunch, "at": T0 + 2 * HOUR, "from": "Bob Lee", "subject": "Lunch?",
+            "text": "Text of Re: Lunch?", "unread": true })
+    );
+    assert_eq!(
+        lines.iter().map(|l| l["subject"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["Lunch?", "Weekly news", "Win big"]
+    );
+    let asked = h.mail.log("/thread/search");
+    assert_eq!(asked[0].body["since"], T0 + HOUR);
+    assert_eq!(asked[0].body["sessionHeaders"]["folder"], "INBOX");
+
+    // Without one: only what comes after the newest mail there is, so nothing at first.
+    let o = h.run(&["watch", "--max-polls", "1"]);
+    assert_eq!((code(&o), stdout(&o).as_str()), (0, ""), "{}", stderr(&o));
+
+    // It only reads.
+    let st = h.mail.state.lock().unwrap();
+    // The Inbox's listing, and the account's own addresses, which a listing tells your mail from others' by.
+    let asked: Vec<&str> = st.log.iter().map(|r| r.path.as_str()).collect();
+    assert!(
+        st.log
+            .iter()
+            .all(|r| r.path.ends_with("/thread/search")
+                || (r.method == "GET" && r.path.ends_with("/preference/web/all"))),
+        "{asked:?}"
+    );
+    assert!(!st.messages.iter().find(|m| m.uid == "12").unwrap().seen);
+    drop(st);
+    assert!(!h.path("home").exists() && !h.path("xdg").exists(), "nothing is saved");
+
+    // A look that fails is said and tried again; a wrong interval is refused.
+    h.mail.state.lock().unwrap().garbage = true;
+    let o = h.run(&["watch", "--since", "0", "--max-polls", "1", "--interval", "1"]);
+    assert_eq!((code(&o), stdout(&o).as_str()), (0, ""));
+    assert!(stderr(&o).contains("retrying"), "{}", stderr(&o));
+    h.mail.state.lock().unwrap().garbage = false;
+    for interval in ["0", "3601"] {
+        let e = h.fails(&["watch", "--interval", interval, "--max-polls", "1"], "usage");
+        assert!(e["message"].as_str().unwrap().contains("1 to 3600"), "{e}");
+    }
+    h.fails(&["watch", "--interval", "soon"], "usage");
+}
+
+#[test]
+fn the_addresses_are_those_mail_sends_from() {
+    let h = home();
+    let v = h.json(&["addresses"]);
+    assert_eq!(
+        v["data"],
+        json!([
+            { "name": "Mock User", "email": "ann@icloud.com" },
+            { "name": "Ann at Home", "email": "hi@ann.example" }
+        ])
+    );
+    assert_eq!(v["summary"], "2 addresses");
+    assert_eq!(
+        stdout(&h.run(&["addresses", "--ids-only"])),
+        "ann@icloud.com\nhi@ann.example\n"
+    );
+    assert_eq!(stdout(&h.run(&["addresses", "--count"])), "2\n");
+    assert_eq!(
+        stdout(&h.run(&["addresses", "--styled"])),
+        "Mock User <ann@icloud.com>\nAnn at Home <hi@ann.example>\n"
+    );
+    let asked = h.mail.log("/preference/web/all").pop().unwrap();
+    assert_eq!(asked.path, "/cc/mail/v1/account/mock/preference/web/all");
+    assert_eq!(asked.query["userEntryPoint"], "/mail/load");
+}
+
+#[test]
+fn every_command_has_help_that_states_the_contract() {
+    let h = home();
+    let commands: &[&[&str]] = &[
+        &[],
+        &["inbox"],
+        &["archive"],
+        &["sent"],
+        &["threads"],
+        &["threads", "list"],
+        &["search"],
+        &["thread"],
+        &["thread", "read"],
+        &["thread", "archive"],
+        &["thread", "unarchive"],
+        &["thread", "unread"],
+        &["thread", "markread"],
+        &["thread", "delete"],
+        &["compose"],
+        &["reply"],
+        &["draft"],
+        &["draft", "create"],
+        &["draft", "list"],
+        &["draft", "show"],
+        &["draft", "edit"],
+        &["draft", "send"],
+        &["draft", "delete"],
+        &["attachment"],
+        &["attachment", "list"],
+        &["attachment", "save"],
+        &["raw"],
+        &["addresses"],
+        &["watch"],
+        &["open"],
+    ];
+    for command in commands {
+        let o = h.run(&[command, &["--help"][..]].concat());
+        assert_eq!(code(&o), 0, "{command:?}: {}", stderr(&o));
+        let text = stdout(&o);
+        assert!(text.contains("Usage: icloud-mail"), "{command:?}: {text}");
+        for flag in ["--json", "--quiet", "--ids-only", "--count"] {
+            assert!(text.contains(flag), "{command:?} lacks {flag}");
+        }
+    }
+    // The top and every command that runs say the output modes and the error codes.
+    let text = stdout(&h.run(&["inbox", "--help"]));
+    for stated in ["sign_in_required", "not_found", "usage", "bad_response", "Exit codes"] {
+        assert!(text.contains(stated), "{stated}: {text}");
+    }
+    // Every command named in the help was run above.
+    let top = stdout(&h.run(&["--help"]));
+    let listed: Vec<&str> = top
+        .lines()
+        .skip_while(|l| !l.starts_with("Commands:"))
+        .skip(1)
+        .take_while(|l| !l.trim().is_empty())
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|name| *name != "help")
+        .collect();
+    assert!(listed.len() >= 12, "{listed:?}");
+    for name in listed {
+        assert!(
+            commands.iter().any(|c| c.first() == Some(&name)),
+            "{name} is not tested"
+        );
+    }
+    assert!(stdout(&h.run(&["--version"])).starts_with("icloud-mail "));
+    // No command, or one there is not, is a usage error and asks iCloud nothing.
+    h.fails(&["frobnicate"], "usage");
+    assert!(h.mail.state.lock().unwrap().log.is_empty());
+}
+
+/// What the loader lists for the binary (`LD_TRACE_LOADED_OBJECTS`, which runs nothing of it): the C library and
+/// what comes with it, so no OpenSSL, no sqlite and no toolkit.
+#[test]
+fn the_binary_links_nothing_beyond_the_c_library() {
+    let out = Command::new("/usr/bin/env")
+        .args(["LD_TRACE_LOADED_OBJECTS=1", BIN])
+        .output()
+        .unwrap();
+    let text = stdout(&out);
+    assert!(text.contains("libc.so"), "{text}");
+    for line in text.lines() {
+        let name = line.split_whitespace().next().unwrap_or_default();
+        let known = ["linux-vdso", "libc.so", "libgcc_s.so", "libm.so", "ld-linux", "/lib"];
+        assert!(known.iter().any(|k| name.contains(k)), "{name} is linked: {text}");
+    }
+}

@@ -1,0 +1,914 @@
+//! Reading and sending mail: the commands. From cloud-mail v0.9.0 `crates/cloudmail/src/mail.rs`.
+
+use std::io::{IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+
+use icloud_session::output::{self, CliError, Response};
+use serde_json::{Value, json};
+
+use crate::attach;
+use crate::cli::{
+    AttachmentCommand, AttachmentKind, BodyArgs, ComposeArgs, Ctx, Folder, ListArgs, Outcome, RawArgs, ReplyArgs,
+    SearchArgs, ThreadCommand, WatchArgs, failure, not_found, other, usage,
+};
+use crate::error::Error;
+use crate::open::{self, Target};
+use crate::render::{self, plural};
+use crate::search::{self, SearchQuery};
+use crate::service::{Mail, ThreadQuery};
+use crate::sources::{self, How};
+use crate::text::{
+    bare_email, html_to_text, human_size, now_ms, quote, reply_subject, short_time, split_addresses, unused_path,
+};
+use crate::types::{OutgoingAttachment, SendRequest, ThreadDetail};
+use crate::watch;
+
+/// Names the missing object in a not-found error.
+pub(crate) fn missing<'a>(what: &'a str, id: &'a str, list_hint: &'a str) -> impl FnOnce(Error) -> CliError + 'a {
+    move |e| {
+        if e.is_not_found() {
+            not_found(format!("no {what} {id}")).hint(list_hint)
+        } else {
+            failure(e)
+        }
+    }
+}
+
+const THREAD_HINT: &str = "list threads with `icloud-mail inbox` or `icloud-mail search <words>`";
+
+pub fn list(ctx: &Ctx, folder: Folder, a: &ListArgs) -> Outcome {
+    let mut threads = ctx
+        .mail
+        .threads(&ThreadQuery {
+            folder: folder.as_str().into(),
+            q: None,
+            before: a.before,
+            since: a.since,
+            limit: a.limit,
+            unread: a.unread,
+        })
+        .map_err(failure)?;
+    // The page as iCloud returned it decides whether there is more.
+    let full_page = threads.len() as u32 >= a.limit.max(1);
+    let oldest = threads.last().map(|t| t.last_at);
+    if a.unread {
+        threads.retain(|t| t.unread);
+    }
+    let where_ = match folder {
+        Folder::All => "all folders",
+        Folder::Sent => "Sent",
+        f => f.as_str(),
+    };
+    let summary = format!("{} in {where_}", plural(threads.len(), "thread"));
+    let human = render::threads(&threads, folder == Folder::All);
+    sources::say(How::Listed, &threads);
+    let ids = threads.iter().map(|t| t.id.clone()).collect();
+    let mut r = Response::new(&threads, summary)
+        .human(human)
+        .ids(ids)
+        .meta("folder", folder.as_str());
+    if full_page && let Some(before) = oldest {
+        // The next page: the same command with `--before` this.
+        r = r.meta("next_before", before);
+    }
+    Ok(r)
+}
+
+/// What `search` was asked, in iCloud Mail's terms, and in words for the summary.
+fn search_query(a: &SearchArgs, now_ms: i64) -> Result<(SearchQuery, String), CliError> {
+    let given = |v: &Option<String>| {
+        v.as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let mut q = SearchQuery {
+        from: given(&a.from),
+        to: given(&a.to),
+        subject: given(&a.subject),
+        exact: given(&a.exact),
+        any: given(&a.any),
+        none: given(&a.none),
+        date: given(&a.date),
+        since: a.since,
+        before: a.before,
+        folder: a.folder.map(|f| f.as_str().to_string()),
+        attachment: a.attachment.map(AttachmentKind::kind),
+        ..SearchQuery::words(a.query.join(" ").trim(), a.limit)
+    };
+    if let Some(range) = &q.date {
+        (q.since, q.before) = search::date_range(range, now_ms).ok_or_else(|| {
+            usage(format!("--date {range} is not a date range"))
+                .hint("one of last_7_days, last_30_days, last_90_days, or a year such as 2025")
+        })?;
+    }
+    if q.words.is_empty() && !q.is_refined() {
+        return Err(usage("nothing to search for").hint(
+            "give words, or a refinement: --from, --to, --subject, --exact, --any, --none, --date, --in, --attachment",
+        ));
+    }
+    let mut said = Vec::new();
+    if !q.words.is_empty() {
+        said.push(format!("\"{}\"", q.words));
+    }
+    for (label, value) in [
+        ("from", &q.from),
+        ("to", &q.to),
+        ("subject", &q.subject),
+        ("exactly", &q.exact),
+        ("any of", &q.any),
+        ("none of", &q.none),
+    ] {
+        if let Some(v) = value {
+            said.push(format!("{label} \"{v}\""));
+        }
+    }
+    match (&q.date, q.since, q.before) {
+        (Some(range), ..) => said.push(format!("date {range}")),
+        (None, since, before) => {
+            said.extend(since.map(|t| format!("since {t}")));
+            said.extend(before.map(|t| format!("before {t}")));
+        }
+    }
+    said.extend(q.folder.as_ref().map(|f| format!("in {f}")));
+    said.extend(q.attachment.map(|k| format!("attachment {}", k.as_str())));
+    Ok((q, said.join(", ")))
+}
+
+pub fn search(ctx: &Ctx, a: &SearchArgs) -> Outcome {
+    let (q, said) = search_query(a, now_ms())?;
+    let found = ctx.mail.search(&q).map_err(failure)?;
+    let threads = found.threads;
+    // What iCloud Mail could not do as asked is part of the answer, not a footnote to miss.
+    let mut summary = format!("{} matching {said}", plural(threads.len(), "thread"));
+    for note in &found.notes {
+        summary.push_str(&format!("; {note}"));
+    }
+    let mut human = render::threads(&threads, true);
+    if !threads.is_empty() && !found.notes.is_empty() {
+        human = format!("{human}\n{}", found.notes.join("\n"));
+    }
+    sources::say(How::Listed, &threads);
+    let ids = threads.iter().map(|t| t.id.clone()).collect();
+    let mut r = Response::new(&threads, summary)
+        .human(human)
+        .ids(ids)
+        .meta("query", &q.words);
+    let refinements: serde_json::Map<String, Value> = q
+        .refinements()
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), json!(value)))
+        .collect();
+    if !refinements.is_empty() {
+        r = r.meta("refinements", refinements);
+    }
+    if !found.notes.is_empty() {
+        r = r.meta("notes", &found.notes);
+    }
+    Ok(r)
+}
+
+pub fn thread(ctx: &Ctx, cmd: ThreadCommand) -> Outcome {
+    let mail = &ctx.mail;
+    match cmd {
+        ThreadCommand::Read { id, html, mark_read } => {
+            let mut detail = mail.thread(&id).map_err(missing("thread", &id, THREAD_HINT))?;
+            if mark_read && detail.thread.unread {
+                mail.set_unread(&id, false).map_err(failure)?;
+                detail.thread.unread = false;
+            }
+            let t = &detail.thread;
+            sources::say(How::Read, [t]);
+            let from = t.sender().unwrap_or_default();
+            let summary = render::clean(&format!(
+                "{} · {} · {}",
+                t.subject,
+                from,
+                plural(detail.messages.len(), "message")
+            ));
+            let ids = detail.messages.iter().map(|m| m.id.clone()).collect();
+            let mut data = serde_json::to_value(&detail).unwrap_or_default();
+            if !html {
+                // Keep the envelope small for agents; --html includes the original markup.
+                for m in data["messages"].as_array_mut().into_iter().flatten() {
+                    if m["text"].as_str().is_none_or(|t| t.trim().is_empty())
+                        && let Some(h) = m["html"].as_str()
+                    {
+                        m["text"] = json!(html_to_text(h));
+                    }
+                    m["has_html"] = json!(!m["html"].is_null());
+                    m.as_object_mut().map(|o| o.remove("html"));
+                }
+            }
+            Ok(Response::new(data, summary)
+                .human(render::thread(&detail, html))
+                .ids(ids))
+        }
+        ThreadCommand::Archive { ids } => each(&ids, "archived", |id| mail.move_thread(id, "archive")),
+        ThreadCommand::Unarchive { ids } => each(&ids, "moved to the Inbox", |id| mail.move_thread(id, "inbox")),
+        ThreadCommand::Unread { ids } => each(&ids, "marked unread", |id| mail.set_unread(id, true)),
+        ThreadCommand::Markread { ids } => each(&ids, "marked read", |id| mail.set_unread(id, false)),
+        // To iCloud Mail's Trash, where a thread can be restored for 30 days: nothing asks first.
+        ThreadCommand::Delete { ids, yes: _ } => each(&ids, "moved to the Trash", |id| mail.delete_thread(id)),
+    }
+}
+
+/// Applies an action to several threads, continuing past failures and reporting each: all failed is the first
+/// failure; some failed is the data, with each failure's error, and exit 1.
+fn each(ids: &[String], verb: &str, f: impl Fn(&str) -> crate::error::Result<()>) -> Outcome {
+    batch(ids, "thread", verb, THREAD_HINT, f)
+}
+
+/// [`each`], for threads or drafts.
+pub(crate) fn batch(
+    ids: &[String],
+    noun: &str,
+    verb: &str,
+    list_hint: &str,
+    f: impl Fn(&str) -> crate::error::Result<()>,
+) -> Outcome {
+    let mut done = Vec::new();
+    let mut failed: Vec<(String, CliError)> = Vec::new();
+    for id in ids {
+        match f(id) {
+            Ok(()) => done.push(id.clone()),
+            Err(e) => failed.push((id.clone(), missing(noun, id, list_hint)(e))),
+        }
+    }
+    let summary = format!("{} {verb}", plural(done.len(), noun));
+    if failed.is_empty() {
+        return Ok(Response::new(json!({ "done": done, "failed": [] }), summary).ids(done));
+    }
+    if done.is_empty() {
+        return Err(failed.remove(0).1);
+    }
+    let failures: Vec<Value> = failed
+        .iter()
+        .map(|(id, e)| json!({ "id": id, "error": { "code": e.code, "message": e.message } }))
+        .collect();
+    let human = format!(
+        "{summary}, {} failed\n{}",
+        failed.len(),
+        failed
+            .iter()
+            .map(|(id, e)| format!("{id}: {}", e.message.replace('\n', "; ")))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    Ok(Response::new(
+        json!({ "done": done, "failed": failures }),
+        format!("{summary}, {} failed", failed.len()),
+    )
+    .human(human)
+    .ids(done)
+    .exit(1))
+}
+
+// ---------- sending ----------
+
+fn read_stdin() -> Result<String, CliError> {
+    let mut s = String::new();
+    std::io::stdin()
+        .read_to_string(&mut s)
+        .map_err(|e| other(format!("could not read the message from stdin: {e}")))?;
+    Ok(s)
+}
+
+fn edit(template: &str) -> Result<String, CliError> {
+    let editor = std::env::var("VISUAL")
+        .or_else(|_| std::env::var("EDITOR"))
+        .unwrap_or_else(|_| "vi".into());
+    // The draft quotes private mail: a file of this process's own (mode 600), removed when it is read back.
+    let io = |e: std::io::Error| other(format!("could not open the editor's file: {e}"));
+    let mut file = tempfile::Builder::new()
+        .prefix("icloud-mail-")
+        .suffix(".txt")
+        .tempfile()
+        .map_err(io)?;
+    file.write_all(template.as_bytes())
+        .and_then(|()| file.flush())
+        .map_err(io)?;
+    let status = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("{editor} \"$1\""))
+        .arg("sh")
+        .arg(file.path())
+        .status()
+        .map_err(|e| other(format!("could not run {editor}: {e}")))?;
+    let text = std::fs::read_to_string(file.path()).unwrap_or_default();
+    if !status.success() {
+        return Err(CliError::new(
+            "cancelled",
+            1,
+            "editor exited with an error; nothing sent",
+        ));
+    }
+    Ok(text)
+}
+
+/// Body from -m, --message-file, piped stdin, or $EDITOR where someone is at the terminal (in that order).
+pub(crate) fn body(ctx: &Ctx, b: &BodyArgs, template: &str) -> Result<(String, bool), CliError> {
+    let text = match (&b.message, &b.message_file) {
+        (Some(m), _) if m == "-" => read_stdin()?,
+        (Some(m), _) => return Ok((m.clone(), false)),
+        (None, Some(p)) if p.as_os_str() == "-" => read_stdin()?,
+        (None, Some(p)) => {
+            std::fs::read_to_string(p).map_err(|e| other(format!("could not read {}: {e}", p.display())))?
+        }
+        (None, None) if !std::io::stdin().is_terminal() => read_stdin()?,
+        (None, None) if output::interactive(ctx.mode) => return edit(template).map(|t| (t, true)),
+        (None, None) => {
+            return Err(
+                usage("no message body").hint("pass -m <text>, --message-file <path>, or pipe the body on stdin")
+            );
+        }
+    };
+    Ok((text, false))
+}
+
+pub(crate) fn addresses(list: &[String]) -> Vec<String> {
+    list.iter().flat_map(|s| split_addresses(s)).collect()
+}
+
+/// The files to send, read before anything else so a wrong path fails early.
+pub(crate) fn attachments(paths: &[PathBuf]) -> Result<Vec<OutgoingAttachment>, CliError> {
+    let files: Vec<OutgoingAttachment> = paths
+        .iter()
+        .map(|p| OutgoingAttachment::from_path(p))
+        .collect::<crate::error::Result<_>>()
+        .map_err(failure)?;
+    attach::check_limit(&files, attach::LIMIT).map_err(failure)?;
+    Ok(files)
+}
+
+/// " with 2 attachments", or nothing.
+pub(crate) fn with_attachments(n: usize) -> String {
+    if n == 0 {
+        String::new()
+    } else {
+        format!(" with {}", plural(n, "attachment"))
+    }
+}
+
+fn send_or_preview(ctx: &Ctx, req: SendRequest, dry_run: bool) -> Outcome {
+    let to_text = req.to.join(", ");
+    if dry_run {
+        let summary = format!(
+            "Would send \"{}\" to {to_text}{} (dry run)",
+            req.subject,
+            with_attachments(req.attachments.len())
+        );
+        let files: Vec<String> = req
+            .attachments
+            .iter()
+            .map(|a| format!("{} ({}, {})", a.filename, human_size(a.size() as i64), a.mime_type))
+            .collect();
+        let human = format!(
+            "From: {}\nTo: {to_text}{}{}\nSubject: {}{}\n\n{}\n\n{summary}",
+            req.from.as_deref().unwrap_or("(your first address)"),
+            if req.cc.is_empty() {
+                String::new()
+            } else {
+                format!("\nCc: {}", req.cc.join(", "))
+            },
+            if req.bcc.is_empty() {
+                String::new()
+            } else {
+                format!("\nBcc: {}", req.bcc.join(", "))
+            },
+            req.subject,
+            if files.is_empty() {
+                String::new()
+            } else {
+                format!("\nAttachments: {}", files.join(", "))
+            },
+            req.text.trim_end()
+        );
+        // Files are listed by name, type and size rather than carried whole in the preview.
+        let mut request = serde_json::to_value(&req).unwrap_or_default();
+        if !req.attachments.is_empty() {
+            request["attachments"] = req
+                .attachments
+                .iter()
+                .map(|a| json!({ "filename": a.filename, "mime_type": a.mime_type, "size": a.size() }))
+                .collect();
+        }
+        return Ok(Response::new(json!({ "dry_run": true, "request": request }), summary).human(human));
+    }
+    let resp = ctx.mail.send(&req).map_err(failure)?;
+    let summary = format!(
+        "Sent \"{}\" to {to_text}{}",
+        req.subject,
+        with_attachments(req.attachments.len())
+    );
+    let ids = resp.thread_id.clone().into_iter().collect::<Vec<_>>();
+    Ok(Response::new(&resp, summary).ids(ids))
+}
+
+pub fn compose(ctx: &Ctx, a: &ComposeArgs) -> Outcome {
+    let to = addresses(&a.to);
+    if to.is_empty() {
+        return Err(usage("--to needs at least one address"));
+    }
+    let files = attachments(&a.attach)?;
+    let (text, _) = body(ctx, &a.body, "")?;
+    if text.trim().is_empty() {
+        return Err(usage("the message body is empty; nothing sent"));
+    }
+    let req = SendRequest {
+        from: a.from.clone(),
+        to,
+        cc: addresses(&a.cc),
+        bcc: addresses(&a.bcc),
+        subject: a.subject.clone(),
+        text,
+        reply_to_message_id: None,
+        attachments: files,
+    };
+    send_or_preview(ctx, req, a.dry_run)
+}
+
+/// Builds a reply: recipients, From address, subject and quoted text.
+pub fn build_reply(
+    detail: &ThreadDetail,
+    own: &[String],
+    default_from: Option<&str>,
+    all: bool,
+    from_override: Option<&str>,
+) -> Result<(SendRequest, String), CliError> {
+    let latest = detail
+        .reply_target()
+        .ok_or_else(|| not_found("the thread has no messages"))?;
+    let is_own = |e: &str| own.iter().any(|o| o.eq_ignore_ascii_case(e));
+
+    let to: Vec<String> = latest.reply_recipients().iter().map(|a| a.formatted()).collect();
+    let cc: Vec<String> = if all {
+        let mut seen: Vec<String> = to.iter().map(|t| bare_email(t)).collect();
+        latest
+            .to
+            .iter()
+            .chain(&latest.cc)
+            .filter(|a| {
+                let e = a.email.to_ascii_lowercase();
+                if is_own(&e) || seen.contains(&e) {
+                    return false;
+                }
+                seen.push(e);
+                true
+            })
+            .map(|a| a.formatted())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let to_address = detail.thread.to_address.as_deref().filter(|t| is_own(t));
+    let from = from_override.or(to_address).or(default_from).map(str::to_string);
+    let quoted = quote(&latest.plain_text(), &latest.from.display(), latest.date);
+    let req = SendRequest {
+        from,
+        to,
+        cc,
+        bcc: Vec::new(),
+        subject: reply_subject(&latest.subject),
+        text: String::new(),
+        reply_to_message_id: Some(latest.id.clone()),
+        attachments: Vec::new(),
+    };
+    Ok((req, quoted))
+}
+
+pub fn reply(ctx: &Ctx, a: &ReplyArgs) -> Outcome {
+    let files = attachments(&a.attach)?;
+    let wanted = ReplyTo {
+        thread_id: &a.thread_id,
+        all: a.all,
+        from: a.from.as_deref(),
+        no_quote: a.no_quote,
+    };
+    let mut req = reply_request(ctx, &wanted, &a.body, "the reply is empty; nothing sent")?;
+    req.attachments = files;
+    send_or_preview(ctx, req, a.dry_run)
+}
+
+/// What a reply answers and how: `reply`'s arguments, and `draft create --reply-to`'s.
+pub(crate) struct ReplyTo<'a> {
+    pub thread_id: &'a str,
+    pub all: bool,
+    pub from: Option<&'a str>,
+    pub no_quote: bool,
+}
+
+/// A reply to a thread's latest incoming message, with its text: addressed, quoted and threaded.
+pub(crate) fn reply_request(ctx: &Ctx, a: &ReplyTo, text: &BodyArgs, empty: &str) -> Result<SendRequest, CliError> {
+    let mail: &Mail = &ctx.mail;
+    let detail = mail
+        .thread(a.thread_id)
+        .map_err(missing("thread", a.thread_id, THREAD_HINT))?;
+    let identities = mail.identities().map_err(failure)?;
+    let own: Vec<String> = identities.iter().map(|i| i.email.to_ascii_lowercase()).collect();
+    if let Some(f) = a.from
+        && !own.contains(&bare_email(f))
+    {
+        return Err(usage(format!("{f} is not one of your iCloud Mail addresses")).hint("see `icloud-mail addresses`"));
+    }
+    let default_from = identities.first().map(|d| d.email.as_str());
+    let (mut req, quoted) = build_reply(&detail, &own, default_from, a.all, a.from)?;
+    let template = if a.no_quote {
+        String::new()
+    } else {
+        format!("\n{quoted}")
+    };
+    let (text, edited) = body(ctx, text, &template)?;
+    if text.trim().is_empty() || (edited && text.trim() == template.trim()) {
+        return Err(usage(empty));
+    }
+    req.text = if edited || a.no_quote {
+        text
+    } else {
+        format!("{}{quoted}", text.trim_end())
+    };
+    Ok(req)
+}
+
+/// `addresses`: what the account sends from, its usual one first.
+pub fn own_addresses(ctx: &Ctx) -> Outcome {
+    let own = ctx.mail.identities().map_err(failure)?;
+    let human = own
+        .iter()
+        .map(|a| render::clean_line(&a.formatted()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let ids = own.iter().map(|a| a.email.clone()).collect();
+    Ok(
+        Response::new(&own, plural(own.len(), "address").replace("addresss", "addresses"))
+            .human(human)
+            .ids(ids),
+    )
+}
+
+// ---------- files ----------
+
+pub fn attachment(ctx: &Ctx, cmd: AttachmentCommand) -> Outcome {
+    let mail = &ctx.mail;
+    match cmd {
+        AttachmentCommand::List { thread_id } => {
+            let detail = mail
+                .thread(&thread_id)
+                .map_err(missing("thread", &thread_id, THREAD_HINT))?;
+            let atts: Vec<_> = detail
+                .messages
+                .iter()
+                .flat_map(|m| m.attachments.iter().filter(|a| !a.inline).map(move |a| (m, a)))
+                .collect();
+            let human = atts
+                .iter()
+                .map(|(_, a)| {
+                    render::clean_line(&format!(
+                        "{}  {}  {}  {}",
+                        a.id,
+                        a.filename,
+                        a.mime_type,
+                        human_size(a.size)
+                    ))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let ids = atts.iter().map(|(_, a)| a.id.clone()).collect::<Vec<_>>();
+            let summary = render::clean(&format!(
+                "{} in {}",
+                plural(ids.len(), "attachment"),
+                detail.thread.subject
+            ));
+            let data: Vec<_> = atts
+                .iter()
+                .map(|(m, a)| json!({ "message_id": m.id, "attachment": a }))
+                .collect();
+            Ok(Response::new(data, summary).human(human).ids(ids))
+        }
+        AttachmentCommand::Save { id, output } => {
+            let dl = mail.download_attachment(&id).map_err(missing(
+                "attachment",
+                &id,
+                "list them with `icloud-mail attachment list <thread-id>`",
+            ))?;
+            let name = safe_attachment_name(dl.filename.as_deref(), &id);
+            let size = dl.bytes.len();
+            if output.as_deref().is_some_and(|p| p.as_os_str() == "-") {
+                write_stdout(&dl.bytes)?;
+                return Ok(Response::silent());
+            }
+            // A name chosen by the sender never replaces an existing file; an explicit -o path may.
+            let path = match output {
+                Some(p) if !is_dir_target(&p) => p,
+                dir => unused_path(target_path(dir, &name)),
+            };
+            std::fs::write(&path, &dl.bytes).map_err(|e| other(format!("could not write {}: {e}", path.display())))?;
+            let summary = format!("Saved {} ({})", path.display(), human_size(size as i64));
+            Ok(Response::new(
+                json!({ "id": id, "path": path, "size": size, "content_type": dl.content_type }),
+                summary,
+            )
+            .ids(vec![id]))
+        }
+    }
+}
+
+fn write_stdout(bytes: &[u8]) -> Result<(), CliError> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(bytes)
+        .and_then(|()| out.flush())
+        .map_err(|e| other(format!("could not write to stdout: {e}")))
+}
+
+/// The sender's filename, reduced to a plain, visible file name.
+fn safe_attachment_name(filename: Option<&str>, id: &str) -> String {
+    let base = filename
+        .and_then(|n| Path::new(n).file_name())
+        .map(|n| {
+            n.to_string_lossy()
+                .chars()
+                .map(|c| if c.is_control() { '_' } else { c })
+                .collect::<String>()
+        })
+        .map(|n| n.trim_start_matches('.').trim().to_string())
+        .unwrap_or_default();
+    if base.is_empty() { format!("{id}.bin") } else { base }
+}
+
+/// `-o` names a directory to save into rather than a file.
+fn is_dir_target(p: &Path) -> bool {
+    p.is_dir() || p.to_string_lossy().ends_with('/')
+}
+
+fn target_path(output: Option<PathBuf>, name: &str) -> PathBuf {
+    match output {
+        Some(p) if is_dir_target(&p) => p.join(name),
+        Some(p) => p,
+        None => PathBuf::from(name),
+    }
+}
+
+pub fn raw(ctx: &Ctx, a: &RawArgs) -> Outcome {
+    let bytes = ctx.mail.raw_message(&a.id).map_err(missing(
+        "raw message",
+        &a.id,
+        "message IDs (t…/m…) are in `icloud-mail thread read <id> --json`",
+    ))?;
+    match &a.output {
+        Some(p) if p.as_os_str() != "-" => {
+            let path = target_path(Some(p.clone()), &format!("{}.eml", a.id.replace(['/', ':'], "_")));
+            std::fs::write(&path, &bytes).map_err(|e| other(format!("could not write {}: {e}", path.display())))?;
+            Ok(Response::new(
+                json!({ "id": a.id, "path": path, "size": bytes.len() }),
+                format!("Saved {}", path.display()),
+            )
+            .ids(vec![a.id.clone()]))
+        }
+        // Without -o, raw bytes go to a terminal only when asked for explicitly with `-o -`.
+        None if std::io::stdout().is_terminal() => Err(usage(
+            "raw mail is exactly what the sender wrote, escape sequences included, so it isn't printed to a terminal",
+        )
+        .hint(format!(
+            "redirect it (`icloud-mail raw {id} > message.eml`), save it with `-o message.eml`, or force it with `-o -`",
+            id = a.id
+        ))),
+        _ => {
+            write_stdout(&bytes)?;
+            Ok(Response::silent())
+        }
+    }
+}
+
+// ---------- open ----------
+
+/// The desktop's program for a link (`xdg-open`).
+fn xdg_open(url: &str) -> Result<(), CliError> {
+    let opener = "xdg-open";
+    let status = std::process::Command::new(opener)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| other(format!("could not run {opener}: {e}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(other(format!("{opener} {url} failed ({status})")))
+    }
+}
+
+/// `open ID`: iCloud Mail on the web, in the desktop's browser. The ID is held to its shape and asked of nobody.
+pub fn open(id: &str) -> Outcome {
+    let target = Target::parse(id).ok_or_else(|| {
+        usage(format!("{id} is not a thread's or a draft's ID"))
+            .hint("IDs are what `icloud-mail inbox`, `search` and `draft list` print: t…, or draft:…")
+    })?;
+    xdg_open(open::URL)?;
+    let what = match target {
+        Target::Thread(_) => "thread",
+        Target::Draft(_) => "draft",
+    };
+    Ok(Response::new(
+        json!({ "id": id, "url": open::URL, "opened": true }),
+        format!("Opened iCloud Mail in the browser for {what} {id}"),
+    )
+    .ids(vec![id.to_string()]))
+}
+
+// ---------- watch ----------
+
+pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
+    if !(1..=3600).contains(&a.interval) {
+        return Err(usage(format!(
+            "--interval must be 1 to 3600 seconds, not {}",
+            a.interval
+        )));
+    }
+    let fetch = |since: Option<i64>, before: Option<i64>, limit: u32| {
+        ctx.mail.threads(&ThreadQuery {
+            folder: "inbox".into(),
+            since,
+            before,
+            limit,
+            ..Default::default()
+        })
+    };
+    // Start from the newest mail iCloud knows about, so that this computer's clock can't drop or repeat any.
+    let mut since = match a.since {
+        Some(s) => s,
+        None => fetch(None, None, 1)
+            .map_err(failure)?
+            .first()
+            .map(|t| t.last_at)
+            .unwrap_or(0),
+    };
+    let machine = ctx.mode.is_machine();
+    if !machine {
+        eprintln!("Watching the Inbox every {}s (Ctrl+C to stop)…", a.interval);
+    }
+    let mut polls = 0u64;
+    let mut failures = 0u32;
+    loop {
+        match watch::changes_since(since, fetch) {
+            Ok(threads) => {
+                failures = 0;
+                for t in &threads {
+                    let line = if machine {
+                        output::compact(&watch::Line::of(t))
+                    } else {
+                        let from = t.sender().unwrap_or_default();
+                        let line = format!(
+                            "{}  {}  {}  ",
+                            short_time(t.last_at),
+                            render::truncate(&from, 24),
+                            t.subject
+                        );
+                        format!("{}{}", render::clean_line(&line), render::dim(&render::clean(&t.id)))
+                    };
+                    let mut out = std::io::stdout().lock();
+                    if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+                        // The reader went away.
+                        return Ok(Response::silent());
+                    }
+                    since = since.max(t.last_at);
+                }
+            }
+            // Nothing a later look would mend by itself: signed out, or asked wrongly.
+            Err(
+                e @ (Error::Session(icloud_session::Error::SignInRequired) | Error::Usage(_) | Error::Unavailable(_)),
+            ) => {
+                return Err(failure(e));
+            }
+            Err(e) => {
+                failures += 1;
+                icloud_app::cli::warning(&format!("{e} (retrying)"));
+            }
+        }
+        polls += 1;
+        if a.max_polls.is_some_and(|m| polls >= m) {
+            return Ok(Response::silent());
+        }
+        let backoff = a.interval * u64::from(failures.clamp(1, 6));
+        std::thread::sleep(std::time::Duration::from_secs(backoff));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Address, Message, ThreadSummary};
+
+    #[test]
+    fn attachment_names_are_plain_and_never_clobber() {
+        assert_eq!(safe_attachment_name(Some(".bashrc"), "a1"), "bashrc");
+        assert_eq!(safe_attachment_name(Some("../../etc/passwd"), "a1"), "passwd");
+        assert_eq!(safe_attachment_name(Some(".."), "a1"), "a1.bin");
+        assert_eq!(safe_attachment_name(None, "a1"), "a1.bin");
+        assert_eq!(safe_attachment_name(Some("x\x1b]0;T\x07.pdf"), "a1"), "x_]0;T_.pdf");
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::write(dir.join("invoice.pdf"), "old").unwrap();
+        assert_eq!(unused_path(dir.join("invoice.pdf")), dir.join("invoice (1).pdf"));
+        assert_eq!(unused_path(dir.join("new.pdf")), dir.join("new.pdf"));
+    }
+
+    fn addr(name: &str, email: &str) -> Address {
+        Address {
+            name: Some(name.into()),
+            email: email.into(),
+        }
+    }
+
+    fn detail() -> ThreadDetail {
+        ThreadDetail {
+            thread: ThreadSummary {
+                id: "t1".into(),
+                to_address: Some("support@example.org".into()),
+                ..Default::default()
+            },
+            messages: vec![
+                Message {
+                    id: "t1/m1".into(),
+                    from: addr("Joe", "joe@example.net"),
+                    to: vec![addr("", "support@example.org"), addr("Ops", "ops@example.net")],
+                    cc: vec![addr("", "hi@example.com"), addr("Ann", "ann@example.net")],
+                    subject: "Order".into(),
+                    text: Some("Where is it?".into()),
+                    ..Default::default()
+                },
+                Message {
+                    id: "t1/m2".into(),
+                    outgoing: true,
+                    from: addr("", "support@example.org"),
+                    ..Default::default()
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn reply_targets_latest_incoming_and_right_address() {
+        let own = vec!["hi@example.com".to_string(), "support@example.org".to_string()];
+        let (req, quoted) = build_reply(&detail(), &own, Some("hi@example.com"), false, None).unwrap();
+        assert_eq!(req.from.as_deref(), Some("support@example.org"));
+        assert_eq!(req.to, vec!["Joe <joe@example.net>"]);
+        assert!(req.cc.is_empty());
+        assert_eq!(req.subject, "Re: Order");
+        assert_eq!(req.reply_to_message_id.as_deref(), Some("t1/m1"));
+        assert!(quoted.contains("> Where is it?"));
+    }
+
+    #[test]
+    fn reply_all_excludes_own_addresses() {
+        let own = vec!["hi@example.com".to_string(), "support@example.org".to_string()];
+        let (req, _) = build_reply(&detail(), &own, None, true, None).unwrap();
+        assert_eq!(req.cc, vec!["Ops <ops@example.net>", "Ann <ann@example.net>"]);
+    }
+
+    #[test]
+    fn reply_honours_reply_to_and_from_override() {
+        let mut d = detail();
+        d.messages[0].reply_to = vec![addr("", "replies@example.net")];
+        let own = vec!["hi@example.com".to_string(), "support@example.org".to_string()];
+        let (req, _) = build_reply(&d, &own, None, false, Some("hi@example.com")).unwrap();
+        assert_eq!(req.to, vec!["replies@example.net"]);
+        assert_eq!(req.from.as_deref(), Some("hi@example.com"));
+    }
+
+    #[test]
+    fn target_paths() {
+        assert_eq!(target_path(None, "a.pdf"), PathBuf::from("a.pdf"));
+        assert_eq!(
+            target_path(Some(PathBuf::from("out/")), "a.pdf"),
+            PathBuf::from("out/a.pdf")
+        );
+        assert_eq!(
+            target_path(Some(PathBuf::from("x.pdf")), "a.pdf"),
+            PathBuf::from("x.pdf")
+        );
+    }
+
+    #[test]
+    fn a_search_names_what_it_was_asked() {
+        let args = |from: Option<&str>, date: Option<&str>| SearchArgs {
+            query: vec!["lake".into(), "photos".into()],
+            from: from.map(str::to_string),
+            to: None,
+            subject: None,
+            exact: None,
+            any: None,
+            none: None,
+            date: date.map(str::to_string),
+            since: None,
+            before: None,
+            folder: None,
+            attachment: Some(AttachmentKind::Pdfs),
+            limit: 25,
+        };
+        let (q, said) = search_query(&args(Some(" bob "), Some("last_7_days")), 1_800_000_000_000).unwrap();
+        assert_eq!(said, "\"lake photos\", from \"bob\", date last_7_days, attachment pdfs");
+        assert_eq!(q.since, Some(1_800_000_000_000 - 7 * 86_400_000));
+        let e = search_query(&args(None, Some("yesterday")), 0).unwrap_err();
+        assert_eq!(e.code, "usage");
+    }
+}

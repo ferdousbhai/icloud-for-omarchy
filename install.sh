@@ -9,11 +9,12 @@
 # and run it only if its SHA-256 is the one written there.
 #
 # With no arguments it installs DEFAULT_PACKAGES below: every app
-# (icloud-notes, icloud-photos, icloud-findmy, icloud-drive, icloud-reminders).
-# Name packages to install only those; icloud-session
+# (icloud-notes, icloud-photos, icloud-findmy, icloud-drive, icloud-reminders)
+# and the three that are a command line alone (icloud-mail, icloud-calendar,
+# icloud-contacts). Name packages to install only those; icloud-session
 # (the Apple sign-in every app shares) can be named too, and comes in as a
-# dependency anyway. Each release also carries install-notes.sh,
-# install-photos.sh, install-findmy.sh, install-drive.sh and install-reminders.sh:
+# dependency anyway. Each release also carries an installer for each of them
+# (install-notes.sh, install-photos.sh, ... install-contacts.sh):
 # this script with DEFAULT_PACKAGES set to that one
 # app (bin/make-installers writes them).
 #
@@ -30,7 +31,7 @@ set -euo pipefail
 REPO=icloud-for-omarchy
 RELEASES=${ICLOUD_RELEASES:-https://github.com/ferdousbhai/icloud-for-omarchy/releases/latest/download}
 SIGNING_KEY_FINGERPRINT=52130299581DAD685226900CA89CA1A6A1E74251
-PACKAGES=(icloud-session icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders)
+PACKAGES=(icloud-session icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-calendar icloud-contacts)
 # What a run with no arguments installs: every app, which is all but
 # icloud-session. bin/make-installers rewrites this one line for the
 # per-app installers.
@@ -268,13 +269,11 @@ main() {
       icloud-findmy) echo 'Launch "Find My" from the app launcher (Super + Space).' ;;
       icloud-reminders) echo 'Launch "Reminders" from the app launcher (Super + Space).' ;;
       icloud-drive) echo 'Turn on iCloud Drive (it syncs ~/iCloud Drive, downloading your whole Drive first): icloud-drive start' ;;
+      icloud-mail) echo 'iCloud Mail from a terminal: icloud-mail --help' ;;
+      icloud-calendar) echo 'iCloud Calendar from a terminal: icloud-calendar --help' ;;
+      icloud-contacts) echo 'iCloud Contacts from a terminal: icloud-contacts --help' ;;
     esac
   done
-  # Contacts left this suite for Cloud Contacts, which shows iCloud and
-  # Google together; the old package keeps working until then.
-  if pacman -Q icloud-contacts >/dev/null 2>&1; then
-    echo 'Contacts moved to Cloud Contacts (iCloud and Google together). To install it: https://github.com/ferdousbhai/cloud-contacts#install'
-  fi
   if [[ -n $skill ]]; then
     echo 'Coding agents have the icloud skill (take it out with: icloud-session skill remove)'
   else

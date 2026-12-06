@@ -1,0 +1,33 @@
+[package]
+name = "icloud-contacts"
+version.workspace = true
+edition.workspace = true
+description = "iCloud Contacts on Omarchy from the command line: list, search, add, edit, delete and export"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "icloud_contacts"
+
+# The command line; there is no window.
+[[bin]]
+name = "icloud-contacts"
+path = "src/main.rs"
+
+[dependencies]
+# The workspace's session/ crate: the shared Apple sign-in.
+icloud-session = { workspace = true, features = ["clap"] }
+# What the iCloud tools' command lines share (app/).
+icloud-app.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+icloud-app = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+tiny_http.workspace = true

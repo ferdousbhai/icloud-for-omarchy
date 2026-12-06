@@ -2,7 +2,8 @@
 
 Native iCloud apps for Omarchy/Arch — Notes, Photos, Find My, Reminders, iCloud Drive — sharing one
 Apple web sign-in held by the `icloud-session` D-Bus daemon. Each app is a GUI plus a
-scriptable `--json` CLI; iCloud Drive is a synced folder with a small control command.
+scriptable `--json` CLI; iCloud Drive is a synced folder with a small control command; iCloud Mail, Calendar and
+Contacts are command lines alone (`icloud-mail`, `icloud-calendar`, `icloud-contacts`).
 
 This file is for working on the code. For *using* the CLIs as an agent, read
 [docs/CLI.md](docs/CLI.md) (every command, JSON shape
@@ -93,10 +94,10 @@ Cargo workspace (`Cargo.toml`):
   the same timer with no command to turn it on: read its header before changing how lines are matched to
   reminders or what a file may delete. It was away from 2026-10-13 to 2026-11-13 as the iCloud half of
   Cloud Tasks; do not add a second provider beside iCloud here; another service may only be
-  imported from. Contacts was here from 2026-11-13 to 2026-11-18 and is now
+  imported from. A Contacts window was here from 2026-11-13 to 2026-11-18 and became
   [Cloud Contacts](https://github.com/ferdousbhai/cloud-contacts) (iCloud and Google together), which
   links `icloud-session`, `icloud-app` and `icloud-app-ui` from this repository by git `rev`: keep
-  their APIs in mind when changing them.
+  their APIs in mind when changing them. Its iCloud half is back as `contacts/`, a command line (below).
 - `drive/` — `icloud-drive`: keeps `~/iCloud Drive` in sync both ways. No window: a library
   (`remote.rs` the Drive web API behind a trait, `plan.rs` the pure sync rules, `engine.rs`,
   `state.rs`, `local.rs`; `shown.rs` the files as `list` and `show` give them, from the folder and the last listing of
@@ -106,7 +107,35 @@ Cargo workspace (`Cargo.toml`):
   systemd user service in `data/`, off until `icloud-drive start`. `tests/sync.rs` runs the engine
   against an in-memory Drive that mirrors what was measured of the real one; read the notes at the
   top of `remote.rs` before changing how changes are detected.
-- `packaging/PKGBUILD` — one split recipe for all six packages, built and tested together. Each package ends with
+- `mail/`, `calendar/`, `contacts/` — `icloud-mail`, `icloud-calendar`, `icloud-contacts`: iCloud Mail, Calendar and
+  Contacts from the command line, for the owner and for an agent that works through a shell. A library and one
+  GTK-free binary each, no window, no timer, no desktop entry. They are the iCloud halves of Cloudmail 0.9.0, Cloud
+  Calendar 0.5.0 and Cloud Contacts 0.5.5, moved here on 2026-12-06 when those products stopped mixing iCloud with
+  Google and HEY: do not add a second provider, an account to link, a merge across services or a window to them.
+  Each reaches icloud.com's own web service through `icloud_session::Session` (the file that speaks to it has a
+  header saying where every request shape comes from: read it before changing a request), prints the shared
+  contract, says what it showed where `GHOST_SOURCES` asks, and has `open ID`, which checks the id and opens
+  icloud.com's page for the app in the desktop's browser (`xdg-open`, a stand-in on `PATH` in the tests). Each
+  crate's `README.md` is its reference, installed as the package's doc, with a Limits section that must stay true.
+  `tests/cli.rs` runs the built binary in icloud-session's mock mode against a fake of the web service.
+  - `contacts/` — `api.rs` (the `contacts` web service), `model.rs` (a card kept whole as iCloud sent it, and
+    `Change`s applied to a copy), `service.rs` (fetch, writes, the 412 and 420 retries), `store.rs` (the one thing
+    kept: `cache.json` under `~/.local/share/icloud-contacts`, which the writes' tokens and `--cached` need),
+    `vcard.rs` (`export`), `cli.rs`. `examples/fake_contacts.rs` is the fake; `tests/model.rs` is the random-edit
+    suite (`--deep`).
+  - `calendar/` — `icloud.rs` (the `calendar` web service: reads, add, change, delete; its header says how established
+    each request is, the change least of all), `ids.rs` (an event is `<pGuid>/<guid>`, an occurrence
+    `<pGuid>/<guid>~<start>`), `types.rs`, `time.rs` (days, times and lengths as typed, in this computer's zone, never
+    a pinned one), `watch.rs` (`icloud-calendar watch`: an event reaching a lead time, as JSON lines, state in memory),
+    `render.rs`, `cli.rs`. It keeps nothing on disk. Repeating events are read-only on purpose. `tests/fake/mod.rs` is
+    the fake and `tests/bin/xdg-open` the stand-in `open` runs in the tests (a file with its executable bit, not a link).
+  - `mail/` — `service.rs` (iCloud Mail's web services, `mcc` and `mccgateway`: lists, search, a thread, flags and
+    moves, sending, drafts, attachments), `mail.rs` (reading and sending commands), `drafts.rs`, `search.rs` (the
+    refinements, a field a request), `attach.rs`, `address.rs`, `text.rs`, `types.rs`, `open.rs` (a thread's or a
+    draft's id by its shape), `sources.rs`, `watch.rs` (`icloud-mail watch`: Inbox threads as mail comes in, as JSON
+    lines), `render.rs`, `cli.rs`. It keeps nothing on disk. `compose`, `reply` and `draft send` send at once: the
+    skill tells an agent to draft by default, and that wording must stay. `tests/support/mod.rs` is the fake.
+- `packaging/PKGBUILD` — one split recipe for all nine packages, built and tested together. Each package ends with
   `_check_links`, which refuses a binary linking a library the package does not name there, or needing a glibc above
   `_glibc_ceiling`: one build is installed on every Omarchy ring, where the libraries are older than the builder's, so
   a new library is named only if its soname is the same on all of them (never OpenSSL, Qt or libadwaita) and the
@@ -184,11 +213,13 @@ sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds th
 - A command that shows items says so where `GHOST_SOURCES` names a file (`icloud_app::sources`, `app/src/sources.rs`):
   a line an item it listed or showed in full, appended, for Ghost to draw as cards under its answer (Ghost's
   CONTRACTS.md, "Sources"). Today `icloud-notes` `list`, `search`, `read`, `icloud-photos` `list`, `search`, `info`, `thumb`,
-  `download ID`, `icloud-reminders` `list`, `show` and `icloud-drive` `list`, `show`. A new command that lists or shows
+  `download ID`, `icloud-reminders` `list`, `show`, `icloud-drive` `list`, `show`, `icloud-contacts` `list`, `search`,
+  `show` (and an `export` of named contacts to stdout), and the listing, searching and reading commands of
+  `icloud-mail` and `icloud-calendar` (each README names them). A new command that lists or shows
   a note, a photo, a reminder or a Drive file calls `sources::say` with the id its own commands take; one that creates,
   changes, deletes, uploads, syncs, opens or reports a status does not. Shapes in docs/CLI.md, "Other conventions".
 - The id a line records is the one `<command> open <id>` takes, as one argument: Ghost's bar runs exactly that for a
-  card of the item. Notes and Reminders show it in the window (`icloud_app::cli::open_app_at` hands the window's
+  card of the item. Mail, Calendar and Contacts, which have no window, open icloud.com's page for the app in the browser. Notes and Reminders show it in the window (`icloud_app::cli::open_app_at` hands the window's
   binary `open` and the id; the window's `app.show-note` / `app.show-reminder` action is what a second launch sends
   the one already open), Photos and Drive open the file in the desktop's program for it. The command checks the id
   (not written as one: `usage`; none has it: `not_found`; neither opens anything) and the window checks what it is

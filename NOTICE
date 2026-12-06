@@ -4,7 +4,8 @@ Copyright (c) 2026 Ferdous Bhai. MIT License, see LICENSE.
 This repository holds icloud-session (session/, sessiond/), icloud-notes
 (notes/, and its sync engine icloud-notes-sync in notes-sync/),
 icloud-photos (photos/), icloud-findmy (findmy/), icloud-reminders
-(reminders/) and icloud-drive (drive/). The third-party credits below
+(reminders/), icloud-drive (drive/), icloud-mail (mail/), icloud-calendar
+(calendar/) and icloud-contacts (contacts/). The third-party credits below
 apply to the parts named; everything else is the author's own work.
 
 ============================================================================
@@ -121,6 +122,25 @@ SOFTWARE.
 Nothing is taken from icloudpd (icloud-photos-downloader): the upload
 endpoint its fork used is named in photos/src/upload.rs only as the one
 this app does not use.
+
+============================================================================
+mail/, calendar/ and contacts/ (icloud-mail, icloud-calendar,
+icloud-contacts)
+============================================================================
+
+The three are the author's own code, moved here from the iCloud halves of
+Cloudmail 0.9.0 (https://github.com/ferdousbhai/cloud-mail), Cloud Calendar
+0.5.0 (https://github.com/ferdousbhai/cloud-calendar) and Cloud Contacts
+0.5.5 (https://github.com/ferdousbhai/cloud-contacts), all MIT, by the same
+author. No third-party code or fixture is copied into them. The request
+shapes of Apple's undocumented web services were learned from icloud.com's
+own pages and from these projects, which each file's header names where it
+uses them: timlaing/pyicloud (https://github.com/timlaing/pyicloud, MIT) and
+picklepete/pyicloud (https://github.com/picklepete/pyicloud, MIT) for the
+calendar's reads, adds and deletes; ElyaConrad/iCloud-API
+(https://github.com/ElyaConrad/iCloud-API) for a changed event; and
+Johnw7789/Go-iClient (https://github.com/Johnw7789/Go-iClient) for Mail's
+thread search and draft sending.
 
 ============================================================================
 findmy/ (icloud-findmy)

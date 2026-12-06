@@ -1,0 +1,1372 @@
+//! iCloud Mail the way icloud.com's own Mail app reaches it: its web services, with the signed-in
+//! iCloud web session icloud-sessiond holds. From cloud-mail v0.9.0 `crates/cloudmail-api/src/icloud.rs`.
+//! Nothing signs in here: when the session ends, `icloud-session sign-in` asks for the sign-in
+//! window. Advanced Data Protection doesn't cover Mail, so this works with it on.
+//!
+//! The protocol below is read from icloud.com's Mail app itself, build `2636Hotfix65`
+//! (`https://www.icloud.com/applications/mail2/current/en-us/main.js`, fetched 2026-10-09), which
+//! decodes every answer with io-ts codecs, so the field names here are the ones it checks:
+//!
+//! - Mail calls go to the `mccgateway` webservice, `POST <mccgateway>/mailws2/v1/<path>`, with
+//!   `Content-Type`/`Accept: application/json` and the request's fields plus `sessionHeaders`
+//!   (`folder`, `modseq`, `threadmodseq`, `condstore: 1`, `qresync: 1`, `threadmode: 1`); `modseq`
+//!   and `threadmodseq` may be `null`, which is what the app sends after `MODSEQ_TOO_OLD`, so this
+//!   client, which keeps no sync state, always does. Failures carry `{errorCode, errorDescription}`.
+//!   The `mccgateway` key also shows in a `/validate` reply quoted on CSDN (blog.csdn.net, 2024).
+//! - `thread/search` `{responseType: "THREAD_DIGEST", includeFolderStatus, maxResults, before?,
+//!   since?, searchText?, searchType: "anyfield"|"from"|"recipient"|"subject", filters?: {unseen}}` → `threadList[{threadId,
+//!   timestamp, senders?, subject?, flags?, count?, preview?}]`; a thread is unread unless its flags
+//!   hold `\Seen`. Go-iClient (github.com/Johnw7789/Go-iClient, `icloud/mail.go`) captured the same.
+//! - `thread/get` `{threadId, includeLabelIds}` → `messageMetadataList[{uid, folder, messageId,
+//!   from[], to[], cc[], bcc[], subject, date, flags[], parts[{partId, contentType, isAttach,
+//!   size, fileName, disposition}]}]`: the conversation, across mailboxes.
+//! - `message/get` `{uid, parts: [partId], dontMarkAsRead: true}` (session folder: the message's)
+//!   → `{longHeader, parts[{guid: "messagepart:<folder>/<uid>-<partId>", content}]}`. The app always sends `dontMarkAsRead`; marking is
+//!   its own call, `thread/flag` `{method: "ADD"|"REMOVE", flags: ["SEEN"], threadIds}`.
+//! - `thread/move` `{moveMethod: "MOVE", destFolder, threadIds}` (session folder: the source).
+//! - Mailboxes by full path: `INBOX`, `Archive`, `Sent Messages` (the app's own constants).
+//! - Raw messages: `GET <mccgateway>/mailws2/v1/message/download?guid=message:<folder>/<uid>&dsid=…&filename=…`;
+//!   attachments: `GET <mccgateway>/mailws2/v1/message/part?guid=messagepart:<folder>/<uid>-<partId>&type=…&name=…`.
+//! - Sending: `message/savedraft` `{date, from: "Name <address>", to[], cc[], bcc[],
+//!   headerInReplyTo?, headerReferences?, subject, textBody, htmlBody, attachments[],
+//!   webmailClientBuild, isHME}` → `{uid}`, then `draft/send` `{messageGuid: "Drafts/<uid>"}`
+//!   (the `Drafts/<uid>` form is Go-iClient's capture). A save that changes a draft already there
+//!   names it, `draftGuid: "Drafts/<uid>"`, and the answer's uid is the draft's new one (the app's
+//!   compose window sends its draft's guid without the `message:` prefix; read from `main.js` again
+//!   2026-12-05). A draft is a message of the `Drafts` mailbox: listed with `thread/search` there,
+//!   read with `thread/get` and `message/get`, deleted with `thread/move` to `Deleted Messages`
+//!   (the app has no move of one message: `main.js` read again 2026-12-05), so two drafts of one
+//!   conversation cannot be deleted apart. A reply's draft shares its conversation with the mail it answers. Files go first to `message/part`
+//!   (`POST ?X-id=&X-type=&X-size=&X-name=`, the file as the body) → `{messagePart: {guid, url}}`,
+//!   then into `attachments` as `{guid, name, url, contentID, size, datatype, …}`.
+//! - Your addresses and name: `GET <mcc>/cc/mail/v1/account/<dsid>/preference/web/all?userEntryPoint=/mail/load`
+//!   → `account{emailId, supportedDomains[{domain, allowSendFrom}], aliases[{emailId,
+//!   supportedDomains, isActive, fullName}], customDomains[{emailId, domain, allowSendFrom,
+//!   fullName}], fullName}`. A name left empty there is the signed-in user's, as in the app: here
+//!   icloud-session's `full_name`.
+//!
+//! Every request goes through `icloud_session::Session`, which adds the cookies, `Origin` and
+//! `Referer` of icloud.com and the client parameters (`clientBuildNumber`, `clientMasteringNumber`,
+//! `clientId`, `dsid`) to the query: `post_json` for the calls, `get` for the settings and the
+//! downloads, `post_file` for an upload (from a private temporary file, removed at once). A status
+//! outside 2xx comes back as `icloud_session::Error::Http`, whose body is read for
+//! `{errorCode, errorDescription}` ([`refused`]).
+//!
+//! IDs are opaque base64url of the mailbox and its ids: a thread `t…` (the mailbox it was listed in
+//! and its threadId), a message `t…/m…` (its mailbox and uid), an attachment `a…`; a draft is
+//! `draft:<uid>`.
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use icloud_session::Session;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::sync::Mutex;
+
+use crate::address::{address_from, addresses, format_address};
+use crate::error::{Error, Result};
+use crate::search::{self, AttachmentKind, Found, SearchQuery};
+use crate::text::{bare_email, html_to_text, now_ms, split_addresses};
+use crate::types::*;
+
+/// What a listing asks for.
+#[derive(Debug, Clone, Default)]
+pub struct ThreadQuery {
+    /// inbox, archive, sent or all
+    pub folder: String,
+    pub q: Option<String>,
+    pub before: Option<i64>,
+    pub since: Option<i64>,
+    pub limit: u32,
+    /// Only unread threads.
+    pub unread: bool,
+}
+
+pub const INBOX: &str = "INBOX";
+pub const ARCHIVE: &str = "Archive";
+pub const SENT: &str = "Sent Messages";
+/// The `searchType` that looks everywhere in a message.
+const ANYFIELD: &str = "anyfield";
+/// iCloud Mail's Trash, which empties itself after 30 days.
+pub const TRASH: &str = "Deleted Messages";
+/// Where iCloud Mail keeps drafts, its own and the ones written here.
+pub const DRAFTS: &str = "Drafts";
+/// Most conversations of the Drafts mailbox one listing reads; each is one more request.
+const DRAFT_LIMIT: u32 = 50;
+/// Most threads one listing asks for.
+const LIST_LIMIT: u32 = 200;
+fn mailbox_for(folder: &str) -> Option<&'static str> {
+    Some(match folder {
+        "inbox" => INBOX,
+        "archive" => ARCHIVE,
+        "sent" => SENT,
+        _ => return None,
+    })
+}
+
+fn folder_for(mailbox: &str) -> &'static str {
+    match mailbox {
+        INBOX => "inbox",
+        SENT => "sent",
+        _ => "archive",
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ThreadRef {
+    f: String,
+    t: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct MessageRef {
+    f: String,
+    u: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PartRef {
+    f: String,
+    u: String,
+    p: String,
+    t: String,
+    n: String,
+}
+
+fn encode(tag: char, v: &impl Serialize) -> String {
+    format!(
+        "{tag}{}",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(v).unwrap_or_default())
+    )
+}
+
+fn decode<T: for<'d> Deserialize<'d>>(tag: char, s: &str) -> Option<T> {
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(s.strip_prefix(tag)?).ok()?).ok()
+}
+
+/// `toUTCString()` with GMT spelled `-0000`, as the app dates a draft.
+fn draft_date() -> String {
+    jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .strftime("%a, %d %b %Y %H:%M:%S -0000")
+        .to_string()
+}
+
+/// Plain text as HTML: escaped, lines kept.
+fn text_html(text: &str) -> String {
+    let escaped = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!("<div>{}</div>", escaped.trim_end().replace('\n', "<br>"))
+}
+
+/// A message's References, each in angle brackets.
+fn references(header: &mail_parser::Message) -> Vec<String> {
+    match header.references() {
+        mail_parser::HeaderValue::Text(t) => vec![format!("<{t}>")],
+        mail_parser::HeaderValue::TextList(l) => l.iter().map(|t| format!("<{t}>")).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn str_of(v: &Value) -> String {
+    v.as_str().unwrap_or_default().trim().to_string()
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+fn has_flag(v: &Value, flag: &str) -> bool {
+    v.as_array().into_iter().flatten().any(|f| f.as_str() == Some(flag))
+}
+
+/// The signed-in account's iCloud Mail. It connects to icloud-sessiond on first use and keeps
+/// nothing on this computer.
+#[derive(Default)]
+pub struct Mail {
+    session: Mutex<Option<Session>>,
+    own: Mutex<Option<Vec<Address>>>,
+    /// The conversation each draft was last seen in, by uid.
+    draft_threads_known: Mutex<HashMap<String, String>>,
+}
+
+fn not_found(message: impl Into<String>) -> Error {
+    Error::NotFound(message.into())
+}
+
+fn usage(message: impl Into<String>) -> Error {
+    Error::Usage(message.into())
+}
+
+fn unavailable(message: impl Into<String>) -> Error {
+    Error::Unavailable(message.into())
+}
+
+fn unexpected(what: &str) -> Error {
+    Error::Unexpected(format!(
+        "iCloud answered {what} with something this version doesn't understand (has icloud.com's Mail changed?)"
+    ))
+}
+
+/// A request iCloud refused, by the error its answer carries (`{errorCode, errorDescription}`);
+/// any other failure of the session as it is.
+fn refused(e: icloud_session::Error, what: &str) -> Error {
+    let icloud_session::Error::Http { status, body } = e else {
+        return Error::Session(e);
+    };
+    let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let code = str_of(&parsed["errorCode"]);
+    let why = if code.is_empty() {
+        format!("HTTP {status}")
+    } else {
+        format!("{code}: {}", str_of(&parsed["errorDescription"]))
+    };
+    let message = format!("{what} failed ({why})");
+    if status == 404 {
+        Error::NotFound(message)
+    } else {
+        Error::Refused { status, message }
+    }
+}
+
+/// A message's header block, its text and HTML bodies and its files.
+type Contents = (String, Option<String>, Option<String>, Vec<Attachment>);
+/// A draft, the conversation it lies in, and its reply headers (In-Reply-To, References).
+type ReadDraft = (Draft, String, Option<(String, String)>, Unshown);
+
+/// What a draft holds that [`Draft`] does not show, and a change to it must not lose: its text as
+/// it was formatted, and the files shown in that text.
+struct Unshown {
+    html: Option<String>,
+    inline: Vec<String>,
+}
+/// A draft's `thread/get` entry, with the Message-ID of what it answers.
+type DraftEntry = (Value, Option<String>);
+
+impl Mail {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The session, connected on first use: `SignInRequired` when nobody is signed in.
+    fn session(&self) -> Result<Session> {
+        let mut slot = self.session.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.is_none() {
+            *slot = Some(Session::connect()?);
+        }
+        Ok(slot.clone().expect("just connected"))
+    }
+
+    /// The base URL of one of Apple's webservices (as `/validate` named it), without a trailing slash.
+    fn webservice(&self, key: &str) -> Result<String> {
+        let services = self.session()?.webservices()?;
+        services
+            .url(key)
+            .map(|u| u.trim_end_matches('/').to_string())
+            .ok_or_else(|| {
+                unavailable(format!(
+                    "this iCloud account has no `{key}` webservice (is iCloud Mail turned on for it?)"
+                ))
+            })
+    }
+
+    /// `POST <mccgateway>/mailws2/v1/<path>` with `sessionHeaders`.
+    fn call(&self, path: &str, folder: Option<&str>, mut body: Value) -> Result<Value> {
+        let base = self.webservice("mccgateway")?;
+        body["sessionHeaders"] = json!({ "folder": folder, "modseq": null, "threadmodseq": null, "condstore": 1, "qresync": 1, "threadmode": 1 });
+        let reply = self
+            .session()?
+            .post_json(&format!("{base}/mailws2/v1/{path}"), &body)
+            .map_err(|e| refused(e, path))?;
+        let parsed: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
+        if !parsed.is_object() {
+            return Err(unexpected(path));
+        }
+        Ok(parsed)
+    }
+
+    fn thread_ref(&self, id: &str) -> Result<(String, ThreadRef)> {
+        let key = id.split('/').next().unwrap_or_default().to_string();
+        let r =
+            decode::<ThreadRef>('t', &key).ok_or_else(|| not_found(format!("{id} isn't an iCloud Mail thread ID")))?;
+        Ok((key, r))
+    }
+
+    fn message_ref(&self, id: &str) -> Result<(String, MessageRef)> {
+        let (key, msg) = id
+            .split_once('/')
+            .ok_or_else(|| usage(format!("{id} is a thread, not a message")))?;
+        let r =
+            decode::<MessageRef>('m', msg).ok_or_else(|| not_found(format!("{id} isn't an iCloud Mail message ID")))?;
+        Ok((key.to_string(), r))
+    }
+
+    fn summary(&self, t: &Value, mailbox: &str, own: &[String]) -> Option<ThreadSummary> {
+        let thread_id = t["threadId"].as_str()?;
+        // "STALE" stands in for a sender the server hasn't resolved yet; the app drops it too.
+        let senders: Vec<Address> = strings(&t["senders"])
+            .iter()
+            .filter(|s| s.as_str() != "STALE")
+            .map(|s| address_from(s))
+            .filter(|a| a.email.contains('@'))
+            .collect();
+        let from = senders
+            .iter()
+            .rev()
+            .find(|a| !own.contains(&a.email.to_ascii_lowercase()))
+            .or(senders.last())
+            .cloned();
+        Some(ThreadSummary {
+            id: encode(
+                't',
+                &ThreadRef {
+                    f: mailbox.into(),
+                    t: thread_id.into(),
+                },
+            ),
+            subject: str_of(&t["subject"]),
+            folder: folder_for(mailbox).into(),
+            snippet: str_of(&t["preview"]),
+            from,
+            to_address: None,
+            message_count: t["count"].as_i64().unwrap_or(1).max(1),
+            unread: !has_flag(&t["flags"], "\\Seen"),
+            has_attachments: has_flag(&t["flags"], "\\HasAttachment"),
+            last_at: t["timestamp"].as_i64().unwrap_or(0),
+        })
+    }
+
+    /// A mailbox's threads, newest first; `text` is a field (`anyfield`, `from`, `recipient` or `subject`,
+    /// the app's four) and what to find in it.
+    fn search_mailbox(&self, mailbox: &str, q: &ThreadQuery, text: Option<(&str, &str)>) -> Result<Vec<ThreadSummary>> {
+        let own: Vec<String> = self
+            .load_identities()?
+            .into_iter()
+            .map(|a| a.email.to_ascii_lowercase())
+            .collect();
+        let mut body = json!({ "responseType": "THREAD_DIGEST", "includeFolderStatus": true, "maxResults": q.limit.clamp(1, LIST_LIMIT) });
+        if let Some(before) = q.before {
+            body["before"] = json!(before);
+        }
+        if let Some(since) = q.since {
+            body["since"] = json!(since);
+        }
+        if let Some((field, words)) = text.map(|(f, w)| (f, w.trim())).filter(|(_, w)| !w.is_empty()) {
+            body["searchText"] = json!(words);
+            body["searchType"] = json!(field);
+        }
+        if q.unread {
+            body["filters"] = json!({ "unseen": true });
+        }
+        let data = self.call("thread/search", Some(mailbox), body)?;
+        let list = data["threadList"]
+            .as_array()
+            .ok_or_else(|| unexpected("thread/search"))?;
+        Ok(list.iter().filter_map(|t| self.summary(t, mailbox, &own)).collect())
+    }
+
+    /// Of these threads, those with an attached file of the kind, a few read at a time.
+    fn with_attachment(&self, list: Vec<ThreadSummary>, kind: AttachmentKind) -> Result<Vec<ThreadSummary>> {
+        let has = |t: &ThreadSummary| -> Result<bool> {
+            let (_, r) = self.thread_ref(&t.id)?;
+            Ok(self.thread_messages(&r.f, &r.t)?.iter().any(|m| {
+                m["parts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|p| kind.matches(&str_of(&p["fileName"])))
+            }))
+        };
+        let mut out = Vec::new();
+        for chunk in list.chunks(8) {
+            let found: Vec<Result<bool>> = std::thread::scope(|s| {
+                let handles: Vec<_> = chunk.iter().map(|t| s.spawn(|| has(t))).collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_else(|_| Err(unexpected("thread/get"))))
+                    .collect()
+            });
+            for (t, found) in chunk.iter().zip(found) {
+                match found {
+                    Ok(true) => out.push(t.clone()),
+                    Ok(false) => {}
+                    // A thread gone since the search is left out; anything else stops it.
+                    Err(e) if e.is_not_found() => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Your addresses, as icloud.com's compose From menu lists them, by the app's own rules: the
+    /// primary address on each of its domains, active aliases and custom-domain addresses; those
+    /// that can send, else the primary one at icloud.com.
+    fn load_identities(&self) -> Result<Vec<Address>> {
+        if let Some(own) = self.own.lock().unwrap().clone() {
+            return Ok(own);
+        }
+        let full_name = icloud_session::status()?.full_name.unwrap_or_default();
+        let base = self.webservice("mcc")?;
+        let session = self.session()?;
+        let dsid = session.dsid();
+        let url = format!("{base}/cc/mail/v1/account/{dsid}/preference/web/all?userEntryPoint=%2Fmail%2Fload");
+        let reply = session
+            .get(&url)
+            .map_err(|e| refused(e, "reading your Mail settings"))?;
+        let data: Value = serde_json::from_slice(&reply.body).map_err(|_| unexpected("preference/web/all"))?;
+        own_addresses(&data["account"], &full_name)
+            .ok_or_else(|| unexpected("preference/web/all"))
+            .and_then(|own| {
+                if own.is_empty() {
+                    return Err(unavailable("this account has no address iCloud Mail sends from"));
+                }
+                *self.own.lock().unwrap() = Some(own.clone());
+                Ok(own)
+            })
+    }
+
+    /// The conversation's messages, oldest first.
+    fn thread_messages(&self, folder: &str, thread_id: &str) -> Result<Vec<Value>> {
+        let data = self.call(
+            "thread/get",
+            Some(folder),
+            json!({ "threadId": thread_id, "includeLabelIds": false }),
+        )?;
+        let mut list = data["messageMetadataList"]
+            .as_array()
+            .cloned()
+            .ok_or_else(|| unexpected("thread/get"))?;
+        list.sort_by_key(|m| m["date"].as_i64().unwrap_or(0));
+        Ok(list)
+    }
+
+    /// A message's header block and the contents of the given parts, never marking it read.
+    fn message_parts(&self, folder: &str, uid: &str, parts: &[String]) -> Result<(String, HashMap<String, String>)> {
+        let data = self.call(
+            "message/get",
+            Some(folder),
+            json!({ "uid": uid, "parts": parts, "dontMarkAsRead": true }),
+        )?;
+        let contents = data["parts"]
+            .as_array()
+            .ok_or_else(|| unexpected("message/get"))?
+            .iter()
+            // Each part's guid is `messagepart:<folder>/<uid>-<partId>`.
+            .filter_map(|p| {
+                let guid = p["guid"].as_str()?;
+                let part = guid
+                    .strip_prefix("messagepart:")
+                    .and_then(|g| g.rsplit_once('-'))
+                    .map_or(guid, |(_, id)| id);
+                Some((part.to_string(), p["content"].as_str()?.to_string()))
+            })
+            .collect();
+        Ok((data["longHeader"].as_str().unwrap_or_default().to_string(), contents))
+    }
+
+    /// A message's header block, its text and HTML bodies and its files, from its `thread/get` entry.
+    fn body_and_files(&self, m: &Value) -> Result<Contents> {
+        let (folder, uid) = (str_of(&m["folder"]), str_of(&m["uid"]));
+        let parts = m["parts"].as_array().cloned().unwrap_or_default();
+        let is_attachment = |p: &Value| p["isAttach"] == json!(true) || !str_of(&p["fileName"]).is_empty();
+        let body_part = |p: &&Value| {
+            !is_attachment(p)
+                && matches!(
+                    str_of(&p["contentType"]).to_ascii_lowercase().as_str(),
+                    "text/plain" | "text/html"
+                )
+        };
+        let body_ids: Vec<String> = parts.iter().filter(body_part).map(|p| str_of(&p["partId"])).collect();
+        let (long_header, contents) = self.message_parts(&folder, &uid, &body_ids)?;
+        let content_of = |kind: &str| {
+            parts
+                .iter()
+                .filter(body_part)
+                .find(|p| str_of(&p["contentType"]).eq_ignore_ascii_case(kind))
+                .and_then(|p| contents.get(&str_of(&p["partId"])).cloned())
+                .filter(|c| !c.trim().is_empty())
+        };
+        let html = content_of("text/html");
+        let text = content_of("text/plain").or_else(|| html.as_deref().map(html_to_text));
+        let attachments = parts
+            .iter()
+            .filter(|p| is_attachment(p))
+            .map(|p| {
+                let (part, kind, name) = (
+                    str_of(&p["partId"]),
+                    str_of(&p["contentType"]).to_ascii_lowercase(),
+                    str_of(&p["fileName"]),
+                );
+                Attachment {
+                    id: encode(
+                        'a',
+                        &PartRef {
+                            f: folder.clone(),
+                            u: uid.clone(),
+                            p: part,
+                            t: kind.clone(),
+                            n: name.clone(),
+                        },
+                    ),
+                    filename: if name.is_empty() { "attachment".into() } else { name },
+                    mime_type: kind,
+                    size: p["size"].as_i64().unwrap_or(0),
+                    inline: str_of(&p["disposition"]).eq_ignore_ascii_case("INLINE"),
+                }
+            })
+            .collect();
+        Ok((long_header, text, html, attachments))
+    }
+
+    /// The address a message is from: the one asked for, or the account's first.
+    fn sender_identity(&self, from: Option<&str>) -> Result<Address> {
+        let own = self.load_identities()?;
+        match from.map(bare_email).filter(|f| !f.is_empty()) {
+            Some(f) => own
+                .iter()
+                .find(|a| a.email.eq_ignore_ascii_case(&f))
+                .cloned()
+                .ok_or_else(|| usage(format!("{f} isn't one of your iCloud Mail addresses"))),
+            None => Ok(own[0].clone()),
+        }
+    }
+
+    /// Saves a message in the Drafts mailbox (`message/savedraft`), as the app does before it sends;
+    /// `replaces` is the draft it takes the place of. Returns the draft's uid and the thread a reply
+    /// answers. `threading` carries a saved draft's own reply headers over.
+    fn save_draft(
+        &self,
+        req: &SendRequest,
+        replaces: Option<&str>,
+        threading: Option<(String, String)>,
+        html: Option<&str>,
+    ) -> Result<(String, Option<String>)> {
+        let from = self.sender_identity(req.from.as_deref())?;
+        let list = |items: &[String]| {
+            items
+                .iter()
+                .flat_map(|i| split_addresses(i))
+                .map(|a| format_address(&address_from(&a)))
+                .filter(|a| a.contains('@'))
+                .collect::<Vec<_>>()
+        };
+        let mut body = json!({
+            "date": draft_date(),
+            "from": format_address(&from),
+            "to": list(&req.to),
+            "cc": list(&req.cc),
+            "bcc": list(&req.bcc),
+            "subject": req.subject,
+            "textBody": req.text,
+            "htmlBody": html.map_or_else(|| text_html(&req.text), str::to_string),
+            "attachments": [],
+            "webmailClientBuild": "current",
+            "isHME": false,
+        });
+        let mut thread_id = None;
+        if let Some(target) = req.reply_to_message_id.as_deref() {
+            let (key, m) = self.message_ref(target)?;
+            let (long_header, _) = self.message_parts(&m.f, &m.u, &[])?;
+            let header = mail_parser::MessageParser::default()
+                .parse_headers(long_header.as_bytes())
+                .ok_or_else(|| unexpected("message/get"))?;
+            let message_id = header
+                .message_id()
+                .map(|i| format!("<{i}>"))
+                .ok_or_else(|| usage("the message replied to has no Message-ID"))?;
+            let mut refs = references(&header);
+            refs.push(message_id.clone());
+            body["headerInReplyTo"] = json!(message_id);
+            body["headerReferences"] = json!(refs.join(" "));
+            thread_id = Some(key);
+        } else if let Some((in_reply_to, refs)) = threading {
+            body["headerInReplyTo"] = json!(in_reply_to);
+            body["headerReferences"] = json!(refs);
+        }
+        if let Some(uid) = replaces {
+            // As the app names the draft a save replaces (`draftGuid`).
+            body["draftGuid"] = json!(format!("{DRAFTS}/{uid}"));
+        }
+        let uploaded: Vec<Value> = req
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(n, a)| self.upload(a, n))
+            .collect::<Result<_>>()?;
+        body["attachments"] = json!(uploaded);
+        let draft = self.call("message/savedraft", None, body)?;
+        let uid = draft["uid"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| unexpected("message/savedraft"))?;
+        Ok((uid, thread_id))
+    }
+
+    /// The uid in `draft:<uid>`.
+    fn draft_uid<'a>(&self, id: &'a str) -> Result<&'a str> {
+        id.strip_prefix("draft:")
+            .filter(|u| !u.is_empty() && !u.contains([':', '/']))
+            .ok_or_else(|| not_found(format!("{id} isn't an iCloud Mail draft ID (draft:<uid>)")))
+    }
+
+    /// The Drafts mailbox's conversations, newest first: `(thread, first words, messages)`.
+    fn draft_threads(&self) -> Result<Vec<(String, String, i64)>> {
+        let data = self.call(
+            "thread/search",
+            Some(DRAFTS),
+            json!({ "responseType": "THREAD_DIGEST", "includeFolderStatus": true, "maxResults": DRAFT_LIMIT }),
+        )?;
+        let list = data["threadList"]
+            .as_array()
+            .ok_or_else(|| unexpected("thread/search"))?;
+        Ok(list
+            .iter()
+            .filter_map(|t| {
+                Some((
+                    t["threadId"].as_str()?.to_string(),
+                    str_of(&t["preview"]),
+                    t["count"].as_i64().unwrap_or(1),
+                ))
+            })
+            .collect())
+    }
+
+    /// The drafts in a conversation, each with the thread it answers: a reply's draft shares its
+    /// conversation with the mail it answers, which lives in another mailbox.
+    fn drafts_of(&self, thread: &str) -> Result<Vec<(Value, Option<String>)>> {
+        let list = self.thread_messages(DRAFTS, thread)?;
+        let answers = list
+            .iter()
+            .map(|m| str_of(&m["folder"]))
+            .find(|f| f != DRAFTS && f != TRASH)
+            .map(|f| {
+                let r = ThreadRef {
+                    f,
+                    t: thread.to_string(),
+                };
+                encode('t', &r)
+            });
+        let mut known = self.draft_threads_known.lock().unwrap();
+        Ok(list
+            .into_iter()
+            .filter(|m| str_of(&m["folder"]) == DRAFTS)
+            .inspect(|m| {
+                known.insert(str_of(&m["uid"]), thread.to_string());
+            })
+            .map(|m| (m, answers.clone()))
+            .collect())
+    }
+
+    /// A draft as its `thread/get` entry gives it; its text is read separately.
+    fn draft_from(&self, m: &Value, answers: Option<String>, text: String, attachments: Vec<Attachment>) -> Draft {
+        let people = |v: &Value| -> Vec<Address> { strings(v).iter().flat_map(|s| addresses(s)).collect() };
+        Draft {
+            id: format!("draft:{}", str_of(&m["uid"])),
+            from: strings(&m["from"]).into_iter().next().unwrap_or_default(),
+            to: people(&m["to"]),
+            cc: people(&m["cc"]),
+            bcc: people(&m["bcc"]),
+            subject: str_of(&m["subject"]),
+            text,
+            thread_id: answers,
+            attachments,
+            updated_at: m["date"].as_i64().unwrap_or(0),
+        }
+    }
+
+    /// One draft's `thread/get` entry and the thread it answers. iCloud reads a message's parts by
+    /// its conversation, which a uid doesn't name: the one it was last seen in is tried first, then
+    /// the Drafts mailbox is gone through, newest first.
+    fn find_draft(&self, uid: &str) -> Result<(String, Value, Option<String>)> {
+        let pick = |thread: &str| -> Result<Option<(String, Value, Option<String>)>> {
+            Ok(self
+                .drafts_of(thread)?
+                .into_iter()
+                .find(|(m, _)| str_of(&m["uid"]) == uid)
+                .map(|(m, answers)| (thread.to_string(), m, answers)))
+        };
+        let known = self.draft_threads_known.lock().unwrap().get(uid).cloned();
+        if let Some(found) = known.as_deref().map(pick).transpose()?.flatten() {
+            return Ok(found);
+        }
+        for (thread, ..) in self.draft_threads()? {
+            if let Some(found) = pick(&thread)? {
+                return Ok(found);
+            }
+        }
+        Err(not_found(format!("no iCloud Mail draft {uid} (sent or deleted?)")))
+    }
+
+    /// A draft whole, with the reply headers it carries (In-Reply-To, References) and what of it
+    /// is not shown.
+    fn read_draft(&self, uid: &str) -> Result<ReadDraft> {
+        let (thread, m, answers) = self.find_draft(uid)?;
+        let (long_header, text, html, attachments) = self.body_and_files(&m)?;
+        let header = mail_parser::MessageParser::default().parse_headers(long_header.as_bytes());
+        let threading = header.as_ref().and_then(|h| {
+            let in_reply_to = match h.in_reply_to() {
+                mail_parser::HeaderValue::Text(t) => format!("<{t}>"),
+                mail_parser::HeaderValue::TextList(l) => format!("<{}>", l.first()?),
+                _ => return None,
+            };
+            Some((in_reply_to, references(h).join(" ")))
+        });
+        let (inline, files): (Vec<_>, Vec<_>) = attachments.into_iter().partition(|a| a.inline);
+        let draft = self.draft_from(&m, answers, text.unwrap_or_default(), files);
+        let unshown = Unshown {
+            html,
+            inline: inline.into_iter().map(|a| a.filename).collect(),
+        };
+        Ok((draft, thread, threading, unshown))
+    }
+
+    /// The draft just saved, from what was saved: iCloud answers a save with the uid alone.
+    fn saved(&self, uid: &str, req: &SendRequest, thread_id: Option<String>) -> Draft {
+        let people = |items: &[String]| -> Vec<Address> {
+            items
+                .iter()
+                .flat_map(|i| split_addresses(i))
+                .map(|a| address_from(&a))
+                .filter(|a| a.email.contains('@'))
+                .collect()
+        };
+        Draft {
+            id: format!("draft:{uid}"),
+            from: req.from.clone().unwrap_or_default(),
+            to: people(&req.to),
+            cc: people(&req.cc),
+            bcc: people(&req.bcc),
+            subject: req.subject.clone(),
+            text: req.text.clone(),
+            thread_id,
+            // Their IDs are the saved message's parts, which `draft` reads.
+            attachments: req
+                .attachments
+                .iter()
+                .map(|a| Attachment {
+                    filename: a.filename.clone(),
+                    mime_type: a.mime_type.clone(),
+                    size: a.content.len() as i64,
+                    ..Default::default()
+                })
+                .collect(),
+            updated_at: now_ms(),
+        }
+    }
+
+    fn get_bytes(&self, url: &str) -> Result<Download> {
+        match self.session()?.get(url) {
+            Ok(reply) => Ok(Download {
+                bytes: reply.body,
+                content_type: None,
+                filename: None,
+            }),
+            Err(icloud_session::Error::Http { status: 404, .. }) => {
+                Err(not_found("that message or attachment is gone"))
+            }
+            Err(e) => Err(refused(e, "the download")),
+        }
+    }
+
+    /// Uploads a file for a draft (`message/part`), returning its `attachments` entry.
+    fn upload(&self, a: &OutgoingAttachment, n: usize) -> Result<Value> {
+        let base = self.webservice("mccgateway")?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut url =
+            url::Url::parse(&format!("{base}/mailws2/v1/message/part")).map_err(|_| unexpected("message/part"))?;
+        url.query_pairs_mut()
+            .append_pair("X-id", &format!("icloud-mail-{nanos:x}-{n}"))
+            .append_pair("X-type", &a.mime_type)
+            .append_pair("X-size", &a.content.len().to_string())
+            .append_pair("X-name", &a.filename);
+        // The session posts a body with its client parameters from a file: one of this process's
+        // own (mode 600), gone when the request is.
+        let mut file = tempfile::NamedTempFile::new().map_err(icloud_session::Error::Io)?;
+        file.write_all(&a.content)
+            .and_then(|()| file.flush())
+            .map_err(icloud_session::Error::Io)?;
+        let reply = self
+            .session()?
+            .post_file(url.as_str(), "application/octet-stream", file.path())
+            .map_err(|e| refused(e, &format!("uploading {}", a.filename)))?;
+        drop(file);
+        let data: Value = serde_json::from_slice(&reply.body).map_err(|_| unexpected("message/part"))?;
+        let part = &data["messagePart"];
+        let (guid, part_url) = (str_of(&part["guid"]), str_of(&part["url"]));
+        if guid.is_empty() || part_url.is_empty() {
+            return Err(unexpected("message/part"));
+        }
+        // As the app lists an uploaded part: its URL on the service, by the part's own query.
+        let query = part_url.split_once('?').map(|(_, q)| q).unwrap_or("");
+        Ok(json!({
+            "guid": guid, "name": a.filename, "url": format!("{base}/mailws2/v1/message/part?{query}"), "contentID": null,
+            "size": a.content.len(), "mailDropExpirationDate": null, "isMailDropThumbnail": false,
+            "datatype": if a.mime_type.is_empty() { "application/octet-stream" } else { a.mime_type.as_str() },
+        }))
+    }
+}
+
+/// The send-from addresses in Mail's account settings (see the module notes); None when the
+/// settings don't have the shape the app reads.
+fn own_addresses(account: &Value, session_name: &str) -> Option<Vec<Address>> {
+    let email_id = str_of(&account["emailId"]);
+    if email_id.is_empty() {
+        return None;
+    }
+    let name_of = |v: &Value| {
+        Some(str_of(v))
+            .filter(|n| !n.is_empty())
+            .or_else(|| Some(session_name.to_string()).filter(|n| !n.is_empty()))
+    };
+    let account_name = name_of(&account["fullName"]);
+    // (can send, address, is the primary icloud.com one)
+    let mut all: Vec<(bool, Address, bool)> = Vec::new();
+    let mut on_domains = |id: &str, domains: &Value, name: Option<String>, primary: bool| {
+        for d in domains.as_array().into_iter().flatten() {
+            let domain = str_of(&d["domain"]);
+            if !domain.is_empty() {
+                all.push((
+                    d["allowSendFrom"] == json!(true),
+                    Address {
+                        name: name.clone(),
+                        email: format!("{id}@{domain}"),
+                    },
+                    primary && domain == "icloud.com",
+                ));
+            }
+        }
+    };
+    on_domains(&email_id, &account["supportedDomains"], account_name.clone(), true);
+    for alias in account["aliases"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["isActive"] == json!(true))
+    {
+        on_domains(
+            &str_of(&alias["emailId"]),
+            &alias["supportedDomains"],
+            name_of(&alias["fullName"]).or(account_name.clone()),
+            false,
+        );
+    }
+    for c in account["customDomains"].as_array().into_iter().flatten() {
+        let (id, domain) = (str_of(&c["emailId"]), str_of(&c["domain"]));
+        if !id.is_empty() && !domain.is_empty() {
+            all.push((
+                c["allowSendFrom"] == json!(true),
+                Address {
+                    name: name_of(&c["fullName"]).or(account_name.clone()),
+                    email: format!("{id}@{domain}"),
+                },
+                false,
+            ));
+        }
+    }
+    if all.len() == 1 {
+        all[0].0 = true;
+    }
+    let can_send: Vec<Address> = all
+        .iter()
+        .filter(|(send, _, _)| *send)
+        .map(|(_, a, _)| a.clone())
+        .collect();
+    Some(if can_send.is_empty() {
+        all.into_iter()
+            .filter(|(_, _, primary)| *primary)
+            .map(|(_, a, _)| a)
+            .take(1)
+            .collect()
+    } else {
+        can_send
+    })
+}
+
+impl Mail {
+    /// A mailbox's threads (`inbox`, `archive`, `sent`), or all three (`all`), newest first.
+    pub fn threads(&self, q: &ThreadQuery) -> Result<Vec<ThreadSummary>> {
+        let folder = if q.folder.is_empty() {
+            "inbox"
+        } else {
+            q.folder.as_str()
+        };
+        let mailboxes: Vec<&str> = match folder {
+            "all" => vec![INBOX, ARCHIVE, SENT],
+            f => match mailbox_for(f) {
+                Some(m) => vec![m],
+                None => return Ok(Vec::new()),
+            },
+        };
+        let mut list = Vec::new();
+        for mailbox in mailboxes {
+            list.extend(self.search_mailbox(mailbox, q, q.q.as_deref().map(|words| (ANYFIELD, words)))?);
+        }
+        list.sort_by_key(|t| std::cmp::Reverse(t.last_at));
+        list.truncate(q.limit.max(1) as usize);
+        Ok(list)
+    }
+
+    /// iCloud Mail finds one text in one field a request (`thread/search`), within a mailbox and a time.
+    /// So each of the words, `--from`, `--to`, `--subject` and `--exact` is a request and a thread must be
+    /// found by all; `--any` is a request a word, a thread found by one; `--none` leaves out what its
+    /// words find. The kind of an attachment is read from the thread's parts (`thread/get`). `from` finds
+    /// whole names and addresses, not parts of one (seen on the service, 2026-12-04).
+    pub fn search(&self, q: &SearchQuery) -> Result<Found> {
+        let mailboxes: Vec<&str> = match q.folder.as_deref() {
+            None => vec![INBOX, ARCHIVE, SENT],
+            Some(f) => mailbox_for(f).into_iter().collect(),
+        };
+        let given = |v: &'_ Option<String>| {
+            v.as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        };
+        let all: Vec<(&str, String)> = [
+            (ANYFIELD, given(&Some(q.words.clone()))),
+            (ANYFIELD, given(&q.exact)),
+            ("from", given(&q.from)),
+            ("recipient", given(&q.to)),
+            ("subject", given(&q.subject)),
+        ]
+        .into_iter()
+        .filter_map(|(field, v)| Some((field, v?)))
+        .collect();
+        let any = q.any.as_deref().map(search::plain_words).unwrap_or_default();
+        let none = q.none.as_deref().map(search::plain_words).unwrap_or_default();
+        // Several requests are narrowed against each other, so each asks for all a request gives.
+        let narrowed = all.len() + any.len() + none.len() > 1 || q.attachment.is_some();
+        let tq = ThreadQuery {
+            before: q.before,
+            since: q.since,
+            limit: if narrowed { LIST_LIMIT } else { q.limit },
+            ..Default::default()
+        };
+        let ids = |list: &[ThreadSummary]| list.iter().map(|t| t.id.clone()).collect::<HashSet<String>>();
+        let mut notes = Vec::new();
+        // Seen on the service itself (2026-12-04): a text of several words finds them in any order.
+        if q.exact.as_deref().is_some_and(|e| e.split_whitespace().count() > 1) {
+            notes.push("iCloud Mail finds the words of --exact in any order, not only as the phrase".to_string());
+        }
+        let mut out = Vec::new();
+        for mailbox in mailboxes {
+            let mut list: Option<Vec<ThreadSummary>> = None;
+            let mut keep = |found: Vec<ThreadSummary>| {
+                list = Some(match list.take() {
+                    None => found,
+                    Some(mut list) => {
+                        let found = ids(&found);
+                        list.retain(|t| found.contains(&t.id));
+                        list
+                    }
+                });
+            };
+            for (field, text) in &all {
+                keep(self.search_mailbox(mailbox, &tq, Some((field, text)))?);
+            }
+            if !any.is_empty() {
+                let mut one = Vec::new();
+                for word in &any {
+                    let found = self.search_mailbox(mailbox, &tq, Some((ANYFIELD, word)))?;
+                    let have = ids(&one);
+                    one.extend(found.into_iter().filter(|t| !have.contains(&t.id)));
+                }
+                keep(one);
+            }
+            let mut list = match list {
+                Some(list) => list,
+                None => self.search_mailbox(mailbox, &tq, None)?,
+            };
+            for word in &none {
+                let found = self.search_mailbox(mailbox, &tq, Some((ANYFIELD, word)))?;
+                if found.len() as u32 >= LIST_LIMIT {
+                    notes.push(format!(
+                        "iCloud Mail: --none left out only the newest {LIST_LIMIT} threads with \"{word}\" in {}",
+                        folder_for(mailbox)
+                    ));
+                }
+                let found = ids(&found);
+                list.retain(|t| !found.contains(&t.id));
+            }
+            match q.attachment {
+                None => {}
+                Some(AttachmentKind::Any) => list.retain(|t| t.has_attachments),
+                Some(kind) => {
+                    list.retain(|t| t.has_attachments);
+                    list = self.with_attachment(list, kind)?;
+                }
+            }
+            out.extend(list);
+        }
+        out.sort_by_key(|t| std::cmp::Reverse(t.last_at));
+        out.truncate(q.limit.max(1) as usize);
+        Ok(Found { threads: out, notes })
+    }
+
+    /// A thread whole, never marking it read.
+    pub fn thread(&self, id: &str) -> Result<ThreadDetail> {
+        let (key, r) = self.thread_ref(id)?;
+        let own: Vec<String> = self
+            .load_identities()?
+            .into_iter()
+            .map(|a| a.email.to_ascii_lowercase())
+            .collect();
+        // A reply written and not yet sent lies in the conversation it answers; it is a draft, not mail.
+        let mut list = self.thread_messages(&r.f, &r.t)?;
+        list.retain(|m| str_of(&m["folder"]) != DRAFTS);
+        if list.is_empty() {
+            return Err(not_found(format!("no iCloud Mail thread {id} (moved or deleted?)")));
+        }
+        let thread_id = key.clone();
+        let mut messages = Vec::new();
+        for m in &list {
+            let (folder, uid) = (str_of(&m["folder"]), str_of(&m["uid"]));
+            let (long_header, text, html, attachments) = self.body_and_files(m)?;
+            let header = mail_parser::MessageParser::default().parse_headers(long_header.as_bytes());
+            let reply_to = header
+                .as_ref()
+                .and_then(|h| h.reply_to())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| {
+                            Some(Address {
+                                name: x.name.as_deref().map(str::to_string),
+                                email: x.address.as_deref()?.to_string(),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let from = strings(&m["from"]).first().map(|s| address_from(s)).unwrap_or_default();
+            let message_id = str_of(&m["messageId"]);
+            messages.push(Message {
+                id: format!(
+                    "{key}/{}",
+                    encode(
+                        'm',
+                        &MessageRef {
+                            f: folder.clone(),
+                            u: uid.clone()
+                        }
+                    )
+                ),
+                thread_id: thread_id.clone(),
+                outgoing: folder == SENT || own.contains(&from.email.to_ascii_lowercase()),
+                to: strings(&m["to"]).iter().flat_map(|s| addresses(s)).collect(),
+                cc: strings(&m["cc"]).iter().flat_map(|s| addresses(s)).collect(),
+                reply_to,
+                from,
+                subject: str_of(&m["subject"]),
+                date: m["date"].as_i64().unwrap_or(0),
+                text,
+                html,
+                message_id: Some(message_id).filter(|i| !i.is_empty()),
+                attachments,
+            });
+        }
+        let latest = messages.last().expect("a thread has a message");
+        let latest_in = messages.iter().rev().find(|m| !m.outgoing).unwrap_or(latest);
+        let summary = ThreadSummary {
+            id: thread_id,
+            subject: messages.first().map(|m| m.subject.clone()).unwrap_or_default(),
+            folder: folder_for(&r.f).into(),
+            snippet: String::new(),
+            from: Some(latest_in.from.clone()),
+            to_address: latest_in
+                .to
+                .iter()
+                .chain(&latest_in.cc)
+                .find(|a| own.contains(&a.email.to_ascii_lowercase()))
+                .map(|a| a.email.to_ascii_lowercase())
+                .or_else(|| own.first().cloned()),
+            message_count: messages.len() as i64,
+            unread: list.iter().any(|m| !has_flag(&m["flags"], "\\Seen")),
+            has_attachments: messages.iter().any(|m| m.attachments.iter().any(|a| !a.inline)),
+            last_at: latest.date,
+        };
+        Ok(ThreadDetail {
+            thread: summary,
+            messages,
+        })
+    }
+
+    pub fn move_thread(&self, id: &str, folder: &str) -> Result<()> {
+        let dest = match folder {
+            "archive" => ARCHIVE,
+            "inbox" => INBOX,
+            other => {
+                return Err(usage(format!(
+                    "iCloud Mail threads move between the Inbox and the Archive, not \"{other}\""
+                )));
+            }
+        };
+        let (_, r) = self.thread_ref(id)?;
+        self.call(
+            "thread/move",
+            Some(&r.f),
+            json!({ "moveMethod": "MOVE", "destFolder": dest, "threadIds": [r.t] }),
+        )
+        .map(drop)
+    }
+
+    pub fn delete_thread(&self, id: &str) -> Result<()> {
+        let (_, r) = self.thread_ref(id)?;
+        self.call(
+            "thread/move",
+            Some(&r.f),
+            json!({ "moveMethod": "MOVE", "destFolder": TRASH, "threadIds": [r.t] }),
+        )
+        .map(drop)
+    }
+
+    pub fn set_unread(&self, id: &str, unread: bool) -> Result<()> {
+        let (_, r) = self.thread_ref(id)?;
+        self.call(
+            "thread/flag",
+            Some(&r.f),
+            json!({ "method": if unread { "REMOVE" } else { "ADD" }, "flags": ["SEEN"], "threadIds": [r.t] }),
+        )
+        .map(drop)
+    }
+
+    /// The addresses the account sends from, its usual one first.
+    pub fn identities(&self) -> Result<Vec<Address>> {
+        self.load_identities()
+    }
+
+    pub fn send(&self, req: &SendRequest) -> Result<SendResponse> {
+        let (uid, thread_id) = self.save_draft(req, None, None, None)?;
+        self.call("draft/send", None, json!({ "messageGuid": format!("{DRAFTS}/{uid}") }))?;
+        Ok(SendResponse { thread_id })
+    }
+
+    pub fn drafts(&self) -> Result<Vec<Draft>> {
+        let threads = self.draft_threads()?;
+        let mut out = Vec::new();
+        for chunk in threads.chunks(8) {
+            let read: Vec<Result<Vec<DraftEntry>>> = std::thread::scope(|s| {
+                let handles: Vec<_> = chunk
+                    .iter()
+                    .map(|(thread, ..)| s.spawn(|| self.drafts_of(thread)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_else(|_| Err(unexpected("thread/get"))))
+                    .collect()
+            });
+            for ((_, preview, count), drafts) in chunk.iter().zip(read) {
+                match drafts {
+                    Ok(list) => {
+                        for (m, answers) in list {
+                            // A conversation's first words are its latest message's: the draft's own
+                            // only when it is alone there. `draft` reads the text whole.
+                            let text = if *count == 1 { preview.clone() } else { String::new() };
+                            let files = m["parts"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter(|p| p["isAttach"] == json!(true))
+                                .map(|p| Attachment {
+                                    filename: str_of(&p["fileName"]),
+                                    mime_type: str_of(&p["contentType"]).to_ascii_lowercase(),
+                                    size: p["size"].as_i64().unwrap_or(0),
+                                    ..Default::default()
+                                })
+                                .collect();
+                            out.push(self.draft_from(&m, answers, text, files));
+                        }
+                    }
+                    // Sent or deleted since it was listed.
+                    Err(e) if e.is_not_found() => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        out.sort_by_key(|d| std::cmp::Reverse(d.updated_at));
+        Ok(out)
+    }
+
+    pub fn draft(&self, id: &str) -> Result<Draft> {
+        self.read_draft(self.draft_uid(id)?).map(|(d, ..)| d)
+    }
+
+    pub fn create_draft(&self, req: &SendRequest) -> Result<Draft> {
+        let (uid, thread_id) = self.save_draft(req, None, None, None)?;
+        Ok(self.saved(&uid, req, thread_id))
+    }
+
+    pub fn update_draft(&self, id: &str, edit: &DraftEdit) -> Result<Draft> {
+        let uid = self.draft_uid(id)?;
+        let (draft, _, threading, unshown) = self.read_draft(uid)?;
+        // A save takes the draft whole, and the app's way of saving a file shown in the text is
+        // not established: refused, rather than saved without it.
+        if !unshown.inline.is_empty() {
+            return Err(usage(inline_refusal(id, &unshown.inline)));
+        }
+        let (mut req, kept) = edit.applied(&draft);
+        // iCloud takes a draft whole: the files that stay are fetched and put back.
+        let mut files = Vec::new();
+        for a in kept {
+            let got = self.download_attachment(&a.id)?;
+            files.push(OutgoingAttachment {
+                filename: a.filename,
+                mime_type: a.mime_type,
+                content: got.bytes,
+            });
+        }
+        files.append(&mut req.attachments);
+        req.attachments = files;
+        // The saved draft takes the old one's place, under a new uid.
+        // The text keeps its formatting unless a new text was given, which is plain.
+        let html = unshown.html.filter(|_| edit.text.is_none());
+        let (new_uid, _) = self.save_draft(&req, Some(uid), threading, html.as_deref())?;
+        self.draft_threads_known.lock().unwrap().remove(uid);
+        Ok(self.saved(&new_uid, &req, draft.thread_id))
+    }
+
+    pub fn send_draft(&self, id: &str) -> Result<SendResponse> {
+        let uid = self.draft_uid(id)?;
+        self.call("draft/send", None, json!({ "messageGuid": format!("{DRAFTS}/{uid}") }))?;
+        self.draft_threads_known.lock().unwrap().remove(uid);
+        Ok(SendResponse { thread_id: None })
+    }
+
+    /// To iCloud Mail's Trash. iCloud moves a conversation's messages in a mailbox together
+    /// (`thread/move`, the only move the app has), so a draft that shares its conversation with
+    /// another draft cannot be deleted alone: it is refused rather than take the other with it.
+    pub fn delete_draft(&self, id: &str) -> Result<()> {
+        let uid = self.draft_uid(id)?;
+        let (thread, ..) = self.find_draft(uid)?;
+        let others: Vec<String> = self
+            .drafts_of(&thread)?
+            .iter()
+            .map(|(m, _)| str_of(&m["uid"]))
+            .filter(|other| other != uid)
+            .map(|other| format!("draft:{other}"))
+            .collect();
+        if !others.is_empty() {
+            return Err(usage(format!(
+                "{id} shares its conversation with {}, and iCloud Mail deletes a conversation's drafts together: delete them in iCloud Mail, or send one first",
+                others.join(" and ")
+            )));
+        }
+        self.call(
+            "thread/move",
+            Some(DRAFTS),
+            json!({ "moveMethod": "MOVE", "destFolder": TRASH, "threadIds": [thread] }),
+        )?;
+        self.draft_threads_known.lock().unwrap().remove(uid);
+        Ok(())
+    }
+
+    pub fn download_attachment(&self, id: &str) -> Result<Download> {
+        let p =
+            decode::<PartRef>('a', id).ok_or_else(|| not_found(format!("{id} isn't an iCloud Mail attachment ID")))?;
+        // A Mail Drop file (`mailDropStreamingUrl`, no partId) lives on Apple's servers for 30 days,
+        // not in the message.
+        if p.p.is_empty() {
+            return Err(usage(format!(
+                "{} is a Mail Drop link, not part of the message; open it in iCloud Mail on the web",
+                p.n
+            )));
+        }
+        let base = self.webservice("mccgateway")?;
+        let mut url =
+            url::Url::parse(&format!("{base}/mailws2/v1/message/part")).map_err(|_| unexpected("message/part"))?;
+        url.query_pairs_mut()
+            .append_pair("guid", &format!("messagepart:{}/{}-{}", p.f, p.u, p.p))
+            .append_pair("type", &p.t)
+            .append_pair("name", &p.n);
+        let mut d = self.get_bytes(url.as_str())?;
+        d.content_type = Some(p.t).filter(|t| !t.is_empty());
+        d.filename = Some(p.n).filter(|n| !n.is_empty());
+        Ok(d)
+    }
+
+    pub fn raw_message(&self, id: &str) -> Result<Vec<u8>> {
+        let (_, m) = self.message_ref(id)?;
+        let base = self.webservice("mccgateway")?;
+        let dsid = self.session()?.dsid().to_string();
+        let mut url = url::Url::parse(&format!("{base}/mailws2/v1/message/download"))
+            .map_err(|_| unexpected("message/download"))?;
+        url.query_pairs_mut()
+            .append_pair("guid", &format!("message:{}/{}", m.f, m.u))
+            .append_pair("dsid", &dsid)
+            .append_pair("filename", "message.eml");
+        Ok(self.get_bytes(url.as_str())?.bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_survive_any_mailbox_or_thread_id() {
+        let ic = Mail::new();
+        let t = encode(
+            't',
+            &ThreadRef {
+                f: "Sent Messages".into(),
+                t: "a/b:c#d".into(),
+            },
+        );
+        let (_, r) = ic.thread_ref(&t).unwrap();
+        assert_eq!((r.f.as_str(), r.t.as_str()), ("Sent Messages", "a/b:c#d"));
+        let m = format!(
+            "{t}/{}",
+            encode(
+                'm',
+                &MessageRef {
+                    f: "INBOX".into(),
+                    u: "41".into()
+                }
+            )
+        );
+        assert_eq!(ic.message_ref(&m).unwrap().1.u, "41");
+        assert!(ic.message_ref(&t).is_err(), "a thread isn't a message");
+    }
+
+    #[test]
+    fn send_from_addresses_follow_the_apps_rules() {
+        let account = json!({
+            "emailId": "ann", "fullName": "",
+            "supportedDomains": [{ "domain": "icloud.com", "allowSendFrom": true }, { "domain": "me.com", "allowSendFrom": false }],
+            "aliases": [{ "emailId": "ann.work", "isActive": true, "fullName": "Ann at Work", "supportedDomains": [{ "domain": "icloud.com", "allowSendFrom": true }] },
+                        { "emailId": "old", "isActive": false, "supportedDomains": [{ "domain": "icloud.com", "allowSendFrom": true }] }],
+            "customDomains": [{ "emailId": "hi", "domain": "ann.example", "allowSendFrom": true }]
+        });
+        let own = own_addresses(&account, "Ann Example").unwrap();
+        let shown: Vec<String> = own.iter().map(Address::formatted).collect();
+        assert_eq!(
+            shown,
+            [
+                "Ann Example <ann@icloud.com>",
+                "Ann at Work <ann.work@icloud.com>",
+                "Ann Example <hi@ann.example>"
+            ]
+        );
+        let only_me_com =
+            json!({ "emailId": "ann", "supportedDomains": [{ "domain": "icloud.com" }, { "domain": "me.com" }] });
+        assert_eq!(
+            own_addresses(&only_me_com, "")
+                .unwrap()
+                .iter()
+                .map(|a| a.email.as_str())
+                .collect::<Vec<_>>(),
+            ["ann@icloud.com"],
+            "none may send: the primary icloud.com one"
+        );
+        assert!(own_addresses(&json!({}), "").is_none());
+    }
+}

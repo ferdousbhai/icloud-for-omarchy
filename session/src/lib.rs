@@ -88,6 +88,8 @@ pub const MOCK_WEBSERVICES: &[&str] = &[
     "findme",
     "iworkexportws",
     "keyvalue",
+    "mcc",
+    "mccgateway",
     "photos",
     "photosupload",
     "push",

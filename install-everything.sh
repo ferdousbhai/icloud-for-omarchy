@@ -45,9 +45,9 @@ product cloud-contacts 'Cloud Contacts' 'iCloud and Google contacts together, op
   https://github.com/ferdousbhai/cloud-contacts/releases/download/v0.5.3/install.sh \
   e9ee0af84afe7edc85dc25941c86f59f3f0a22202d9eecca0e71f48ff2d4ceda \
   'cloud-contacts account add icloud' '' ''
-product icloud 'iCloud for Omarchy' 'Apple Notes, Reminders, Photos and Find My as native apps and iCloud Drive as a synced folder, on one iCloud sign in' icloud-session \
-  https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.15.1/install.sh \
-  f29c8437689072603c92cce18e13ec3b89a878d24f02307e8406287b3de7bbb8 \
+product icloud 'iCloud for Omarchy' 'Apple Notes, Reminders, Photos and Find My as native apps, iCloud Drive as a synced folder, and Mail, Calendar and Contacts as commands, on one iCloud sign in' icloud-session \
+  https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install.sh \
+  97c04ebbffc280d890f359247160e5ef1690d4f7112b26c6948297d5d0970858 \
   '' '' ''
 product recall 'Recall' 'Search your documents, screenshots, photos, recordings and code by meaning, locally' recall \
   https://github.com/ferdousbhai/recall-for-omarchy/releases/download/v0.7.2/install.sh \
