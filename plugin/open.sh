@@ -1,7 +1,7 @@
 #!/bin/bash
 # What a click in the iCloud card runs to open an app: its window, brought forward if it is open already, or for
 # iCloud Drive, which has no window, its folder. With an id, one item in its app: a reminder, a note or a device
-# shown in its window, a photo in the desktop's viewer (`icloud-<app> open ID`).
+# shown in its window, a photo in the desktop's viewer (`icloud <app> open ID`).
 #
 #   open.sh reminders|drive|photos|notes|findmy
 #   open.sh reminders|photos|notes|findmy ID
@@ -41,34 +41,34 @@ written() {
 
 case $app in
   reminders | photos | notes | findmy)
-    tool=icloud-$app
-    have "$tool" || { echo "open.sh: $tool is not installed" >&2; exit 1; }
+    have icloud || { echo "open.sh: icloud is not installed" >&2; exit 1; }
     if (($# > 2)); then
       echo "open.sh: one id, not $(($# - 1))" >&2
       exit 2
     fi
     if (($# == 2)); then
-      written || { echo "open.sh: that is no id of $tool's" >&2; exit 2; }
+      written || { echo "open.sh: that is no id of icloud $app's" >&2; exit 2; }
       # The app's own command for it, which checks the id against what it holds; the window that is open
       # already takes it.
       if have uwsm-app; then
-        exec uwsm-app -- "$tool" open "$id"
+        exec uwsm-app -- icloud "$app" open "$id"
       fi
-      exec setsid "$tool" open "$id"
+      exec setsid icloud "$app" open "$id"
     fi
-    # As the app launcher starts it (the desktop entry's own command), or its window if there is one.
+    # As the app launcher starts it (the desktop entry's own command), or its window, whose class is
+    # icloud-<app>, if there is one.
     if have omarchy-launch-or-focus && have uwsm-app; then
-      exec omarchy-launch-or-focus "$tool" "uwsm-app -- $tool open"
+      exec omarchy-launch-or-focus "icloud-$app" "uwsm-app -- icloud $app open"
     fi
-    exec setsid "$tool" open
+    exec setsid icloud "$app" open
     ;;
   drive)
-    # The background sync keeps this folder and no other (icloud-drive start).
+    # The background sync keeps this folder and no other (icloud drive start).
     folder=$HOME/iCloud\ Drive
     if [[ -d $folder ]]; then
       exec xdg-open "$folder"
     fi
-    echo "open.sh: no $folder yet; turn the sync on with: icloud-drive start" >&2
+    echo "open.sh: no $folder yet; turn the sync on with: icloud drive start" >&2
     exit 1
     ;;
   *)

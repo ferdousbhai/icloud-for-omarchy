@@ -4,17 +4,17 @@
 # asks for it, reads it or keeps it.
 set -u
 
-if ! command -v icloud-session >/dev/null 2>&1; then
-  echo "icloud-session is not installed. The bar widget only shows what the iCloud apps do:"
+if ! command -v icloud >/dev/null 2>&1; then
+  echo "icloud is not installed. The bar widget only shows what the iCloud apps do:"
   echo "  https://github.com/ferdousbhai/icloud-for-omarchy#install"
   exit 1
 fi
 
 echo "Opening Apple's sign-in window. Sign in there; this goes on once the window closes."
 echo
-if icloud-session sign-in; then
+if icloud auth sign-in; then
   exit 0
 fi
 echo
-echo "Not signed in. Try again from the widget, or run: icloud-session sign-in"
+echo "Not signed in. Try again from the widget, or run: icloud auth sign-in"
 exit 1

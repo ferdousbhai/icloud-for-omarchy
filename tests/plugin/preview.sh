@@ -36,16 +36,18 @@ cp "$here/preview.qml" "$work/shell/shell.qml"
 cp -r "$root/plugin" "$work/shell/plugin"
 
 now=$(date +%s)
-for tool in icloud-session icloud-reminders icloud-drive icloud-photos icloud-notes icloud-findmy; do
-  {
-    printf '#!/bin/sh\ncase "$*" in\n'
-    printf '  "--quiet status") cat "%s/said/%s" 2>/dev/null ;;\n' "$work" "$tool"
-    printf '  "--quiet list --limit "*) cat "%s/said/%s.list" 2>/dev/null ;;\n' "$work" "$tool"
-    printf '  "--quiet devices --cached") cat "%s/said/%s.devices" 2>/dev/null ;;\n' "$work" "$tool"
-    printf 'esac\nexit 0\n'
-  } >"$work/bin/$tool"
-  chmod +x "$work/bin/$tool"
-done
+# `icloud`, which answers `<app> --quiet status` and the rest with what said/ holds; each app as its package
+# leaves it: its window's command, and for iCloud Drive a systemctl that knows its service.
+{
+  printf '#!/bin/sh\ncase $1 in auth) said=icloud ;; *) said=icloud-$1 ;; esac\nshift\ncase "$*" in\n'
+  printf '  "--quiet status") cat "%s/said/$said" 2>/dev/null ;;\n' "$work"
+  printf '  "--quiet list --limit "*) cat "%s/said/$said.list" 2>/dev/null ;;\n' "$work"
+  printf '  "--quiet list --cached") cat "%s/said/$said.devices" 2>/dev/null ;;\n' "$work"
+  printf 'esac\nexit 0\n'
+} >"$work/bin/icloud"
+for app in reminders photos notes findmy; do printf '#!/bin/sh\n' >"$work/bin/icloud-$app-app"; done
+printf '#!/bin/sh\n[ "$*" = "--user cat icloud-drive.service" ]\n' >"$work/bin/systemctl"
+chmod +x "$work/bin/"*
 for tool in sh mkdir cat; do ln -s "$(command -v "$tool")" "$work/bin/$tool"; done
 session='{"signed_in":true,"signing_in":false,"signed_out":false}'
 reminders='{"due":0,"titles":[]}'

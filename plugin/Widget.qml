@@ -7,15 +7,15 @@
 // Where it reads from, none of it over the network:
 //   - $XDG_RUNTIME_DIR/icloud/session.json, which icloud-sessiond writes whenever the sign-in changes, and
 //     reminders.json, which Reminders' timer writes each minute. Both are watched, never polled.
-//   - `icloud-session --quiet status` once as the widget starts, and when the card opens while no
+//   - `icloud auth --quiet status` once as the widget starts, and when the card opens while no
 //     session.json has been read: the file goes with the login session, and a daemon before 0.15.0 writes none.
-//   - each time the card opens, and at no other time, what the apps keep on this computer: `icloud-drive`,
-//     `icloud-photos` and `icloud-notes` `--quiet status`, `icloud-findmy --quiet devices --cached` (the devices
-//     as Find My last heard of them, no device woken), `icloud-notes --quiet list --limit 3` and
-//     `icloud-photos --quiet list --limit 5`. None is shown in the bar.
+//   - each time the card opens, and at no other time, what the apps keep on this computer: `icloud drive`,
+//     `icloud photos` and `icloud notes` `--quiet status`, `icloud findmy --quiet list --cached` (the devices
+//     as Find My last heard of them, no device woken), `icloud notes --quiet list --limit 3` and
+//     `icloud photos --quiet list --limit 5`. None is shown in the bar.
 // What goes to iCloud, and only because of the card:
-//   - a click on a due reminder's box: `icloud-reminders done ID`, and `undone ID` for the Undo that follows;
-//   - a thumbnail one of the five newest photos lacks: `icloud-photos thumb ID`, once for an item, in a round
+//   - a click on a due reminder's box: `icloud reminders edit ID --done`, and `--undone` for the Undo that follows;
+//   - a thumbnail one of the five newest photos lacks: `icloud photos export --thumb ID`, once for an item, in a round
 //     that starts as the card opens and no sooner than ten minutes after the last one, and never while the
 //     sign-in is not known to be made. When that round started and what it asked for is the one thing the
 //     widget writes: widget-thumbs.json, beside the two files above.
@@ -112,16 +112,19 @@ BarWidget {
 
   // ---- what is installed ------------------------------------------------------------------------------------
 
-  // The apps, by the fixed word each goes by here; the packages are separate, and any of them may be missing.
-  readonly property var tools: ["icloud-session", "icloud-reminders", "icloud-drive", "icloud-photos", "icloud-notes", "icloud-findmy"]
+  // The command line and the apps, by the fixed word each goes by here (its package's name); the packages are
+  // separate, and any of them may be missing. `icloud` is there when its command is; an app with a window when
+  // the window's command is (/usr/bin/icloud-<app>-app); iCloud Drive, which has none, when systemd knows its service.
+  readonly property var tools: ["icloud", "icloud-reminders", "icloud-drive", "icloud-photos", "icloud-notes", "icloud-findmy"]
   property var installed: []
-  function has(tool) { return installed.indexOf(tool) >= 0 }
+  // An app is asked through `icloud`, which every app's package brings: without it, no app is had here.
+  function has(tool) { return installed.indexOf(tool) >= 0 && installed.indexOf("icloud") >= 0 }
   readonly property bool any: installed.length > 0
 
   // A watch tells of a file arriving only in a folder that is there as the watch is set, and the daemon makes
   // the folder with its first line: so it is made here first. The same run says which of the apps are
   // installed. It runs as the widget starts and each time the card opens, never on a timer.
-  property var lookup: ["sh", "-c", 'mkdir -p -m 700 "$1"; shift; for tool in "$@"; do command -v "$tool" >/dev/null 2>&1 && echo "$tool"; done; true', "sh", root.folder].concat(root.tools)
+  property var lookup: ["sh", "-c", 'mkdir -p -m 700 "$1"; shift; for tool in "$@"; do case $tool in icloud) command -v icloud >/dev/null 2>&1 && echo icloud ;; icloud-drive) systemctl --user cat icloud-drive.service >/dev/null 2>&1 && echo icloud-drive ;; *) command -v "$tool-app" >/dev/null 2>&1 && echo "$tool" ;; esac; done; true', "sh", root.folder].concat(root.tools)
   property bool started: false
   function look() { looking.running = true }
   Process {
@@ -136,7 +139,7 @@ BarWidget {
       remindersFile.reload()
       root.tick()
       // The sign-in is asked for once at the start; after that, only while no file tells of it.
-      if (root.has("icloud-session") && (!root.started || !root.sessionFromFile)) asking.running = true
+      if (root.has("icloud") && (!root.started || !root.sessionFromFile)) asking.running = true
       root.started = true
       if (root.popupOpen) root.askApps()
     }
@@ -157,7 +160,7 @@ BarWidget {
       root.session = { known: false }
       expiry.stop()
       // A file that went, or no longer reads: the daemon is asked instead.
-      if (fromFile && root.has("icloud-session")) asking.running = true
+      if (fromFile && root.has("icloud")) asking.running = true
       return
     }
     var reason = typeof said.sign_out_reason === "string" ? said.sign_out_reason : ""
@@ -194,7 +197,7 @@ BarWidget {
   }
   Process {
     id: asking
-    command: ["icloud-session", "--quiet", "status"]
+    command: ["icloud", "auth", "--quiet", "status"]
     stdout: StdioCollector {
       onStreamFinished: if (!root.sessionFromFile) root.sessionSaid(root.object(text), false)
     }
@@ -318,8 +321,8 @@ BarWidget {
     return n < 0 ? -1 : Math.max(0, n - tickedDue)
   }
 
-  // A box in the card completes its reminder: `icloud-reminders done ID`, one write to iCloud. The row goes at
-  // once; the line under the reminders then says so for a few seconds, with the way back (`undone ID`), or says
+  // A box in the card completes its reminder: `icloud reminders edit ID --done`, one write to iCloud. The row goes
+  // at once; the line under the reminders then says so for a few seconds, with the way back (`--undone`), or says
   // that it failed, and the row is back. One write at a time: a box clicked meanwhile does nothing.
   // { id, title, back }: what is being written now, back being the undo.
   property var ticking: null
@@ -369,7 +372,7 @@ BarWidget {
   }
   Process {
     id: ticker
-    command: ["icloud-reminders", "--quiet", root.ticking && root.ticking.back ? "undone" : "done", root.ticking ? root.ticking.id : ""]
+    command: ["icloud", "reminders", "--quiet", "edit", root.ticking ? root.ticking.id : "", root.ticking && root.ticking.back ? "--undone" : "--done"]
     onExited: function(exitCode) { root.written(exitCode === 0) }
     // One that could not be started ends without an exit.
     onRunningChanged: if (!running) Qt.callLater(function() { if (!ticker.running) root.written(false) })
@@ -407,7 +410,7 @@ BarWidget {
   }
   Process {
     id: askingFindmy
-    command: ["icloud-findmy", "--quiet", "devices", "--cached"]
+    command: ["icloud", "findmy", "--quiet", "list", "--cached"]
     stdout: StdioCollector {
       onStreamFinished: {
         var said = root.listed(text)
@@ -437,7 +440,7 @@ BarWidget {
   }
   Process {
     id: listingNotes
-    command: ["icloud-notes", "--quiet", "list", "--limit", "3"]
+    command: ["icloud", "notes", "--quiet", "list", "--limit", "3"]
     stdout: StdioCollector {
       onStreamFinished: {
         var said = root.listed(text)
@@ -465,7 +468,7 @@ BarWidget {
   }
   Process {
     id: listingPhotos
-    command: ["icloud-photos", "--quiet", "list", "--limit", "5"]
+    command: ["icloud", "photos", "--quiet", "list", "--limit", "5"]
     stdout: StdioCollector {
       onStreamFinished: {
         var said = root.listed(text)
@@ -546,12 +549,12 @@ BarWidget {
   }
   Process {
     id: thumber
-    command: ["icloud-photos", "--quiet", "thumb", root.thumbing]
+    command: ["icloud", "photos", "--quiet", "export", "--thumb", root.thumbing]
     onRunningChanged: if (!running && root.thumbing !== "") Qt.callLater(function() { if (!thumber.running && root.thumbing !== "") root.nextThumb() })
   }
   Process {
     id: askingNotes
-    command: ["icloud-notes", "--quiet", "status"]
+    command: ["icloud", "notes", "--quiet", "status"]
     stdout: StdioCollector {
       onStreamFinished: {
         var said = root.object(text)
@@ -571,7 +574,7 @@ BarWidget {
   }
   Process {
     id: askingDrive
-    command: ["icloud-drive", "--quiet", "status"]
+    command: ["icloud", "drive", "--quiet", "status"]
     stdout: StdioCollector {
       onStreamFinished: {
         var said = root.object(text)
@@ -592,7 +595,7 @@ BarWidget {
   }
   Process {
     id: askingPhotos
-    command: ["icloud-photos", "--quiet", "status"]
+    command: ["icloud", "photos", "--quiet", "status"]
     stdout: StdioCollector {
       onStreamFinished: {
         var said = root.object(text)
@@ -725,7 +728,7 @@ BarWidget {
     return out
   }
   readonly property var photoTiles: shows && has("icloud-photos") && photos.asked && !photos.left ? recentPhotos : []
-  readonly property bool offersSignIn: has("icloud-session") && (signIn === "again" || signIn === "out")
+  readonly property bool offersSignIn: has("icloud") && (signIn === "again" || signIn === "out")
 
   // ---- the card ---------------------------------------------------------------------------------------------
 
@@ -756,7 +759,7 @@ BarWidget {
     popupOpen = false
     if (root.bar) Quickshell.execDetached(argv)
   }
-  // One item in its app (`icloud-<app> open ID`, through open.sh): a reminder, a note or a device in its
+  // One item in its app (`icloud <app> open ID`, through open.sh): a reminder, a note or a device in its
   // window, a photo in the desktop's viewer. An id not written as its app's are opens the app.
   function openItem(key, id) {
     var known = key === "reminders" ? reminderId(id) : key === "notes" ? noteId(id) : key === "photos" ? photoId(id) : key === "findmy" ? deviceId(id) : false
