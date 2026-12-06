@@ -172,6 +172,21 @@ fn handle(req: &Req, events: &Mutex<HashMap<String, Value>>, stale: bool) -> (u1
             // with the guid of the event it is of (a rule with its series').
             Some(e) => {
                 let mut e = e.clone();
+                // An event's alarms: 30 minutes before, or the measurements a test gave it in `_alarms` (none, when
+                // that is empty); beside them always one of another event's, which is not this one's.
+                let measurements = match e.as_object_mut().unwrap().remove("_alarms") {
+                    Some(list) => list.as_array().unwrap().clone(),
+                    None => {
+                        vec![json!({"before": true, "weeks": 0, "days": 0, "hours": 0, "minutes": 30, "seconds": 0})]
+                    }
+                };
+                let mut alarms: Vec<Value> = measurements
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, m)| json!({"guid": format!("{guid}:a{}", i + 1), "pGuid": guid, "messageType": "message", "measurement": m}))
+                    .collect();
+                alarms.push(json!({"guid": "other:a1", "pGuid": "other", "messageType": "message",
+                    "measurement": {"before": true, "weeks": 1, "days": 0, "hours": 0, "minutes": 0, "seconds": 0}}));
                 if stale {
                     e["etag"] = json!("C=old@U=0");
                 }
@@ -179,12 +194,7 @@ fn handle(req: &Req, events: &Mutex<HashMap<String, Value>>, stale: bool) -> (u1
                     200,
                     json!({
                         "Event": [e],
-                        "Alarm": [
-                            {"guid": format!("{guid}:a1"), "pGuid": guid, "messageType": "message",
-                             "measurement": {"before": true, "weeks": 0, "days": 0, "hours": 0, "minutes": 30, "seconds": 0}},
-                            {"guid": "other:a1", "pGuid": "other", "messageType": "message",
-                             "measurement": {"before": true, "weeks": 1, "days": 0, "hours": 0, "minutes": 0, "seconds": 0}},
-                        ],
+                        "Alarm": alarms,
                         "Invitee": [
                             {"guid": format!("{guid}:mira"), "pGuid": guid, "commonName": "Mira Okafor", "email": "mira@example.com",
                              "inviteeStatus": "ACCEPTED", "isOrganizer": true, "isMe": true},

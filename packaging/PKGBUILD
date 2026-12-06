@@ -267,7 +267,7 @@ package_icloud-calendar() {
   depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme')
   # `icloud calendar` is in the icloud package; this one is the window and the timer that runs its notifier.
   _package_gtk_app
-  # Notifications ten minutes before an event starts, every minute, window open or not.
+  # Notifications at each of an event's alerts, checked every minute, window open or not.
   _install_background_timer calendar/data
   _check_links "${_gtk_links[@]}"
 }

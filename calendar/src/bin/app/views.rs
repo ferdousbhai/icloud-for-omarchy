@@ -7,7 +7,7 @@
 
 use std::rc::Rc;
 
-use chrono::{Datelike, Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate, Weekday};
 use gtk::glib;
 use gtk::prelude::*;
 use icloud_calendar::{Event, Range, Time};
@@ -56,21 +56,58 @@ pub enum Act {
 /// The window's handler of what a view asks.
 pub type OnAct = Rc<dyn Fn(Act)>;
 
-/// The Monday of the week `d` falls in.
-pub fn monday(d: NaiveDate) -> NaiveDate {
-    d - chrono::Days::new(u64::from(d.weekday().num_days_from_monday()))
+/// The day weeks start on: the locale's, as glibc says it (`first_weekday` from `week-1stday`), which is what
+/// `GtkCalendar` goes by, so that the month in the sidebar and the views start their weeks on one day. Elsewhere,
+/// Monday.
+pub fn week_start() -> Weekday {
+    static START: std::sync::OnceLock<Weekday> = std::sync::OnceLock::new();
+    *START.get_or_init(locale_week_start)
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn locale_week_start() -> Weekday {
+    // glibc's `_NL_TIME_WEEK_1STDAY` and `_NL_TIME_FIRST_WEEKDAY`, which the libc crate does not name.
+    const WEEK_1STDAY: libc::nl_item = 0x20066;
+    const FIRST_WEEKDAY: libc::nl_item = 0x20068;
+    // SAFETY: nl_langinfo returns a pointer into the locale's data (for `week-1stday` the number itself, as a
+    // pointer-sized word), valid until the locale changes; it is read here and not kept.
+    let (origin, first) = unsafe {
+        let origin = libc::nl_langinfo(WEEK_1STDAY) as usize as u32;
+        let first = libc::nl_langinfo(FIRST_WEEKDAY);
+        (origin, if first.is_null() { 1 } else { *first as u8 })
+    };
+    // `week-1stday` is a Sunday (19971130) or a Monday (19971201); `first_weekday` counts from it, 1 being it.
+    let origin = if origin == 19971201 { 1 } else { 0 };
+    let sunday_based = (origin + u32::from(first.clamp(1, 7)) - 1) % 7;
+    (0..sunday_based).fold(Weekday::Sun, |day, _| day.succ())
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn locale_week_start() -> Weekday {
+    Weekday::Mon
+}
+
+/// The first day of the week `d` falls in, weeks starting on `start`.
+pub fn first_of_week(d: NaiveDate, start: Weekday) -> NaiveDate {
+    let back = (d.weekday().num_days_from_sunday() + 7 - start.num_days_from_sunday()) % 7;
+    d - chrono::Days::new(u64::from(back))
+}
+
+/// The first day of the week `d` falls in, as weeks start here.
+pub fn week_first(d: NaiveDate) -> NaiveDate {
+    first_of_week(d, week_start())
 }
 
 /// The first day of the six weeks the month of `d` is shown in.
 pub fn month_grid_start(d: NaiveDate) -> NaiveDate {
-    monday(d.with_day(1).unwrap_or(d))
+    week_first(d.with_day(1).unwrap_or(d))
 }
 
 /// The first day and the number of days `view` shows around `anchor`.
 pub fn span(view: View, anchor: NaiveDate) -> (NaiveDate, u32) {
     match view {
         View::Day => (anchor, 1),
-        View::Week => (monday(anchor), 7),
+        View::Week => (week_first(anchor), 7),
         View::Month => (month_grid_start(anchor), 42),
         View::Agenda => (anchor, AGENDA_DAYS),
     }
@@ -99,6 +136,35 @@ pub fn day_text(day: NaiveDate, format: &str) -> String {
     glib::DateTime::from_local(day.year(), day.month() as i32, day.day() as i32, 12, 0, 0.0)
         .map(|when| i18n::format_datetime(&when, format))
         .unwrap_or_else(|_| day.to_string())
+}
+
+/// A time of day in a month's day, short: "9a", "9:30p" where the language's clock runs to 12 hours, "9:00" where
+/// it runs to 24.
+pub fn short_clock(t: &Time) -> String {
+    let Time::At(t) = t else { return String::new() };
+    let Ok(when) = glib::DateTime::from_unix_local(t.timestamp()) else {
+        return String::new();
+    };
+    let (hour, minute) = (when.hour(), when.minute());
+    if twelve_hours() {
+        let mark = i18n::format_datetime(&when, "%p").to_lowercase().chars().next();
+        let h = if hour % 12 == 0 { 12 } else { hour % 12 };
+        let m = if minute > 0 {
+            format!(":{minute:02}")
+        } else {
+            String::new()
+        };
+        format!("{h}{m}{}", mark.map(String::from).unwrap_or_default())
+    } else {
+        format!("{hour}:{minute:02}")
+    }
+}
+
+/// Whether the language's clock runs to 12 hours: what it writes for three in the afternoon has no 15 in it.
+fn twelve_hours() -> bool {
+    glib::DateTime::from_local(2001, 1, 1, 15, 0, 0.0)
+        .map(|when| !i18n::format_time_short(&when).contains("15"))
+        .unwrap_or(false)
 }
 
 /// A time of day as the language writes it on a clock; nothing for a date.
@@ -178,8 +244,8 @@ pub struct Painter {
     /// The class of an event's calendar (`cal-<n>`), when it has a colour.
     pub class_of: ClassOf,
     pub on_act: OnAct,
-    /// A narrow window: a month's events show their titles alone.
-    pub compact: bool,
+    /// A month's days are wide enough for a timed event's time beside its title.
+    pub chip_times: bool,
 }
 
 impl Painter {
@@ -201,13 +267,18 @@ impl Painter {
             e.title.clone()
         };
         match size {
-            Size::Line => {
-                // The title first; the time beside it while the window has room for both.
+            Size::Line(day) => {
+                // The title first, with the room; the time after it, short, on the day a timed event starts, while
+                // the days are wide enough for both.
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-                if !e.all_day && !self.compact {
-                    row.append(&line(&clock(&e.start), "event-time"));
+                let name = line(&e.title, "event-title");
+                name.set_hexpand(true);
+                row.append(&name);
+                if !e.all_day && self.chip_times && e.start.local_date() == day {
+                    // Ellipsized too, so that it asks no width of a window being made narrower: the title gives up
+                    // its room first, and below the width the times need they are left out.
+                    row.append(&line(&short_clock(&e.start), "event-time"));
                 }
-                row.append(&line(&e.title, "event-title"));
                 body.append(&row);
                 button.add_css_class("chip");
             }
@@ -249,7 +320,8 @@ impl Painter {
         button
     }
 
-    /// The month `anchor` is in: six weeks from the Monday on or before its first day, a day's first events in each.
+    /// The month `anchor` is in: six weeks from the start of the week of its first day, a day's first events in each,
+    /// and "+N more" for the rest, which goes to that day.
     pub fn month(&self, events: &[Event], anchor: NaiveDate, today: NaiveDate) -> gtk::Widget {
         let grid = gtk::Grid::builder()
             .column_homogeneous(true)
@@ -278,10 +350,15 @@ impl Painter {
             cell.append(&self.day_button(day, &number, "day-number"));
             let todays = on_day(events, day);
             for e in todays.iter().take(MONTH_CHIPS) {
-                cell.append(&self.event(e, Size::Line));
+                cell.append(&self.event(e, Size::Line(day)));
             }
             if todays.len() > MONTH_CHIPS {
-                let more = self.day_button(day, &tr!("{} more", todays.len() - MONTH_CHIPS), "more");
+                let text = tr!("+{} more", todays.len() - MONTH_CHIPS);
+                let more = self.day_button(day, &text, "more");
+                more.update_property(&[
+                    gtk::accessible::Property::Label(&text),
+                    gtk::accessible::Property::Description(&day_text(day, "%A %-d %B")),
+                ]);
                 cell.append(&more);
             }
             grid.attach(&cell, (i % 7) as i32, (i / 7) as i32 + 1, 1, 1);
@@ -289,12 +366,12 @@ impl Painter {
         grid.upcast()
     }
 
-    /// The week `anchor` is in, Monday to Sunday: a column a day, its all-day events first.
+    /// The week `anchor` is in, from the day weeks start on: a column a day, its all-day events first.
     pub fn week(&self, events: &[Event], anchor: NaiveDate, today: NaiveDate) -> gtk::Widget {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         row.set_homogeneous(true);
         row.add_css_class("week");
-        let start = monday(anchor);
+        let start = week_first(anchor);
         for i in 0..7u64 {
             let day = start + chrono::Days::new(i);
             let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -375,7 +452,8 @@ impl Painter {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Size {
-    Line,
+    /// In a month's day.
+    Line(NaiveDate),
     Card,
     Full,
 }
@@ -393,8 +471,8 @@ mod tests {
         // Sunday 6 December 2026.
         let sunday = d(2026, 12, 6);
         assert_eq!(span(View::Day, sunday), (sunday, 1));
-        assert_eq!(span(View::Week, sunday), (d(2026, 11, 30), 7));
-        assert_eq!(span(View::Month, sunday), (d(2026, 11, 30), 42));
+        assert_eq!(span(View::Week, sunday), (week_first(sunday), 7));
+        assert_eq!(span(View::Month, sunday), (week_first(d(2026, 12, 1)), 42));
         assert_eq!(span(View::Agenda, sunday), (sunday, 14));
         assert_eq!(step(View::Month, d(2026, 1, 31), 1), Some(d(2026, 2, 1)));
         assert_eq!(step(View::Month, d(2026, 1, 31), -1), Some(d(2025, 12, 1)));
@@ -403,5 +481,18 @@ mod tests {
         for v in View::ALL {
             assert_eq!(View::from_key(v.key()), Some(v));
         }
+    }
+
+    #[test]
+    fn a_week_starts_on_the_day_the_locale_says() {
+        let (sunday, wednesday) = (d(2026, 12, 6), d(2026, 12, 9));
+        assert_eq!(first_of_week(wednesday, Weekday::Mon), d(2026, 12, 7));
+        assert_eq!(first_of_week(wednesday, Weekday::Sun), sunday);
+        assert_eq!(first_of_week(wednesday, Weekday::Sat), d(2026, 12, 5));
+        assert_eq!(first_of_week(sunday, Weekday::Mon), d(2026, 11, 30));
+        assert_eq!(first_of_week(sunday, Weekday::Sun), sunday);
+        // The C locale, which a test runs in (nothing set the locale): weeks start on Sunday, as GtkCalendar's do.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        assert_eq!(week_start(), Weekday::Sun);
     }
 }

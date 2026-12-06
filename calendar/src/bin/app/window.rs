@@ -33,6 +33,8 @@ use crate::views::{self, Act, Painter, View};
 const REFRESH_SECS: u32 = 300;
 /// The width of the days below which they are drawn for a narrow window.
 const NARROW_PX: i32 = 640;
+/// The width of the days below which a month's events show their titles alone: a day under a hundred pixels.
+const CHIP_TIMES_PX: i32 = 700;
 /// How long typing in the search waits before it looks.
 const SEARCH_DELAY_MS: u64 = 350;
 
@@ -86,6 +88,8 @@ pub struct Window {
     picking: Cell<bool>,
     /// The days have little room: shorter titles of the period, a month's events without their times.
     narrow: Cell<bool>,
+    /// A month's days are too narrow for a timed event's time beside its title.
+    no_chip_times: Cell<bool>,
     last_error: RefCell<Option<String>>,
 }
 
@@ -136,6 +140,14 @@ impl Window {
                 && this.narrow.replace(narrow) != narrow
             {
                 this.place_period(narrow);
+                this.render();
+            }
+        });
+        let weak = Rc::downgrade(&this);
+        omui::on_narrow(&this.content, CHIP_TIMES_PX, move |narrow| {
+            if let Some(this) = weak.upgrade()
+                && this.no_chip_times.replace(narrow) != narrow
+            {
                 this.render();
             }
         });
@@ -528,7 +540,7 @@ impl Window {
         let weak = Rc::downgrade(self);
         let painter = Painter {
             class_of: Box::new(move |id| Self::class_of(&calendars, id)),
-            compact: self.narrow.get(),
+            chip_times: !self.no_chip_times.get(),
             on_act: Rc::new(move |act| {
                 let Some(this) = weak.upgrade() else { return };
                 match act {
@@ -1121,6 +1133,7 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
         search_generation: Cell::new(0),
         picking: Cell::new(false),
         narrow: Cell::new(false),
+        no_chip_times: Cell::new(false),
         last_error: RefCell::default(),
     }
 }

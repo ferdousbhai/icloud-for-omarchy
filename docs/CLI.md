@@ -2377,7 +2377,7 @@ effect: read; works without the sign-in.
 
 #### `icloud calendar background` (hidden: for a timer or a service)
 
-Notify about events that start soon: what the icloud-calendar package's timer runs every minute
+Notify at the alerts of events: what the icloud-calendar package's timer runs every minute
 
 effect: write; needs the sign-in; --dry-run: echo.
 

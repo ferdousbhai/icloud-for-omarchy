@@ -145,11 +145,12 @@ enum Command {
         #[arg(value_name = "ID")]
         id: Option<String>,
     },
-    /// Notify about events that start soon: what the icloud-calendar package's timer runs every minute
+    /// Notify at the alerts of events: what the icloud-calendar package's timer runs every minute
     ///
-    /// Reads the next day's events from iCloud at most every ten minutes (or now, with --refresh), keeps them in
-    /// ~/.local/share/icloud-calendar/notify.json, and shows a desktop notification for each timed event ten minutes
-    /// before it starts, once. Clicking one opens the event in the window.
+    /// Reads the next week's events from iCloud at most every ten minutes (or now, with --refresh) and their alerts
+    /// every hour, keeps them in ~/.local/share/icloud-calendar/notify.json, and shows a desktop notification at each
+    /// alert, once: ten minutes before a timed event that has none, never for an all-day event that has none.
+    /// Clicking one opens the event in the window.
     ///
     /// JSON: {refreshed, refresh_error, notified: [{id, title, start}]}
     #[command(hide = true)]
@@ -581,6 +582,8 @@ impl Ctx {
     /// that fails keeps them, is said, and is tried again next minute, and what is due from them is still sent. A
     /// notification that could not be shown is tried again next minute.
     fn background(&self, refresh: bool) -> Outcome {
+        /// The most events whose alerts one run reads.
+        const ALERT_READS: usize = 40;
         let dir = notify::data_dir().ok_or_else(icloud_app::cli::no_data_dir)?;
         let file = |e: std::io::Error| other(e.to_string());
         let _lock = icloud_app::store::lock(&dir, ".lock").map_err(file)?;
@@ -589,7 +592,7 @@ impl Ctx {
         let mut refreshed = false;
         let mut refresh_error = None;
         if refresh || notify::stale(&state, now) {
-            match self.icloud.events(&notify::window(now)) {
+            match self.icloud.events(&notify::span(now)) {
                 Ok(events) => {
                     notify::refreshed(&mut state, &events, now);
                     refreshed = true;
@@ -604,11 +607,30 @@ impl Ctx {
                 }
             }
         }
+        // The events' own alerts, read as an event is first kept and again every hour, the soonest first and a few
+        // dozen a minute at most; a read that fails leaves an event as it was (a timed one notifies at ten minutes
+        // while it has none read) and is tried again in an hour.
+        if refresh_error.is_none() {
+            let mut stale = notify::alerts_to_read(&state, now);
+            stale.sort_by_key(|i| state.upcoming[*i].start);
+            for i in stale.into_iter().take(ALERT_READS) {
+                let kept = &mut state.upcoming[i];
+                match self.icloud.event(&kept.id) {
+                    Ok(detail) => kept.alerts = Some(detail.alarms.iter().map(|a| a.minutes_before).collect()),
+                    Err(e) => warning(&format!(
+                        "the alerts of \"{}\" could not be read ({})",
+                        kept.title,
+                        failure(e).message
+                    )),
+                }
+                kept.alerts_read = Some(now);
+            }
+        }
         let mut notified = Vec::new();
-        for due in notify::due(&state, notify::LEAD, now) {
+        for due in notify::due(&state, now) {
             match notify::send(&due.event, now) {
                 Ok(()) => {
-                    state.sent.insert(due.key.clone(), due.event.start);
+                    state.sent.insert(due.key.clone(), due.at);
                     notified.push(due.event);
                 }
                 Err(e) => warning(&format!("could not notify about \"{}\": {e}", due.event.title)),

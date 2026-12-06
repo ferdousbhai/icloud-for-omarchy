@@ -25,7 +25,7 @@ one Apple sign-in, published as one signed pacman repository.
   one, and export them as vCard.
 - **Calendar**: your iCloud calendars by day, week, month or a two-week
   agenda, events added, changed and deleted, each calendar shown or hidden,
-  and a desktop notification ten minutes before an event, window open or
+  and a desktop notification at each of an event's alerts, window open or
   not.
 - **iCloud Drive**: `~/iCloud Drive`, a folder kept in sync both ways. No
   app: use your file manager.
@@ -47,7 +47,7 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
 | [reminders/](reminders/README.md) | `icloud-reminders` | iCloud Reminders in GTK4 with Omarchy's current theme, and a systemd timer that notifies through Omarchy's notifications when a reminder falls due. |
 | [mail/](mail/README.md) | `icloud-mail` | iCloud Mail in GTK4 (`icloud mail open` starts it): mailboxes, conversations, reading, archiving, writing and sending; its commands are `icloud mail`, in the icloud package. |
 | [contacts/](contacts/README.md) | `icloud-contacts` | iCloud Contacts in GTK4: search, add, edit, delete and export as vCard (`icloud contacts`, in the icloud package, is its command line). |
-| [calendar/](calendar/README.md) | `icloud-calendar` | iCloud Calendar in GTK4 (`icloud calendar open` starts it): day, week, month and agenda, events added, changed and deleted, and a systemd timer that notifies ten minutes before an event. Its commands are in `icloud`. |
+| [calendar/](calendar/README.md) | `icloud-calendar` | iCloud Calendar in GTK4 (`icloud calendar open` starts it): day, week, month and agenda, events added, changed and deleted, and a systemd timer that notifies at each of an event's alerts. Its commands are in `icloud`. |
 | [drive/](drive/README.md) | `icloud-drive` | iCloud Drive as the folder `~/iCloud Drive`, synced both ways by a background service; `icloud drive start` turns it on. |
 | [session/](session/README.md), [sessiond/](sessiond/) | (in `icloud`) | The shared sign-in: the daemon and the sign-in window (sessiond/, built into the icloud package as `icloud-sessiond`), and the Rust client crate every app links (session/); `icloud auth` drives it. |
 

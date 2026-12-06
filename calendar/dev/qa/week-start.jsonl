@@ -1,0 +1,26 @@
+# Weeks start on the locale's day, in the views as in the month of the sidebar (GtkCalendar's, from the same glibc
+# data). QA runs in the C locale, whose weeks start on Sunday. week-start.args opens the Winter fair, the fake's
+# event on Monday 21 December 2026, so the window is at that day. Last, that day's "+N more".
+{"do":"wait","dialog":"Winter fair","timeout_ms":15000}
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":null}
+# The week of Monday 21 December is the one from Sunday the 20th, its first column that Sunday.
+{"do":"key","keys":"w"}
+{"do":"wait","role":"label","name":"20 Dec – 26 Dec 2026"}
+{"do":"wait","role":"button","name":"Sunday 20 December","visible":true}
+{"do":"wait","role":"button","name":"Saturday 26 December","visible":true}
+# The month of December 2026 starts its grid on Sunday 29 November, as the sidebar's does: a week from Monday would
+# start on the 30th, and the grid would have no 29 November.
+{"do":"key","keys":"m"}
+{"do":"wait","role":"label","name":"December 2026"}
+{"do":"wait","role":"button","name":"Sunday 29 November","visible":true}
+{"do":"wait","role":"button","name":"Saturday 9 January","visible":true}
+
+# A day with more events than its cell shows ends with "+N more", which opens that day.
+{"do":"wait","role":"button","name":"Winter fair","visible":true}
+{"do":"wait","role":"button","name":"Carol singing","visible":false}
+{"do":"click","role":"button","name":"+2 more"}
+{"do":"wait","role":"toggle-button","name":"Day","checked":true}
+{"do":"wait","role":"label","name":"Monday 21 December 2026"}
+{"do":"wait","role":"button","name":"Carol singing","visible":true}
+{"do":"quit"}

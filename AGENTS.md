@@ -150,8 +150,9 @@ Cargo workspace (`Cargo.toml`):
     each request is, the change least of all), `ids.rs` (an event is `<pGuid>/<guid>`, an occurrence
     `<pGuid>/<guid>~<start>`), `types.rs`, `time.rs` (days, times and lengths as typed, in this computer's zone, never
     a pinned one), `watch.rs` (`icloud calendar watch`: an event reaching a lead time, as JSON lines, state in memory),
-    `notify.rs` (the timer's `icloud calendar background`: notifications ten minutes before a timed event, its one
-    file `notify.json` under `~/.local/share/icloud-calendar`), `render.rs`, `cli.rs`. Nothing else is kept on disk.
+    `notify.rs` (the timer's `icloud calendar background`: notifications at an event's own alerts, ten minutes
+    before a timed event with none, its one file `notify.json` under `~/.local/share/icloud-calendar`), `render.rs`,
+    `cli.rs`. Nothing else is kept on disk.
     Repeating events are read-only on purpose. The window is `src/bin/app/` (`icloud-calendar-app`, feature `ui`,
     built like Reminders': `window.rs`, `views.rs` the month, week, day and agenda, `editor.rs` the event dialog),
     with `data/` (desktop entry, icon, timer), `dev/qa/` and `examples/fake_calendar.rs`, the fake QA runs on.

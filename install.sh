@@ -263,7 +263,7 @@ main() {
     start_timer icloud-reminders-background.timer "Reminder notifications" "checked every minute"
   fi
   if [[ " ${wanted[*]} " == *" icloud-calendar "* ]]; then
-    start_timer icloud-calendar-background.timer "Event notifications" "ten minutes before each event"
+    start_timer icloud-calendar-background.timer "Event notifications" "at each event's alerts"
   fi
 
   # The agent skill for `icloud`, which it carries, for the desktop user and

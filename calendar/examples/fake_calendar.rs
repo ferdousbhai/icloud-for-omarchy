@@ -79,6 +79,7 @@ fn all_day(cal: &str, guid: &str, title: &str, first: NaiveDate, days: u64, extr
 /// The seeded events by guid, around `today`.
 fn seed(today: NaiveDate) -> BTreeMap<String, Value> {
     let day = |n: i64| today + Duration::days(n);
+    let fixed = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
     let mut events = vec![
         timed(
             "home",
@@ -142,6 +143,12 @@ fn seed(today: NaiveDate) -> BTreeMap<String, Value> {
             json!({"readOnly": true}),
         ),
         all_day("home", "holiday", "Bank holiday", day(-5), 1, json!({})),
+        // On a day that does not move with today, a Monday: dev/qa/week-start.jsonl opens it and reads its week, and
+        // its five events (the standup's among them) are more than a month's day shows.
+        timed("family", "fair", "Winter fair", at(fixed, 11, 0), 120, json!({})),
+        timed("home", "school", "School concert", at(fixed, 14, 0), 60, json!({})),
+        timed("work", "retro", "Retrospective", at(fixed, 16, 30), 45, json!({})),
+        timed("family", "carols", "Carol singing", at(fixed, 19, 0), 90, json!({})),
     ];
     // The weekday standup, a repeating event: listed as its occurrences, each with a guid of its own.
     for n in -21..=42 {

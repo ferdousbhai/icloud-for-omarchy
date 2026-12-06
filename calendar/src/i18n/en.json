@@ -90,5 +90,5 @@
     "one": "{n} minute before",
     "other": "{n} minutes before"
   },
-  "{} more": "{} more"
+  "+{} more": "+{} more"
 }

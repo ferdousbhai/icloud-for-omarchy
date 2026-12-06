@@ -1,5 +1,5 @@
 [Unit]
-Description=Check iCloud Calendar for events that start soon, every minute
+Description=Check iCloud Calendar for alerts that are due, every minute
 Documentation=https://github.com/ferdousbhai/icloud-for-omarchy/tree/main/calendar#notifications
 
 [Timer]

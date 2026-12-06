@@ -1091,8 +1091,8 @@ fn open_starts_the_window_at_the_event_where_it_is_installed() {
     );
 }
 
-/// `background`, the timer's: a notification for each timed event ten minutes before it starts, once, clicked to
-/// open it; the events read from iCloud at most every ten minutes, and kept on this computer for that.
+/// `background`, the timer's: a notification for each event at its alerts (the fake's are 30 minutes before), once,
+/// clicked to open it; the events read from iCloud at most every ten minutes, and kept on this computer for that.
 #[test]
 fn background_notifies_once_of_an_event_about_to_start() {
     let env = start();
@@ -1156,6 +1156,90 @@ fn background_notifies_once_of_an_event_about_to_start() {
     // And --dry-run does nothing.
     let v = env.json(&["background", "--dry-run"]);
     assert_eq!(v["data"]["dry_run"], true, "{v}");
+}
+
+/// `background` notifies at each alert an event has in iCloud: ten minutes before only a timed event with none, and
+/// an all-day event only at an alert of its own.
+#[test]
+fn background_follows_each_events_own_alerts() {
+    let env = start();
+    let now = chrono::Utc::now();
+    let minute =
+        |t: chrono::DateTime<chrono::Utc>| t - chrono::Duration::seconds(i64::from(chrono::Timelike::second(&t)));
+    let before =
+        |minutes: i64| json!({"before": true, "weeks": 0, "days": 0, "hours": 0, "minutes": minutes, "seconds": 0});
+    // No alert: ten minutes before.
+    env.add(
+        "plain",
+        "Plain",
+        minute(now) + chrono::Duration::minutes(6),
+        json!({"_alarms": []}),
+    );
+    // An hour before, reached ten minutes ago.
+    env.add(
+        "hour",
+        "Hour ahead",
+        minute(now) + chrono::Duration::minutes(50),
+        json!({"_alarms": [before(60)]}),
+    );
+    // Five minutes before, three minutes away: not yet, and not at ten minutes either.
+    env.add(
+        "five",
+        "Five ahead",
+        minute(now) + chrono::Duration::minutes(8),
+        json!({"_alarms": [before(5)]}),
+    );
+    // All day tomorrow (UTC here): one with an alert reached a minute ago, one with none.
+    let tomorrow = now.date_naive() + chrono::Days::new(1);
+    let day = |d: chrono::NaiveDate| {
+        use chrono::Datelike;
+        json!([
+            d.format("%Y%m%d").to_string().parse::<u32>().unwrap(),
+            d.year(),
+            d.month(),
+            d.day(),
+            0,
+            0,
+            0
+        ])
+    };
+    let midnight = tomorrow.and_hms_opt(0, 0, 0).unwrap().and_utc();
+    let until = (midnight - now).num_minutes() + 1;
+    for (guid, title, alarms) in [
+        ("fair", "Fair", json!([before(until)])),
+        ("holiday", "Holiday", json!([])),
+    ] {
+        let e = fake::event(
+            guid,
+            title,
+            day(tomorrow),
+            day(tomorrow + chrono::Days::new(1)),
+            json!({"allDay": true, "tz": null, "_alarms": alarms}),
+        );
+        env.fake.events.lock().unwrap().insert(guid.into(), e);
+    }
+    let v = env.json(&["background"]);
+    let mut ids: Vec<&str> = v["data"]["notified"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["home/fair", "home/hour", "home/plain"], "{v}");
+    let sent = std::fs::read_to_string(env.path("notified.log")).unwrap();
+    assert!(sent.contains("Fair\ttomorrow · all day · Home"), "{sent}");
+    // The alerts were read once each; the next minute reads none again, and sends nothing twice.
+    let details = |env: &Env| {
+        env.requests("GET")
+            .iter()
+            .filter(|r| r.path.starts_with("/ca/eventdetail"))
+            .count()
+    };
+    let read = details(&env);
+    let v = env.json(&["background"]);
+    assert_eq!(v["data"]["notified"], json!([]), "{v}");
+    assert_eq!(details(&env), read);
 }
 
 #[test]

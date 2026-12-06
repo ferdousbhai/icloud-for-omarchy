@@ -396,7 +396,9 @@ Ids: a calendar's `id` from `calendar list`; an event is `<calendar>/<event>`
   title, text, event, start, end, minutes_before}`. `open [ID]` opens the
   Calendar window at the event (icloud.com's Calendar in the browser where
   the icloud-calendar package is not installed): only when the user asks to
-  see it. That package's timer notifies ten minutes before each timed event.
+  see it. That package's timer notifies at each alert an event has (ten
+  minutes before a timed event with none; an all-day event without one
+  never).
 
 Limits:
 - Missing: repeating events cannot be added, changed or deleted
@@ -405,7 +407,7 @@ Limits:
   shown, not set (an event added here has none); calendars cannot be made,
   renamed or deleted; an event cannot move to another calendar; an event's
   time zone is always this computer's.
-- Saved: only the notifier's coming day of events and what it notified
+- Saved: only the notifier's coming week of events, their alerts and what it notified
   (`~/.local/share/icloud-calendar/notify.json`) and the window's view.
   Every command asks iCloud then, so nothing works offline, and `watch`
   keeps the coming day only in memory.

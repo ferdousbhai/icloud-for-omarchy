@@ -1,74 +1,114 @@
-//! Desktop notifications for events about to start, through Omarchy's own `omarchy-notification-send` (its look,
-//! its glyph; a click opens the event in the Calendar window). `icloud calendar background`, run every minute by the
+//! Desktop notifications at an event's alerts, through Omarchy's own `omarchy-notification-send` (its look, its
+//! glyph; a click opens the event in the Calendar window). `icloud calendar background`, run every minute by the
 //! icloud-calendar package's user timer whether the window is open or not, sends what is due.
 //! (From Cloud Calendar v0.5.0 `crates/cloud-calendar-api/src/notify.rs`, its iCloud half, without the bar.)
 //!
-//! The next day's timed events are kept in `notify.json` under `~/.local/share/icloud-calendar` and read again from
-//! iCloud every [`REFRESH`], so the timer does not ask iCloud every minute; what was sent is remembered there so
-//! nothing is sent twice, and forgotten a day after the event started. An event notifies [`LEAD`] minutes before it
-//! starts, once; one already started never does, so a computer that slept through the moment says nothing late. All-day
-//! events are not notified. The alarms an event has in iCloud are not read here (`icloud calendar show` lists them):
-//! every timed event of every calendar notifies at the same lead.
+//! An event notifies at each alert it has in iCloud (`/ca/eventdetail`'s alarms: so many minutes before its start,
+//! or after it; an all-day event's start is its day's local midnight, so "9:00 the day before" is 15 hours before
+//! it). A timed event with no alert notifies [`LEAD`] minutes before it starts; an all-day event with none never
+//! does. Alerts are read once an event is among those kept, and again every [`ALERTS_REFRESH`]; a timed event whose
+//! alerts could not be read yet notifies at [`LEAD`].
+//!
+//! The events of the next [`LOOKAHEAD`] are kept in `notify.json` under `~/.local/share/icloud-calendar` and read
+//! again from iCloud every [`REFRESH`], so the timer does not ask iCloud every minute; what was sent is remembered
+//! there so nothing is sent twice, and forgotten a day after it was due. An alert notifies once, from its moment
+//! until the event starts (one at or after the start, for [`LATE`] after its moment): a computer that slept through
+//! it says it on waking if the event is still to come, and never once it has begun. An alert set more than
+//! [`LOOKAHEAD`] before its event is not notified.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::types::{Event, Range};
-use crate::watch::{self, Upcoming};
+use crate::types::{Event, Range, Time};
 
 /// The app's one name: its data directory, and the package that runs the timer.
 pub const APP: &str = "icloud-calendar";
-/// How long before an event starts it notifies, in minutes.
-pub const LEAD: u32 = watch::DEFAULT_LEAD;
-/// How long the day of events kept is trusted.
+/// How long before a timed event with no alert it notifies, in minutes.
+pub const LEAD: i64 = 10;
+/// How long the events kept are trusted.
 pub const REFRESH: chrono::Duration = chrono::Duration::minutes(10);
-/// How far ahead events are read.
-const LOOKAHEAD: chrono::Duration = chrono::Duration::hours(24);
-/// How long a sent notification is remembered after its event started.
+/// How long an event's alerts, once read, are trusted.
+pub const ALERTS_REFRESH: chrono::Duration = chrono::Duration::hours(1);
+/// How far ahead events are read: the earliest alert that is notified.
+pub const LOOKAHEAD: chrono::Duration = chrono::Duration::days(7);
+/// How long an alert at or after an event's start may still be shown, for a computer that was asleep.
+pub const LATE: chrono::Duration = chrono::Duration::minutes(5);
+/// How long a sent notification is remembered after it was due.
 const FORGET: chrono::Duration = chrono::Duration::hours(24);
+/// How far back events are read: the latest alert after a start that is notified.
+const BEHIND: chrono::Duration = chrono::Duration::hours(24);
 const GLYPH: &str = "󰃭";
 const APP_NAME: &str = "Calendar";
 
-/// An event kept for notifying: what [`Upcoming`] holds, as written to `notify.json`.
+/// An event kept for notifying, as written to `notify.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Kept {
     pub id: String,
     pub title: String,
+    /// The start: an all-day event's local midnight.
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
+    #[serde(default)]
+    pub all_day: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
     pub calendar: String,
+    /// The alerts, in minutes before the start (after it when negative); none until they were read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerts: Option<Vec<i64>>,
+    /// When the alerts were read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerts_read: Option<DateTime<Utc>>,
 }
 
-impl From<Upcoming> for Kept {
-    fn from(u: Upcoming) -> Self {
-        Self {
-            id: u.id,
-            title: u.title,
-            start: u.start,
-            end: u.end,
-            location: u.location,
-            calendar: u.calendar,
+impl Kept {
+    fn of(e: &Event) -> Kept {
+        Kept {
+            id: e.id.clone(),
+            title: e.title.clone(),
+            start: e.start.instant(),
+            end: e.end.instant(),
+            all_day: e.all_day || matches!(e.start, Time::Date(_)),
+            location: e.location.clone(),
+            calendar: e.calendar.clone(),
+            alerts: None,
+            alerts_read: None,
         }
+    }
+
+    /// The minutes before its start it notifies at: its alerts; else ten minutes for a timed event, and never for an
+    /// all-day one.
+    pub fn leads(&self) -> Vec<i64> {
+        match &self.alerts {
+            Some(alerts) if !alerts.is_empty() => alerts.clone(),
+            _ if self.all_day => Vec::new(),
+            _ => vec![LEAD],
+        }
+    }
+
+    /// Whether its alerts are to be read (again) at `now`.
+    pub fn alerts_stale(&self, now: DateTime<Utc>) -> bool {
+        self.alerts_read.is_none_or(|t| now - t >= ALERTS_REFRESH || t > now)
+    }
+
+    /// The last moment one of its notifications may still be shown.
+    fn last_moment(&self) -> DateTime<Utc> {
+        self.leads()
+            .iter()
+            .map(|lead| window(self, *lead).1)
+            .max()
+            .unwrap_or(self.start)
     }
 }
 
-impl From<&Kept> for Upcoming {
-    fn from(k: &Kept) -> Self {
-        Self {
-            id: k.id.clone(),
-            title: k.title.clone(),
-            start: k.start,
-            end: k.end,
-            location: k.location.clone(),
-            calendar: k.calendar.clone(),
-        }
-    }
+/// When an alert `lead` minutes before `e` starts is due, and until when it may be shown.
+fn window(e: &Kept, lead: i64) -> (DateTime<Utc>, DateTime<Utc>) {
+    let at = e.start - chrono::Duration::minutes(lead);
+    (at, if at < e.start { e.start } else { at + LATE })
 }
 
 /// What `notify.json` holds.
@@ -79,20 +119,23 @@ pub struct State {
     pub fetched_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub upcoming: Vec<Kept>,
-    /// Sent notifications by [`key`], with the event's start.
+    /// Sent notifications by [`key`], with when they were due.
     #[serde(default)]
     pub sent: BTreeMap<String, DateTime<Utc>>,
 }
 
-/// One notification: an event and the lead it fires at, under its key.
+/// One notification: an event and the alert it is for, under its key.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Due {
     pub event: Kept,
+    /// Minutes before the start.
+    pub lead: i64,
+    pub at: DateTime<Utc>,
     pub key: String,
 }
 
-/// The key a notification is remembered by: the event, its start and the lead, so a moved event notifies again.
-pub fn key(e: &Kept, lead: u32) -> String {
+/// The key a notification is remembered by: the event, its start and the alert, so a moved event notifies again.
+pub fn key(e: &Kept, lead: i64) -> String {
     format!("{}|{}|{lead}", e.id, e.start.timestamp())
 }
 
@@ -101,41 +144,112 @@ pub fn stale(state: &State, now: DateTime<Utc>) -> bool {
     state.fetched_at.is_none_or(|t| now - t >= REFRESH || t > now)
 }
 
-/// The window read from iCloud at `now`.
-pub fn window(now: DateTime<Utc>) -> Range {
+/// The span read from iCloud at `now`: what started up to a day ago (an alert after a start), to a week ahead.
+pub fn span(now: DateTime<Utc>) -> Range {
     Range {
-        start: now - chrono::Duration::minutes(1),
+        start: now - BEHIND,
         end: now + LOOKAHEAD,
     }
 }
 
-/// Takes a fresh read of `events` into `state` at `now`.
+/// Takes a fresh read of `events` into `state` at `now`: the events whose notifications are not all over, each with
+/// the alerts it had when they were last read, where it had them at the same start.
 pub fn refreshed(state: &mut State, events: &[Event], now: DateTime<Utc>) {
-    state.upcoming = watch::upcoming(events).into_iter().map(Kept::from).collect();
+    let before: BTreeMap<(String, DateTime<Utc>), Kept> =
+        state.upcoming.drain(..).map(|k| ((k.id.clone(), k.start), k)).collect();
+    state.upcoming = events
+        .iter()
+        .map(|e| {
+            let mut kept = Kept::of(e);
+            if let Some(was) = before.get(&(kept.id.clone(), kept.start)) {
+                kept.alerts = was.alerts.clone();
+                kept.alerts_read = was.alerts_read;
+            }
+            kept
+        })
+        .filter(|k| k.alerts.is_none() || k.last_moment() > now)
+        .collect();
     state.fetched_at = Some(now);
 }
 
-/// What is due at `now`, soonest first: each event that has not started, whose lead has been reached, and that was
-/// not sent at this start before.
-pub fn due(state: &State, lead: u32, now: DateTime<Utc>) -> Vec<Due> {
-    let mut out: Vec<Due> = state
+/// The events whose alerts are to be read at `now`, by their place in `state.upcoming`.
+pub fn alerts_to_read(state: &State, now: DateTime<Utc>) -> Vec<usize> {
+    state
         .upcoming
         .iter()
-        .filter(|e| e.start > now && e.start - chrono::Duration::minutes(i64::from(lead)) <= now)
-        .map(|e| Due {
-            event: e.clone(),
-            key: key(e, lead),
-        })
-        .filter(|d| !state.sent.contains_key(&d.key))
-        .collect();
-    out.sort_by(|a, b| (a.event.start, &a.event.title).cmp(&(b.event.start, &b.event.title)));
+        .enumerate()
+        .filter(|(_, k)| k.alerts_stale(now))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// What is due at `now`, the earliest first: each alert whose moment has come and that may still be shown, and that
+/// was not sent for this event at this start before.
+pub fn due(state: &State, now: DateTime<Utc>) -> Vec<Due> {
+    let mut out: Vec<Due> = Vec::new();
+    for e in &state.upcoming {
+        let mut leads = e.leads();
+        leads.sort_unstable();
+        leads.dedup();
+        for lead in leads {
+            let (at, until) = window(e, lead);
+            let key = key(e, lead);
+            if at <= now && now < until && !state.sent.contains_key(&key) {
+                out.push(Due {
+                    event: e.clone(),
+                    lead,
+                    at,
+                    key,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| (a.at, a.event.start, &a.event.title).cmp(&(b.at, b.event.start, &b.event.title)));
     out
 }
 
-/// Forgets what is long over: events that started, and sent keys a day after their event started.
+/// Forgets what is over: events none of whose notifications may still be shown, and sent keys a day after they were
+/// due.
 pub fn tidy(state: &mut State, now: DateTime<Utc>) {
-    state.upcoming.retain(|e| e.start > now);
-    state.sent.retain(|_, start| *start + FORGET > now);
+    state.upcoming.retain(|e| e.last_moment() > now);
+    state.sent.retain(|_, at| *at + FORGET > now);
+}
+
+/// What a notification says under the title: when the event is, against `now` ("in 10 min · 14:00–15:00", "tomorrow
+/// · all day"), then its place and its calendar. Clock times are local.
+pub fn body(e: &Kept, now: DateTime<Utc>) -> String {
+    let (start, end) = (e.start.with_timezone(&Local), e.end.with_timezone(&Local));
+    let today = now.with_timezone(&Local).date_naive();
+    let day = |d: chrono::NaiveDate| match (d - today).num_days() {
+        0 => "today".to_string(),
+        1 => "tomorrow".to_string(),
+        -1 => "yesterday".to_string(),
+        _ => d.format("%a %-d %b").to_string(),
+    };
+    let mut parts = Vec::new();
+    if e.all_day {
+        parts.push(day(start.date_naive()));
+        parts.push("all day".to_string());
+    } else {
+        let secs = (e.start - now).num_seconds();
+        if secs <= 60 && secs > -60 {
+            parts.push("starting now".to_string());
+        } else if secs < 0 {
+            parts.push(format!("started {} min ago", (-secs) / 60));
+        } else if secs <= 3600 {
+            parts.push(format!("in {} min", (secs + 59) / 60));
+        } else {
+            parts.push(day(start.date_naive()));
+        }
+        parts.push(format!("{}–{}", start.format("%H:%M"), end.format("%H:%M")));
+    }
+    if let Some(l) = &e.location {
+        parts.push(l.clone());
+    }
+    if !e.calendar.is_empty() {
+        parts.push(e.calendar.clone());
+    }
+    parts.join(" · ")
 }
 
 /// `notify.json` in `dir`.
@@ -161,7 +275,7 @@ pub fn save(dir: &Path, state: &State) -> std::io::Result<()> {
 /// it in /usr/bin, and the systemd user manager that runs the timer has Omarchy's `PATH`); clicking it runs
 /// `icloud calendar open <id>`, which shows the event in the window. The ID is one argument, never read by a shell.
 pub fn send(e: &Kept, now: DateTime<Utc>) -> Result<(), String> {
-    let body = watch::body(&Upcoming::from(e), now);
+    let body = body(e, now);
     let status = Command::new("omarchy-notification-send")
         .args(["--app-name", APP_NAME, "-g", GLYPH, "-u", "normal"])
         .args([positional(&e.title), positional(&body)])
@@ -196,61 +310,144 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 10, 9, h, m, 0).unwrap()
     }
 
-    fn kept(id: &str, h: u32, m: u32) -> Kept {
+    fn kept(id: &str, h: u32, m: u32, alerts: Option<Vec<i64>>) -> Kept {
         Kept {
             id: id.into(),
             title: id.into(),
             start: at(h, m),
             end: at(h, m) + chrono::Duration::hours(1),
+            all_day: false,
             location: None,
             calendar: "Home".into(),
+            alerts,
+            alerts_read: Some(at(0, 0)),
         }
     }
 
-    #[test]
-    fn an_event_notifies_once_at_its_lead_and_never_once_started() {
-        let mut state = State {
+    fn all_day(id: &str, alerts: Option<Vec<i64>>) -> Kept {
+        // The day after `at`'s: its start at midnight.
+        Kept {
+            start: Utc.with_ymd_and_hms(2026, 10, 10, 0, 0, 0).unwrap(),
+            end: Utc.with_ymd_and_hms(2026, 10, 11, 0, 0, 0).unwrap(),
+            all_day: true,
+            ..kept(id, 0, 0, alerts)
+        }
+    }
+
+    fn state(upcoming: Vec<Kept>) -> State {
+        State {
             fetched_at: Some(at(9, 0)),
-            upcoming: vec![kept("home/a", 10, 0), kept("home/b", 12, 0)],
+            upcoming,
             ..State::default()
-        };
-        assert!(due(&state, 10, at(9, 49)).is_empty());
-        let now = due(&state, 10, at(9, 50));
-        assert_eq!(now.len(), 1);
-        assert_eq!(now[0].event.id, "home/a");
-        state.sent.insert(now[0].key.clone(), now[0].event.start);
-        assert!(due(&state, 10, at(9, 55)).is_empty(), "once");
+        }
+    }
+
+    fn sent(state: &mut State, now: DateTime<Utc>) -> Vec<(String, i64)> {
+        let due = due(state, now);
+        for d in &due {
+            state.sent.insert(d.key.clone(), d.at);
+        }
+        due.into_iter().map(|d| (d.event.id, d.lead)).collect()
+    }
+
+    #[test]
+    fn an_event_with_no_alert_notifies_once_ten_minutes_before_and_never_once_started() {
+        let mut s = state(vec![kept("home/a", 10, 0, Some(vec![])), kept("home/b", 12, 0, None)]);
+        assert!(sent(&mut s, at(9, 49)).is_empty());
+        assert_eq!(sent(&mut s, at(9, 50)), [("home/a".to_string(), 10)]);
+        assert!(sent(&mut s, at(9, 55)).is_empty(), "once");
+        // Alerts not read yet: ten minutes too.
+        assert_eq!(sent(&mut s, at(11, 51)), [("home/b".to_string(), 10)]);
         // Slept through it: an event that started says nothing.
-        let fresh = State {
-            upcoming: vec![kept("home/a", 10, 0)],
-            ..State::default()
-        };
-        assert!(due(&fresh, 10, at(10, 0)).is_empty());
+        let mut fresh = state(vec![kept("home/a", 10, 0, Some(vec![]))]);
+        assert!(sent(&mut fresh, at(10, 0)).is_empty());
+    }
+
+    #[test]
+    fn an_event_notifies_at_each_of_its_alerts_and_not_at_ten_minutes() {
+        let mut s = state(vec![kept("home/a", 12, 0, Some(vec![60, 5, 0, -15]))]);
+        assert!(sent(&mut s, at(10, 59)).is_empty());
+        assert_eq!(sent(&mut s, at(11, 0)), [("home/a".to_string(), 60)]);
+        assert!(
+            sent(&mut s, at(11, 50)).is_empty(),
+            "no ten-minute notification beside its alerts"
+        );
+        assert_eq!(sent(&mut s, at(11, 55)), [("home/a".to_string(), 5)]);
+        assert_eq!(sent(&mut s, at(12, 0)), [("home/a".to_string(), 0)]);
+        assert_eq!(sent(&mut s, at(12, 16)), [("home/a".to_string(), -15)]);
+        // An alert after the start is late by more than five minutes: said no more.
+        let mut late = state(vec![kept("home/a", 12, 0, Some(vec![-15]))]);
+        assert!(sent(&mut late, at(12, 21)).is_empty());
+        // One missed before the start is said on waking, while the event is still to come.
+        let mut woke = state(vec![kept("home/a", 12, 0, Some(vec![60]))]);
+        assert_eq!(sent(&mut woke, at(11, 40)), [("home/a".to_string(), 60)]);
+    }
+
+    #[test]
+    fn an_all_day_event_notifies_only_at_its_own_alerts() {
+        // 9:00 the day before (UTC here): 15 hours before midnight.
+        let mut s = state(vec![
+            all_day("home/trip", Some(vec![900])),
+            all_day("home/holiday", Some(vec![])),
+            all_day("home/fair", None),
+        ]);
+        assert!(sent(&mut s, at(8, 59)).is_empty());
+        assert_eq!(sent(&mut s, at(9, 0)), [("home/trip".to_string(), 900)]);
+        assert!(
+            sent(&mut s, at(23, 59)).is_empty(),
+            "none for an all-day event without an alert"
+        );
     }
 
     #[test]
     fn a_moved_event_notifies_again_and_old_keys_are_forgotten() {
-        let mut state = State {
-            upcoming: vec![kept("home/a", 10, 0)],
-            ..State::default()
+        let mut s = state(vec![kept("home/a", 10, 0, Some(vec![]))]);
+        assert_eq!(sent(&mut s, at(9, 52)).len(), 1);
+        s.upcoming = vec![kept("home/a", 11, 0, Some(vec![]))];
+        assert_eq!(sent(&mut s, at(10, 51)).len(), 1);
+        tidy(&mut s, at(11, 1) + FORGET);
+        assert!(s.sent.is_empty());
+        assert!(s.upcoming.is_empty());
+    }
+
+    #[test]
+    fn a_fresh_read_keeps_the_alerts_read_and_drops_what_is_over() {
+        let ev = |id: &str, h: u32| Event {
+            id: id.into(),
+            calendar_id: "home".into(),
+            calendar: "Home".into(),
+            color: None,
+            title: id.into(),
+            start: Time::At(at(h, 0)),
+            end: Time::At(at(h, 0) + chrono::Duration::hours(1)),
+            all_day: false,
+            location: None,
+            notes: None,
+            recurring: false,
         };
-        let first = due(&state, 10, at(9, 52));
-        state.sent.insert(first[0].key.clone(), first[0].event.start);
-        state.upcoming = vec![kept("home/a", 11, 0)];
-        assert_eq!(due(&state, 10, at(10, 51)).len(), 1);
-        tidy(&mut state, at(10, 1) + FORGET);
-        assert!(state.sent.is_empty());
-        assert!(state.upcoming.is_empty());
+        let mut s = state(vec![kept("home/a", 12, 0, Some(vec![30]))]);
+        refreshed(
+            &mut s,
+            &[ev("home/a", 12), ev("home/b", 13), ev("home/old", 8)],
+            at(9, 0),
+        );
+        let ids: Vec<_> = s.upcoming.iter().map(|k| (k.id.as_str(), k.alerts.clone())).collect();
+        // `old` has no alert read yet: kept until they are, then dropped by `tidy`.
+        assert_eq!(ids, [("home/a", Some(vec![30])), ("home/b", None), ("home/old", None)]);
+        assert_eq!(alerts_to_read(&s, at(0, 30)), [1, 2]);
+        assert_eq!(alerts_to_read(&s, at(1, 0)), [0, 1, 2], "an hour on, read again");
+        tidy(&mut s, at(9, 0));
+        assert_eq!(s.upcoming.len(), 2);
     }
 
     #[test]
     fn the_kept_events_are_read_again_after_ten_minutes() {
-        let mut state = State::default();
-        assert!(stale(&state, at(9, 0)));
-        refreshed(&mut state, &[], at(9, 0));
-        assert!(!stale(&state, at(9, 9)));
-        assert!(stale(&state, at(9, 10)));
-        assert!(stale(&state, at(8, 0)), "a clock set back");
+        let mut s = State::default();
+        assert!(stale(&s, at(9, 0)));
+        refreshed(&mut s, &[], at(9, 0));
+        assert!(!stale(&s, at(9, 9)));
+        assert!(stale(&s, at(9, 10)));
+        assert!(stale(&s, at(8, 0)), "a clock set back");
     }
 
     #[test]

@@ -1,13 +1,14 @@
 [Unit]
-Description=Notify about iCloud Calendar events that start soon (icloud-calendar)
+Description=Notify at the alerts of iCloud Calendar events (icloud-calendar)
 Documentation=https://github.com/ferdousbhai/icloud-for-omarchy/tree/main/calendar#notifications
 
 [Service]
 Type=oneshot
-# Reads the next day's events from iCloud when the ones kept are ten minutes old (a failed read keeps them, and is
-# said), then shows a notification for each timed event ten minutes before it starts. Between reads it reads only
-# its own file. --styled: text even though the journal is not a terminal (nothing when there is nothing to notify
-# about), instead of a JSON envelope a minute.
+# Reads the next week's events from iCloud when the ones kept are ten minutes old, and their alerts every hour (a
+# failed read keeps what was read, and is said), then shows a notification at each alert whose moment has come
+# (ten minutes before a timed event with none). Between reads it reads only its own file. --styled: text even
+# though the journal is not a terminal (nothing when there is nothing to notify about), instead of a JSON envelope
+# a minute.
 ExecStart=/usr/bin/icloud calendar background --styled
 TimeoutStartSec=2min
 Nice=10

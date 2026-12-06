@@ -1223,6 +1223,7 @@ dependencies = [
  "icloud-app",
  "icloud-app-ui",
  "icloud-session",
+ "libc",
  "omui",
  "serde",
  "serde_json",
