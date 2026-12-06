@@ -60,6 +60,7 @@ enum App {
     Notes(icloud_notes::command::Cli),
     Reminders(icloud_reminders::cli::Cli),
     Drive(icloud_drive::cli::Cli),
+    Photos(icloud_photos::cli::Cli),
     /// Open any item by one argument: the app's name, a colon, and the id as a command printed it
     ///
     /// Examples:
@@ -244,13 +245,14 @@ fn run(argv: Vec<OsString>) -> u8 {
         App::Notes(cli) => icloud_notes::command::run(cli, mode),
         App::Reminders(cli) => icloud_reminders::cli::run(cli, mode),
         App::Drive(cli) => icloud_drive::cli::run(cli, mode),
+        App::Photos(cli) => icloud_photos::cli::run(cli, mode),
         App::Open { reference } => open(&reference, &argv, mode),
         App::Schema { path, markdown } => print_schema(&root, path.as_deref(), markdown, mode),
     }
 }
 
 /// The apps `icloud open <app>:<id>` hands an id to, as `icloud <app> open <id>`.
-const OPENS: &[&str] = &["mail", "calendar", "contacts", "notes", "reminders", "drive"];
+const OPENS: &[&str] = &["mail", "calendar", "contacts", "notes", "reminders", "drive", "photos"];
 
 /// `icloud open <app>:<id>`: runs `icloud <app> open <id>`, with the same output flags.
 fn open(reference: &str, argv: &[OsString], mode: Mode) -> u8 {

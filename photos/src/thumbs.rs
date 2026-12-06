@@ -828,7 +828,7 @@ pub enum Priority {
 
 type Notify = Box<dyn Fn(Event) + Send + Sync>;
 
-/// Download threads the app and `icloud-photos download` run.
+/// Download threads the app and `icloud photos export` run.
 pub const DOWNLOAD_WORKERS: usize = 4;
 
 /// The most `Now` jobs kept queued: beyond it the oldest thumbnail request

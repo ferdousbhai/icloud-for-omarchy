@@ -7,6 +7,7 @@ mod contacts;
 mod drive;
 mod mail;
 mod notes;
+mod photos;
 mod reminders;
 mod top;
 
@@ -21,5 +22,6 @@ pub static APPS: &[App] = &[
     notes::APP,
     reminders::APP,
     drive::APP,
+    photos::APP,
     top::APP,
 ];

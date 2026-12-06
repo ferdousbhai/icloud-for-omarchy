@@ -28,7 +28,7 @@ app/ui/*                                  app-ui notes photos findmy reminders c
 sessiond/*                                sessiond cli  # the `icloud` crate builds the daemon and the sign-in window from it, and runs `icloud auth`
 notes-sync/*                              notes-sync
 notes/*                                   notes cli qa-notes
-photos/*                                  photos qa-photos
+photos/*                                  photos cli qa-photos
 findmy/*                                  findmy qa-findmy
 drive/*                                   drive cli
 reminders/*                               reminders cli qa-reminders

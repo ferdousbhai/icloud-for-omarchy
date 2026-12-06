@@ -1,4 +1,4 @@
-//! `icloud-photos search --like` asks Recall, the owner's local search by
+//! `icloud photos search --like` asks Recall, the owner's local search by
 //! meaning, where it is installed and running, which of the cached previews
 //! look like some words. This crate downloads and loads no model: Recall
 //! does the seeing.

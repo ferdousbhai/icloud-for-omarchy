@@ -2,6 +2,7 @@
 
 pub mod bplist;
 pub mod catalog;
+pub mod cli;
 pub mod cloudkit;
 pub mod config;
 pub mod crash;

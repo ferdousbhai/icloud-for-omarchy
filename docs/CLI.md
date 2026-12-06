@@ -3292,6 +3292,282 @@ effect: write; needs the sign-in; --dry-run: echo.
 - data: `nothing: syncs every half minute until stopped (the service)`
 - errors: `bad_response`, `error`, `folder_missing`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
 
+### icloud photos
+
+#### `icloud photos status`
+
+Sign-in state, where things live, catalog counts and the last sync
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `{signed_in, sign_in_error, mock, catalog, catalog_exists, assets, albums, downloaded, last_sync, last_sync_unix, incremental_sync_ready, library_dir, cache_dir, settings, download_mode, left}; signed out, the same and exit 1`
+- errors: `error`, `io`, `left_icloud`, `photos_unavailable`, `usage`
+
+#### `icloud photos sync`
+
+Bring the catalog up to date (incremental, falling back to a full listing)
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--full` | boolean |  | List the whole library even when an incremental sync is possible |
+| `--dry-run` | boolean |  | Say what would be done, and do nothing |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `{mode ("full", "incremental"), assets, removed, albums, fell_back}`
+- errors: `bad_response`, `error`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `offline`, `photos_unavailable`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud photos album list`
+
+Albums in the catalog: id, name, photo count
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--limit` | integer | `500` | At most N albums on this page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `[{id, name, count}]`
+- meta: `{next_page_token?}`
+- errors: `error`, `io`, `left_icloud`, `photos_unavailable`, `usage`
+
+#### `icloud photos list`
+
+Photos and videos in the catalog, newest first
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--album` | string |  | Only this album (an id from `album list`) |
+| `--since` | integer |  | Only items taken at or after DATE (YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS[Z], UTC, or Unix seconds) |
+| `--limit` | integer | `500` | At most N items on this page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--kind` | photo \| video \| live \| screenshot |  | Only this kind |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `[{id, filename, created, created_unix, kind ("photo", "video", "live", "screenshot"), size, width, height, local_path, live_path, thumb_path, favorite, duration | null, title | null, caption | null, keywords: [word], latitude | null, longitude | null}]`
+- meta: `{next_page_token?, warning?}`
+- errors: `error`, `io`, `left_icloud`, `not_found`, `photos_unavailable`, `usage`
+
+#### `icloud photos search`
+
+Find photos and videos in the catalog by what iCloud says of them, newest first
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `WORDS` | string, repeatable |  | Words to find in the file name, title, caption or keywords |
+| `--album` | string |  | Only this album: an id from `album list`, or its name |
+| `--since` | integer |  | Only items taken at or after DATE (YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS[Z], UTC, or Unix seconds) |
+| `--before` | integer |  | Only items taken before DATE (a day alone: before that day began) |
+| `--kind` | photo \| video \| live \| screenshot |  | Only this kind |
+| `--favorite` | boolean |  | Only favourites |
+| `--near` | string |  | Only items taken within --radius of this point, in degrees (38.72,-9.14), or of the place of this name ("Ubud, Bali"), which Lastbook looks up |
+| `--radius` | number | `10` | How far from --near, in kilometres |
+| `--like` | string |  | Only the items whose preview looks most like these words, the best first (asks Recall) |
+| `--limit` | integer |  | At most N items on this page (20 with --like, else 500) |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `[item], as photos.list gives them, with distance_km (--near) and score (--like)`
+- meta: `{next_page_token?, warning?}`
+- errors: `error`, `io`, `left_icloud`, `not_found`, `photos_unavailable`, `place_names_unavailable`, `recall_unavailable`, `usage`
+
+#### `icloud photos previews`
+
+Fetch the previews the cache lacks, so that `search --like` covers every item
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--limit` | integer |  | At most N previews, the newest items first |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `{fetched, failed, missing, remaining, covered, total}; exit 1 with the data when some failed`
+- errors: `bad_response`, `error`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `offline`, `photos_unavailable`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud photos show`
+
+Everything the catalog knows about one item
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | The item, by the id list gives |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `everything the catalog knows of the item: as in photos.list, and more`
+- errors: `error`, `io`, `left_icloud`, `not_found`, `photos_unavailable`, `usage`
+
+#### `icloud photos export`
+
+Download originals (and a Live Photo's video) into the library folder, or export them
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `IDS` | string, repeatable |  | The items, by the ids list gives |
+| `--all` | boolean |  | Every original, or Live Photo video, not in the library folder (never downloaded, or its file gone) (what "download all" does in the app) |
+| `--medium` | boolean |  | iCloud's large JPEG preview (the viewer's image) instead of the original |
+| `--thumb` | boolean |  | iCloud's thumbnail of one item, into the cache (--out: copied to that file too) |
+| `--out` | path |  | Export originals to DIR/<year>/<month>/ instead of the library folder (copied from the library when already downloaded; nothing there is replaced, and the catalog keeps the library's paths; DIR being the library folder is a plain download); with --medium, copy the preview to DIR |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `[{id, path, live_path, live_error} | {id, error}], one per id asked for; --thumb: {id, path, cache_path}; exit 1 if any failed`
+- errors: `bad_response`, `error`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `not_found`, `offline`, `photos_unavailable`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud photos open`
+
+Open the Photos window; with an item id, download that original if needed and open it in the default app instead (the viewer's Open)
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` | string |  | The item to open in the default app; without one, the window opens |
+| `--medium` | boolean |  | Open iCloud's large JPEG preview instead of the original |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `{id, path, opened: true}; with no id, nothing: the window opens in this command's place`
+- errors: `bad_response`, `error`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `not_found`, `offline`, `photos_unavailable`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud photos copy`
+
+Put a photo on the clipboard as an image (the viewer's Copy Image)
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | The item, by the id list gives |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `{id, path, type}`
+- errors: `bad_response`, `error`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `not_found`, `offline`, `photos_unavailable`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud photos wallpaper`
+
+Make a photo the Omarchy background (the viewer's Set as Wallpaper)
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | The item, by the id list gives |
+| `--dry-run` | boolean |  | Say what would be done, and do nothing |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `{id, path}`
+- errors: `bad_response`, `error`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `not_found`, `offline`, `photos_unavailable`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud photos add`
+
+Upload photos and videos, then sync so they appear in the catalog
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `FILES` (required) | path, repeatable |  | The photos and videos to upload |
+| `--album` | string |  | Also add the uploaded items to this album |
+| `--no-sync` | boolean |  | Skip the sync afterwards |
+| `--dry-run` | boolean |  | Say what would be uploaded, and upload nothing |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `{files: [{file, asset_id, master_id, duplicate} | {file, error}], uploaded, duplicates, failed, album, album_error, sync, sync_error, not_in_catalog}; exit 1 if any failed`
+- errors: `bad_response`, `error`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `offline`, `photos_unavailable`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud photos delete`
+
+Move items to Recently Deleted in iCloud (on every device)
+
+effect: delete; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `IDS` (required) | string, repeatable |  | The items, by the ids list gives |
+| `--yes`, `-y` | boolean |  | Do not ask; required when nobody can be asked (not a terminal, or a machine output mode) |
+| `--dry-run` | boolean |  | Say what would be deleted, and delete nothing |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `[{id, deleted, already, error?}]; exit 1 if any failed`
+- errors: `bad_response`, `cancelled`, `error`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `not_found`, `offline`, `photos_unavailable`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud photos undelete`
+
+Bring items back from Recently Deleted: undo `delete`
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `IDS` (required) | string, repeatable |  | The items, by the ids delete printed |
+| `--dry-run` | boolean |  | Say what would be brought back, and change nothing |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `[{id, restored, already, error?}]; exit 1 if any failed`
+- errors: `bad_response`, `error`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `not_found`, `offline`, `photos_unavailable`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud photos prune`
+
+Remove cached previews of deleted items and trim the preview cache
+
+effect: write; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dry-run` | boolean |  | Say what would be removed, and remove nothing |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `{removed}: the cached previews removed`
+- errors: `error`, `io`, `left_icloud`, `photos_unavailable`, `usage`
+
+#### `icloud photos leave`
+
+Leave iCloud for Omacloud: every original into the library folder, which Omacloud syncs
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--yes` | boolean |  | Leave without asking: only when the person asked to leave iCloud for Photos |
+| `--dry-run` | boolean |  | Say what would be done, and do nothing |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `{folder, left_at, downloaded, albums, omacloud_synced, already, warnings}`
+- errors: `bad_response`, `cancelled`, `download_incomplete`, `error`, `http`, `io`, `keyring_unavailable`, `left_icloud`, `network`, `offline`, `omacloud_folder_off`, `omacloud_missing`, `omacloud_not_set_up`, `photos_unavailable`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud photos config`
+
+Show the preferences, or change them
+
+effect: write; works without the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--library-dir` | path |  | Folder for downloaded originals |
+| `--download` | on-demand \| all |  | Download originals on demand, or all of them in the background (the app) |
+| `--dry-run` | boolean |  | Say what would change, and change nothing |
+| `--data-dir` | path |  | Keep the catalog, cache, settings and library all under DIR instead of the XDG directories and ~/Pictures |
+
+- data: `{library_dir, download ("on-demand", "all"), file, saved}`
+- errors: `error`, `io`, `left_icloud`, `photos_unavailable`, `usage`
+
 ### icloud open
 
 #### `icloud open`

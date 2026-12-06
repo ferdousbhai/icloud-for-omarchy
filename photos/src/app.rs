@@ -1,7 +1,7 @@
 //! `icloud-photos-app`: the Photos window (`src/ui/`, GTK 4 with omui's look
-//! and widgets and Omarchy's current theme and language). `icloud-photos`
-//! with no arguments, or `icloud-photos open`, runs this, and so does the
-//! desktop entry. Commands live in `icloud-photos` (`src/cli.rs`).
+//! and widgets and Omarchy's current theme and language). `icloud photos open`
+//! runs this, and so does the desktop entry. Commands live in `icloud photos`
+//! (`src/cli.rs`, of the `icloud` binary).
 
 mod recall_client;
 mod ui;
@@ -33,7 +33,7 @@ fn main() -> gtk::glib::ExitCode {
             None => ui::window::build(app).start(),
         }
     });
-    // Arguments are icloud-photos' business (commands), not GApplication's.
+    // Arguments are not GApplication's.
     app.run_with_args::<&str>(&[])
 }
 
@@ -93,7 +93,7 @@ mod tests {
     fn the_desktop_entry_is_the_one_name() {
         let entry = include_str!("../data/icloud-photos.desktop");
         for line in [
-            "Exec=icloud-photos open",
+            "Exec=icloud photos open",
             "Icon=icloud-photos",
             "StartupWMClass=icloud-photos",
         ] {

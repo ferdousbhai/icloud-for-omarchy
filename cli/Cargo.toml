@@ -36,6 +36,7 @@ icloud-contacts = { path = "../contacts" }
 icloud-notes = { path = "../notes", default-features = false }
 icloud-reminders = { path = "../reminders", default-features = false }
 icloud-drive = { path = "../drive" }
+icloud-photos = { path = "../photos", default-features = false }
 clap.workspace = true
 serde_json.workspace = true
 
@@ -52,3 +53,4 @@ icloud-app = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tiny_http.workspace = true
 jiff = "0.2"
+jpeg-encoder = "0.7"

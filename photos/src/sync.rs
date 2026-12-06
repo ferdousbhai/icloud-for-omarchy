@@ -40,7 +40,7 @@ pub enum Progress {
 }
 
 /// Sync once: incrementally when a token is stored and `force_full` is off
-/// (`icloud-photos sync --full` sets it), else a full listing; a full
+/// (`icloud photos sync --full` sets it), else a full listing; a full
 /// listing too for a catalog made before it kept what a search goes by
 /// ([`Catalog::details_pending`]), once.
 /// `SignInRequired` always propagates; any other error on the incremental

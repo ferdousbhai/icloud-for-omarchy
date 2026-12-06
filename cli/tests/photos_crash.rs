@@ -34,6 +34,7 @@
 //! - `migrate.renamed`, `migrate.moved`, `migrate.marked`:
 //!   [`a_library_move_killed_at_any_point_keeps_every_file_and_its_record`]
 
+#[path = "../../photos/tests/support/mod.rs"]
 mod support;
 
 use std::collections::BTreeMap;
@@ -99,8 +100,8 @@ impl Env {
     /// at `crash` if given. `data_dir` adds `--data-dir <root>/data-dir`.
     fn exec(&self, data_dir: bool, args: &[&str], crash: Option<&str>) -> Run {
         let home = self.home();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_icloud-photos"));
-        cmd.arg("--json");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_icloud"));
+        cmd.arg("photos").arg("--json");
         if data_dir {
             cmd.arg("--data-dir").arg(self.root.join("data-dir"));
         }
@@ -259,16 +260,16 @@ fn a_download_killed_at_any_point_finishes_with_one_copy_of_each() {
         env.run(&["sync"]).ok();
         let month = env.library().join("2026/09");
         let users = users_files(&month);
-        env.crash(point, &["download", "--all"]);
+        env.crash(point, &["export", "--all"]);
         kept(&users, &files(&month), point);
-        let again = env.run(&["download", "--all"]);
+        let again = env.run(&["export", "--all"]);
         assert_eq!(again.code, Some(0), "{point}: {}\n{}", again.stdout, again.stderr);
         catalog_and_files_agree(&env, &users, &month);
         // Nothing is left to do, and doing it changes nothing.
         let before = files(&env.library());
-        assert_eq!(env.run(&["download", "--all"]).ok(), serde_json::json!([]), "{point}");
+        assert_eq!(env.run(&["export", "--all"]).ok(), serde_json::json!([]), "{point}");
         for id in env.ids() {
-            env.run(&["download", &id]).ok();
+            env.run(&["export", &id]).ok();
         }
         assert_eq!(files(&env.library()), before, "{point}");
     }
@@ -279,8 +280,8 @@ fn a_preview_killed_before_its_record_is_fetched_again_into_the_cache() {
     let env = Env::new("cache", 2);
     env.run(&["sync"]).ok();
     let id = env.ids().remove(0);
-    env.crash("download.cache.placed", &["download", "--medium", &id]);
-    let path = env.run(&["download", "--medium", &id]).ok()[0]["path"]
+    env.crash("download.cache.placed", &["export", "--medium", &id]);
+    let path = env.run(&["export", "--medium", &id]).ok()[0]["path"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -306,7 +307,7 @@ fn an_export_killed_at_any_point_only_ever_adds_files() {
         let month = out.join("2026/09");
         write(&month.join("IMG_1003.JPG"), b"mine");
         write(&out.join("notes.txt"), b"notes");
-        let mut args = vec!["download", "--out", out.to_str().unwrap()];
+        let mut args = vec!["export", "--out", out.to_str().unwrap()];
         args.extend(ids.iter().map(String::as_str));
         let before = files(&out);
         env.crash(point, &args);
@@ -357,7 +358,7 @@ fn a_delete_killed_after_icloud_answered_leaves_the_catalog_in_step() {
         env.run(&["sync"]).ok();
         let ids = env.ids();
         let (a, b) = (ids[0].as_str(), ids[1].as_str());
-        let photo = env.run(&["download", a]).ok()[0]["path"].as_str().unwrap().to_owned();
+        let photo = env.run(&["export", a]).ok()[0]["path"].as_str().unwrap().to_owned();
         let bytes = std::fs::read(&photo).unwrap();
         if edited {
             // Changed elsewhere: the first request conflicts, the retry goes through.
@@ -371,7 +372,7 @@ fn a_delete_killed_after_icloud_answered_leaves_the_catalog_in_step() {
         in_step_with_icloud(&env);
         assert_eq!(std::fs::read(&photo).unwrap(), bytes, "a delete never touches the file");
         // And they come back.
-        env.run(&["restore", a, b]).ok();
+        env.run(&["undelete", a, b]).ok();
         in_step_with_icloud(&env);
         assert_eq!(env.ids().len(), 4, "{point}");
     }
@@ -392,9 +393,9 @@ fn a_restore_killed_after_icloud_answered_is_finished_by_the_rerun() {
         if edited {
             env.server.edit_elsewhere(a);
         }
-        env.crash(point, &["restore", a, b]);
+        env.crash(point, &["undelete", a, b]);
         // Run again: what the killed run restored is done already.
-        let r = env.run(&["restore", a, b]).ok();
+        let r = env.run(&["undelete", a, b]).ok();
         assert_eq!(r, already(&[a, b], "restored", &done), "{point}");
         in_step_with_icloud(&env);
         assert_eq!(env.ids().len(), 4, "{point}");
@@ -409,8 +410,8 @@ fn an_upload_killed_at_any_point_is_in_icloud_once() {
         let file = env.root.join("up/new.jpg");
         write(&file, b"\xFF\xD8 a new photo");
         let before = env.server.asset_ids().len();
-        env.crash(point, &["upload", file.to_str().unwrap()]);
-        let r = env.run(&["upload", file.to_str().unwrap()]).ok();
+        env.crash(point, &["add", file.to_str().unwrap()]);
+        let r = env.run(&["add", file.to_str().unwrap()]).ok();
         assert_eq!(r["failed"], 0, "{point}: {r}");
         assert_eq!(r["files"][0]["duplicate"], point == "upload.registered", "{point}: {r}");
         assert_eq!(env.server.asset_ids().len(), before + 1, "{point}: in iCloud once");
@@ -427,7 +428,7 @@ fn an_upload_killed_at_any_point_is_in_icloud_once() {
 fn old_library(env: &Env) -> (PathBuf, PathBuf) {
     let bare = |args: &[&str]| env.exec(false, args, None).ok();
     bare(&["sync"]);
-    bare(&["download", "--all"]);
+    bare(&["export", "--all"]);
     let pictures = env.home().join("Pictures");
     let old = pictures.join("icloud-photos");
     std::fs::create_dir_all(&old).unwrap();
@@ -464,7 +465,7 @@ fn a_library_move_killed_at_any_point_keeps_every_file_and_its_record() {
                 }
             }
         }
-        let again = env.exec(false, &["download", "--all"], None).ok();
+        let again = env.exec(false, &["export", "--all"], None).ok();
         assert_eq!(again, serde_json::json!([]), "{point}: nothing to fetch again");
         assert_eq!(files(&pictures), before, "{point}");
     }
@@ -517,7 +518,7 @@ fn a_catalog_from_before_live_size_is_upgraded_and_takes_up_the_files_on_disk() 
         env.run(&["sync"]).ok();
         let month = env.library().join("2026/09");
         let users = users_files(&month);
-        env.run(&["download", "--all"]).ok();
+        env.run(&["export", "--all"]).ok();
         let library = files(&env.library());
         old_schema_catalog(&env);
 
@@ -530,9 +531,9 @@ fn a_catalog_from_before_live_size_is_upgraded_and_takes_up_the_files_on_disk() 
 
         // The originals on disk are taken up, the video too: no " (2)" copies.
         if let Some(point) = point {
-            env.crash(point, &["download", "--all"]);
+            env.crash(point, &["export", "--all"]);
         }
-        env.run(&["download", "--all"]).ok();
+        env.run(&["export", "--all"]).ok();
         assert_eq!(files(&env.library()), library, "{point:?}");
         catalog_and_files_agree(&env, &users, &month);
     }
@@ -584,11 +585,11 @@ fn originals_taken_up_after_the_catalog_was_lost_are_taken_up_once_when_killed()
         env.run(&["sync"]).ok();
         let month = env.library().join("2026/09");
         let users = users_files(&month);
-        env.run(&["download", "--all"]).ok();
+        env.run(&["export", "--all"]).ok();
         let library = files(&env.library());
         lose_catalog(&env);
-        env.crash(point, &["download", "--all"]);
-        env.run(&["download", "--all"]).ok();
+        env.crash(point, &["export", "--all"]);
+        env.run(&["export", "--all"]).ok();
         assert_eq!(files(&env.library()), library, "{point}: nothing downloaded again");
         catalog_and_files_agree(&env, &users, &month);
     }
@@ -608,12 +609,12 @@ fn a_live_photo_export_killed_at_any_point_only_ever_adds_its_two_files() {
         let live = env.rows().into_iter().find(|r| r["kind"] == "live").unwrap();
         let id = live["id"].as_str().unwrap();
         if downloaded {
-            env.run(&["download", id]).ok();
+            env.run(&["export", id]).ok();
         }
         let out = env.root.join("export");
         write(&out.join("notes.txt"), b"notes");
         let before = files(&out);
-        let args = ["download", "--out", out.to_str().unwrap(), id];
+        let args = ["export", "--out", out.to_str().unwrap(), id];
         env.crash(point, &args);
         let crashed = files(&out);
         kept(&before, &crashed, point);
@@ -655,9 +656,9 @@ fn a_sweep_of_temporary_files_killed_part_way_removes_only_old_ones() {
     let old: Vec<PathBuf> = (1..=3).map(|n| temporary(&month, n, true)).collect();
     // Another process's download, running.
     let running = temporary(&month, 9, false);
-    env.crash("sweep.removed:2", &["download", "--all"]);
+    env.crash("sweep.removed:2", &["export", "--all"]);
     assert_eq!(old.iter().filter(|p| p.exists()).count(), 1, "two removed, then killed");
-    env.run(&["download", "--all"]).ok();
+    env.run(&["export", "--all"]).ok();
     // The sweep runs beside the downloads: wait for it to be done.
     for _ in 0..100 {
         if old.iter().all(|p| !p.exists()) {
@@ -819,13 +820,13 @@ fn random_sequences_keep_every_original_once_and_the_catalog_in_step() {
                 0 | 1 if !m.visible.is_empty() => {
                     let ids = rng.some(&m.visible, 3);
                     log.push(format!("download {ids:?}"));
-                    let mut args = vec!["download"];
+                    let mut args = vec!["export"];
                     args.extend(ids.iter().map(String::as_str));
                     run_maybe_killed(&env, &mut rng, &args, &mut log).ok();
                 }
                 2 => {
                     log.push("download --all".into());
-                    run_maybe_killed(&env, &mut rng, &["download", "--all"], &mut log).ok();
+                    run_maybe_killed(&env, &mut rng, &["export", "--all"], &mut log).ok();
                 }
                 3 if !m.visible.is_empty() => {
                     let ids = rng.some(&m.visible, 2);
@@ -843,7 +844,7 @@ fn random_sequences_keep_every_original_once_and_the_catalog_in_step() {
                 4 if !m.restorable.is_empty() => {
                     let ids = rng.some(&m.restorable, 2);
                     log.push(format!("restore {ids:?}"));
-                    let mut args = vec!["restore"];
+                    let mut args = vec!["undelete"];
                     args.extend(ids.iter().map(String::as_str));
                     let r = run_maybe_killed(&env, &mut rng, &args, &mut log).ok();
                     for (id, item) in ids.iter().zip(r.as_array().unwrap()) {
@@ -867,7 +868,7 @@ fn random_sequences_keep_every_original_once_and_the_catalog_in_step() {
                         file
                     });
                     log.push(format!("upload {} (again: {})", file.display(), again.is_some()));
-                    let r = run_maybe_killed(&env, &mut rng, &["upload", file.to_str().unwrap()], &mut log).ok();
+                    let r = run_maybe_killed(&env, &mut rng, &["add", file.to_str().unwrap()], &mut log).ok();
                     let id = r["files"][0]["asset_id"].as_str().unwrap().to_owned();
                     assert_eq!(r["not_in_catalog"], serde_json::json!([]), "{r}");
                     if again.is_none() {
@@ -908,10 +909,10 @@ fn random_sequences_keep_every_original_once_and_the_catalog_in_step() {
             check(&env, &mut m, &log);
         }
         // In the end every item's original is there once, and recorded.
-        env.run(&["download", "--all"]).ok();
+        env.run(&["export", "--all"]).ok();
         check(&env, &mut m, &log);
         assert_eq!(
-            env.run(&["download", "--all"]).ok(),
+            env.run(&["export", "--all"]).ok(),
             serde_json::json!([]),
             "{}",
             log.join("\n")
@@ -926,7 +927,7 @@ fn download_all_fetches_again_what_was_recorded_but_is_gone() {
     env.run(&["sync"]).ok();
     let month = env.library().join("2026/09");
     let users = users_files(&month);
-    env.run(&["download", "--all"]).ok();
+    env.run(&["export", "--all"]).ok();
     let library = files(&env.library());
     let live = env.rows().into_iter().find(|r| r["kind"] == "live").unwrap();
     let (photo, video) = (
@@ -934,11 +935,11 @@ fn download_all_fetches_again_what_was_recorded_but_is_gone() {
         live["live_path"].as_str().unwrap(),
     );
     std::fs::remove_file(video).unwrap();
-    let again = env.run(&["download", "--all"]).ok();
+    let again = env.run(&["export", "--all"]).ok();
     assert_eq!(again.as_array().unwrap().len(), 1, "{again}");
     assert_eq!(again[0]["live_path"], video, "{again}");
     std::fs::remove_file(photo).unwrap();
-    assert_eq!(env.run(&["download", "--all"]).ok()[0]["path"], photo);
+    assert_eq!(env.run(&["export", "--all"]).ok()[0]["path"], photo);
     assert_eq!(files(&env.library()), library);
     catalog_and_files_agree(&env, &users, &month);
 }
@@ -956,7 +957,7 @@ fn a_move_killed_with_a_video_of_unknown_size_leaves_it_to_be_taken_up_by_its_by
     env.exec(false, &["status"], Some("migrate.renamed:3"))
         .crashed("migrate.renamed:3");
     env.exec(false, &["status"], None).ok();
-    let again = env.exec(false, &["download", "--all"], None).ok();
+    let again = env.exec(false, &["export", "--all"], None).ok();
     assert_eq!(again.as_array().unwrap().len(), 1, "{again}");
     let video = pictures.join("2026/09/IMG_1001.MOV");
     assert_eq!(again[0]["live_path"], video.to_str().unwrap(), "{again}");
@@ -967,8 +968,5 @@ fn a_move_killed_with_a_video_of_unknown_size_leaves_it_to_be_taken_up_by_its_by
         .collect();
     was.sort();
     assert_eq!(moved, was, "no second copy");
-    assert_eq!(
-        env.exec(false, &["download", "--all"], None).ok(),
-        serde_json::json!([])
-    );
+    assert_eq!(env.exec(false, &["export", "--all"], None).ok(), serde_json::json!([]));
 }

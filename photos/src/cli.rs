@@ -1,5 +1,5 @@
-//! `icloud-photos <command>`: every feature of the app from a terminal (or an
-//! agent), without GTK or a display. The commands run the same library code
+//! `icloud photos <verb>`: every feature of the app from a terminal (or an
+//! agent), without GTK or a display, as the `icloud` binary (`cli/`) mounts it. The commands run the same library code
 //! as the window: `sync::run`, `thumbs::fetch` and the download pool,
 //! `upload::upload_batch`, `CloudKit::delete_assets`, `thumbs::prune_cache`.
 //!
@@ -22,28 +22,28 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use crate::catalog::{Catalog, Find, LAST_SYNC_KEY, Row, SYNC_TOKEN_KEY, Shown};
+use crate::cloudkit::{CloudKit, Kind, Modified, sanitize};
+use crate::config::{Dirs, DownloadMode, Settings};
+use crate::crash;
+use crate::place;
+use crate::recall;
+use crate::session;
+use crate::still;
+use crate::sync::{self, Mode, Progress, Report};
+use crate::thumbs::{self, Downloader, Job, Priority, Targets};
+use crate::transport::{Error, Result as LibResult, Transport};
+use crate::upload::{self, BatchEvent, Step};
+use clap::{Subcommand, ValueEnum};
 use icloud_app::cli::{fold, usage, with_sign_in_hint};
 use icloud_app::leave::{self, Left};
+use icloud_app::page::Paging;
 use icloud_app::sources::{self, How};
-use icloud_photos::catalog::{Catalog, Find, LAST_SYNC_KEY, Row, SYNC_TOKEN_KEY, Shown};
-use icloud_photos::cloudkit::{CloudKit, Kind, Modified, sanitize};
-use icloud_photos::config::{Dirs, DownloadMode, Settings};
-use icloud_photos::crash;
-use icloud_photos::place;
-use icloud_photos::recall;
-use icloud_photos::session;
-use icloud_photos::still;
-use icloud_photos::sync::{self, Mode, Progress, Report};
-use icloud_photos::thumbs::{self, Downloader, Job, Priority, Targets};
-use icloud_photos::transport::{Error, Result as LibResult, Transport};
-use icloud_photos::upload::{self, BatchEvent, Step};
 use icloud_session::cli::{self, EXIT_ERROR};
-use icloud_session::output::{self, CliError, Mode as OutMode, OutputFlags, Response, SIGN_IN_HINT};
+use icloud_session::output::{self, CliError, Mode as OutMode, Response, SIGN_IN_HINT};
 use icloud_session::time::{days_from_civil, rfc3339};
 use serde_json::{Value, json};
 
@@ -54,17 +54,17 @@ const AFTER_HELP: &str = "\
 Output: human-readable text on a terminal, a JSON envelope
 {\"ok\":true,\"data\",\"summary\"} when piped. --json forces the envelope,
 --styled text, --quiet prints only the data, --ids-only one id per line
-(albums: album ids; list, search, info, thumb, open, copy, wallpaper: item ids;
-download, delete, restore: the items that succeeded; upload: the new asset
-ids), --count the number of results (list, search, albums; the ids above;
-prune-cache: files removed; previews: previews fetched). Flags
+(album list: album ids; list, search, show, open, copy, wallpaper: item ids;
+export, delete, undelete: the items that succeeded; add: the new asset
+ids), --count the number of results (list, search, album list; the ids above;
+prune: files removed; previews: previews fetched). Flags
 combine: ids-only > count > quiet > json > styled. A failure is
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
 stderr, or error:/hint: lines on stderr in text mode; stdout holds only
 results. Progress goes to stderr.
 
-Exit codes: 0 ok, 1 any failure. Some items of download, upload, delete,
-restore or previews failing also exits 1 (the data lists each item with its error), and
+Exit codes: 0 ok, 1 any failure. Some items of export, add, delete,
+undelete or previews failing also exits 1 (the data lists each item with its error), and
 so does status while signed out. The error code tells failures apart:
   usage (also delete without --yes when nobody can be asked), not_found,
   cancelled, error, io, http (a 5xx with a hint);
@@ -80,16 +80,10 @@ so does status while signed out. The error code tells failures apart:
 
 ICLOUD_SESSION_MOCK=1 with ICLOUD_SESSION_MOCK_URL talks to the fake CloudKit server instead of Apple.";
 
-#[derive(Parser)]
-#[command(
-    name = "icloud-photos",
-    version,
-    about = "iCloud Photos from the command line. With no command, or `open`, opens the app.",
-    after_help = AFTER_HELP
-)]
-struct Cli {
-    #[command(flatten)]
-    out: OutputFlags,
+/// Apple Photos: the catalog of the library, downloads and exports, uploads, deletes, and the window
+#[derive(clap::Args)]
+#[command(after_help = AFTER_HELP)]
+pub struct Cli {
     /// Keep the catalog, cache, settings and library all under DIR instead
     /// of the XDG directories and ~/Pictures.
     #[arg(long, global = true, value_name = "DIR")]
@@ -109,22 +103,27 @@ enum Command {
         /// List the whole library even when an incremental sync is possible.
         #[arg(long)]
         full: bool,
+        /// Say what would be done, and do nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
-    /// Albums in the catalog: id, name, photo count.
-    #[command(after_help = AFTER_HELP)]
-    Albums,
+    /// The albums
+    #[command(subcommand, after_help = AFTER_HELP)]
+    Album(AlbumCommand),
     /// Photos and videos in the catalog, newest first.
     #[command(after_help = AFTER_HELP)]
     List {
-        /// Only this album (an id from `albums`).
+        /// Only this album (an id from `album list`).
         #[arg(long, value_name = "ID")]
         album: Option<String>,
         /// Only items taken at or after DATE (YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS[Z], UTC, or Unix seconds).
         #[arg(long, value_name = "DATE", value_parser = parse_date)]
         since: Option<i64>,
-        /// At most N items.
-        #[arg(long, value_name = "N")]
-        limit: Option<usize>,
+        /// At most N items on this page.
+        #[arg(long, value_name = "N", default_value_t = PAGE)]
+        limit: usize,
+        #[command(flatten)]
+        paging: Paging,
         /// Only this kind.
         #[arg(long, value_enum)]
         kind: Option<KindFilter>,
@@ -140,7 +139,7 @@ enum Command {
     /// ("red bicycle"), and gives those most like them, the best first
     /// (20 unless --limit says). A preview that is not cached cannot be
     /// found so: the summary says how many items were covered, and
-    /// `icloud-photos previews` fetches the rest. iCloud says where an item
+    /// `icloud photos previews` fetches the rest. iCloud says where an item
     /// was taken as coordinates alone, so --near takes coordinates, or a
     /// place's name where Lastbook is installed: its offline index of places
     /// (`lastbook place NAME`, no network) says where that is, and the
@@ -156,18 +155,18 @@ enum Command {
     /// score (with --like: higher is more like the words)}]
     ///
     /// Examples:
-    ///   icloud-photos search --favorite --limit 20
-    ///   icloud-photos search --kind screenshot --since 2026-11-01
-    ///   icloud-photos search --since 2026-07-01 --before 2026-08-01 --kind video
-    ///   icloud-photos search --near 38.72,-9.14 --radius 25 --album Trips
-    ///   icloud-photos search --near "Ubud, Bali" --since 2026-01-01
-    ///   icloud-photos search --like "red bicycle" --since 2026-06-01 --limit 10
-    ///   icloud-photos search harbour dinner
+    ///   icloud photos search --favorite --limit 20
+    ///   icloud photos search --kind screenshot --since 2026-11-01
+    ///   icloud photos search --since 2026-07-01 --before 2026-08-01 --kind video
+    ///   icloud photos search --near 38.72,-9.14 --radius 25 --album Trips
+    ///   icloud photos search --near "Ubud, Bali" --since 2026-01-01
+    ///   icloud photos search --like "red bicycle" --since 2026-06-01 --limit 10
+    ///   icloud photos search harbour dinner
     #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
     Search {
         /// Words to find in the file name, title, caption or keywords.
         words: Vec<String>,
-        /// Only this album: an id from `albums`, or its name.
+        /// Only this album: an id from `album list`, or its name.
         #[arg(long, value_name = "ALBUM")]
         album: Option<String>,
         /// Only items taken at or after DATE (YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS[Z], UTC, or Unix seconds).
@@ -192,9 +191,11 @@ enum Command {
         /// Only the items whose preview looks most like these words, the best first (asks Recall).
         #[arg(long, value_name = "WORDS", value_parser = parse_like)]
         like: Option<String>,
-        /// At most N items.
+        /// At most N items on this page (20 with --like, else 500).
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
+        #[command(flatten)]
+        paging: Paging,
     },
     /// Fetch the previews the cache lacks, so that `search --like` covers every item
     ///
@@ -209,8 +210,8 @@ enum Command {
     /// total}; exit 1 with the data when some failed.
     ///
     /// Examples:
-    ///   icloud-photos previews
-    ///   icloud-photos previews --limit 200
+    ///   icloud photos previews
+    ///   icloud photos previews --limit 200
     #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
     Previews {
         /// At most N previews, the newest items first.
@@ -219,31 +220,31 @@ enum Command {
     },
     /// Everything the catalog knows about one item.
     #[command(after_help = AFTER_HELP)]
-    Info { id: String },
-    /// Fetch iCloud's thumbnail into the cache and print its path.
-    #[command(after_help = AFTER_HELP)]
-    Thumb {
+    Show {
+        /// The item, by the id list gives.
         id: String,
-        /// Also copy it to PATH.
-        #[arg(long, value_name = "PATH")]
-        out: Option<PathBuf>,
     },
-    /// Download originals (and a Live Photo's video) into the library folder.
+    /// Download originals (and a Live Photo's video) into the library folder, or export them
     ///
     /// In text mode prints each saved path as it finishes (failures on
     /// stderr). The data is one entry per id asked for, in that order:
     /// {id, path, live_path, live_error} or {id, error}. Exits 1 if any
-    /// item failed.
+    /// item failed. With --thumb: iCloud's thumbnail of one item, fetched
+    /// into the cache, and its path: {id, path, cache_path}.
     #[command(after_help = AFTER_HELP)]
-    Download {
-        #[arg(required_unless_present = "all", conflicts_with = "all")]
+    Export {
+        /// The items, by the ids list gives.
+        #[arg(required_unless_present = "every", conflicts_with = "every")]
         ids: Vec<String>,
         /// Every original, or Live Photo video, not in the library folder (never downloaded, or its file gone) (what "download all" does in the app).
-        #[arg(long)]
-        all: bool,
+        #[arg(long = "all", id = "every")]
+        every: bool,
         /// iCloud's large JPEG preview (the viewer's image) instead of the original.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "thumb")]
         medium: bool,
+        /// iCloud's thumbnail of one item, into the cache (--out: copied to that file too).
+        #[arg(long, conflicts_with = "every")]
+        thumb: bool,
         /// Export originals to DIR/<year>/<month>/ instead of the library
         /// folder (copied from the library when already downloaded; nothing
         /// there is replaced, and the catalog keeps the library's paths; DIR
@@ -268,7 +269,10 @@ enum Command {
     /// JPEG preview, fetched if needed), copied with wl-copy. The data is
     /// {id, path, type}.
     #[command(after_help = AFTER_HELP)]
-    Copy { id: String },
+    Copy {
+        /// The item, by the id list gives.
+        id: String,
+    },
     /// Make a photo the Omarchy background (the viewer's Set as Wallpaper).
     ///
     /// Uses the file the viewer shows, fetched if needed, and runs
@@ -276,7 +280,13 @@ enum Command {
     /// data folder, which keeps only the current wallpaper. The data is
     /// {id, path}.
     #[command(after_help = AFTER_HELP)]
-    Wallpaper { id: String },
+    Wallpaper {
+        /// The item, by the id list gives.
+        id: String,
+        /// Say what would be done, and do nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Upload photos and videos, then sync so they appear in the catalog.
     ///
     /// Progress on stderr. The data is {files: [{file, asset_id,
@@ -284,7 +294,8 @@ enum Command {
     /// failed, album, album_error, sync, sync_error, not_in_catalog}. Exits
     /// 1 if any file failed, or the album or the sync afterwards did.
     #[command(after_help = AFTER_HELP)]
-    Upload {
+    Add {
+        /// The photos and videos to upload.
         #[arg(required = true)]
         files: Vec<PathBuf>,
         /// Also add the uploaded items to this album.
@@ -293,6 +304,9 @@ enum Command {
         /// Skip the sync afterwards.
         #[arg(long)]
         no_sync: bool,
+        /// Say what would be uploaded, and upload nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Move items to Recently Deleted in iCloud (on every device).
     ///
@@ -303,11 +317,15 @@ enum Command {
     /// item failed.
     #[command(after_help = AFTER_HELP)]
     Delete {
+        /// The items, by the ids list gives.
         #[arg(required = true)]
         ids: Vec<String>,
         /// Do not ask; required when nobody can be asked (not a terminal, or a machine output mode).
         #[arg(long, short)]
         yes: bool,
+        /// Say what would be deleted, and delete nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Bring items back from Recently Deleted: undo `delete`.
     ///
@@ -317,16 +335,21 @@ enum Command {
     /// any item failed (one emptied from Recently Deleted, or
     /// gone after its 30 days, cannot come back).
     #[command(after_help = AFTER_HELP)]
-    Restore {
+    Undelete {
+        /// The items, by the ids delete printed.
         #[arg(required = true)]
         ids: Vec<String>,
+        /// Say what would be brought back, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Remove cached previews of deleted items and trim the preview cache.
     #[command(after_help = AFTER_HELP)]
-    PruneCache,
-    /// Open the iCloud sign-in window (in mock mode, sign the fake server back in).
-    #[command(after_help = AFTER_HELP)]
-    SignIn,
+    Prune {
+        /// Say what would be removed, and remove nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Leave iCloud for Omacloud: every original into the library folder, which Omacloud syncs.
     ///
     /// Optional, and for good on this computer. Needs Omacloud installed, set
@@ -343,6 +366,9 @@ enum Command {
         /// Leave without asking: only when the person asked to leave iCloud for Photos.
         #[arg(long)]
         yes: bool,
+        /// Say what would be done, and do nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Show the preferences, or change them.
     #[command(after_help = AFTER_HELP)]
@@ -353,8 +379,27 @@ enum Command {
         /// Download originals on demand, or all of them in the background (the app).
         #[arg(long, value_enum)]
         download: Option<DownloadMode>,
+        /// Say what would change, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
+
+#[derive(Subcommand)]
+enum AlbumCommand {
+    /// Albums in the catalog: id, name, photo count.
+    #[command(after_help = AFTER_HELP)]
+    List {
+        /// At most N albums on this page.
+        #[arg(long, value_name = "N", default_value_t = PAGE)]
+        limit: usize,
+        #[command(flatten)]
+        paging: Paging,
+    },
+}
+
+/// The page `list`, `search` and `album list` print when no --limit says.
+const PAGE: usize = 500;
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum KindFilter {
@@ -416,18 +461,12 @@ fn cancelled(msg: impl Into<String>) -> CliError {
     CliError::new("cancelled", EXIT_ERROR, msg)
 }
 
-/// Run the CLI on the process arguments.
-pub fn main() -> ExitCode {
-    let cli = match output::parse::<Cli>() {
-        Ok(c) => c,
-        Err(code) => return ExitCode::from(code),
-    };
-    let mode = cli.out.mode();
-    let code = match run(cli, mode) {
+/// Runs `icloud photos` as parsed, in the output mode `icloud` chose; returns the exit code.
+pub fn run(cli: Cli, mode: OutMode) -> u8 {
+    match dispatch(cli, mode) {
         Ok(resp) => resp.print(mode),
         Err(fail) => classify(fail).report(mode),
-    };
-    ExitCode::from(code)
+    }
 }
 
 /// A failure as the contract's error: exit code, JSON `code`, message and
@@ -454,7 +493,7 @@ fn classify(fail: Fail) -> CliError {
 
 /// The shared sign-in hint, plus Photos' own ways to sign in.
 fn sign_in_hint() -> String {
-    format!("{SIGN_IN_HINT}, or `icloud-photos sign-in`, or sign in from any iCloud app")
+    format!("{SIGN_IN_HINT}, or sign in from any iCloud app")
 }
 
 struct Ctx {
@@ -509,7 +548,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     }
 }
 
-fn run(cli: Cli, mode: OutMode) -> Res<Response> {
+fn dispatch(cli: Cli, mode: OutMode) -> Res<Response> {
     let (dirs, settings) = match &cli.data_dir {
         Some(dir) => {
             let root = std::path::absolute(dir)?;
@@ -533,11 +572,11 @@ fn run(cli: Cli, mode: OutMode) -> Res<Response> {
     if let Some(left) = left_here(&ctx) {
         match &cli.command {
             Command::Status
-            | Command::Albums
+            | Command::Album(_)
             | Command::List { .. }
             | Command::Search { .. }
-            | Command::Info { .. }
-            | Command::PruneCache
+            | Command::Show { .. }
+            | Command::Prune { .. }
             | Command::Config { .. }
             | Command::Leave { .. }
             // The window, which shows for itself that Photos left iCloud here.
@@ -547,14 +586,15 @@ fn run(cli: Cli, mode: OutMode) -> Res<Response> {
     }
     match cli.command {
         Command::Status => status(&ctx),
-        Command::Sync { full } => sync_cmd(&ctx, full),
-        Command::Albums => albums(&ctx),
+        Command::Sync { full, .. } => sync_cmd(&ctx, full),
+        Command::Album(AlbumCommand::List { limit, paging }) => albums(&ctx, limit, &paging),
         Command::List {
             album,
             since,
             limit,
+            paging,
             kind,
-        } => list(&ctx, album.as_deref(), since, limit, kind),
+        } => list(&ctx, album.as_deref(), since, limit, &paging, kind),
         Command::Search {
             words,
             album,
@@ -566,6 +606,7 @@ fn run(cli: Cli, mode: OutMode) -> Res<Response> {
             radius,
             like,
             limit,
+            paging,
         } => {
             let find = Find {
                 album,
@@ -577,27 +618,41 @@ fn run(cli: Cli, mode: OutMode) -> Res<Response> {
             };
             // The place first: a name nobody knows fails before anything is read.
             let near = near.map(|near| around(near, radius)).transpose()?;
-            search(&ctx, &words, find, near, like.as_deref(), limit)
+            search(&ctx, &words, find, near, like.as_deref(), limit, &paging)
         }
         Command::Previews { limit } => previews(&ctx, limit),
-        Command::Info { id } => info(&ctx, &id),
-        Command::Thumb { id, out } => thumb(&ctx, &id, out.as_deref()),
-        Command::Download { ids, all, medium, out } => download(&ctx, ids, all, medium, out.as_deref()),
+        Command::Show { id } => info(&ctx, &id),
+        Command::Export {
+            ids, thumb: true, out, ..
+        } => match ids.as_slice() {
+            [id] => self::thumb(&ctx, id, out.as_deref()),
+            _ => Err(usage("--thumb takes one item's id").into()),
+        },
+        Command::Export {
+            ids,
+            every,
+            medium,
+            out,
+            ..
+        } => download(&ctx, ids, every, medium, out.as_deref()),
         Command::Open { id: Some(id), medium } => open(&ctx, &id, medium),
         Command::Open { id: None, medium } => open_window(medium),
         Command::Copy { id } => copy(&ctx, &id),
-        Command::Wallpaper { id } => wallpaper(&ctx, &id),
-        Command::Upload { files, album, no_sync } => upload_cmd(&ctx, &files, album.as_deref(), no_sync),
-        Command::Delete { ids, yes } => delete(&ctx, &ids, yes),
-        Command::Restore { ids } => restore(&ctx, &ids),
-        Command::PruneCache => prune(&ctx),
-        Command::SignIn => sign_in(),
-        Command::Leave { yes } => leave_cmd(&ctx, yes),
-        Command::Config { library_dir, download } => config(ctx, library_dir, download),
+        Command::Wallpaper { id, .. } => wallpaper(&ctx, &id),
+        Command::Add {
+            files, album, no_sync, ..
+        } => upload_cmd(&ctx, &files, album.as_deref(), no_sync),
+        Command::Delete { ids, yes, .. } => delete(&ctx, &ids, yes),
+        Command::Undelete { ids, .. } => restore(&ctx, &ids),
+        Command::Prune { .. } => prune(&ctx),
+        Command::Leave { yes, .. } => leave_cmd(&ctx, yes),
+        Command::Config {
+            library_dir, download, ..
+        } => config(ctx, library_dir, download),
     }
 }
 
-// ---- status, sync, sign-in, config --------------------------------------
+// ---- status, sync, config --------------------------------------
 
 fn status(ctx: &Ctx) -> Res<Response> {
     let (signed_in, sign_in_error) = match session::sign_in_state() {
@@ -645,7 +700,7 @@ fn status(ctx: &Ctx) -> Res<Response> {
     });
     let signed = match (signed_in, &sign_in_error) {
         (Some(true), _) => "yes".to_owned(),
-        (Some(false), _) => "no (run `icloud-photos sign-in`)".to_owned(),
+        (Some(false), _) => "no (run `icloud auth sign-in`)".to_owned(),
         (None, e) => format!("unknown ({})", e.as_deref().unwrap_or("")),
     };
     let human = [
@@ -758,17 +813,6 @@ fn sync_cmd(ctx: &Ctx, full: bool) -> Res<Response> {
     Ok(Response::new(report_json(&report), report_summary(&report)).human(report_text(&report)))
 }
 
-fn sign_in() -> Res<Response> {
-    session::start_sign_in(&|_| {})?;
-    let mock = session::is_mock();
-    let summary = if mock {
-        "Signed the fake server back in."
-    } else {
-        "Opened the iCloud sign-in window; `icloud-photos status` shows when it is done."
-    };
-    Ok(Response::new(json!({ "started": true, "mock": mock }), summary))
-}
-
 fn config(mut ctx: Ctx, library_dir: Option<PathBuf>, download: Option<DownloadMode>) -> Res<Response> {
     let changed = library_dir.is_some() || download.is_some();
     if let Some(dir) = library_dir {
@@ -876,13 +920,14 @@ fn with_stale_warning(cat: &Catalog, response: Response) -> Res<Response> {
         return Ok(response);
     }
     let warning = "this catalog was made before it kept favourites, screenshots, captions, keywords and places: \
-                   run `icloud-photos sync` once to fill them in";
+                   run `icloud photos sync` once to fill them in";
     icloud_app::cli::warning(warning);
     Ok(response.meta("warning", warning))
 }
 
-fn albums(ctx: &Ctx) -> Res<Response> {
-    let rows = ctx.catalog()?.albums()?;
+fn albums(ctx: &Ctx, limit: usize, paging: &Paging) -> Res<Response> {
+    let page = paging.page(ctx.catalog()?.albums()?, limit)?;
+    let (rows, next) = (page.items, page.next);
     let v: Vec<Value> = rows
         .iter()
         .map(|a| json!({ "id": a.id, "name": a.name, "count": a.count }))
@@ -892,9 +937,10 @@ fn albums(ctx: &Ctx) -> Res<Response> {
         .map(|a| format!("{}\t{}\t{}", a.id, a.count, a.name))
         .collect::<Vec<_>>()
         .join("\n");
-    Ok(Response::new(v, plural(rows.len(), "album", "albums"))
+    let response = Response::new(v, plural(page.total, "album", "albums"))
         .human(human)
-        .ids(rows.iter().map(|a| a.id.clone()).collect()))
+        .ids(rows.iter().map(|a| a.id.clone()).collect());
+    Ok(icloud_app::page::next_meta(response, next.as_deref()))
 }
 
 fn check_album(cat: &Catalog, album: &str) -> Res<()> {
@@ -902,7 +948,7 @@ fn check_album(cat: &Catalog, album: &str) -> Res<()> {
         Ok(())
     } else {
         Err(not_found(format!("no album {album} in the catalog"))
-            .hint("see `icloud-photos albums` (or run `icloud-photos sync` first)")
+            .hint("see `icloud photos album list` (or run `icloud photos sync` first)")
             .into())
     }
 }
@@ -911,7 +957,8 @@ fn list(
     ctx: &Ctx,
     album: Option<&str>,
     since: Option<i64>,
-    limit: Option<usize>,
+    limit: usize,
+    paging: &Paging,
     kind: Option<KindFilter>,
 ) -> Res<Response> {
     let cat = ctx.catalog()?;
@@ -924,7 +971,8 @@ fn list(
         kind: kind.map(KindFilter::shown),
         ..Find::default()
     };
-    let rows = cat.search(&find, |_| true, limit.unwrap_or(usize::MAX))?;
+    let page = paging.page(cat.search(&find, |_| true, paging.want(limit)?)?, limit)?;
+    let rows = page.items;
     let human = rows.iter().map(row_line).collect::<Vec<_>>().join("\n");
     let data: Vec<Value> = rows.iter().map(row_json).collect();
     let name = album.and_then(|id| cat.albums().ok()?.into_iter().find(|a| a.id == id).map(|a| a.name));
@@ -932,7 +980,7 @@ fn list(
     let response = Response::new(data, plural(rows.len(), "item", "items"))
         .human(human)
         .ids(rows.iter().map(|r| r.id.clone()).collect());
-    with_stale_warning(&cat, response)
+    with_stale_warning(&cat, icloud_app::page::next_meta(response, page.next.as_deref()))
 }
 
 /// The album `--album` names: an id as `albums` prints it, or a name, its case ignored.
@@ -946,10 +994,10 @@ fn album_named(cat: &Catalog, album: &str) -> Res<(String, String)> {
     match (named.next(), named.next()) {
         (Some(a), None) => Ok((a.id.clone(), a.name.clone())),
         (Some(_), Some(_)) => Err(usage(format!("more than one album is named {album:?}"))
-            .hint("give the album's id, from `icloud-photos albums`")
+            .hint("give the album's id, from `icloud photos album list`")
             .into()),
         _ => Err(not_found(format!("no album {album} in the catalog"))
-            .hint("see `icloud-photos albums` (or run `icloud-photos sync` first)")
+            .hint("see `icloud photos album list` (or run `icloud photos sync` first)")
             .into()),
     }
 }
@@ -983,7 +1031,9 @@ fn search(
     around: Option<Around>,
     like: Option<&str>,
     limit: Option<usize>,
+    paging: &Paging,
 ) -> Res<Response> {
+    let limit = limit.unwrap_or(if like.is_some() { LIKE_LIMIT } else { PAGE });
     let near = around.as_ref().map(|a| (a.point, a.radius));
     let cat = ctx.catalog()?;
     let album = find.album.take().map(|a| album_named(&cat, &a)).transpose()?;
@@ -1001,16 +1051,18 @@ fn search(
         if like.is_some() {
             usize::MAX
         } else {
-            limit.unwrap_or(usize::MAX)
+            paging.want(limit)?
         },
     )?;
     let (rows, likeness) = match like {
         Some(like) => {
-            let (rows, likeness) = alike(ctx, rows, like, limit.unwrap_or(LIKE_LIMIT))?;
+            let (rows, likeness) = alike(ctx, rows, like, paging.want(limit)?)?;
             (rows, Some(likeness))
         }
         None => (rows, None),
     };
+    let page = paging.page(rows, limit)?;
+    let rows = page.items;
     let score = |r: &Row| likeness.as_ref().and_then(|l| l.scores.get(&r.id).copied());
     let away = |r: &Row| {
         near.zip(r.details.place)
@@ -1058,13 +1110,13 @@ fn search(
             plural(l.total, "item", "items")
         ));
         if l.covered < l.total {
-            summary.push_str("; run `icloud-photos previews` to cover the rest");
+            summary.push_str("; run `icloud photos previews` to cover the rest");
         }
     }
     let response = Response::new(data, summary)
         .human(human)
         .ids(rows.iter().map(|r| r.id.clone()).collect());
-    with_stale_warning(&cat, response)
+    with_stale_warning(&cat, icloud_app::page::next_meta(response, page.next.as_deref()))
 }
 
 /// The items `search --like` gives unless `--limit` says.
@@ -1337,7 +1389,7 @@ fn distinct(ids: &[String]) -> Vec<&str> {
 fn row_or_fail(cat: &Catalog, id: &str) -> Res<Row> {
     cat.asset(id)?.ok_or_else(|| {
         not_found(format!("no item {id} in the catalog"))
-            .hint("run `icloud-photos sync`, then `icloud-photos list`")
+            .hint("run `icloud photos sync`, then `icloud photos list`")
             .into()
     })
 }
@@ -1443,7 +1495,7 @@ fn thumb(ctx: &Ctx, id: &str, out: Option<&Path>) -> Res<Response> {
 }
 
 /// `open` with no id: the window takes this process's place (with no
-/// arguments, as the desktop entry's `icloud-photos open` starts it), or this
+/// arguments, as the desktop entry's `icloud photos open` starts it), or this
 /// says why it could not.
 fn open_window(medium: bool) -> Res<Response> {
     if medium {
@@ -1936,7 +1988,7 @@ fn already_deleted(ck: &CloudKit, id: &str) -> LibResult<Done> {
         Ok(true) => Ok(Done::Already),
         Ok(false) => Err(Error::Other(format!(
             "{id} is not in the library here, but not deleted in iCloud (hidden, or changed on another device); \
-             run `icloud-photos sync` and try again"
+             run `icloud photos sync` and try again"
         ))),
         Err(e) if e.is_sign_in() => Err(e),
         Err(e) => Err(Error::Other(format!(
@@ -2356,7 +2408,7 @@ fn download_all(ctx: &Ctx, t: Arc<dyn Transport>, ids: &[String]) -> Res<usize> 
                 ids.len()
             ),
         )
-        .hint("run `icloud-photos leave` again: it picks up where it stopped")
+        .hint("run `icloud photos leave` again: it picks up where it stopped")
         .into());
     }
     Ok(ids.len())
@@ -2435,8 +2487,8 @@ mod tests {
 
     #[test]
     fn the_cli_definition_is_consistent() {
-        use clap::CommandFactory;
-        Cli::command().debug_assert();
+        use clap::Args as _;
+        Cli::augment_args(clap::Command::new("photos")).debug_assert();
     }
 }
 

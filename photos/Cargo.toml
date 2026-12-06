@@ -7,16 +7,13 @@ license.workspace = true
 repository.workspace = true
 publish = false
 # `cargo run` is the command line; `cargo run --bin icloud-photos-app` the window.
-default-run = "icloud-photos"
 
 [lib]
 name = "icloud_photos"
 path = "src/lib.rs"
 
 # The command line; with no arguments, or `open`, it runs the app. Links no GTK.
-[[bin]]
-name = "icloud-photos"
-path = "src/main.rs"
+# The command line (`cli.rs`) is `icloud photos`, of the `icloud` binary (cli/), which links no GTK.
 
 # The window (GTK 4 with omui's look, theme and widgets).
 [[bin]]

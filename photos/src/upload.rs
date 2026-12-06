@@ -1,6 +1,6 @@
 //! Upload to iCloud Photos.
 //!
-//! Verified live on 2026-09-30 (`icloud-photos upload --album` landed on a
+//! Verified live on 2026-09-30 (`icloud photos add --album` landed on a
 //! real account); no request/response has been captured from icloud.com for
 //! this app. The flow below is ported from timlaing/pyicloud
 //! `services/photos_cloudkit/upload.py` (MIT), whose fixtures say they were
@@ -297,7 +297,7 @@ pub struct BatchSummary {
 /// wait up to `ingest_timeout` for iCloud to ingest the new ones. A lapsed
 /// sign-in fails the rest of the batch. `should_stop` is asked before each
 /// file. An error is the upload service not reached at all, before any file.
-/// The app's upload dialog and `icloud-photos upload` both run this.
+/// The app's upload dialog and `icloud photos add` both run this.
 pub fn upload_batch(
     t: &dyn Transport,
     paths: &[PathBuf],
