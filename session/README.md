@@ -591,7 +591,7 @@ The iCloud apps pull the package in as a dependency from the signed
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install.sh &&
-  echo "97c04ebbffc280d890f359247160e5ef1690d4f7112b26c6948297d5d0970858  $f" | sha256sum -c && bash "$f" icloud-session'
+  echo "aeb96e0c170139dff406273e57617683d95b68a64e8d6e698a486031abb7027f  $f" | sha256sum -c && bash "$f" icloud'
 ```
 
 or build from this checkout with `bin/build-packages "$(uname -m)"`, then

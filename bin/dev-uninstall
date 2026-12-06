@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Undo bin/dev-install: remove the three binaries from ~/.local/bin and the
+# Undo bin/dev-install: remove its binaries from ~/.local/bin (and the icloud-session link an earlier one made) and the
 # D-Bus activation file from ~/.local/share/dbus-1/services. An installed
 # package, if any, takes over again. Your signed-in session is kept.
 set -euo pipefail
@@ -11,7 +11,7 @@ services_dir="${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services"
 rm -f "$services_dir/$service"
 # The sign-in window's desktop entry, under its name and the one an earlier dev install gave it.
 rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/"{icloud-session,io.github.ferdousbhai.ICloudSession}.desktop
-for bin in icloud-sessiond icloud-session icloud-session-signin; do
+for bin in icloud icloud-sessiond icloud-session icloud-session-signin; do
   rm -f "$bin_dir/$bin"
 done
 

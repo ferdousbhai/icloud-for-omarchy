@@ -114,16 +114,21 @@ class Packaging(unittest.TestCase):
         self.assertEqual(len(listed), len(set(listed)))
         self.assertEqual(set(listed), set(PACKAGES))
 
-    def test_every_app_needs_the_sign_in_service_of_its_own_suite(self):
-        # Installing or upgrading one app must bring icloud-session up with
+    def test_every_app_needs_the_command_line_and_sign_in_of_its_own_suite(self):
+        # Installing or upgrading one app must bring icloud (its commands and the sign-in) up with
         # it: Omarchy's package command upgrades only what it is asked for.
         recipe = (ROOT / "packaging/PKGBUILD").read_text()
-        for package in PACKAGES:
-            if package == "icloud-session":
-                continue
+        self.assertEqual(PACKAGES[0], "icloud")
+        for package in PACKAGES[1:]:
             body = recipe.split(f"package_{package}() {{", 1)[1].split("\n}", 1)[0]
             depends = next(line for line in body.splitlines() if line.strip().startswith("depends="))
-            self.assertIn('"icloud-session>=$pkgver"', depends, package)
+            self.assertIn('"icloud>=$pkgver"', depends, package)
+        # icloud takes icloud-session's place, under its name for what still names it, and no other package's.
+        body = recipe.split("package_icloud() {", 1)[1].split("\n}", 1)[0]
+        self.assertIn('provides=("icloud-session=$pkgver")', body)
+        self.assertIn("replaces=('icloud-session')", body)
+        self.assertIn("conflicts=('icloud-session')", body)
+        self.assertNotRegex(recipe, r"icloud-(mail|calendar|contacts)\b")
 
     def check_links(self, pkgdir, *libraries, ceiling=None):
         script = 'source packaging/PKGBUILD; pkgname=icloud-test; _glibc_ceiling=${CEILING:-$_glibc_ceiling}; _check_links "$@"'
@@ -168,12 +173,16 @@ class Packaging(unittest.TestCase):
         above = self.check_links(plain, ceiling="2.1")
         self.assertEqual(above.returncode, 1)
         self.assertRegex(above.stderr, r"usr/bin/tool needs glibc [0-9.]+, above the 2\.1 a package may need")
-        # A package with nothing to read has not been checked.
+        # A package with nothing to read has not been checked, unless it says it has no binary.
         (self.work / "empty").mkdir()
         for pkg in [self.work / "empty", self.work / "no-such-package"]:
             nothing = self.check_links(pkg)
             self.assertEqual(nothing.returncode, 1)
             self.assertIn("no binary", nothing.stderr)
+        script = 'source packaging/PKGBUILD; pkgname=icloud-test; _no_binary=1 _check_links'
+        said = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True,
+                              env=dict(os.environ, pkgdir=str(self.work / "empty")))
+        self.assertEqual(said.returncode, 0, said.stderr)
 
     def test_every_package_has_its_links_checked_against_what_it_depends_on(self):
         recipe = (ROOT / "packaging/PKGBUILD").read_text()
@@ -189,6 +198,10 @@ class Packaging(unittest.TestCase):
                 body = recipe.split(f"package_{package}() {{", 1)[1].split("\n}", 1)[0]
                 # The last thing a package does, so that it reads every file.
                 last = body.rstrip().splitlines()[-1].split()
+                if last[0] == "_no_binary=1":
+                    # A package of a unit and its doc alone (icloud-drive) says so, and links nothing.
+                    self.assertEqual(package, "icloud-drive")
+                    last = last[1:]
                 self.assertEqual(last[0], "_check_links", package)
                 depends = re.search(r"^  depends=\((.*)\)$", body, re.M).group(1)
                 for library in last[1:]:
@@ -208,7 +221,7 @@ class Packaging(unittest.TestCase):
         # The sign-in window is the owner's Chromium-family browser, with nothing of omui's in its command: the
         # package is MIT alone, links no web engine, and requires no one browser (that would install Chromium
         # again where the owner took Chrome): each the window can be is an optional dependency.
-        session = recipe.split("package_icloud-session() {", 1)[1].split("\n}", 1)[0]
+        session = recipe.split("package_icloud() {", 1)[1].split("\n}", 1)[0]
         self.assertNotIn("license=", session)
         depends = re.search(r"\bdepends=\(([^)]*)\)", session).group(1)
         self.assertNotRegex(depends, r"chrom|brave|edge")
@@ -219,8 +232,8 @@ class Packaging(unittest.TestCase):
         self.assertNotRegex(session, r"webkit|gst-plugins|_gtk_links")
 
     def test_an_app_is_installed_under_its_one_name(self):
-        # Omarchy's one name: the command, the desktop entry and the icon are the package's name; the window's
-        # binary is in /usr/lib/<name>/, with the old command kept as a link to it.
+        # Omarchy's one name: the desktop entry and the icon are the package's name, the commands `icloud <app>`;
+        # the window's binary is in /usr/lib/<name>/, with the old /usr/bin/<name>-app kept as a link to it.
         src = self.work / "src" / "icloud-for-omarchy"
         (src / "photos/data").mkdir(parents=True)
         for name in ["icloud-photos.desktop", "icloud-photos.svg"]:
@@ -229,25 +242,24 @@ class Packaging(unittest.TestCase):
             (src / name).write_text(name)
         release = self.work / "target/release"
         release.mkdir(parents=True)
-        for name in ["icloud-photos", "icloud-photos-app"]:
-            (release / name).write_text(name)
+        (release / "icloud-photos-app").write_text("icloud-photos-app")
         pkg = self.work / "pkg"
         subprocess.run(
             ["bash", "-ec", 'source packaging/PKGBUILD; pkgname=icloud-photos; _package_gtk_app'], cwd=ROOT, check=True,
             env=dict(os.environ, srcdir=str(self.work / "src"), pkgdir=str(pkg),
                      CARGO_TARGET_DIR=str(self.work / "target")),
         )
-        self.assertEqual((pkg / "usr/bin/icloud-photos").read_text(), "icloud-photos")
+        self.assertFalse((pkg / "usr/bin/icloud-photos").exists(), "the command line is icloud's")
         self.assertEqual((pkg / "usr/lib/icloud-photos/icloud-photos-app").read_text(), "icloud-photos-app")
         self.assertEqual(os.readlink(pkg / "usr/bin/icloud-photos-app"), "../lib/icloud-photos/icloud-photos-app")
         self.assertEqual((pkg / "usr/bin/icloud-photos-app").read_text(), "icloud-photos-app")
         self.assertTrue((pkg / "usr/share/applications/icloud-photos.desktop").is_file())
         self.assertTrue((pkg / "usr/share/icons/hicolor/scalable/apps/icloud-photos.svg").is_file())
-        # Every app's entry is named by the app and opens the window through its command.
+        # Every app's entry is named by the app and opens the window through `icloud <app> open`.
         for app in ["photos", "findmy", "reminders", "notes"]:
             name = f"icloud-{app}"
             entry = (ROOT / app / "data" / f"{name}.desktop").read_text().splitlines()
-            for line in [f"Exec={name} open", f"Icon={name}", f"StartupWMClass={name}"]:
+            for line in [f"Exec=icloud {app} open", f"Icon={name}", f"StartupWMClass={name}"]:
                 self.assertIn(line, entry, name)
             self.assertTrue((ROOT / app / "data" / f"{name}.svg").is_file(), name)
         session = (ROOT / "sessiond/data/icloud-session.desktop").read_text().splitlines()
@@ -634,10 +646,11 @@ for arch in ("x86_64", "aarch64"):
                         str(ROOT / "packaging"), str(source), target, pkg,
                     ], env=dict(self.env, RUSTFLAGS=""), capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
+                    (source / "icloud-for-omarchy").unlink()
                     lines = result.stdout.splitlines()
                     flags.add(lines[0])
-                    self.assertGreater(len(lines), 1)
-                    (source / "icloud-for-omarchy").unlink()
+                    # Every package installs a release binary but icloud-drive, whose sync is `icloud drive run`.
+                    self.assertEqual(len(lines) > 1, pkg != "icloud-drive", lines)
         self.assertEqual(len(flags), 1, flags)
 
     def test_collect_valid_native_artifacts(self):
@@ -689,7 +702,7 @@ for arch in ("x86_64", "aarch64"):
         self.stub("pacman", 'echo "$*" >>"$LOG"')
         self.stub("omarchy-pkg-add", 'echo "$*" >>"$LOG"')
         # Asked for its agent skill at the end; the machine's own is never run.
-        self.stub("icloud-session", "exit 0")
+        self.stub("icloud", "exit 0")
         self.stub("pacman-key", "exit 0")
         self.stub("curl", 'while (($#)); do if [[ $1 == -o ]]; then touch "$2"; fi; shift; done')
         self.stub("gpg", "echo pub:u:255:22:A89CA1A6A1E74251:1:; echo fpr:::::::::52130299581DAD685226900CA89CA1A6A1E74251:")
@@ -739,7 +752,7 @@ for arch in ("x86_64", "aarch64"):
         result = subprocess.run([str(root / "bin/verify-release"), "v1.2.3"], env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         log = Path(self.env["LOG"]).read_text()
-        # install.sh, install-everything.sh and one installer per app (every package but icloud-session).
+        # install.sh, install-everything.sh and one installer per app (every package but icloud).
         self.assertEqual(log.count("-fsSL"), len(PACKAGES) + 1)
         self.assertIn("/releases/download/v1.2.3/install-everything.sh", log)
         self.assertNotIn("ran install-everything.sh", log)

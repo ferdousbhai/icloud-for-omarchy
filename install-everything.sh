@@ -45,9 +45,9 @@ product cloud-contacts 'Cloud Contacts' 'iCloud and Google contacts together, op
   https://github.com/ferdousbhai/cloud-contacts/releases/download/v0.5.3/install.sh \
   e9ee0af84afe7edc85dc25941c86f59f3f0a22202d9eecca0e71f48ff2d4ceda \
   'cloud-contacts account add icloud' '' ''
-product icloud 'iCloud for Omarchy' 'Apple Notes, Reminders, Photos and Find My as native apps, iCloud Drive as a synced folder, and Mail, Calendar and Contacts as commands, on one iCloud sign in' icloud-session \
+product icloud 'iCloud for Omarchy' 'Apple Notes, Reminders, Photos and Find My as native apps, iCloud Drive as a synced folder, and Mail, Calendar and Contacts as commands, on one iCloud sign in' icloud \
   https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install.sh \
-  97c04ebbffc280d890f359247160e5ef1690d4f7112b26c6948297d5d0970858 \
+  aeb96e0c170139dff406273e57617683d95b68a64e8d6e698a486031abb7027f \
   '' '' ''
 product recall 'Recall' 'Search your documents, screenshots, photos, recordings and code by meaning, locally' recall \
   https://github.com/ferdousbhai/recall-for-omarchy/releases/download/v0.7.2/install.sh \
@@ -120,7 +120,7 @@ install_one() {
 }
 
 signed_in() {
-  as_user icloud-session status --quiet 2>/dev/null </dev/null | grep -q '"signed_in": *true'
+  as_user icloud auth status --quiet 2>/dev/null </dev/null | grep -q '"signed_in": *true'
 }
 
 # The sign in and each app's link to it, for the apps that installed. Done at
@@ -130,14 +130,14 @@ set_up() {
   at_terminal && as_user true </dev/null 2>/dev/null && interactive=1
 
   for id in "$@"; do [[ -n ${LINK[$id]} || $id == icloud ]] && apple=1; done
-  if (( apple )) && ! PATH="$PATH:/usr/bin" command -v icloud-session >/dev/null; then
+  if (( apple )) && ! PATH="$PATH:/usr/bin" command -v icloud >/dev/null; then
     echo
     echo "To see your iCloud account in these apps, run this again with iCloud for Omarchy: it brings the iCloud sign in."
   elif (( apple )); then
     if (( interactive )) && ! signed_in; then
       echo
       echo "Sign in to iCloud: a window opens with Apple's own sign in page. Every app shares this one sign in."
-      as_user icloud-session sign-in >/dev/null || true
+      as_user icloud auth sign-in >/dev/null || true
     fi
     if (( interactive )) && signed_in; then
       echo "Signed in to iCloud."
@@ -150,7 +150,7 @@ set_up() {
         fi
       done
     else
-      later+=("icloud-session sign-in")
+      later+=("icloud auth sign-in")
       for id in "$@"; do [[ -z ${LINK[$id]} ]] || later+=("${LINK[$id]}"); done
     fi
   fi

@@ -30,7 +30,7 @@ one Apple sign-in, published as one signed pacman repository.
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install.sh &&
-  echo "97c04ebbffc280d890f359247160e5ef1690d4f7112b26c6948297d5d0970858  $f" | sha256sum -c && bash "$f"'
+  echo "aeb96e0c170139dff406273e57617683d95b68a64e8d6e698a486031abb7027f  $f" | sha256sum -c && bash "$f"'
 ```
 
 | Directory | Package | What it is |
@@ -215,7 +215,7 @@ opens in a window from `icloud-session sign-in`.
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install.sh &&
-  echo "97c04ebbffc280d890f359247160e5ef1690d4f7112b26c6948297d5d0970858  $f" | sha256sum -c && bash "$f"'
+  echo "aeb96e0c170139dff406273e57617683d95b68a64e8d6e698a486031abb7027f  $f" | sha256sum -c && bash "$f"'
 ```
 
 Root downloads the installer to a file of its own, checks it is the file this
@@ -228,7 +228,7 @@ Coming from a Mac? One more script installs these together with [Cloudmail](http
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install-everything.sh &&
-  echo "7a05d8deb228c065db011f7f364e7bef16b37bff769c6911f69676312820ce4f  $f" | sha256sum -c && bash "$f"'
+  echo "e0b21986010a3d6b9ccde39a5d4ffaf2f1d3c3909523f39b54965b84cb907e7c  $f" | sha256sum -c && bash "$f"'
 ```
 
 [install-everything.sh](install-everything.sh) runs each app's own installer: one release's `install.sh`, downloaded and run only if it has the SHA-256 written in the script. A file that differs is not run, and that app is reported as not installed. To install only some, name them after `bash "$f"`, from `icloud` (the apps above), `cloudmail`, `cloud-calendar`, `cloud-contacts` and `recall`: `bash "$f" icloud cloud-calendar'`. At a terminal it asks one question: whether to add [Recall](https://github.com/ferdousbhai/recall-for-omarchy), which searches these apps and your files by meaning. Without a terminal it asks nothing, and prints the sign in commands to run as yourself. The apps' page is <https://ferdousbhai.com/icloud>.

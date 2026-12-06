@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Install this checkout's icloud-session daemon for development, without the package: the
-# daemon (also the icloud-session CLI, by a symlink) and the sign-in window into ~/.local/bin and a D-Bus activation file into
+# Install this checkout's sign-in daemon and `icloud` for development, without the package: the
+# daemon, the sign-in window and the `icloud` command into ~/.local/bin and a D-Bus activation file into
 # ~/.local/share/dbus-1/services pointing at ~/.local/bin/icloud-sessiond.
 # The user services directory is searched before /usr/share, so this build
 # wins over an installed package until bin/dev-uninstall.
@@ -11,12 +11,12 @@ service=io.github.ferdousbhai.ICloudSession.service
 bin_dir="$HOME/.local/bin"
 services_dir="${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services"
 
-cargo build --release --locked -p icloud-sessiond --bins
-for bin in icloud-sessiond icloud-session-signin; do
+cargo build --release --locked -p icloud --bins
+for bin in icloud icloud-sessiond icloud-session-signin; do
   install -Dm755 "target/release/$bin" "$bin_dir/$bin"
 done
-# One executable: run as icloud-session it is the CLI.
-ln -sfn icloud-sessiond "$bin_dir/icloud-session"
+# The CLI an earlier dev install linked to the daemon; `icloud auth` is it now.
+rm -f "$bin_dir/icloud-session"
 install -d "$services_dir"
 sed "s|^Exec=.*|Exec=$bin_dir/icloud-sessiond|" "sessiond/data/$service" >"$services_dir/$service"
 # The sign-in window's desktop entry: its name and icon in bars and docks, named by the window's Wayland app id. An
@@ -29,7 +29,7 @@ install -Dm644 sessiond/data/icloud-session.desktop "$applications/icloud-sessio
 dbus-send --session --type=method_call --dest=org.freedesktop.DBus \
   /org/freedesktop/DBus org.freedesktop.DBus.ReloadConfig >/dev/null 2>&1 || true
 
-echo "Installed icloud-sessiond, icloud-session, icloud-session-signin into $bin_dir"
+echo "Installed icloud, icloud-sessiond, icloud-session-signin into $bin_dir"
 echo "D-Bus activation: $services_dir/$service"
 if pgrep -x icloud-sessiond >/dev/null; then
   echo "A daemon is already running the previous binary; it exits when idle, or: pkill -x icloud-sessiond"

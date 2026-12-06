@@ -9,13 +9,12 @@
 # and run it only if its SHA-256 is the one written there.
 #
 # With no arguments it installs DEFAULT_PACKAGES below: every app
-# (icloud-notes, icloud-photos, icloud-findmy, icloud-drive, icloud-reminders)
-# and the three that are a command line alone (icloud-mail, icloud-calendar,
-# icloud-contacts). Name packages to install only those; icloud-session
-# (the Apple sign-in every app shares) can be named too, and comes in as a
-# dependency anyway. Each release also carries an installer for each of them
-# (install-notes.sh, install-photos.sh, ... install-contacts.sh):
-# this script with DEFAULT_PACKAGES set to that one
+# (icloud-notes, icloud-photos, icloud-findmy, icloud-drive, icloud-reminders).
+# Name packages to install only those; icloud (the one command line, with
+# Mail, Calendar and Contacts, and the Apple sign-in every app shares) can be
+# named alone, and comes in with every app anyway. Each release also carries
+# an installer for each app (install-notes.sh, install-photos.sh, ...
+# install-reminders.sh): this script with DEFAULT_PACKAGES set to that one
 # app (bin/make-installers writes them).
 #
 # Every step is idempotent, so re-running is safe. It trusts the
@@ -25,15 +24,15 @@
 # rewrites /etc/pacman.conf, removes the [icloud-notes] repository earlier
 # Notes releases used, and installs the packages. It brings an app that was
 # already installed up to the repository's version, and installs the agent
-# skill for the desktop user (`icloud-session skill remove` takes it out).
+# skill for the desktop user (`icloud skill remove` takes it out).
 set -euo pipefail
 
 REPO=icloud-for-omarchy
 RELEASES=${ICLOUD_RELEASES:-https://github.com/ferdousbhai/icloud-for-omarchy/releases/latest/download}
 SIGNING_KEY_FINGERPRINT=52130299581DAD685226900CA89CA1A6A1E74251
-PACKAGES=(icloud-session icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-calendar icloud-contacts)
+PACKAGES=(icloud icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders)
 # What a run with no arguments installs: every app, which is all but
-# icloud-session. bin/make-installers rewrites this one line for the
+# icloud. bin/make-installers rewrites this one line for the
 # per-app installers.
 DEFAULT_PACKAGES=("${PACKAGES[@]:1}")
 # Repositories of earlier releases: Notes had one of its own.
@@ -228,7 +227,7 @@ main() {
     # apps; the next `omarchy update` brings everything current.
     omarchy-pkg-add "${wanted[@]}"
     # omarchy-pkg-add only adds what is missing. An app that was already
-    # installed is brought to this repository's version, and icloud-session
+    # installed is brought to this repository's version, and icloud
     # with it (each app needs one at least as new as itself); nothing is done
     # where it is current.
     $sudo pacman -S --needed --noconfirm "${wanted[@]}"
@@ -247,16 +246,16 @@ main() {
     start_timer icloud-reminders-background.timer "Reminder notifications" "checked every minute"
   fi
 
-  # The agent skill for these tools, which icloud-session carries, for the
-  # desktop user and as them: coding agents then know the commands. A skill
-  # of that name icloud-session did not install is left alone.
+  # The agent skill for `icloud`, which it carries, for the desktop user and
+  # as them: coding agents then know the commands. A skill of that name
+  # icloud did not install is left alone.
   local as_user=() skill=''
   user="${SUDO_USER:-${USER:-$(id -un)}}"
   home="$(getent passwd "$user" | cut -d: -f6)" || home=''
   if (( EUID == 0 )) && [[ -n $home && $(id -u "$user") != 0 ]]; then
     as_user=(runuser -u "$user" --)
   fi
-  if [[ -n $home ]] && "${as_user[@]}" env HOME="$home" PATH="$PATH:/usr/bin" icloud-session skill install >/dev/null 2>&1; then
+  if [[ -n $home ]] && "${as_user[@]}" env HOME="$home" PATH="$PATH:/usr/bin" icloud skill install >/dev/null 2>&1; then
     skill=1
   fi
 
@@ -268,20 +267,18 @@ main() {
       icloud-photos) echo 'Launch "Photos" from the app launcher (Super + Space).' ;;
       icloud-findmy) echo 'Launch "Find My" from the app launcher (Super + Space).' ;;
       icloud-reminders) echo 'Launch "Reminders" from the app launcher (Super + Space).' ;;
-      icloud-drive) echo 'Turn on iCloud Drive (it syncs ~/iCloud Drive, downloading your whole Drive first): icloud-drive start' ;;
-      icloud-mail) echo 'iCloud Mail from a terminal: icloud-mail --help' ;;
-      icloud-calendar) echo 'iCloud Calendar from a terminal: icloud-calendar --help' ;;
-      icloud-contacts) echo 'iCloud Contacts from a terminal: icloud-contacts --help' ;;
+      icloud-drive) echo 'Turn on iCloud Drive (it syncs ~/iCloud Drive, downloading your whole Drive first): icloud drive start' ;;
     esac
   done
+  echo 'Every app, and iCloud Mail, Calendar and Contacts, from a terminal: icloud --help'
   if [[ -n $skill ]]; then
-    echo 'Coding agents have the icloud skill (take it out with: icloud-session skill remove)'
+    echo 'Coding agents have the icloud skill (take it out with: icloud skill remove)'
   else
-    echo 'The agent skill was not installed. To see why: icloud-session skill install'
+    echo 'The agent skill was not installed. To see why: icloud skill install'
   fi
   cat <<EOT
 If you have not signed in to iCloud yet, each app offers Apple's sign-in page
-(or, from a terminal: icloud-session sign-in). One sign-in serves every app.
+(or, from a terminal: icloud auth sign-in). One sign-in serves every app.
 Updates arrive with the rest of the system through: omarchy update
 EOT
 }

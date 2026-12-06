@@ -130,14 +130,14 @@ id=${2#https://stand-in.invalid/}
 cp "$EVERYTHING_SERVED/${id%/install.sh}.sh" "$4" 2>/dev/null || exit 22
 STUB
   printf '#!/bin/sh\nexit 0\n' >"$e/bin/pacman"
-  # Every command a stand-in leaves behind says how it was called. icloud-session is signed in once
-  # `sign-in` ran.
+  # Every command a stand-in leaves behind says how it was called. icloud is signed in once
+  # `auth sign-in` ran.
   cat >"$e/command" <<'STUB'
 #!/bin/sh
 echo "$(basename "$0") $*" >>"$EVERYTHING_LOG"
-case "$(basename "$0") $1" in
-  'icloud-session sign-in') touch "$EVERYTHING_CLI/.signed-in" ;;
-  'icloud-session status') [ -e "$EVERYTHING_CLI/.signed-in" ] && echo '{"signed_in": true}' || echo '{"signed_in": false}' ;;
+case "$(basename "$0") $1 $2" in
+  'icloud auth sign-in') touch "$EVERYTHING_CLI/.signed-in" ;;
+  'icloud auth status') [ -e "$EVERYTHING_CLI/.signed-in" ] && echo '{"signed_in": true}' || echo '{"signed_in": false}' ;;
 esac
 STUB
   chmod 755 "$e/bin/"* "$e/command"
@@ -148,7 +148,7 @@ STUB
 #!/bin/bash
 [ -t 0 ] && input=terminal || input=none
 echo "ran $id CLOUDMAIL_NO_INIT=\${CLOUDMAIL_NO_INIT:-} input=\$input" >>"\$EVERYTHING_LOG"
-[[ \${STAND_IN_LEAVES_NOTHING:-} == $id ]] || cp "$e/command" "\$EVERYTHING_CLI/$([[ $id == icloud ]] && echo icloud-session || echo "stand-in-$id")"
+[[ \${STAND_IN_LEAVES_NOTHING:-} == $id ]] || cp "$e/command" "\$EVERYTHING_CLI/$([[ $id == icloud ]] && echo icloud || echo "stand-in-$id")"
 STUB
     done
   }
@@ -160,7 +160,7 @@ STUB
       sed '/^# --- products ---$/q' install-everything.sh
       for id in cloudmail cloud-calendar cloud-contacts icloud recall; do
         printf 'product %s %q %q %s %s %q %q %q %q\n' "$id" "Stand-in $id" "what $id is for" \
-          "$([[ $id == icloud ]] && echo icloud-session || echo "stand-in-$id")" "https://stand-in.invalid/$id/install.sh" \
+          "$([[ $id == icloud ]] && echo icloud || echo "stand-in-$id")" "https://stand-in.invalid/$id/install.sh" \
           "$([[ $id == "${UNPINNED:-}" ]] || sha256sum <"$served/$id.sh" | cut -d' ' -f1)" \
           "$([[ $id == icloud || $id == recall ]] || echo "stand-in-$id account add icloud")" \
           "$([[ $id != cloudmail ]] || echo 'More mail: stand-in-cloudmail init')" \
@@ -183,9 +183,9 @@ STUB
   check "everything: without a terminal it installs every app, and no optional extra" [ "$(ran)" = "cloudmail cloud-calendar cloud-contacts icloud" ]
   check "everything: it succeeds" [ "$status" = 0 ]
   check "everything: without a terminal nothing is asked" not grep -q 'Add the stand-in extra' "$e/out"
-  check "everything: without a terminal nobody is signed in" not grep -q '^icloud-session sign-in' "$EVERYTHING_LOG"
+  check "everything: without a terminal nobody is signed in" not grep -q '^icloud auth sign-in' "$EVERYTHING_LOG"
   check "everything: without a terminal no app is linked" not grep -q 'account add icloud' "$EVERYTHING_LOG"
-  check "everything: the sign in is left as a command" grep -qx '  icloud-session sign-in' "$e/out"
+  check "everything: the sign in is left as a command" grep -qx '  icloud auth sign-in' "$e/out"
   check "everything: each app's link is left as a command" [ "$(grep -c '^  stand-in-.* account add icloud$' "$e/out")" = 3 ]
   check "everything: an installer gets no input and holds back its first setup" [ "$(grep -c '^ran .* CLOUDMAIL_NO_INIT=1 input=none$' "$EVERYTHING_LOG")" = 4 ]
   check "everything: an installed app's hint is said" grep -qx '  More mail: stand-in-cloudmail init' "$e/out"
@@ -252,7 +252,7 @@ STUB
     echo y | PATH="$e/cli:$e/bin:$e/tools" "$script" -qec "bash $e/install-everything.sh" /dev/null >"$e/out" 2>&1 || true
     check "at a terminal: the optional extra is asked about" grep -q 'Add the stand-in extra? \[y/N\]' "$e/out"
     check "at a terminal: a yes installs it" [ "$(ran)" = "cloudmail cloud-calendar cloud-contacts icloud recall" ]
-    check "at a terminal: one sign in" [ "$(grep -c '^icloud-session sign-in$' "$EVERYTHING_LOG")" = 1 ]
+    check "at a terminal: one sign in" [ "$(grep -c '^icloud auth sign-in$' "$EVERYTHING_LOG")" = 1 ]
     check "at a terminal: each app is linked to it" [ "$(grep -c '^stand-in-.* account add icloud$' "$EVERYTHING_LOG")" = 3 ]
     check "at a terminal: it says the apps show the account" grep -q 'Stand-in cloud-calendar now shows your iCloud account.' "$e/out"
     check "at a terminal: nothing is left to do" not grep -q 'Left to do' "$e/out"
@@ -307,9 +307,9 @@ STUB
 # The command the packages bring, asked for its skill: it says how it was called and in whose home (where
 # whoever runs it may write to the log), leaves the skill's folder in that home as the real one does, and
 # refuses when a case says so (a skill of that name it did not install).
-cat >"$work/bin/icloud-session" <<'STUB'
+cat >"$work/bin/icloud" <<'STUB'
 #!/bin/sh
-echo "icloud-session $* HOME=$HOME" 2>/dev/null >>"$PACMAN_LOG" || true
+echo "icloud $* HOME=$HOME" 2>/dev/null >>"$PACMAN_LOG" || true
 [ -z "$SKILL_REFUSED" ] || exit 1
 mkdir -p "$HOME/.agents/skills/icloud"
 STUB
@@ -365,7 +365,7 @@ without_omarchy() { awk '/^[[:space:]]*\[/ { omit = ($0 ~ /^[[:space:]]*\[omarch
 
 setup
 bash install.sh >"$work/out" 2>&1
-check "install.sh with no arguments installs every app" [ "$(installed)" = "icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-calendar icloud-contacts" ]
+check "install.sh with no arguments installs every app" [ "$(installed)" = "icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders" ]
 check "the repository config is written" grep -qx 'Server = https://github.com/ferdousbhai/icloud-for-omarchy/releases/latest/download' /etc/pacman.d/icloud-for-omarchy.conf
 check "the Include line is added" [ "$(count_include icloud-for-omarchy)" = 1 ]
 check "the Omarchy hook is installed" [ -x "$hooks/icloud-for-omarchy" ]
@@ -375,20 +375,20 @@ bash install.sh >"$work/out" 2>&1
 check "re-running keeps one Include line" [ "$(count_include icloud-for-omarchy)" = 1 ]
 check "on Omarchy it installs with omarchy-pkg-add" grep -q '^omarchy-pkg-add icloud-notes' "$PACMAN_LOG"
 check "on Omarchy it never runs pacman -Syu (Omarchy's update guard aborts it)" not grep -q '^pacman -Syu' "$PACMAN_LOG"
-check "on Omarchy an app that was already installed is brought to the repository's version" [ "$(grep -A1 '^omarchy-pkg-add ' "$PACMAN_LOG" | tail -1)" = "pacman -S --needed --noconfirm icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-calendar icloud-contacts" ]
-check "each run installs the agent skill once, in the desktop user's home" [ "$(grep -c '^icloud-session ' "$PACMAN_LOG")/$(grep -cx 'icloud-session skill install HOME=/root' "$PACMAN_LOG")" = 2/2 ]
+check "on Omarchy an app that was already installed is brought to the repository's version" [ "$(grep -A1 '^omarchy-pkg-add ' "$PACMAN_LOG" | tail -1)" = "pacman -S --needed --noconfirm icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders" ]
+check "each run installs the agent skill once, in the desktop user's home" [ "$(grep -c '^icloud ' "$PACMAN_LOG")/$(grep -cx 'icloud skill install HOME=/root' "$PACMAN_LOG")" = 2/2 ]
 check "the skill is in that home" [ -d /root/.agents/skills/icloud ]
-check "and it says so, with the way to take it out" grep -qx 'Coding agents have the icloud skill (take it out with: icloud-session skill remove)' "$work/out"
+check "and it says so, with the way to take it out" grep -qx 'Coding agents have the icloud skill (take it out with: icloud skill remove)' "$work/out"
 check "nothing it prints pipes a download into a shell" not pipes_into_a_shell "$work/out"
-check "the tools that are a command line alone are said, each with its help" [ "$(grep -c 'from a terminal: icloud-[a-z]* --help$' "$work/out")" = 3 ]
-check "nothing sends anyone to Cloud Contacts: icloud-contacts is this suite's again" not grep -q 'ferdousbhai/cloud-contacts' "$work/out"
+check "the one command line is said, with its help" [ "$(grep -c 'from a terminal: icloud --help$' "$work/out")" = 1 ]
+check "nothing sends anyone to Cloud Contacts: iCloud Contacts is this suite's again" not grep -q 'ferdousbhai/cloud-contacts' "$work/out"
 PACMAN_HAVE=0.11.1-1 bash install.sh icloud-notes >"$work/out" 2>&1
 check "named apps alone are brought up to date" [ "$(grep '^pacman -S ' "$PACMAN_LOG" | tail -1)" = "pacman -S --needed --noconfirm icloud-notes" ]
-# A skill of that name icloud-session did not write is refused by it: said, and nothing stops.
+# A skill of that name icloud did not write is refused by it: said, and nothing stops.
 status=0
 SKILL_REFUSED=1 bash install.sh icloud-notes >"$work/out" 2>&1 || status=$?
 check "a refused skill does not fail the install" [ "$status $(installed)" = "0 icloud-notes" ]
-check "a refused skill is said, with the command that says why" grep -qx 'The agent skill was not installed. To see why: icloud-session skill install' "$work/out"
+check "a refused skill is said, with the command that says why" grep -qx 'The agent skill was not installed. To see why: icloud skill install' "$work/out"
 check "a refused skill is not said to be installed" not grep -q 'Coding agents have' "$work/out"
 status=0
 bash install.sh icloud-tasks >/dev/null 2>&1 || status=$?
@@ -411,22 +411,22 @@ check "refresh hook Include survives ARM source replacement" grep -qxF 'Include 
 # Plain Arch: no Omarchy commands anywhere on PATH, so one pacman -Syu transaction.
 setup
 mkdir -p "$work/plain"
-cp "$work/bin/pacman" "$work/bin/pacman-key" "$work/bin/curl" "$work/bin/gpg" "$work/bin/uname" "$work/bin/icloud-session" "$work/plain/"
+cp "$work/bin/pacman" "$work/bin/pacman-key" "$work/bin/curl" "$work/bin/gpg" "$work/bin/uname" "$work/bin/icloud" "$work/plain/"
 for tool in bash sh sed grep mktemp mkdir rm tee id getent cut install chown chmod mv cat env dirname basename tr sort head tail awk cmp; do
   ln -sf "$(command -v "$tool")" "$work/plain/$tool"
 done
 PATH="$work/plain" bash install.sh >"$work/plain.out" 2>&1 || true
-check "without Omarchy it installs in one pacman -Syu" grep -qx 'pacman -Syu --needed --noconfirm icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-calendar icloud-contacts' "$PACMAN_LOG"
+check "without Omarchy it installs in one pacman -Syu" grep -qx 'pacman -Syu --needed --noconfirm icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders' "$PACMAN_LOG"
 check "without Omarchy that one transaction is the only install" not grep -q '^pacman -S ' "$PACMAN_LOG"
-check "without Omarchy the agent skill is installed too" grep -qx 'icloud-session skill install HOME=/root' "$PACMAN_LOG"
+check "without Omarchy the agent skill is installed too" grep -qx 'icloud skill install HOME=/root' "$PACMAN_LOG"
 
 # Reminders last: the checks after the loop read its output.
-for app in notes photos findmy drive mail calendar contacts reminders; do
+for app in notes photos findmy drive reminders; do
   setup
   bash "$work/dist/install-$app.sh" >"$work/out" 2>&1
   check "install-$app.sh installs only icloud-$app" [ "$(installed)" = "icloud-$app" ]
   check "install-$app.sh brings only icloud-$app up to date" [ "$(grep '^pacman -S ' "$PACMAN_LOG")" = "pacman -S --needed --noconfirm icloud-$app" ]
-  check "install-$app.sh installs the agent skill" grep -qx 'icloud-session skill install HOME=/root' "$PACMAN_LOG"
+  check "install-$app.sh installs the agent skill" grep -qx 'icloud skill install HOME=/root' "$PACMAN_LOG"
   check "install-$app.sh prints nothing piped into a shell" not pipes_into_a_shell "$work/out"
 done
 check "install-reminders.sh does not start Notes' sync" not grep -q 'Background sync' "$work/out"
@@ -436,8 +436,8 @@ bash "$work/dist/install-findmy.sh" >"$work/out" 2>&1
 check "install-findmy.sh starts neither timer" not grep -qE 'Background sync|Reminder notifications' "$work/out"
 
 setup
-bash "$work/dist/install-photos.sh" icloud-session icloud-notes >/dev/null 2>&1
-check "named packages override the default" [ "$(installed)" = "icloud-session icloud-notes" ]
+bash "$work/dist/install-photos.sh" icloud icloud-notes >/dev/null 2>&1
+check "named packages override the default" [ "$(installed)" = "icloud icloud-notes" ]
 
 setup
 status=0
@@ -487,6 +487,8 @@ shift 3
 exec setpriv --reuid="$uid" --regid="$uid" --clear-groups "$@"
 STUB
 chmod 755 "$work/bin/runuser"
+# The user runs the stand-in for `icloud` from the test's own folder, never a command this machine has.
+chmod 711 "$work"
 for planted in file link; do
   setup
   chmod 755 /root
@@ -509,7 +511,7 @@ for planted in file link; do
   check "under sudo ($planted) root makes the user's hook directory as the user" grep -qxF "runuser -u desk -- mkdir -p $desk_hooks" "$PACMAN_LOG"
   check "under sudo ($planted) root writes the user's hook as the user" grep -qF "runuser -u desk -- bash -c " "$PACMAN_LOG"
   check "under sudo ($planted) root removes the user's old hook as the user" grep -qxF "runuser -u desk -- rm -f $desk_hooks/icloud-notes" "$PACMAN_LOG"
-  check "under sudo ($planted) root installs the agent skill as the user" grep -qE "^runuser -u desk -- env HOME=$desk PATH=[^ ]* icloud-session skill install\$" "$PACMAN_LOG"
+  check "under sudo ($planted) root installs the agent skill as the user" grep -qE "^runuser -u desk -- env HOME=$desk PATH=[^ ]* icloud skill install\$" "$PACMAN_LOG"
   check "under sudo ($planted) the agent skill goes to the user's home, not root's" [ "$(ls -d /root/.agents/skills/icloud "$desk/.agents/skills/icloud" 2>/dev/null)" = "$desk/.agents/skills/icloud" ]
   if [[ ${ICLOUD_INSTALL_TEST_UIDS:-} == 1 ]]; then
     check "under sudo ($planted) the agent skill belongs to the user" [ "$(stat -c %u "$desk/.agents/skills/icloud")" = 4242 ]
@@ -547,8 +549,8 @@ check "a truncated installer runs no pacman" [ ! -e "$PACMAN_LOG" ]
 setup
 status=0
 SERVED_INSTALLER="$root/install.sh" bash install-everything.sh icloud </dev/null >"$work/out" 2>&1 || status=$?
-check "install-everything.sh icloud runs this tree's install.sh" [ "$status $(installed)" = "0 icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-calendar icloud-contacts" ]
-check "and leaves the sign in as a command, with no terminal" grep -qx '  icloud-session sign-in' "$work/out"
+check "install-everything.sh icloud runs this tree's install.sh" [ "$status $(installed)" = "0 icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders" ]
+check "and leaves the sign in as a command, with no terminal" grep -qx '  icloud auth sign-in' "$work/out"
 setup
 { cat install.sh; echo 'echo changed'; } >"$work/changed.sh"
 status=0

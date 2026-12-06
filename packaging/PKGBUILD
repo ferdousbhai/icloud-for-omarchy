@@ -1,8 +1,8 @@
 # Maintainer: Ferdous Bhai <https://github.com/ferdousbhai>
-# One committed workspace build emits the nine independently installable packages.
+# One committed workspace build emits the six independently installable packages: `icloud` (the one command
+# line and the sign-in) and the apps beside it, each of which depends on it.
 pkgbase=icloud-for-omarchy
-pkgname=(icloud-session icloud-photos icloud-findmy icloud-notes icloud-drive icloud-reminders icloud-mail icloud-calendar
-         icloud-contacts)
+pkgname=(icloud icloud-photos icloud-findmy icloud-notes icloud-drive icloud-reminders)
 _root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 _suite_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$_root/Cargo.toml")
 _rustflags=${RUSTFLAGS:-}
@@ -94,7 +94,8 @@ _gtk_links=(libgtk-4.so.1 libglib-2.0.so.0 libgobject-2.0.so.0 libgio-2.0.so.0
 # glibc, libgcc_s and the libraries named, and needs no glibc above the
 # ceiling. It reads the files that ship: a release build keeps only what its
 # linker keeps of a crate, so the debug binaries the tests check prove nothing
-# of them.
+# of them. A package with no binary at all (icloud-drive) says so with
+# _no_binary=1 before calling it.
 _check_links() {
   local allowed=(libc.so.6 libm.so.6 libgcc_s.so.1 "$@") file name dynamic versions library needs checked=0 failed=0
   while IFS= read -r -d '' file; do
@@ -115,23 +116,24 @@ _check_links() {
       failed=1
     fi
   done < <(find "$pkgdir" -type f -print0)
-  if [[ $checked == 0 ]]; then
+  if [[ $checked == 0 && ${_no_binary:-0} != 1 ]]; then
     echo "$pkgname has no binary in $pkgdir to check the links of" >&2
     return 1
   fi
   return "$failed"
 }
 
-# One name for an app (icloud-photos): its command, its package, its desktop
-# entry, its icon and its windows' Wayland app id, as Omarchy names apps. The
-# window's binary is no command of its own: it lives in /usr/lib/<name>/,
-# and `<name> open` (the desktop entry's Exec) runs it. /usr/bin/<name>-app
-# stays as a link to it, for key bindings and scripts written before.
+# One name for an app (icloud-photos): its package, its desktop entry, its
+# icon and its windows' Wayland app id, as Omarchy names apps. Its commands are
+# `icloud <app>`, in the icloud package. The window's binary is no command of
+# its own: it lives in /usr/lib/<name>/, and `icloud <app> open` (the desktop
+# entry's Exec) runs it. /usr/bin/<name>-app stays as a link to it, for key
+# bindings and scripts written before.
 _package_gtk_app() {
   local app=${pkgname#icloud-}
   cd "$srcdir/icloud-for-omarchy"
-  _release_bin "$pkgname" "usr/bin/$pkgname"
   _release_bin "$pkgname-app" "usr/lib/$pkgname/$pkgname-app"
+  install -dm755 "$pkgdir/usr/bin"
   ln -s "../lib/$pkgname/$pkgname-app" "$pkgdir/usr/bin/$pkgname-app"
   install -Dm644 "$app/data/$pkgname.desktop" "$pkgdir/usr/share/applications/$pkgname.desktop"
   install -Dm644 "$app/data/$pkgname.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/$pkgname.svg"
@@ -139,18 +141,13 @@ _package_gtk_app() {
   _install_licenses
 }
 
-# A tool that is a command line alone (icloud-mail): the one binary, its
-# README, and nothing it may link beyond glibc and libgcc_s.
-_package_cli() {
-  local app=${pkgname#icloud-}
-  cd "$srcdir/icloud-for-omarchy"
-  _release_bin "$pkgname" "usr/bin/$pkgname"
-  install -Dm644 "$app/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
-  _install_licenses
-}
-
-package_icloud-session() {
-  pkgdesc='D-Bus service, sign-in window and CLI that own one iCloud web sign-in for all apps'
+package_icloud() {
+  pkgdesc='iCloud on Omarchy from the command line (icloud <app> <verb>: Mail, Calendar, Contacts, Notes, Reminders, Drive, Photos, Find My), and the one iCloud sign-in every app shares'
+  # It is icloud-session's successor: the same D-Bus service and sign-in window, whose CLI is now `icloud auth`. It
+  # provides the old name, so what names icloud-session (Cloud Calendar's and Cloud Contacts' optdepends) still finds it.
+  provides=("icloud-session=$pkgver")
+  replaces=('icloud-session')
+  conflicts=('icloud-session')
   # The sign-in window is a Chromium-family browser the system has, run by icloud-session-signin (a program,
   # not a library either binary links). Omarchy leaves the browser to its owner and the family's packages
   # provide no name in common, so none is required: requiring chromium would install it again for an owner
@@ -163,12 +160,10 @@ package_icloud-session() {
               'brave-origin-bin: the sign-in window'
               'microsoft-edge-stable-bin: the sign-in window')
   cd "$srcdir/icloud-for-omarchy"
-  local bin
-  for bin in icloud-sessiond icloud-session-signin; do
+  local bin app
+  for bin in icloud icloud-sessiond icloud-session-signin; do
     _release_bin "$bin" "usr/bin/$bin"
   done
-  # One executable: run as icloud-session it is the CLI.
-  ln -s icloud-sessiond "$pkgdir/usr/bin/icloud-session"
   # D-Bus activation, no systemd unit: the bus starts the daemon on the
   # first call and it exits when idle.
   install -Dm644 sessiond/data/io.github.ferdousbhai.ICloudSession.service \
@@ -176,18 +171,24 @@ package_icloud-session() {
   # The sign-in window's name and icon in bars and docks, under the class it asks the browser for; the D-Bus name
   # above is what the apps address, and stays.
   install -Dm644 sessiond/data/icloud-session.desktop "$pkgdir/usr/share/applications/icloud-session.desktop"
-  install -Dm644 session/README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 session/README.md "$pkgdir/usr/share/doc/$pkgname/session.md"
+  install -Dm644 docs/CLI.md "$pkgdir/usr/share/doc/$pkgname/CLI.md"
+  # The command lines with no window have their reference in their README.
+  for app in mail calendar contacts; do
+    install -Dm644 "$app/README.md" "$pkgdir/usr/share/doc/$pkgname/$app.md"
+  done
   _install_licenses
-  # The daemon keeps its cookies in SQLite; the sign-in window is the system's browser, which neither binary links.
+  # The daemon keeps its cookies in SQLite, and so do Photos' catalog and Find My's history, which `icloud` reads;
+  # the sign-in window is the system's browser, which no binary links.
   _check_links libsqlite3.so.0
 }
 
 package_icloud-photos() {
   pkgdesc='iCloud Photos on Omarchy: browse, download, upload and delete'
   license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
-  depends=('gtk4' "icloud-session>=$pkgver" 'hicolor-icon-theme' 'sqlite')
-  optdepends=('wl-clipboard: icloud-photos copy (clipboard)'
-              'xdg-utils: icloud-photos open (default app)')
+  depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme' 'sqlite')
+  optdepends=('wl-clipboard: icloud photos copy (clipboard)'
+              'xdg-utils: icloud photos open (default app)')
   _package_gtk_app
   _check_links libsqlite3.so.0 "${_gtk_links[@]}"
 }
@@ -195,7 +196,7 @@ package_icloud-photos() {
 package_icloud-findmy() {
   pkgdesc='Find My devices on Omarchy: locate, play a sound, Lost Mode, history trail'
   license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
-  depends=('gtk4' 'libshumate' "icloud-session>=$pkgver" 'hicolor-icon-theme' 'sqlite')
+  depends=('gtk4' 'libshumate' "icloud>=$pkgver" 'hicolor-icon-theme' 'sqlite')
   _package_gtk_app
   _check_links libsqlite3.so.0 "${_gtk_links[@]}" libshumate-1.0.so.1
 }
@@ -203,14 +204,14 @@ package_icloud-findmy() {
 package_icloud-notes() {
   pkgdesc='Apple Notes on Omarchy, synced with iCloud'
   license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
-  depends=('gtk4' "icloud-session>=$pkgver" 'hicolor-icon-theme')
+  depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme')
   provides=('icloud-notes-sync')
   replaces=('icloud-notes-sync')
   conflicts=('icloud-notes-sync')
-  # The command line and the timer's sync link no toolkit; the window (and
+  # The command line (`icloud notes`) and the timer's sync link no toolkit; the window (and
   # export-pdf, which lays out a page) is icloud-notes-app, in /usr/lib/icloud-notes/.
   _package_gtk_app
-  # The engine, run by the app and by `icloud-notes`; not a command of its own.
+  # The engine, run by the app and by `icloud notes`; not a command of its own.
   _release_bin icloud-notes-sync usr/lib/icloud-notes/icloud-notes-sync
   install -Dm644 notes-sync/README.md "$pkgdir/usr/share/doc/$pkgname/notes-sync.md"
   # Background sync while the app is closed; it does nothing for a user
@@ -221,48 +222,23 @@ package_icloud-notes() {
 
 package_icloud-drive() {
   pkgdesc='iCloud Drive on Omarchy: ~/iCloud Drive kept in sync both ways'
-  depends=("icloud-session>=$pkgver" 'sqlite' 'gcc-libs' 'glibc')
+  depends=("icloud>=$pkgver")
   cd "$srcdir/icloud-for-omarchy"
-  _release_bin icloud-drive usr/bin/icloud-drive
-  # Off until `icloud-drive start`: a first sync downloads the whole Drive,
+  # The sync is `icloud drive run`, in the icloud package; this one is its service.
+  # Off until `icloud drive start`: a first sync downloads the whole Drive,
   # which a package must not begin by itself.
   install -Dm644 drive/data/icloud-drive.service "$pkgdir/usr/lib/systemd/user/icloud-drive.service"
   install -Dm644 drive/README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
   _install_licenses
-  _check_links libsqlite3.so.0
+  _no_binary=1 _check_links
 }
 
 package_icloud-reminders() {
   pkgdesc='iCloud Reminders on Omarchy: lists, due dates and desktop notifications'
   license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
-  depends=('gtk4' "icloud-session>=$pkgver" 'hicolor-icon-theme')
+  depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme')
   _package_gtk_app
   # Sync and due-time notifications every minute, window open or not.
   _install_background_timer reminders/data
   _check_links "${_gtk_links[@]}"
-}
-
-
-package_icloud-mail() {
-  pkgdesc='iCloud Mail on Omarchy from the command line: read, search, draft, send and file mail'
-  depends=("icloud-session>=$pkgver" 'gcc-libs' 'glibc')
-  optdepends=('xdg-utils: icloud-mail open (icloud.com in the browser)')
-  _package_cli
-  _check_links
-}
-
-package_icloud-calendar() {
-  pkgdesc='iCloud Calendar on Omarchy from the command line: calendars, agenda, search and events'
-  depends=("icloud-session>=$pkgver" 'gcc-libs' 'glibc')
-  optdepends=('xdg-utils: icloud-calendar open (icloud.com in the browser)')
-  _package_cli
-  _check_links
-}
-
-package_icloud-contacts() {
-  pkgdesc='iCloud Contacts on Omarchy from the command line: list, search, add, edit, delete and export'
-  depends=("icloud-session>=$pkgver" 'gcc-libs' 'glibc')
-  optdepends=('xdg-utils: icloud-contacts open (icloud.com in the browser)')
-  _package_cli
-  _check_links
 }

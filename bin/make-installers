@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Write the per-app installers into a directory, one for every package of the
-# recipe but icloud-session: install-notes.sh, install-photos.sh, ... install-contacts.sh. Each is
+# recipe but icloud (which every app brings): install-notes.sh, install-photos.sh, ... install-reminders.sh. Each is
 # install.sh with its
 # DEFAULT_PACKAGES line set to that one app, so a bare
 # `sudo bash install-photos.sh` installs only Photos; install.sh
@@ -14,7 +14,7 @@ src="$(dirname "$0")/../install.sh"
 mkdir -p "$out"
 
 for package in "${pkgname[@]}"; do
-  [[ $package != icloud-session ]] || continue
+  [[ $package != icloud ]] || continue
   app=${package#icloud-}
   dest="$out/install-$app.sh"
   sed -e "1a\\# Generated from install.sh by bin/make-installers: installs icloud-$app by default." \
