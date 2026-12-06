@@ -3,19 +3,20 @@
 `~/iCloud Drive` kept in sync with iCloud Drive, both ways, over the shared
 [icloud-session](../session/README.md) sign-in. There is no window and no
 file command: it is a folder, so the file manager, a terminal, an editor or
-an agent reads and writes it like any other. `icloud-drive` reports on
+an agent reads and writes it like any other. `icloud drive` (the icloud package's command) reports on
 the sync and turns it on and off, and names the files: what is in a folder,
-which of it is on this computer and which is still only in iCloud.
+which of it is on this computer and which is still only in iCloud. This package is the background sync's
+service, which `icloud drive start` turns on.
 
 ```sh
-icloud-drive start      # turn the sync on, now and at every login
-icloud-drive status     # on or off, the last sync, problems, what is not synced
-icloud-drive sync       # sync once now (--dry-run says what it would do)
-icloud-drive stop       # turn it off; the folder and its files stay
-icloud-drive leave      # hand the folder to Omacloud for good (below)
-icloud-drive list [FOLDER] [--recursive] [--query WORDS] [--limit N]
-icloud-drive show Docs/Plan.pdf   # size, kind, modified, downloaded or in iCloud only, where it is here
-icloud-drive open Docs/Plan.pdf   # in your program for it, that one file downloaded first if it is not here
+icloud drive start      # turn the sync on, now and at every login
+icloud drive status     # on or off, the last sync, problems, what is not synced
+icloud drive sync       # sync once now (--dry-run says what it would do)
+icloud drive stop       # turn it off; the folder and its files stay
+icloud drive leave      # hand the folder to Omacloud for good (below)
+icloud drive list [FOLDER] [--recursive] [--query WORDS] [--limit N]
+icloud drive show Docs/Plan.pdf   # size, kind, modified, downloaded or in iCloud only, where it is here
+icloud drive open Docs/Plan.pdf   # in your program for it, that one file downloaded first if it is not here
 ```
 
 `list` and `show` read the folder and the last listing of iCloud the sync
@@ -44,14 +45,14 @@ After that it syncs every half minute while you are signed in.
 - **A rename or a move:** the same rename or move on the other side; the
   file is not sent again. One that iCloud or the folder refuses (a name
   iCloud does not take, say) is left as it is on both sides and listed by
-  `icloud-drive status` with the reason; everything else goes on syncing,
+  `icloud drive status` with the reason; everything else goes on syncing,
   and each sync tries the move again. A move that fails because there is
   no network or no sign-in stops the sync, which starts over later.
 - **Many removals at once** (more than 20 and more than a quarter of what
   is in sync, or a folder emptied of everything): the sync stops and says so
-  in `icloud-drive status`. Look with
-  `icloud-drive sync --dry-run`, then allow them once with
-  `icloud-drive sync --yes`.
+  in `icloud drive status`. Look with
+  `icloud drive sync --dry-run`, then allow them once with
+  `icloud drive sync --yes`.
 - **The folder itself is missing** (an unmounted disk, say): nothing is
   synced, so its absence is never read as everything having been deleted.
 
@@ -59,7 +60,7 @@ After that it syncs every half minute while you are signed in.
 
 Optional: nothing offers it, no window has a button for it, and at a terminal it asks you to type `leave`. Elsewhere it needs `--yes`, which an agent passes only when you asked to leave iCloud for this app.
 
-`icloud-drive leave` hands the folder to [Omacloud](https://omacloud.computer),
+`icloud drive leave` hands the folder to [Omacloud](https://omacloud.computer),
 for good on this computer, so the files are kept once:
 
 1. Omacloud must be installed (from <https://omacloud.computer>),
@@ -68,7 +69,7 @@ for good on this computer, so the files are kept once:
    leaves the folder alone, since each sync of this app puts an empty
    `.nosync` file in it (hidden, so iCloud never gets it). Or name a new or
    empty folder inside one Omacloud already syncs with `--to`
-   (`icloud-drive leave --to ~/Documents/iCloud\ Drive`): the folder moves
+   (`icloud drive leave --to ~/Documents/iCloud\ Drive`): the folder moves
    there, on the same disk.
 2. A last sync, so everything made here reaches iCloud. If it leaves
    anything for later, nothing is left.
@@ -82,7 +83,7 @@ of your computers: Omacloud merges their copies and deletes nothing.
 
 ## What is not synced
 
-`icloud-drive status` lists these as it meets them.
+`icloud drive status` lists these as it meets them.
 
 - App folders (Pages, Numbers, Shortcuts and the like at the top of Drive).
 - Packages: Pages, Numbers and Keynote documents and other bundles, which

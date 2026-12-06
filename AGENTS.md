@@ -1,57 +1,70 @@
 # icloud-for-omarchy
 
 Native iCloud apps for Omarchy/Arch — Notes, Photos, Find My, Reminders, iCloud Drive — sharing one
-Apple web sign-in held by the `icloud-session` D-Bus daemon. Each app is a GUI plus a
-scriptable `--json` CLI; iCloud Drive is a synced folder with a small control command; iCloud Mail, Calendar and
-Contacts are command lines alone (`icloud-mail`, `icloud-calendar`, `icloud-contacts`).
+Apple web sign-in held by the `icloud-sessiond` D-Bus daemon. One scriptable command, `icloud <app> <verb>`
+(`cli/`), drives every app with no toolkit; the windows of Notes, Photos, Find My and Reminders are separate GTK
+programs it opens (`icloud <app> open`); iCloud Drive is a synced folder; iCloud Mail, Calendar and Contacts are
+commands alone (`icloud mail`, `icloud calendar`, `icloud contacts`).
 
-This file is for working on the code. For *using* the CLIs as an agent, read
-[docs/CLI.md](docs/CLI.md) (every command, JSON shape
-and error code); `docs/skills/icloud/SKILL.md` is the installable skill, embedded in `icloud-session skill` (`sessiond/src/agent_skill.rs`, shared verbatim with our other product CLIs).
+This file is for working on the code. For *using* the command as an agent, read
+[docs/CLI.md](docs/CLI.md) (the grammar, every command, JSON shape
+and error code; its last part is generated from `icloud schema`); `docs/skills/icloud/SKILL.md` is the installable skill, embedded in `icloud skill` (`sessiond/src/agent_skill.rs`, shared verbatim with our other product CLIs).
 
 ## Code index
 
 Cargo workspace (`Cargo.toml`):
 
+- `cli/` — `icloud`, the one command line: `src/main.rs` mounts each app's `Cli` (`#[derive(clap::Args)]`, with its
+  `run(cli, mode) -> u8`, in that app's library) under `icloud <app>`, and adds `auth`, `skill`, `leave`, `open
+  <app>:<id>` and `schema`. Every command has a record in `src/records/<app>.rs` (effect: read, write, delete or
+  send; output shape; error codes; native or echoed `--dry-run`), and `src/schema.rs` builds `icloud schema` from
+  the parser and the records; `src/tests.rs` fails when a command has no record or a record no command, a change
+  lacks `--dry-run`, a delete or send `--yes`, a list or search the paging flags, or an argument a doc comment, and
+  holds docs/CLI.md's "Every command" to the schema (`ICLOUD_SCHEMA_REGEN=1 cargo test -p icloud --bin icloud`
+  rewrites it). `--yes` and the echoed `--dry-run` are enforced here for every record that asks for them. It also
+  builds `icloud-sessiond` and `icloud-session-signin` (`src/bin/`). `tests/<app>.rs` run the built `icloud`
+  against each app's fake (`#[path]` to the app's fakes and support files); `tests/links.rs` holds it to no GTK,
+  libadwaita or web engine. Nothing in it but mounting: an app's commands live in its own crate.
 - `session/` — `icloud-session` client crate (`lib.rs`, `cli.rs`): talks to the daemon over
   D-Bus. Published separately to crates.io when needed and consumed by sibling repos
   (cloud-calendar pins it by git `rev`), so keep its API stable.
-- `sessiond/` — `icloud-sessiond`: the daemon (`daemon.rs`), Apple auth (`apple.rs`), keyring
-  (`secrets.rs`), cookies, the sign-in window (`src/bin/signin.rs`, the `icloud-session-signin` command, over
+- `sessiond/` — `icloud-sessiond`, a library: the daemon (`daemon.rs`), Apple auth (`apple.rs`), keyring
+  (`secrets.rs`), cookies, `icloud auth` and `icloud skill` (`cli.rs`, `agent_skill.rs`), `icloud leave`
+  (`leave.rs`), the sign-in window (built as `cli/`'s `icloud-session-signin`, over
   `src/signin/`: the system's Chromium-family browser (`browser::FAMILY`, the first installed: Chromium, Chrome, Brave, Brave Origin, Edge) in a private window of its own, started by `browser.rs` and spoken to over
   the DevTools protocol on a pipe, never a port; `scripts.rs` is what runs in Apple's pages; no toolkit and no web
-  engine is linked, which `tests/links.rs` holds both binaries to; `tests/signin.rs` drives that browser, which
+  engine is linked, which `cli/tests/links.rs` holds both binaries to; `tests/signin.rs` drives that browser, which
   draws no window, against a stand-in for Apple on loopback, names it on stderr, and passes without one), D-Bus activation files in
   `data/`.
 - `notes-sync/` — `icloud-notes-sync`, the Notes sync engine (Rust port of icloud-md): CloudKit
   (`cloudkit/`), Markdown (`md/`), vault (`vault/`), commands (`cmd/`). Recorded scenarios and
   golden corpora live in `tests/`; regenerate with `ICLOUD_NOTES_SYNC_REGEN=1 cargo test -p
   icloud-notes-sync`. Ships inside the icloud-notes package, not on its own.
-- `notes/` — `icloud-notes`: a library, the command line, and the window. The library has no toolkit
+- `notes/` — `icloud-notes`: a library with the commands, and the window. The library has no toolkit
   in it: the vault and its notes (`backend.rs`, with the save path and its guardrails), the pure rules
   behind safe sync and the merge of unsaved edits (`syncmodel.rs`), the sidebar tree (`notetree.rs`),
   the vault's lock (`lock.rs`), runs of the engine as a separate process (`engine.rs`, `sync.rs`),
-  and the command line and the timer's `--sync` (`cli.rs`, `main.rs`), which print the bytes the Qt
+  and `icloud notes` with the timer's hidden `background` (`cli.rs`, `command.rs`), which print the bytes the Qt
   app that came before printed (`json.rs` is QJsonDocument's layout, `files.rs` its text decoding).
-  Started with `open`, no command, or a first word that is none, the `icloud-notes` binary runs
-  `icloud-notes-app` (`icloud_app::cli::app_binary`: `/usr/lib/icloud-notes/` in the package, beside it in a
-  cargo build); so does `export-pdf`, which lays out a page. The window is that
-  binary (`src/bin/app/`, GTK 4 on omui behind the default `ui` feature, so the command line links
-  no GTK), one per vault (its GApplication id; with no session bus, an app lock beside the vault's),
+  `icloud notes open` runs `icloud-notes-app` (`icloud_app::cli::app_binary`: `/usr/lib/icloud-notes/` in the
+  package, beside `icloud` in a cargo build); so does `export`, which lays out a page. The window is that
+  binary (`src/bin/app/`, GTK 4 on omui behind the default `ui` feature, which `icloud` turns off, so the command
+  line links no GTK), which takes `open [NOTE]` and nothing else, one per vault (its GApplication id; with no session bus, an app lock beside the vault's),
   keeping its layout in `$XDG_CONFIG_HOME/icloud-notes/window.json`; `dev/preview.sh` takes pictures of it on a seeded
-  vault and the stub engine. `tests/blackbox/` holds the binary to its behaviour: the command line
-  driven as a separate process, the window on a Broadway display of the test's own, whichever binary
-  `ICLOUD_NOTES_BIN` names (`bin/check`, CI and the PKGBUILD's `check()` name the one cargo built;
+  vault and the stub engine. `tests/blackbox/` holds `icloud notes` to its behaviour: the command line
+  driven as a separate process, the window on a Broadway display of the test's own, whichever `icloud`
+  `ICLOUD_BIN` names (`bin/check`, CI and the PKGBUILD's `check()` name the one cargo built;
   without the variable the tests fail, unless `ICLOUD_NOTES_BLACKBOX=skip` leaves them out of a local run). `tests/fixtures/syncmodel.json` pins what no command
   reaches (the merge of unsaved edits, the sidebar tree) as calls and the answers the Qt app's C++
   gave (`tests/syncmodel.rs`); `tests/backend.rs` holds the window's save path and search,
-  `tests/cli.rs` what the binary links and hands to the app.
-- `app/` — `icloud-app`, what the GTK apps share (Notes, Photos, Find My, Reminders, and Cloud Contacts by git), with no GTK in it: the command lines'
+  `cli/tests/notes.rs` what `icloud notes` hands to the app.
+- `app/` — `icloud-app`, what the apps share (Notes, Photos, Find My, Reminders, Mail, Calendar, Contacts, Drive, and Cloud Contacts by git), with no GTK in it: the command lines'
   helpers on top of `icloud_session::output` (`cli.rs`: confirm, the "or Sign In in the app" hint,
-  `session_failure`, warnings, name folding, the launcher that turns `icloud-<app> open` or no command
-  into `icloud-<app>-app` (and `open ID` into `icloud-<app>-app open ID`), found in `/usr/lib/icloud-<app>/` or beside the command), an app's data directory, its `flock` and JSON files replaced whole
+  `session_failure`, warnings, name folding, the launcher that turns `icloud <app> open`
+  into `icloud-<app>-app` (and `open ID` into `icloud-<app>-app open ID`), found in `/usr/lib/icloud-<app>/` or beside the command),
+  the paging every list and search shares (`page.rs`: `Paging`, flattened into a command, and `next_meta`), an app's data directory, its `flock` and JSON files replaced whole
   (`store.rs`), the items a command showed, said to Ghost (`sources.rs`), the lazily connected `SessionTransport` (`transport.rs`), and what the apps'
-  `tests/cli.rs` share (`testing.rs`, feature `testing`, dev-dependencies only). `app/ui/` —
+  `cli/tests/*.rs` share (`testing.rs`, feature `testing`, dev-dependencies only). `app/ui/` —
   `icloud-app-ui`, the GTK half: `application`, omui's with the app's catalogs and app/ui's registered (omui
   gives every window the app's short name as its Wayland app id; `name_window` is `omui::name_window`, kept for
   callers), the catalog test (`catalog_check`), the sign-in banner (`banner.rs`, with Find
@@ -61,20 +74,19 @@ Cargo workspace (`Cargo.toml`):
   no package. Put here what two or more of the apps would otherwise copy. Not here: anything
   every iCloud tool shares, GTK app or not (that is `icloud-session`, whose API is frozen), what
   one app alone needs (it stays in that app), and any GTK in `icloud-app` itself, not even
-  behind a feature: the command lines link it, a debug build shares generic code between the
-  modules of one crate, and each app's `the_command_line_binary_does_not_link_gtk` test fails
-  when GTK reaches them. Only the `*-app` binaries use `icloud-app-ui`.
-- `photos/`, `findmy/`, `reminders/` — one crate per app: a library, a GTK-free CLI
-  binary (`src/main.rs` + `cli.rs`), and the GTK window as a separate `*-app` binary
+  behind a feature: `icloud` links it, a debug build shares generic code between the
+  modules of one crate, and `cli/tests/links.rs` fails when GTK reaches it. Only the `*-app` binaries use `icloud-app-ui`.
+- `photos/`, `findmy/`, `reminders/` — one crate per app: a library with the commands (`cli.rs`, mounted by
+  `icloud`, GTK-free), and the GTK window as a separate `*-app` binary, which takes `open [ID]` and nothing else
   (`src/bin/app/`; Photos keeps its UI in `src/ui/` + `app.rs`): plain GTK 4 with omui's look,
   Omarchy theme, icons and widgets (a git dependency pinned by `rev` in the workspace
-  `Cargo.toml`), which must not load libadwaita (their `tests/cli.rs` check, and the PKGBUILD's
+  `Cargo.toml`), which must not load libadwaita (their `tests/window.rs` check, and the PKGBUILD's
   `_check_links` for the release binaries). Each app's `dev/preview.sh` takes pictures of its
   window on the fake, in a nested compositor, and its `dev/qa/*.jsonl` drive the window headless
   through omui's scripted QA (feature `qa`, which release builds leave off), run by `bin/qa`,
   which says what they cannot reach (a script's `<name>.args` are the arguments its window starts with). Each has a fake Apple server
-  under `examples/` (selected with `ICLOUD_SESSION_MOCK=1 ICLOUD_SESSION_MOCK_URL=…`) and CLI
-  tests in `tests/`.
+  under `examples/` (selected with `ICLOUD_SESSION_MOCK=1 ICLOUD_SESSION_MOCK_URL=…`); their command tests are
+  `cli/tests/<app>.rs`.
 - `photos/` — besides the above: `cloudkit.rs` is the web service (its header says where each shape comes from;
   `Details` is what a CPLAsset says of an item beyond its date, each field verified on the real service or marked
   not), `bplist.rs` reads the binary property lists two of those fields are, `catalog.rs` keeps it all in SQLite
@@ -86,10 +98,11 @@ Cargo workspace (`Cargo.toml`):
   hand it the same records (`recall::record`) under one collection over its socket, and Recall is never told a
   folder, started or configured from here; `previews` fills the cache when the owner asks. No model, OCR, geocoder or list of places belongs in this crate.
 - `reminders/` — `icloud-reminders`, built like Photos and
-  Find My: a library, a GTK-free CLI (`src/main.rs` + `cli.rs`) and the window as `*-app`
+  Find My: a library with the commands (`cli.rs`; `add`, `edit`, `delete` and `lists` are one write each through
+  `service.rs`, the window's own) and the window as `*-app`
   (`src/bin/app/`), with a fake Apple server in `examples/`. It speaks CloudKit
   (`cloudkit.rs`, container `com.apple.reminders`) and has the systemd timer that syncs and sends
-  due-time notifications (`data/`, `notify.rs`; `watch.rs` is `icloud-reminders watch`, the same moment as JSON lines for a program, read-only), `shown.rs` is `list` and `show` (the reminders the cache holds, or the files' once the reminders left iCloud, read only, with the ids `open` takes), and `folder.rs` keeps the reminders as Markdown
+  due-time notifications (`data/`, `notify.rs`; `watch.rs` is `icloud reminders watch`, the same moment as JSON lines for a program, read-only), `shown.rs` is `list` and `show` (the reminders the cache holds, or the files' once the reminders left iCloud, read only, with the ids `open` takes), and `folder.rs` keeps the reminders as Markdown
   checklists in `~/Documents/Reminders` for what only carries files (Syncthing to a phone), from
   the same timer with no command to turn it on: read its header before changing how lines are matched to
   reminders or what a file may delete. It was away from 2026-10-13 to 2026-11-13 as the iCloud half of
@@ -98,26 +111,26 @@ Cargo workspace (`Cargo.toml`):
   [Cloud Contacts](https://github.com/ferdousbhai/cloud-contacts) (iCloud and Google together), which
   links `icloud-session`, `icloud-app` and `icloud-app-ui` from this repository by git `rev`: keep
   their APIs in mind when changing them. Its iCloud half is back as `contacts/`, a command line (below).
-- `drive/` — `icloud-drive`: keeps `~/iCloud Drive` in sync both ways. No window: a library
+- `drive/` — `icloud-drive` (the package is the service alone): keeps `~/iCloud Drive` in sync both ways. No window: a library
   (`remote.rs` the Drive web API behind a trait, `plan.rs` the pure sync rules, `engine.rs`,
   `state.rs`, `local.rs`; `shown.rs` the files as `list` and `show` give them, from the folder and the last listing of
-  iCloud in the state, read only), the `icloud-drive` command (`status`, `sync`, `start`, `stop`, `leave`, and `list`,
-  `show`, `open` by a file's path below the folder; `open` brings a file that is only in iCloud with
-  `Engine::fetch_one`, one download carried out as a sync's is, under the sync's lock, and never a sync; `tests/cli.rs` runs the built command on a scratch home) and a
-  systemd user service in `data/`, off until `icloud-drive start`. `tests/sync.rs` runs the engine
+  iCloud in the state, read only), the `icloud drive` commands (`status`, `sync`, `start`, `stop`, `leave`, and `list`,
+  `search`, `show`, `open` by a file's path below the folder, and the service's hidden `run`; `open` brings a file that is only in iCloud with
+  `Engine::fetch_one`, one download carried out as a sync's is, under the sync's lock, and never a sync; `cli/tests/drive.rs` runs the built command on a scratch home) and a
+  systemd user service in `data/`, off until `icloud drive start`. `tests/sync.rs` runs the engine
   against an in-memory Drive that mirrors what was measured of the real one; read the notes at the
   top of `remote.rs` before changing how changes are detected.
-- `mail/`, `calendar/`, `contacts/` — `icloud-mail`, `icloud-calendar`, `icloud-contacts`: iCloud Mail, Calendar and
-  Contacts from the command line, for the owner and for an agent that works through a shell. A library and one
-  GTK-free binary each, no window, no timer, no desktop entry. They are the iCloud halves of Cloudmail 0.9.0, Cloud
+- `mail/`, `calendar/`, `contacts/` — `icloud mail`, `icloud calendar`, `icloud contacts`: iCloud Mail, Calendar and
+  Contacts from the command line, for the owner and for an agent that works through a shell. A library each,
+  mounted by `icloud`: no binary, no package, no window, no timer, no desktop entry. They are the iCloud halves of Cloudmail 0.9.0, Cloud
   Calendar 0.5.0 and Cloud Contacts 0.5.5, moved here on 2026-12-06 when those products stopped mixing iCloud with
   Google and HEY: do not add a second provider, an account to link, a merge across services or a window to them.
   Each reaches icloud.com's own web service through `icloud_session::Session` (the file that speaks to it has a
   header saying where every request shape comes from: read it before changing a request), prints the shared
   contract, says what it showed where `GHOST_SOURCES` asks, and has `open ID`, which checks the id and opens
   icloud.com's page for the app in the desktop's browser (`xdg-open`, a stand-in on `PATH` in the tests). Each
-  crate's `README.md` is its reference, installed as the package's doc, with a Limits section that must stay true.
-  `tests/cli.rs` runs the built binary in icloud-session's mock mode against a fake of the web service.
+  crate's `README.md` is its reference, installed as the icloud package's doc, with a Limits section that must stay
+  true. `cli/tests/<app>.rs` runs the built `icloud` in icloud-session's mock mode against a fake of the web service.
   - `contacts/` — `api.rs` (the `contacts` web service), `model.rs` (a card kept whole as iCloud sent it, and
     `Change`s applied to a copy), `service.rs` (fetch, writes, the 412 and 420 retries), `store.rs` (the one thing
     kept: `cache.json` under `~/.local/share/icloud-contacts`, which the writes' tokens and `--cached` need),
@@ -126,16 +139,19 @@ Cargo workspace (`Cargo.toml`):
   - `calendar/` — `icloud.rs` (the `calendar` web service: reads, add, change, delete; its header says how established
     each request is, the change least of all), `ids.rs` (an event is `<pGuid>/<guid>`, an occurrence
     `<pGuid>/<guid>~<start>`), `types.rs`, `time.rs` (days, times and lengths as typed, in this computer's zone, never
-    a pinned one), `watch.rs` (`icloud-calendar watch`: an event reaching a lead time, as JSON lines, state in memory),
+    a pinned one), `watch.rs` (`icloud calendar watch`: an event reaching a lead time, as JSON lines, state in memory),
     `render.rs`, `cli.rs`. It keeps nothing on disk. Repeating events are read-only on purpose. `tests/fake/mod.rs` is
     the fake and `tests/bin/xdg-open` the stand-in `open` runs in the tests (a file with its executable bit, not a link).
   - `mail/` — `service.rs` (iCloud Mail's web services, `mcc` and `mccgateway`: lists, search, a thread, flags and
     moves, sending, drafts, attachments), `mail.rs` (reading and sending commands), `drafts.rs`, `search.rs` (the
     refinements, a field a request), `attach.rs`, `address.rs`, `text.rs`, `types.rs`, `open.rs` (a thread's or a
-    draft's id by its shape), `sources.rs`, `watch.rs` (`icloud-mail watch`: Inbox threads as mail comes in, as JSON
-    lines), `render.rs`, `cli.rs`. It keeps nothing on disk. `compose`, `reply` and `draft send` send at once: the
+    draft's id by its shape), `sources.rs`, `watch.rs` (`icloud mail watch`: Inbox threads as mail comes in, as JSON
+    lines), `render.rs`, `cli.rs`. It keeps nothing on disk. `send`, `reply` and `draft send` send (a terminal asks, `--yes` elsewhere): the
     skill tells an agent to draft by default, and that wording must stay. `tests/support/mod.rs` is the fake.
-- `packaging/PKGBUILD` — one split recipe for all nine packages, built and tested together. Each package ends with
+- `packaging/PKGBUILD` — one split recipe for all six packages (`icloud`: the command, the daemon, the sign-in
+  window, Mail's, Calendar's and Contacts' docs, providing and replacing icloud-session; `icloud-notes`,
+  `icloud-photos`, `icloud-findmy`, `icloud-reminders`: each a window, its desktop entry and units, depending on
+  `icloud`; `icloud-drive`: the service), built and tested together. Each package ends with
   `_check_links`, which refuses a binary linking a library the package does not name there, or needing a glibc above
   `_glibc_ceiling`: one build is installed on every Omarchy ring, where the libraries are older than the builder's, so
   a new library is named only if its soname is the same on all of them (never OpenSSL, Qt or libadwaita) and the
@@ -151,10 +167,10 @@ Cargo workspace (`Cargo.toml`):
   `open.sh`, `signin.sh`, `i18n/en.json`. It watches the two status files the background processes leave through
   `icloud_app::bar` (`app/src/bar.rs`; written in `sessiond/src/daemon.rs` `announce` and `reminders/src/bar.rs`,
   shapes in docs/CLI.md): keep those to counts, flags, times, ids and a few short one-line strings. As its card opens
-  it reads what the apps keep on this computer (`status`, `icloud-findmy devices --cached` from
-  `findmy/src/seen.rs`'s `devices.json`, `icloud-notes list --limit 3`, `icloud-photos list --limit 5`); what it
-  sends to iCloud is a ticked reminder (`icloud-reminders done|undone ID`) and a missing preview
-  (`icloud-photos thumb ID`, each once, a round no more often than every ten minutes, both held across a shell
+  it reads what the apps keep on this computer (`status`, `icloud findmy list --cached` from
+  `findmy/src/seen.rs`'s `devices.json`, `icloud notes list --limit 3`, `icloud photos list --limit 5`); what it
+  sends to iCloud is a ticked reminder (`icloud reminders edit ID --done|--undone`) and a missing preview
+  (`icloud photos export --thumb ID`, each once, a round no more often than every ten minutes, both held across a shell
   that starts again by the one file it writes, `widget-thumbs.json` beside the status files). An item is opened by
   `open.sh <app> <id>`, which runs the app's own `open ID`. Everything it reads is untrusted: plain text only,
   bounded, an id checked for its shape in the widget and again in `open.sh`, and never part of a line a shell reads. `tests/plugin_test.sh` runs it with no display
@@ -171,7 +187,7 @@ bin/check                      # as `bin/check --changed`: only what the files c
 bin/check --changed [BASE]     # only the groups of checks the files changed since BASE can affect (default: since origin/main), by bin/check-changed.rules; says which first, `--list` says it and runs nothing; in doubt, or with CHECK_ALL=1, everything (the pre-push hook, and CI on a push to main)
 bin/check --all                # everything routine: rustfmt, clippy -D warnings, all Rust tests, Notes' black-box suite, the QA scripts, installer + packaging tests (a release's package build runs the same but the QA scripts)
 bin/check --deep               # everything plus the random-exploration suites (#[ignore = "deep: ..."]): bug hunting after big changes, not every push
-bin/build [icloud-photos ...] # release binaries into target/release/
+bin/build [icloud icloud-photos ...] # release binaries into target/release/
 cargo test -p icloud-findmy   # one crate
 cargo fmt --all               # max_width = 120 (rustfmt.toml)
 bin/build-packages "$(uname -m)" # native Arch packages; no Docker
@@ -208,23 +224,28 @@ sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds th
   `code` is what tells failures apart, so nothing in the repository branches on an exit number. A program
   that runs one of the tools reads the error with `icloud_session::output::error_line(stderr)`. Data plus
   exit 1 (`Response::exit`) for partial failures and signed-out `status`.
-  `push --dry-run` and `diff` report their changes and exit 0. Nothing prompts outside text mode on
-  a TTY. New commands must follow this and be added to docs/CLI.md and the skill.
+  `notes sync --only push --dry-run` and `notes diff` report their changes and exit 0. Nothing prompts outside
+  text mode on a TTY. New commands follow the grammar (docs/CLI.md, "The grammar": shared verbs, `<noun> <verb>`
+  for an app's other things, paging on lists and searches, `--dry-run` on changes, `--yes` on deletes and
+  sends), get a record in `cli/src/records/`, and are added to docs/CLI.md (regenerate its last part) and the
+  skill.
 - A command that shows items says so where `GHOST_SOURCES` names a file (`icloud_app::sources`, `app/src/sources.rs`):
   a line an item it listed or showed in full, appended, for Ghost to draw as cards under its answer (Ghost's
-  CONTRACTS.md, "Sources"). Today `icloud-notes` `list`, `search`, `read`, `icloud-photos` `list`, `search`, `info`, `thumb`,
-  `download ID`, `icloud-reminders` `list`, `show`, `icloud-drive` `list`, `show`, `icloud-contacts` `list`, `search`,
+  CONTRACTS.md, "Sources"). Every line is `"app":"icloud"` with `"id":"<app>:<id>"`, the argument `icloud open`
+  takes. Today `icloud notes` `list`, `search`, `show`, `icloud photos` `list`, `search`, `show`,
+  `export ID`, `icloud reminders` `list`, `search`, `show`, `icloud drive` `list`, `search`, `show`, `icloud contacts` `list`, `search`,
   `show` (and an `export` of named contacts to stdout), and the listing, searching and reading commands of
-  `icloud-mail` and `icloud-calendar` (each README names them). A new command that lists or shows
+  `icloud mail` and `icloud calendar` (each README names them). A new command that lists or shows
   a note, a photo, a reminder or a Drive file calls `sources::say` with the id its own commands take; one that creates,
   changes, deletes, uploads, syncs, opens or reports a status does not. Shapes in docs/CLI.md, "Other conventions".
-- The id a line records is the one `<command> open <id>` takes, as one argument: Ghost's bar runs exactly that for a
+- The id a line records, after `<app>:`, is the one `icloud <app> open <id>` takes, as one argument: Ghost's bar runs exactly that for a
   card of the item. Mail, Calendar and Contacts, which have no window, open icloud.com's page for the app in the browser. Notes and Reminders show it in the window (`icloud_app::cli::open_app_at` hands the window's
   binary `open` and the id; the window's `app.show-note` / `app.show-reminder` action is what a second launch sends
   the one already open), Photos and Drive open the file in the desktop's program for it. The command checks the id
   (not written as one: `usage`; none has it: `not_found`; neither opens anything) and the window checks what it is
   handed again, with the same function (`icloud_notes::cli::note_id`, `icloud_reminders::shown::valid_id`), or
-  `icloud-reminders-app open X` would run the command line, which runs the app again. `open` alone stays the window.
+  a window handed what is not an id would open nothing. A window binary takes `open [ID]` alone: anything else is
+  an error on stderr and exit 1, never the command line.
   Each window's `dev/qa/open.jsonl` starts it with `open.args` and sends the action.
 - No app signs in by itself: everything goes through icloud-sessiond. Tests never touch the real
   account; use the fakes.

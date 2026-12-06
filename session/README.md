@@ -1,4 +1,4 @@
-# icloud-session
+# The shared sign-in: `icloud auth`
 
 One iCloud web sign-in for every app on the machine. A small D-Bus user
 service owns the Apple account; Notes (through icloud-notes-sync), Find My and
@@ -7,9 +7,12 @@ Photos use it instead of signing in themselves.
 | crate | binary | role |
 |---|---|---|
 | `icloud-session` (`session/`) | – | client library the apps link |
-| `icloud-sessiond` (`sessiond/`) | `icloud-sessiond` | D-Bus user service, the only owner of the session |
+| `icloud-sessiond` (`sessiond/`) | – | the daemon, the sign-in window and the `auth` commands, as a library |
+| `icloud` (`cli/`) | `icloud-sessiond` | D-Bus user service, the only owner of the session |
 | | `icloud-session-signin` | the sign-in window the daemon runs: Apple's page in the Chromium-family browser the system has |
-| | `icloud-session` | CLI for scripts and debugging: the same executable as `icloud-sessiond`, run by this name (a symlink) |
+| | `icloud` | the command line: `icloud auth` is the sign-in's, for people, scripts and debugging |
+
+All three binaries are in the icloud package, which replaces the icloud-session package of earlier releases.
 
 Requirements: an Apple ID with Advanced Data Protection off and "Access
 iCloud Data on the Web" on. Runtime: a Chromium-family browser (the sign-in
@@ -254,12 +257,12 @@ when piped (`--json`/`--styled`/`--quiet`/`--ids-only`/`--count` choose;
 `--quiet` prints only `data`, e.g. the bare status object).
 
 ```console
-$ icloud-session status
+$ icloud auth status
 Signed in as you@example.com (Your Name)
 Session expires 2026-10-26T07:33:20Z
-Find My: not authorized (icloud-session authorize-find-my)
+Find My: not authorized (icloud auth sign-in --find-my)
 Password: not stored
-$ icloud-session status --quiet
+$ icloud auth status --quiet
 {
   "signed_in": true,
   "apple_id": "you@example.com",
@@ -271,28 +274,26 @@ $ icloud-session status --quiet
   "find_my_password_stored": false,
   "sign_out_reason": null
 }
-$ icloud-session sign-in     # opens the window, waits for it to close, prints status
-$ icloud-session sign-in --no-wait   # opens it and prints status at once
-$ icloud-session authorize-find-my   # the same on Find My's password page (also --no-wait)
-$ icloud-session set-password        # store the Apple ID password (see below)
-$ icloud-session forget-password
-$ icloud-session validate --json     # {"ok":true,"data":{"dsid","apple_id","webservices":{…}},"summary":…}
-$ icloud-session validate --ids-only # the webservice keys, one per line
-$ icloud-session sign-out
-$ icloud-session skill [install|remove]  # the agent skill (alone: its Markdown)
-$ icloud-session <command> --help
+$ icloud auth sign-in     # opens the window, waits for it to close, prints status
+$ icloud auth sign-in --no-wait   # opens it and prints status at once
+$ icloud auth sign-in --find-my   # the same on Find My's password page (also --no-wait)
+$ icloud auth password add        # store the Apple ID password (see below)
+$ icloud auth password delete
+$ icloud auth validate --json     # {"ok":true,"data":{"dsid","apple_id","webservices":{…}},"summary":…}
+$ icloud auth validate --ids-only # the webservice keys, one per line
+$ icloud auth sign-out
+$ icloud skill show|install|remove   # the agent skill
+$ icloud auth <verb> --help
 ```
 
-A failure is `{"ok":false,"error":{"code","message","hint"?}}` on stdout in
+A failure is `{"ok":false,"error":{"code","message","hint"?}}` on stderr in
 a machine mode, `error: …` / `hint: …` on stderr in text mode. A sign-in or
 Find My authorization whose window closes without completing prints only
 that error (`sign_in_not_completed` / `find_my_auth_not_completed`).
-Exit codes, the table every iCloud tool shares ([docs/CLI.md](../docs/CLI.md)):
-0 ok; 1 error (a failure the daemon reported, `io`, HTTP 4xx); 2 usage;
-3 not signed in or credentials rejected (`sign_in_required`,
-`sign_in_not_completed`, `find_my_auth_required`,
-`find_my_auth_not_completed`, `password_rejected`, `session_rejected`);
-5 a service unavailable (`session_service`: the daemon unreachable;
+It exits 0 on success and 1 on any failure, as every `icloud` command does ([docs/CLI.md](../docs/CLI.md));
+the codes: `error` (a failure the daemon reported), `io`, `http`; `usage`; not signed in or credentials rejected
+(`sign_in_required`, `sign_in_not_completed`, `find_my_auth_required`, `find_my_auth_not_completed`,
+`password_rejected`, `session_rejected`); a service unavailable (`session_service`: the daemon unreachable;
 `keyring_unavailable`, `network`, `offline`, `bad_response`, HTTP 5xx).
 
 ## Files
@@ -383,10 +384,10 @@ password into the `AuthorizeFindMy()` window. With the password stored,
 the daemon does that step itself:
 
 ```console
-$ icloud-session set-password                       # asks without echo (or reads stdin)
-$ bw get password "Apple ID" | icloud-session set-password           # from Bitwarden
-$ op read "op://Private/Apple ID/password" | icloud-session set-password  # from 1Password
-$ icloud-session forget-password                    # undo
+$ icloud auth password add                       # asks without echo (or reads stdin)
+$ bw get password "Apple ID" | icloud auth password add           # from Bitwarden
+$ op read "op://Private/Apple ID/password" | icloud auth password add  # from 1Password
+$ icloud auth password delete                    # undo
 ```
 
 When stdin is not a terminal, `set-password` reads the password from it
@@ -564,7 +565,7 @@ a refused password, what is refused or never written). They cannot prove:
 To try it, by hand, with nothing stored:
 
 ```bash
-cargo run -p icloud-sessiond --bin icloud-session-signin
+cargo run -p icloud --bin icloud-session-signin
 ```
 
 Sign in (password, 2FA, "Trust this browser"). When the page has signed in
@@ -580,7 +581,7 @@ with an empty jar, so Apple asks for 2FA. `hyprctl clients` names the
 window's class while it is open.
 
 To check that `/validate` accepts the capture, run the whole flow:
-`icloud-session sign-in`, then `icloud-session validate` (installed
+`icloud auth sign-in`, then `icloud auth validate` (installed
 package, or the dev install below).
 
 ## Install
@@ -595,9 +596,8 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
 ```
 
 or build from this checkout with `bin/build-packages "$(uname -m)"`, then
-install `dist/<arch>/icloud-session-*.pkg.tar.zst` with `sudo pacman -U`.
-Either installs the daemon (also the CLI, through the `icloud-session`
-symlink), the sign-in window and the D-Bus activation
+install `dist/<arch>/icloud-[0-9]*.pkg.tar.zst` with `sudo pacman -U`.
+Either installs the daemon, the `icloud` command, the sign-in window and the D-Bus activation
 file. Nothing to enable; the bus starts the daemon on first use. Updates
 arrive through `omarchy update`.
 
@@ -620,8 +620,8 @@ session.
 ## Development
 
 ```bash
-cargo test -p icloud-session -p icloud-sessiond                          # sign-in window included
-cargo clippy -p icloud-session -p icloud-sessiond --all-targets -- -D warnings
+cargo test -p icloud-session -p icloud-sessiond -p icloud                # sign-in window and daemon included
+cargo clippy -p icloud-session -p icloud-sessiond -p icloud --all-targets -- -D warnings
 ```
 
 The sign-in window's tests (`sessiond/tests/signin.rs`) drive the browser

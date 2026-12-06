@@ -388,7 +388,7 @@ window closes, so a killed run is ordinary.
   refused, sent or downloaded again. A file edited again since (or a note
   changed in iCloud too) stays at its old version, and the next pull
   merges the two, fetching the attachment under the name it has. A pull
-  that meets the note before the next push does (`icloud-notes pull`)
+  that meets the note before the next push does (`icloud notes sync --only pull`)
   takes each announced attachment the note now names at its file the same
   way (`push::announced_attachments`); up to 0.11.1 it downloaded it beside
   that file (`name 2.ext`) and merged the second link into the note's file
@@ -642,7 +642,7 @@ index) the last one; on a real vault one note with an 837 KB document grew
 - Prunes on every capture (`prune_history`, only the note's directories):
   each record keeps its newest 20 snapshots (`HISTORY_KEEP_RECENT`) plus
   the newest of each UTC day within 30 days (`HISTORY_RETENTION_DAYS`,
-  the window `icloud-findmy prune-history` uses); the note's epochs follow
+  the window `icloud findmy prune` uses); the note's epochs follow
   the same rule, and a snapshot a kept epoch names is kept, so every
   listed epoch still resolves. Files that aren't capture names are left
   alone.
@@ -828,7 +828,7 @@ A note's text that links to a file the way pull links an attachment
 types `is_image_uti` knows), where the file is in the note folder's
 `attachments/` and is no tracked attachment, asks for that file to be
 attached. This works for an edited note and for a new note's file.
-`icloud-notes attach NOTE FILE` writes exactly that: a copy of the file and
+`icloud notes attachment add NOTE FILE` writes exactly that: a copy of the file and
 the link.
 
 What a file attachment is in iCloud (measured on a real account,
@@ -933,7 +933,7 @@ note), and the scenarios `attach-push` and `attach-push-status`
 The mirror image of adding one. A file attachment the vault tracks for a
 note (`state.attachments`, `noteRecordName` the note) whose link is gone
 from the note's text entirely is removed from the note by the next push.
-`icloud-notes detach NOTE FILE --yes` writes exactly that: the note without
+`icloud notes attachment delete NOTE FILE --yes` writes exactly that: the note without
 the link.
 
 What Apple's apps do when an attachment is removed (measured on a real
@@ -1019,7 +1019,7 @@ The Notes app guards the other end (`notes/src/notesbackend.cpp`
 `removedAttachments`, `saveWarning`): text that drops the link of an
 attachment the note lists is never autosaved; Ctrl+S asks "Save anyway?"
 with "This removes the attachment NAME from this note on all your
-devices.". `icloud-notes write` refuses such text without `--yes`
+devices.". `icloud notes edit` refuses such text without `--yes`
 (`usage`), as does `detach`.
 
 Not measured against a real account: that an update carrying only

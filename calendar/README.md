@@ -1,12 +1,12 @@
-# icloud-calendar
+# iCloud Calendar: `icloud calendar`
 
 iCloud Calendar on Omarchy, from the command line: list calendars, read the events of a day, a week or any
 range, search them, show one in full, add, change and delete events, and be told as an event comes up. It is
 for a person at a terminal and for a program or an agent that runs commands. There is no window.
 
-It speaks to icloud.com's own calendar service through the one iCloud sign-in `icloud-session` keeps for every
+It speaks to icloud.com's own calendar service through the one iCloud sign-in `icloud auth` keeps for every
 iCloud tool on this computer: there is no account to link here, no password and no configuration. Signed out,
-every command says `sign_in_required`; `icloud-session sign-in` opens the sign-in window.
+every command says `sign_in_required`; `icloud auth sign-in` opens the sign-in window.
 
 Installed with the suite, see the repository's README.
 
@@ -16,39 +16,39 @@ Every command takes `--json`, `--styled`, `--quiet`, `--ids-only` and `--count` 
 
 | Command | What it does |
 |---|---|
-| `calendars` | The calendars, by name |
-| `agenda [--from DAY] [--days N]` | Events from a day on: today and the next 6 days unless told otherwise (`--days` 1 to 366) |
-| `today` | Today's events |
-| `week [DAY]` | The events of the week, Monday to Sunday, a day falls in (default today) |
+| `calendar list` | The calendars, by name |
+| `list [--from DAY] [--days N]` | Events from a day on: today and the next 6 days unless told otherwise (`--days` 1 to 366) |
+| `list --range today` | Today's events (or `--from`'s day) |
+| `list --range week [--from DAY]` | The events of the week, Monday to Sunday, a day falls in (default today) |
 | `search [WORDS...] [--calendar ID\|NAME] [--since DAY] [--before DAY] [--limit N]` | Events with every word in the title, location or notes |
-| `event show ID` | One event in full |
-| `event add --calendar ID --title T --start WHEN [--end WHEN \| --length L] [--location X] [--notes X]` | Add an event |
-| `event edit ID [--title T] [--start WHEN] [--end WHEN] [--location X] [--notes X]` | Change an event; only what is given changes |
-| `event delete ID [--yes]` | Delete an event |
+| `show ID` | One event in full |
+| `add --calendar ID --title T --start WHEN [--end WHEN \| --length L] [--location X] [--notes X]` | Add an event |
+| `edit ID [--title T] [--start WHEN] [--end WHEN] [--location X] [--notes X]` | Change an event; only what is given changes |
+| `delete ID [--yes]` | Delete an event (asks on a terminal, needs `--yes` anywhere else) |
 | `watch [--minutes-before M[,M...]] [--since UNIX_MS] [--interval SECONDS] [--max-polls N]` | Print a JSON line as each event reaches its lead time, until stopped |
 | `open ID` | Open iCloud Calendar on the web in the desktop's browser |
 
 ```sh
-icloud-calendar calendars
-icloud-calendar agenda --from tomorrow --days 3
-icloud-calendar today
-icloud-calendar week 2026-10-14
-icloud-calendar search dentist
-icloud-calendar search lunch sam --since 2026-01-01 --before 2026-07-01
-icloud-calendar search --calendar Work --since today --limit 50
-icloud-calendar event show home/1F2E3D4C-0000-4000-8000-000000000000
-icloud-calendar event add --calendar home --title Lunch --start "tomorrow 12:30" --length 45m --location "Corner café"
-icloud-calendar event add --calendar home --title "Trade fair" --start 2026-10-20 --end 2026-10-23
-icloud-calendar event edit home/1F2E3D4C-0000-4000-8000-000000000000 --start "2026-10-14 15:00"
-icloud-calendar event edit home/1F2E3D4C-0000-4000-8000-000000000000 --location ""
-icloud-calendar event delete home/1F2E3D4C-0000-4000-8000-000000000000 --yes
-icloud-calendar watch --minutes-before 30,10
-icloud-calendar open "$(icloud-calendar search dentist --limit 1 --ids-only)"
+icloud calendar calendar list
+icloud calendar list --from tomorrow --days 3
+icloud calendar list --range today
+icloud calendar list --range week --from 2026-10-14
+icloud calendar search dentist
+icloud calendar search lunch sam --since 2026-01-01 --before 2026-07-01
+icloud calendar search --calendar Work --since today --limit 50
+icloud calendar show home/1F2E3D4C-0000-4000-8000-000000000000
+icloud calendar add --calendar home --title Lunch --start "tomorrow 12:30" --length 45m --location "Corner café"
+icloud calendar add --calendar home --title "Trade fair" --start 2026-10-20 --end 2026-10-23
+icloud calendar edit home/1F2E3D4C-0000-4000-8000-000000000000 --start "2026-10-14 15:00"
+icloud calendar edit home/1F2E3D4C-0000-4000-8000-000000000000 --location ""
+icloud calendar delete home/1F2E3D4C-0000-4000-8000-000000000000 --yes
+icloud calendar watch --minutes-before 30,10
+icloud calendar open "$(icloud calendar search dentist --limit 1 --ids-only)"
 ```
 
 ### IDs
 
-A calendar's ID is the one `calendars` prints (iCloud's own, such as `home`). An event's is
+A calendar's ID is the one `calendar list` prints (iCloud's own, such as `home`). An event's is
 `<calendar>/<event>`, as every listing prints it. A repeating event is listed as its occurrences, and each
 occurrence's ID ends in `~<when it starts>` (`~20261013T080000Z` for a timed one, in UTC; `~20261013` for an
 all-day one), so each has an ID of its own. Pass an ID as one argument, in quotes: iCloud's own may hold any
@@ -108,11 +108,11 @@ even when piped. They combine: ids-only > count > quiet > json > styled.
 
 | Command | `data` | `--ids-only` | `--count` |
 |---|---|---|---|
-| `calendars` | `[Calendar]` | calendar IDs | calendars |
-| `agenda`, `today`, `week` | `[Event]`, in start order | event IDs | events |
+| `calendar list` | `[Calendar]` | calendar IDs | calendars |
+| `list` | `[Event]`, in start order | event IDs | events |
 | `search` | `[Event]`, ahead first | event IDs | events shown |
-| `event show` | `EventDetail` | the event's ID | 1 |
-| `event add`, `event edit`, `event delete` | `{"id"}` | the event's ID | 1 |
+| `show` | `EventDetail` | the event's ID | 1 |
+| `add`, `edit`, `delete` | `{"id"}` | the event's ID | 1 |
 | `open` | `{"id", "url", "opened": true}` | the event's ID | 1 |
 | `watch` | none: JSON lines | (ignored) | (ignored) |
 
@@ -185,12 +185,12 @@ says what failed:
 | Code | Meaning |
 |---|---|
 | `usage` | Bad arguments: a day or time that is none, an end before its start, an ID not written as one, nothing to change, a delete without `--yes` where nobody can be asked |
-| `sign_in_required` | Signed out: run `icloud-session sign-in` |
+| `sign_in_required` | Signed out: run `icloud auth sign-in` |
 | `session_rejected` | iCloud keeps refusing the session although icloud-sessiond still holds it: sign in again |
 | `not_found` | No such event or calendar (deleted elsewhere?) |
 | `read_only` | A repeating event, or a calendar that takes no events |
 | `conflict` | The event changed elsewhere while it was being saved: read it again and retry |
-| `cancelled` | `event delete` was not confirmed at the terminal |
+| `cancelled` | `delete` was not confirmed at the terminal |
 | `offline`, `network` | iCloud could not be reached |
 | `session_service` | icloud-sessiond could not be reached |
 | `keyring_unavailable` | The keyring holding the session is locked |
@@ -200,11 +200,11 @@ says what failed:
 
 ## For an agent's harness
 
-Where the environment variable `GHOST_SOURCES` names a file, each event that `agenda`, `today`, `week` and
-`search` list (`"how": "listed"`, the first 100) and that `event show` shows (`"how": "read"`) is a JSON line
-added to it: `{"app": "icloud-calendar", "id", "how", "title", "from"?, "at"?, "text"?}`, with `from` the
+Where the environment variable `GHOST_SOURCES` names a file, each event that `list` and
+`search` list (`"how": "listed"`, the first 100) and that `show` shows (`"how": "read"`) is a JSON line
+added to it: `{"app": "icloud", "id": "calendar:<id>", "how", "title", "from"?, "at"?, "text"?}`, with `from` the
 calendar, `at` the start in Unix milliseconds and `text` the location, or else the first words of the notes.
-The `id` is the one `icloud-calendar open ID` takes. A command that adds, changes, deletes, opens, watches or
+After `calendar:`, the `id` is the one `icloud calendar open ID` takes; the whole is the one `icloud open` takes. A command that adds, changes, deletes, opens, watches or
 only counts (`--count`) adds nothing.
 
 ## Limits

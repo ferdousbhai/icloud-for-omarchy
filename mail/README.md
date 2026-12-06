@@ -1,44 +1,44 @@
-# icloud-mail
+# iCloud Mail: `icloud mail`
 
 iCloud Mail on Omarchy from the command line, for a person at a terminal and for an agent that works through a
-shell. It reads, searches, drafts and sends the mail of the Apple account `icloud-session` is signed in to, as
-icloud.com's own Mail does. There is no window. It is installed with the suite: see the
+shell. It reads, searches, drafts and sends the mail of the Apple account `icloud auth` is signed in to, as
+icloud.com's own Mail does. There is no window. It is a part of the one `icloud` command, installed with the suite: see the
 [repository's README](../README.md).
 
-Sending: `compose`, `reply` and `draft send` send mail at once and ask nothing. An agent writes a draft by default,
-and sends only when the person asked for it to be sent.
+Sending: `send`, `reply` and `draft send` send mail: they ask at a terminal and need `--yes` anywhere else. An agent
+writes a draft by default, and sends only when the person asked for it to be sent.
 
 ```sh
-icloud-mail inbox                                   # the Inbox's threads, newest first
-icloud-mail inbox --unread --limit 10               # only unread ones; also --since and --before (Unix ms)
-icloud-mail archive                                 # the Archive
-icloud-mail sent                                    # sent mail
-icloud-mail threads list --folder all               # the three together (inbox, archive, sent, all)
-icloud-mail search ferry tickets                    # words, in the Inbox, the Archive and Sent
-icloud-mail search --from ann@example.com --date last_30_days --attachment pdfs --in archive
-icloud-mail thread read THREAD                      # every message of a thread; never marks it read
-icloud-mail thread read THREAD --html --mark-read   # with the original markup; and mark it read
-icloud-mail thread markread THREAD...               # also: unread, archive, unarchive
-icloud-mail thread delete THREAD...                 # to iCloud Mail's Trash (kept there 30 days)
-icloud-mail draft create --to ann@example.com --subject "Ferry" -m "Two for the 9:10."
-icloud-mail draft create --reply-to THREAD -m "Friday it is."   # a reply, addressed, quoted and threaded
-icloud-mail draft list                              # the Drafts mailbox
-icloud-mail draft show draft:77                     # one draft whole
-icloud-mail draft edit draft:77 --subject "Ferry, Friday" --attach plan.pdf   # prints the draft's new ID
-icloud-mail draft send draft:78                     # sends it: only when the person asked
-icloud-mail draft delete draft:78 --yes             # to the Trash; asks on a terminal, needs --yes anywhere else
-icloud-mail compose --to ann@example.com --subject "Ferry" -m "Two for the 9:10." --dry-run   # what would be sent
-icloud-mail compose --to ann@example.com --subject "Plan" --message-file plan.txt --attach plan.pdf   # sends
-icloud-mail reply THREAD -m "Friday it is." --dry-run   # a reply to the latest incoming message; -a to all
-icloud-mail attachment list THREAD                  # the files of a thread
-icloud-mail attachment save ATTACHMENT -o ~/Downloads/   # one file; -o FILE, -o DIR/ or -o - (stdout)
-icloud-mail raw MESSAGE -o message.eml              # a message as it was sent
-icloud-mail addresses                               # the addresses the account sends from
-icloud-mail watch                                   # a JSON line for each Inbox thread as mail comes into it
-icloud-mail open THREAD                             # icloud.com's Mail in the browser, for a thread or a draft
+icloud mail list                                   # the Inbox's threads, newest first
+icloud mail list --unread --limit 10               # only unread ones; also --since and --before (Unix ms)
+icloud mail list --mailbox archive                                 # the Archive
+icloud mail list --mailbox sent                                    # sent mail
+icloud mail list --mailbox all               # the three together (inbox, archive, sent, all)
+icloud mail search ferry tickets                    # words, in the Inbox, the Archive and Sent
+icloud mail search --from ann@example.com --date last_30_days --attachment pdfs --in archive
+icloud mail show THREAD                      # every message of a thread; never marks it read
+icloud mail show THREAD --html --mark-read   # with the original markup; and mark it read
+icloud mail edit THREAD... --read              # or --unread; --mailbox archive|inbox moves them
+icloud mail delete THREAD... --yes           # to iCloud Mail's Trash (kept there 30 days)
+icloud mail draft add --to ann@example.com --subject "Ferry" -m "Two for the 9:10."
+icloud mail draft add --reply-to THREAD -m "Friday it is."   # a reply, addressed, quoted and threaded
+icloud mail draft list                              # the Drafts mailbox
+icloud mail draft show draft:77                     # one draft whole
+icloud mail draft edit draft:77 --subject "Ferry, Friday" --attach plan.pdf   # prints the draft's new ID
+icloud mail draft send draft:78 --yes               # sends it: only when the person asked
+icloud mail draft delete draft:78 --yes             # to the Trash; asks on a terminal, needs --yes anywhere else
+icloud mail send --to ann@example.com --subject "Ferry" -m "Two for the 9:10." --dry-run   # what would be sent
+icloud mail send --to ann@example.com --subject "Plan" --message-file plan.txt --attach plan.pdf --yes   # sends
+icloud mail reply THREAD -m "Friday it is." --dry-run   # a reply to the latest incoming message; -a to all
+icloud mail attachment list THREAD                  # the files of a thread
+icloud mail attachment export ATTACHMENT -o ~/Downloads/   # one file; -o FILE, -o DIR/ or -o - (stdout)
+icloud mail export MESSAGE -o message.eml              # a message as it was sent
+icloud mail address list                               # the addresses the account sends from
+icloud mail watch                                   # a JSON line for each Inbox thread as mail comes into it
+icloud mail open THREAD                             # icloud.com's Mail in the browser, for a thread or a draft
 ```
 
-A thread's ID is `t…`, a message's `t…/m…` (`thread read` gives them), an attachment's `a…`, a draft's
+A thread's ID is `t…`, a message's `t…/m…` (`show` gives them), an attachment's `a…`, a draft's
 `draft:<number>`. They are what the commands print. A thread's ID names the mailbox it was listed in, so an archived
 thread is listed in the Archive under another ID; a changed draft gets a new ID, which `draft edit` prints.
 
@@ -49,24 +49,23 @@ too). At a terminal with none of them, `$VISUAL` or `$EDITOR` opens. Messages wr
 
 | Command | Flags |
 |---|---|
-| `inbox`, `archive`, `sent` | `-n, --limit N` (25; iCloud gives at most 200), `--before MS`, `--since MS`, `--unread` |
-| `threads list` | `-f, --folder inbox\|archive\|sent\|all` and the flags above |
-| `search [WORDS...]` | `--from WHO`, `--to WHO`, `--subject WORDS`, `--exact PHRASE`, `--any WORDS`, `--none WORDS`, `--date last_7_days\|last_30_days\|last_90_days\|YEAR`, `--since MS`, `--before MS`, `--in inbox\|archive\|sent`, `--attachment any\|images\|pdfs\|calendar_invites\|documents\|spreadsheets\|presentations\|media\|zip_files`, `-n, --limit N` |
-| `thread read ID` | `--html`, `--mark-read` |
-| `thread archive\|unarchive\|unread\|markread ID...` | |
-| `thread delete ID...` | `-y, --yes` (accepted, not needed: nothing asks) |
-| `compose` | `--to` (required), `--cc`, `--bcc`, `--from ADDRESS`, `-s, --subject` (required), `-m, --message`, `--message-file`, `--attach FILE` (repeat), `--dry-run` |
-| `reply THREAD` | `-a, --all`, `--from ADDRESS`, `-m`, `--message-file`, `--no-quote`, `--attach FILE`, `--dry-run` |
-| `draft create` | `--to`, `--cc`, `--bcc`, `--from`, `-s, --subject`, `-m`, `--message-file`, `--attach FILE`, `--reply-to THREAD` (with `-a, --all`, `--no-quote`) |
+| `list` | `--mailbox inbox\|archive\|sent\|all` (inbox), `-n, --limit N` (25; iCloud gives at most 200), `--page-token T`, `--all`, `--before MS`, `--since MS`, `--unread` |
+| `search [WORDS...]` | `--from WHO`, `--to WHO`, `--subject WORDS`, `--exact PHRASE`, `--any WORDS`, `--none WORDS`, `--date last_7_days\|last_30_days\|last_90_days\|YEAR`, `--since MS`, `--before MS`, `--in inbox\|archive\|sent`, `--attachment any\|images\|pdfs\|calendar_invites\|documents\|spreadsheets\|presentations\|media\|zip_files`, `-n, --limit N`, `--page-token T`, `--all` |
+| `show ID` | `--html`, `--mark-read` |
+| `edit ID...` | `--read`, `--unread`, `--mailbox archive\|inbox`, `--dry-run` |
+| `delete ID...` | `-y, --yes`, `--dry-run` |
+| `send` | `--to` (required), `--cc`, `--bcc`, `--from ADDRESS`, `-s, --subject` (required), `-m, --message`, `--message-file`, `--attach FILE` (repeat), `--dry-run`, `-y, --yes` |
+| `reply THREAD` | `-a, --all`, `--from ADDRESS`, `-m`, `--message-file`, `--no-quote`, `--attach FILE`, `--dry-run`, `-y, --yes` |
+| `draft add` | `--to`, `--cc`, `--bcc`, `--from`, `-s, --subject`, `-m`, `--message-file`, `--attach FILE`, `--reply-to THREAD` (with `-a, --all`, `--no-quote`) |
 | `draft list` | |
 | `draft show ID` | |
 | `draft edit ID` | `--to`, `--cc`, `--bcc` (each replaces; `""` clears), `--from`, `-s`, `-m`, `--message-file`, `--attach FILE`, `--detach NAME` |
-| `draft send ID` | |
+| `draft send ID` | `-y, --yes`, `--dry-run` |
 | `draft delete ID...` | `-y, --yes` |
 | `attachment list THREAD` | |
-| `attachment save ID` | `-o, --output FILE\|DIR/\|-` |
-| `raw MESSAGE` | `-o, --output FILE\|-` |
-| `addresses` | |
+| `attachment export ID` | `-o, --output FILE\|DIR/\|-` |
+| `export MESSAGE` | `-o, --output FILE\|-` |
+| `address list` | |
 | `watch` | `--since UNIX_MS`, `--interval SECONDS` (30; 1 to 3600), `--max-polls N` |
 | `open ID` | |
 
@@ -91,30 +90,30 @@ lines in text mode. A command given several IDs that failed for some of them pri
 
 | Command | `data` | `--ids-only` |
 |---|---|---|
-| `inbox`, `archive`, `sent`, `threads list` | `[thread]`; `meta: {folder, next_before?}` (pass `next_before` as `--before` for the next page) | threads |
+| `list` | `[thread]`; `meta: {folder, next_before?, next_page_token?}` (pass `next_page_token` as `--page-token` for the next page) | threads |
 | `search` | `[thread]`; `meta: {query, refinements?, notes?}` | threads |
-| `thread read` | `{thread, messages: [message]}` | messages |
+| `show` | `{thread, messages: [message]}` | messages |
 | `thread archive\|unarchive\|unread\|markread\|delete`, `draft delete` | `{done: [id], failed: [{id, error: {code, message}}]}` | those done |
-| `compose`, `reply`, `draft send` | `{thread_id}`: the thread a reply went into, `null` for a new message | that thread |
+| `send`, `reply`, `draft send` | `{thread_id}`: the thread a reply went into, `null` for a new message | that thread |
 | `compose --dry-run`, `reply --dry-run` | `{dry_run: true, request: {from?, to, cc, bcc, subject, text, reply_to_message_id?, attachments?: [{filename, mime_type, size}]}}` | none |
-| `draft create`, `draft show`, `draft edit` | `draft` | the draft |
+| `draft add`, `draft show`, `draft edit` | `draft` | the draft |
 | `draft list` | `[draft]`, each with `snippet` (its first words) in place of `text` | drafts |
 | `attachment list` | `[{message_id, attachment}]` | attachments |
-| `attachment save` | `{id, path, size, content_type}`; with `-o -` the bytes alone on stdout | the attachment |
+| `attachment export` | `{id, path, size, content_type}`; with `-o -` the bytes alone on stdout | the attachment |
 | `raw -o FILE` | `{id, path, size}`; without `-o FILE` the message alone on stdout | the message |
-| `addresses` | `[{name, email}]` | addresses |
+| `address list` | `[{name, email}]` | addresses |
 | `open` | `{id, url, opened: true}` | the ID |
 
 `--count` gives how many of those there are.
 
 - `thread`: `{id, subject, folder: "inbox"|"archive"|"sent", snippet, from: {name, email} | null, to_address,
   message_count, unread, has_attachments, last_at}`. `last_at` is when its last message came (Unix ms);
-  `to_address` is the address of yours it came to, which only `thread read` knows (`null` in a list).
+  `to_address` is the address of yours it came to, which only `show` knows (`null` in a list).
 - `message`: `{id, thread_id, outgoing, from: {name, email}, to: [..], cc: [..], reply_to: [..], subject, date
   (Unix ms), text, has_html, message_id, attachments: [attachment]}`; with `--html`, `html` in place of `has_html`.
 - `attachment`: `{id, filename, mime_type, size, inline}`.
 - `draft`: `{id, from, to: [{name, email}], cc, bcc, subject, text, thread_id (the thread a reply answers) | null,
-  attachments: [attachment], updated_at (Unix ms)}`. A file just attached has an empty `id` in what `draft create`
+  attachments: [attachment], updated_at (Unix ms)}`. A file just attached has an empty `id` in what `draft add`
   and `draft edit` print: `draft show` gives the one to save it by.
 
 `watch` prints no envelope: one JSON object a line (JSONL), flushed as it is written, for each Inbox thread with mail
@@ -125,9 +124,9 @@ read, moved or saved. A look that fails is said on stderr and tried again, more 
 (`sign_in_required`).
 
 Where `GHOST_SOURCES` names a file, the commands that show mail say what they showed (`icloud_app::sources`):
-`inbox`, `archive`, `sent`, `threads list`, `search` and `draft list` each thread or draft as listed, `thread read`
-and `draft show` as read. A line is `{"app":"icloud-mail","id","how","title","from","at","text"}`: the subject, the
-sender (a draft: "Draft to" whom), when its last message came and its first words. The `id` is one `open` takes.
+`list`, `search` and `draft list` each thread or draft as listed, `show`
+and `draft show` as read. A line is `{"app":"icloud","id":"mail:<id>","how","title","from","at","text"}`: the subject, the
+sender (a draft: "Draft to" whom), when its last message came and its first words. The `id` is one `icloud open` takes (after `mail:`, the one `icloud mail open` takes).
 The commands that send, change, move, delete, save a file or watch say nothing.
 
 ### Error codes
@@ -135,7 +134,7 @@ The commands that send, change, move, delete, save a file or watch say nothing.
 | `code` | When |
 |---|---|
 | `usage` | bad arguments; an ID of the wrong kind; an address that is not yours; nothing to send or change; a draft only iCloud Mail can change or delete; `--yes` missing where nobody can be asked |
-| `sign_in_required` | nobody is signed in to iCloud: run `icloud-session sign-in` |
+| `sign_in_required` | nobody is signed in to iCloud: run `icloud auth sign-in` |
 | `session_rejected` | iCloud keeps refusing the session although `icloud-sessiond` still holds it: sign in again |
 | `not_found` | the thread, message, draft or attachment is not there (moved, sent or deleted) |
 | `cancelled` | the question was answered no, or the editor failed |
@@ -149,9 +148,9 @@ The commands that send, change, move, delete, save a file or watch say nothing.
 ## What is kept on this computer
 
 Nothing. There is no cache, no index and no settings file: every command asks iCloud, and the sign-in is
-`icloud-session`'s. A file being attached passes through a private temporary file (mode 600), removed as soon as it
+`icloud-sessiond`'s. A file being attached passes through a private temporary file (mode 600), removed as soon as it
 is uploaded; a message written in `$EDITOR` is in one likewise, removed when the editor closes. The only files left
-are those you ask for: `attachment save` and `raw -o`.
+are those you ask for: `attachment export` and `export -o`.
 
 ## Limits
 

@@ -8,7 +8,7 @@ originals, upload photos and videos, and move photos to Recently Deleted.
 - An Apple ID with **Advanced Data Protection turned off** (off by default)
   and **Access iCloud Data on the Web turned on**, the same as for Notes. On
   iPhone/iPad: Settings → your name → iCloud → Advanced Data Protection.
-- The shared iCloud sign-in, `icloud-session` (installed with the app). Sign
+- The shared iCloud sign-in, `icloud-sessiond` in the icloud package (installed with the app). Sign
   in once, from Notes or from the banner this app shows, and every iCloud app
   on the machine uses that sign-in.
 
@@ -34,12 +34,12 @@ keeps the repository. See the root [README](../README.md#install) for
 uninstalling.
 
 To build and run from source instead (needs gtk4 and Rust, and
-the icloud-session daemon installed, as [session/](../session/README.md)
+the icloud-sessiond daemon installed, as [session/](../session/README.md)
 describes), from the repository root:
 
 ```bash
 bin/build icloud-photos
-target/release/icloud-photos open  # the window; target/release/icloud-photos --help for the commands
+target/release/icloud photos open  # the window; target/release/icloud photos --help for the commands
 ```
 
 ## Everyday use
@@ -105,28 +105,28 @@ an Undo is on its way lets it finish first; the app ends once it is done.
 
 ## Command line
 
-`icloud-photos` is also the command-line tool: `icloud-photos open`, or
-no arguments, opens the window (it runs `icloud-photos-app`, which the
-package keeps in `/usr/lib/icloud-photos/`; the desktop entry runs
-`icloud-photos open`); `icloud-photos <command>` runs without GTK or a
+`icloud photos` (the icloud package's command) is the command line: `icloud photos open` opens the window (it runs
+`icloud-photos-app`, which this package keeps in `/usr/lib/icloud-photos/`; the desktop entry runs
+`icloud photos open`); `icloud photos <verb>` runs without GTK or a
 display, over the same sign-in, catalog, cache and library folder as the
 app.
 
 ```console
-$ icloud-photos open                     # the window
-$ icloud-photos open ID                  # one photo, in your default app (ID as list gives it)
-$ icloud-photos status
-$ icloud-photos sync
-$ icloud-photos albums
-$ icloud-photos list --album ID --since 2026-08-01 --limit 20
-$ icloud-photos search --favorite --kind video --since 2026-07-01
-$ icloud-photos search harbour --near 38.72,-9.14 --radius 25   # words of the caption, 25 km around a point
-$ icloud-photos search --like "red bicycle" --limit 10          # by what is in the picture (asks Recall)
-$ icloud-photos previews                 # fetch the previews the cache lacks, so --like covers every item
-$ icloud-photos download ID... --out ~/Downloads/holiday
-$ icloud-photos upload IMG_0001.HEIC --album ID
-$ icloud-photos delete ID --yes          # to Recently Deleted
-$ icloud-photos restore ID
+$ icloud photos open                     # the window
+$ icloud photos open ID                  # one photo, in your default app (ID as list gives it)
+$ icloud photos status
+$ icloud photos sync
+$ icloud photos album list
+$ icloud photos list --album ID --since 2026-08-01 --limit 20
+$ icloud photos search --favorite --kind video --since 2026-07-01
+$ icloud photos search harbour --near 38.72,-9.14 --radius 25   # words of the caption, 25 km around a point
+$ icloud photos search --like "red bicycle" --limit 10          # by what is in the picture (asks Recall)
+$ icloud photos previews                 # fetch the previews the cache lacks, so --like covers every item
+$ icloud photos export ID... --out ~/Downloads/holiday
+$ icloud photos add IMG_0001.HEIC --album ID
+$ icloud photos delete ID --yes          # to Recently Deleted
+$ icloud photos undelete ID
+$ icloud photos export --thumb ID       # iCloud's thumbnail, into the cache
 ```
 
 `search` finds items by what iCloud says of them: when they were taken
@@ -143,10 +143,10 @@ is in them. For what a picture shows, `--like "red bicycle"` asks
 [Recall](../README.md#optional-recall-search), where it is installed and
 running, which of the previews already in the cache look like the words,
 as the window's search field does; the summary says how many items that
-covered, and `icloud-photos previews` fetches the previews the cache lacks
+covered, and `icloud photos previews` fetches the previews the cache lacks
 when you want them all covered.
 
-`icloud-photos COMMAND --help` describes one command and its JSON. Every
+`icloud photos VERB --help` describes one command and its JSON. Every
 command, the output modes (text on a terminal, JSON when piped), the exit
 and error codes and the JSON shapes are in the
 [command-line reference](https://github.com/ferdousbhai/icloud-for-omarchy/blob/main/docs/CLI.md).
@@ -184,7 +184,7 @@ folder like any other and can be chosen again.
 
 Optional: nothing offers it, no window has a button for it, and at a terminal it asks you to type `leave`. Elsewhere it needs `--yes`, which an agent passes only when you asked to leave iCloud for this app.
 
-`icloud-photos leave` makes the library folder (`~/Pictures`) your photos,
+`icloud photos leave` makes the library folder (`~/Pictures`) your photos,
 for good, on this computer: every original and Live Photo video is
 downloaded into it, and [Omacloud](https://omacloud.computer) carries the
 folder to your other computers and its web page. Omacloud must be installed,
@@ -192,7 +192,7 @@ set up and syncing `~/Pictures` first (`omacloud folders add ~/Pictures`);
 otherwise `leave` says which command to run and changes nothing.
 
 ```console
-$ icloud-photos leave
+$ icloud photos leave
 Leave iCloud for Photos? Every original not here yet, 1559 items (about 6.2 GB), is downloaded into /home/you/Pictures, ...
 Type leave to hand Photos to Omacloud, anything else to stop: leave
 ```
@@ -209,7 +209,7 @@ Type leave to hand Photos to Omacloud, anything else to stop: leave
   its folder: it only ever downloaded copies, so Omacloud may sync
   `~/Pictures` from the start.
 
-`icloud-session leave` does this for every iCloud app at once.
+`icloud leave` does this for every iCloud app at once.
 
 ## What has and has not been checked against Apple
 
@@ -240,7 +240,7 @@ item says it was verified live, it has not been run against a real account:
   timlaing/pyicloud, whose fixtures say they matched a live account. The
   older single-request `uploadimagews` endpoint used by the icloudpd fork
   has answered 410 Gone since 2026-08-25 and is not used. Verified live on
-  2026-09-30 (`icloud-photos upload --album`).
+  2026-09-30 (`icloud photos add --album`).
 
 ## Limitations
 
@@ -269,13 +269,13 @@ your own files:
 
 ```bash
 export ICLOUD_SESSION_MOCK=1 ICLOUD_SESSION_MOCK_URL=http://127.0.0.1:8765
-cargo run -- --data-dir /tmp/photos-dev sync
-cargo run -- --data-dir /tmp/photos-dev list --limit 3 --quiet
+cargo run -p icloud -- photos --data-dir /tmp/photos-dev sync
+cargo run -p icloud -- photos --data-dir /tmp/photos-dev list --limit 3 --quiet
 ```
 
 `ICLOUD_SESSION_MOCK=1` is icloud-session's mock mode: no D-Bus, and every
 web service resolves to `ICLOUD_SESSION_MOCK_URL`. The banner's Sign In
-(and `icloud-photos sign-in`) posts to the fake's `/mock/reauthenticate`. Point `HOME` (or the `XDG_*` variables)
+(and `icloud auth sign-in`) posts to the fake's `/mock/reauthenticate`. Point `HOME` (or the `XDG_*` variables)
 somewhere else to keep the dev catalog and downloads out of your own.
 
 Layout:
@@ -289,15 +289,14 @@ Layout:
 - `src/session.rs` the only file that uses the `icloud-session` client
 - `src/ui/` the GTK 4 app, with omui's look, widgets and Omarchy theme, started by
   `src/app.rs` (`icloud-photos-app`); its strings, in English, in `src/i18n/en.json`
-- `src/cli.rs` the command line (no GTK), over the same library code, started
-  by `src/main.rs` (`icloud-photos`, which runs `icloud-photos-app` for `open`
-  or no arguments; `ICLOUD_PHOTOS_APP=path` points it at another build)
+- `src/cli.rs` the commands (no GTK), over the same library code, mounted as `icloud photos` by the icloud
+  crate (`cli/`), which runs `icloud-photos-app` for `open` (`ICLOUD_PHOTOS_APP=path` points it at another build)
 - `data/icloud-photos.desktop`, `data/icloud-photos.svg` the desktop entry and
-  icon, named, like the command and the window's app id, `icloud-photos`
+  icon, named, like the package and the window's app id, `icloud-photos`
 
 `cargo test -p icloud-photos` runs the test suite (fixtures in `tests/fixtures/`, plus
-an end-to-end run against the fake server, and `tests/cli.rs`, which runs
-the built binary against it for every command); the root `bin/check` runs
+an end-to-end run against the fake server); `cargo test -p icloud --test photos` runs
+the built `icloud photos` against it for every command; the root `bin/check` runs
 it with clippy and every other crate's tests.
 `bin/qa photos` drives the window through `dev/qa/*.jsonl` on the fake server,
 headless (omui's scripted QA; `bin/check` runs it), and writes their pictures to

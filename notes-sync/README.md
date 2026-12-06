@@ -19,9 +19,9 @@ that isn't obvious, and why, is in [docs/DESIGN.md](docs/DESIGN.md).
 
 It is not a command of its own. The package installs it off PATH, at
 `/usr/lib/icloud-notes/icloud-notes-sync`, and the Notes window, its
-background sync and the `icloud-notes` command run it (`icloud-notes sync`,
-`pull`, `push [--dry-run]`, `clone`, `history [--records]`, `diff`,
-`restore`; see [docs/CLI.md](../docs/CLI.md)). Up to notes-sync-v0.2.0 it
+background sync and the `icloud notes` command run it (`icloud notes sync [--only pull|push]`,
+`sync --only push --dry-run`, `clone`, `history [--records]`, `diff`,
+`revert`; see [docs/CLI.md](../docs/CLI.md)). Up to notes-sync-v0.2.0 it
 was a package of its own, `icloud-notes-sync`; icloud-notes now replaces
 it, and the engine is released with icloud-notes, not on its own.
 
@@ -51,7 +51,7 @@ error's `code` says which failure it was:
 |---|---|
 | error | `internal`, `io` (a file or disk failure), `error` (a failure icloud-sessiond itself reported; icloud-session's errors read as in every iCloud tool), `vault_busy`, `vault_lock`, `vault_needs_update`, `vault_from_newer_tool`, `unsupported_vault_layout`, `corrupt_state_file`, `version_content_unavailable`, `cloudkit_request_failed` for an HTTP 4xx (iCloud refused the request) |
 | usage | `usage`, `ambiguous_tracked_file`, `already_cloned_directory`, `too_many_deletions` (most of the vault's note files are gone: nothing is pushed until `push --yes` or `sync --yes`) |
-| not signed in, or the vault isn't set up for this account | `sign_in_required` (sign in with icloud-session), `session_rejected` (iCloud keeps answering 401/421 although icloud-sessiond still holds the sign-in: sign in again), `not_cloned_directory`, `unbound_account`, `account_mismatch`, `requested_account_mismatch`, `notes_unavailable` |
+| not signed in, or the vault isn't set up for this account | `sign_in_required` (sign in with icloud-sessiond), `session_rejected` (iCloud keeps answering 401/421 although icloud-sessiond still holds the sign-in: sign in again), `not_cloned_directory`, `unbound_account`, `account_mismatch`, `requested_account_mismatch`, `notes_unavailable` |
 | not found | `untracked_file`, `unknown_version_snapshot`, `cloudkit_zone_fetch_failed` for a `ZONE_NOT_FOUND` zone |
 | a service unavailable | `offline`, `network`, `session_service` (icloud-sessiond unreachable), `keyring_unavailable`, `bad_response` (an answer that cannot be read), `cloudkit_request_failed` (an HTTP 5xx or a transport failure), `cloudkit_zone_fetch_failed` |
 
@@ -81,7 +81,7 @@ and its human report) or `{ok, exit_code, error}` (`{code, message,
 hint?}`); a failed half is reported only there, with no separate error
 object; each half's `exit_code` is 0 or 1. It exits 1 when either half
 failed, else 0. No network is the error `offline` (nothing reachable at all:
-icloud-session says so at once) or `network`.
+icloud-sessiond says so at once) or `network`.
 
 clone, pull, push, sync and restore take the vault's lock, the one the Notes app
 holds while it is open (`--wait SECS` to wait for it; busy is the error
@@ -119,11 +119,11 @@ behind (refused, or the sync failed) waits for the next due sync or a new
 edit. The local check is the plan `push --dry-run` makes, stopped where it
 would first connect to iCloud (`local_changes` in `cmd/push.rs` takes no
 connector at all), so a run with nothing due needs no sign-in, no network
-and no lock and writes nothing. A due sync first asks icloud-session
+and no lock and writes nothing. A due sync first asks icloud-sessiond
 whether anyone is signed in, and skips when not. Every sync (`sync` or
 `background`) records when it started and whether it worked in
 `background.json` beside the state. In the vault Notes syncs (`~/Documents/Notes`),
-use `icloud-notes` (see [docs/CLI.md](../docs/CLI.md)).
+use `icloud notes` (see [docs/CLI.md](../docs/CLI.md)).
 
 The app finds the engine at `$ICLOUD_NOTES_SYNC_BIN` when that is set (the
 Qt tests point it at a stub; point it at `target/debug/icloud-notes-sync`

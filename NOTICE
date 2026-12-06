@@ -1,11 +1,11 @@
 icloud-for-omarchy
 Copyright (c) 2026 Ferdous Bhai. MIT License, see LICENSE.
 
-This repository holds icloud-session (session/, sessiond/), icloud-notes
-(notes/, and its sync engine icloud-notes-sync in notes-sync/),
-icloud-photos (photos/), icloud-findmy (findmy/), icloud-reminders
-(reminders/), icloud-drive (drive/), icloud-mail (mail/), icloud-calendar
-(calendar/) and icloud-contacts (contacts/). The third-party credits below
+This repository holds the icloud command (cli/), with the shared sign-in
+(session/, sessiond/) and iCloud Mail, Calendar and Contacts (mail/,
+calendar/, contacts/), icloud-notes (notes/, and its sync engine
+icloud-notes-sync in notes-sync/), icloud-photos (photos/), icloud-findmy
+(findmy/), icloud-reminders (reminders/) and icloud-drive (drive/). The third-party credits below
 apply to the parts named; everything else is the author's own work.
 
 ============================================================================
@@ -124,8 +124,8 @@ endpoint its fork used is named in photos/src/upload.rs only as the one
 this app does not use.
 
 ============================================================================
-mail/, calendar/ and contacts/ (icloud-mail, icloud-calendar,
-icloud-contacts)
+mail/, calendar/ and contacts/ (icloud mail, icloud calendar,
+icloud contacts, in the icloud package)
 ============================================================================
 
 The three are the author's own code, moved here from the iCloud halves of

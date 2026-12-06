@@ -7,7 +7,7 @@ both ways with iCloud. (`~/Documents` is your documents folder,
 
 **Upgrading from an earlier release:** the notes folder used to be
 `~/Documents/icloud-notes`. The first start after the update (the app,
-`icloud-notes`, or the background sync) renames it to `~/Documents/Notes`
+`icloud notes`, or the background sync) renames it to `~/Documents/Notes`
 in place, once; nothing is copied or downloaded again. An empty
 `~/Documents/Notes` is replaced. A `~/Documents/Notes` of your own (not a
 notes vault) stops the move: Notes keeps using `~/Documents/icloud-notes`
@@ -25,14 +25,14 @@ later start.
   your name → iCloud → Advanced Data Protection (same path in macOS
   System Settings). Without this, nothing outside Apple's own apps can
   read your notes.
-- `icloud-session`, which owns the iCloud sign-in for Notes and the other
+- `icloud-sessiond`, in the icloud package, which owns the iCloud sign-in for Notes and the other
   iCloud apps. It is a small D-Bus service
   (`io.github.ferdousbhai.ICloudSession`, started on demand) with Apple's
   own sign-in window; it keeps the account signed in, and
   icloud-notes-sync takes the session it syncs with from it.
   Without it Notes cannot sign in, and shows no sign-in warnings.
 
-The package depends on icloud-session, and the installer adds its signed
+The package depends on icloud (the command line and the sign-in daemon), and the installer adds its signed
 repository; when building from source, install it too.
 
 The sync engine comes in the package: `icloud-notes-sync`
@@ -41,7 +41,7 @@ from [icloud-md](https://github.com/coddingtonbear/icloud-md) (see
 [Credits](#credits)), that syncs the folder of Markdown files with iCloud
 Notes. It is installed off PATH, at
 `/usr/lib/icloud-notes/icloud-notes-sync`, and run for you by the window,
-the background sync and `icloud-notes`; up to icloud-notes 0.5.0 it was a
+the background sync and `icloud notes`; up to icloud-notes 0.5.0 it was a
 separate package, which this one now replaces. A build from source finds it
 through `ICLOUD_NOTES_SYNC_BIN` (e.g.
 `ICLOUD_NOTES_SYNC_BIN=$PWD/../target/debug/icloud-notes-sync` after
@@ -52,13 +52,13 @@ on PATH.
 
 Notes never signs in by itself, and icloud-notes-sync has no sign-in of
 its own.
-icloud-session holds the one Apple account on this computer; Notes reads
+icloud-sessiond holds the one Apple account on this computer; Notes reads
 from it over D-Bus whether you are signed in, as whom, and when the
 sign-in lapses, and follows its changes as they happen. **Sign in** asks
-icloud-session to open its window; a sign-in there (or in any other
+icloud-sessiond to open its window; a sign-in there (or in any other
 iCloud app) resumes syncing here. When icloud-notes-sync reports that Apple
-refused the session, Notes tells icloud-session, which checks with Apple
-before signing every app out. A sign-in made before icloud-session took
+refused the session, Notes tells icloud-sessiond, which checks with Apple
+before signing every app out. A sign-in made before icloud-sessiond took
 over the account is not carried over: sign in once more.
 
 ## Install
@@ -83,7 +83,7 @@ keeps the repository, and replaces the `[icloud-notes]` repository
 earlier releases used. See the root [README](../README.md#install) for
 uninstalling.
 
-Uninstalling (`omarchy pkg drop icloud-notes`, and `icloud-session` if
+Uninstalling (`omarchy pkg drop icloud-notes`, and `icloud` if
 nothing else uses it) also removes the sync engine and the background-sync
 timer.
 
@@ -92,23 +92,23 @@ rust and gtk4):
 
 ```bash
 bin/build icloud-notes
-target/release/icloud-notes open
+target/release/icloud notes open
 ```
 
 ## First run
 
 On first launch the **Link your Apple Notes** dialog opens — press
 **Clone my notes**. If this computer is not signed in to iCloud yet,
-icloud-session's window opens Apple's real sign-in; your password and
+icloud-sessiond's window opens Apple's real sign-in; your password and
 2FA stay on Apple's own pages. To stay signed in, use your Apple ID
 and password rather than the iPhone QR code, tick **Keep me signed in**,
 and click **Trust** when asked: that sign-in lasts about 30 days, while a
 QR sign-in lapses within hours of going unused. All your notes download into `~/Documents/Notes`,
 one Markdown file per note with the title as its first line, just like
-in Notes (the sync engine clones icloud-session's account; from a
-terminal, `icloud-notes clone`). A download that stops part way keeps what
+in Notes (the sync engine clones icloud-sessiond's account; from a
+terminal, `icloud notes clone`). A download that stops part way keeps what
 arrived, and the app syncs at once to fetch the rest (from a terminal,
-`icloud-notes pull`). If the vault is ever missing while the computer is
+`icloud notes sync --only pull`). If the vault is ever missing while the computer is
 signed in (a reinstall, say), the app downloads it again on its own,
 without asking.
 
@@ -147,7 +147,7 @@ without asking.
 - **History** shows past versions of the current note with diffs,
   read-only. It keeps a note's newest 20 versions, plus one a day for
   the last 30 days; older ones are dropped as new ones arrive. Throwing away a note's local edits is a deliberate terminal
-  step (`icloud-notes restore`, see
+  step (`icloud notes revert`, see
   [If something looks wrong](#if-something-looks-wrong)), never a click.
 
 ### Keyboard shortcuts
@@ -250,20 +250,20 @@ Sync is automatic, like Notes:
   delete. Put the files back and syncing carries on; **Show them** lists
   them, and **Delete them…** moves them to Recently Deleted in iCloud
   once you confirm (the default keeps them). From a terminal:
-  `icloud-notes push --dry-run`, then `icloud-notes sync --yes`.
+  `icloud notes sync --only push --dry-run`, then `icloud notes sync --yes`.
 - Apple ends a web session now and then. Syncing then pauses and a
-  banner offers **Sign in**: icloud-session opens Apple's window, which
+  banner offers **Sign in**: icloud-sessiond opens Apple's window, which
   skips 2FA for a browser you trusted; syncing resumes on its own once
-  you are signed in. Apple refusing a session icloud-session still holds
+  you are signed in. Apple refusing a session icloud-sessiond still holds
   (`session_rejected`) pauses syncing the same way. The same banner
   appears a few days before a sign-in lapses, and after a sign-in too
   short to last. A sign-in or sign-out in another iCloud app (or with
-  `icloud-session sign-in` in a terminal) shows up here at once.
+  `icloud auth sign-in` in a terminal) shows up here at once.
 - New folders upload as real Notes folders.
 
 ## Background sync
 
-While Notes is closed, a systemd user timer runs `icloud-notes --sync`
+While Notes is closed, a systemd user timer runs `icloud notes background`
 every minute (from two minutes after boot), the same way Reminders keeps
 `~/Documents/Reminders` in step. Each run asks the sync engine
 (`icloud-notes-sync background`), the same step the open window runs
@@ -286,14 +286,14 @@ becoming a half-written version in iCloud. A change a sync left behind
 (iCloud refused it, or the sync failed: offline, say) is not retried every
 minute: it waits for the next 15-minute sync, or until it is edited
 again. A refusal that needs you (`too_many_deletions`, a rejected push) is
-only logged here; `icloud-notes sync` or `push` says it to you, and
+only logged here; `icloud notes sync` or `push` says it to you, and
 `push --yes` is never run for you.
 
 It does nothing while the app is open (the window holds the vault and
 runs the same step itself, so the two never run icloud-notes-sync at
 once), or before the notes are cloned. A due sync with nobody signed in
-to icloud-session is skipped with one line, and asked again only when the
-next sync is due. A sign-in Apple refused is reported to icloud-session
+to icloud-sessiond is skipped with one line, and asked again only when the
+next sync is due. A sign-in Apple refused is reported to icloud-sessiond
 just as the app does. Without a network it logs one line and exits 0; a
 later run tries again. A minute with nothing to do logs nothing. When the
 last sync (any, the window's too) started, and whether it worked, is in
@@ -310,7 +310,7 @@ them for your user with the service pointed at the binary you built:
 
 ```bash
 mkdir -p ~/.config/systemd/user
-sed "s|^ExecStart=.*|ExecStart=$PWD/../target/release/icloud-notes --sync|" data/icloud-notes-background.service \
+sed "s|^ExecStart=.*|ExecStart=$PWD/../target/release/icloud notes background|" data/icloud-notes-background.service \
   > ~/.config/systemd/user/icloud-notes-background.service
 cp data/icloud-notes-background.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
@@ -319,26 +319,27 @@ systemctl --user enable --now icloud-notes-background.timer
 
 ## Command line
 
-`icloud-notes open` opens the window (the app launcher's Notes runs it;
-plain `icloud-notes` does too). `icloud-notes <command>` does from a
+`icloud notes open` opens the window (the app launcher's Notes runs it).
+`icloud notes <verb>` does from a
 terminal (or an agent) whatever the window does, with no window and no display: the same rules (read-only
 notes, the save checks, trash semantics, the version picker), through the
-same code. `icloud-notes help` lists the commands and `icloud-notes
-COMMAND --help` describes one, with its JSON.
+same code. `icloud notes --help` lists the commands and `icloud notes
+VERB --help` describes one, with its JSON. The commands are in the icloud package; the window and the sync
+engine are this one's.
 
 ```bash
-icloud-notes open                         # the window
-icloud-notes open Notes/Groceries.md      # the window at that note (its path, as list gives it)
-icloud-notes status                       # vault, sign-in, lock holder, flagged notes
-icloud-notes list [--folder F] [--flag conflict] [--limit N]   # --limit: the N changed last
-icloud-notes read "Groceries"             # a path in the vault, an apple-note-id, or a unique title
-icloud-notes search milk
-icloud-notes new "Groceries" --body "bread" [--folder Notes] [--push]
-icloud-notes write Groceries --append --body "- [ ] jam" [--push]
-icloud-notes attach Groceries receipt.png [--push]  # add a file to a note
-icloud-notes resolve NOTE --all local|remote|both   # or --choices local,both,...
-icloud-notes sync [--yes] | pull | push [--dry-run] [--yes] | clone
-icloud-notes history NOTE | diff NOTE REF | restore NOTE --yes
+icloud notes open                         # the window
+icloud notes open Notes/Groceries.md      # the window at that note (its path, as list gives it)
+icloud notes status                       # vault, sign-in, lock holder, flagged notes
+icloud notes list [--folder F] [--flag conflict] [--limit N]   # --limit: the N changed last
+icloud notes show "Groceries"             # a path in the vault, an apple-note-id, or a unique title
+icloud notes search milk
+icloud notes add "Groceries" --body "bread" [--folder Notes] [--push]
+icloud notes edit Groceries --append --body "- [ ] jam" [--push]
+icloud notes attachment add Groceries receipt.png [--push]  # add a file to a note
+icloud notes resolve NOTE --keep local|remote|both   # or --choices local,both,...
+icloud notes sync [--only pull|push] [--dry-run] [--yes] | clone
+icloud notes history NOTE | diff NOTE REF | revert NOTE --yes
 ```
 
 While the Notes window is open it holds the vault, so a command that
@@ -349,7 +350,7 @@ piped), the exit and error codes and the JSON shapes are in the
 
 ### Leaving iCloud for Omacloud
 
-Optional, and only from a terminal: `icloud-notes leave` hands the notes
+Optional, and only from a terminal: `icloud notes leave` hands the notes
 folder to [Omacloud](https://omacloud.computer), which then carries it
 between your computers, so the notes are kept once instead of twice. It
 needs Omacloud installed, set up and syncing `~/Documents`; otherwise it
@@ -375,7 +376,7 @@ with attachments can be edited and moved like any other, as long as the
 links to its attachments stay as they are. To add an attachment in the
 window, click the paperclip, drop a file on the note, or paste a copied
 file or picture (a screenshot) into it. From a terminal, run
-`icloud-notes attach NOTE FILE`, or do what it does by hand: put the file
+`icloud notes attachment add NOTE FILE`, or do what it does by hand: put the file
 in the `attachments/` folder next to the note and link it from the note the
 way the others are linked, `![photo.png](attachments/photo.png)` for a
 PNG, JPEG, HEIC, TIFF, GIF or WebP and `[plan.pdf](attachments/plan.pdf)`
@@ -386,8 +387,8 @@ removes it from the note in iCloud, on all your devices, and deletes the
 file from `attachments/`. Because that cannot be undone from here, the
 window never saves such an edit on its own: it stays in the editor until
 you press Ctrl+S and confirm "Save anyway?". From a terminal, run
-`icloud-notes detach NOTE FILE --yes` (FILE is the attachment's name as
-`icloud-notes read NOTE` lists it); `icloud-notes write` refuses text that
+`icloud notes attachment delete NOTE FILE --yes` (FILE is the attachment's name as
+`icloud notes show NOTE` lists it); `icloud notes edit` refuses text that
 drops an attachment's link unless you pass `--yes`. A link that is still
 there but changed or moved is refused by the push, as before.
 
@@ -401,10 +402,10 @@ next sync here, like any other edit to its file. Two things to know:
   Syncthing keeps one version under the note's name and the other as a
   conflict copy, `<name>.sync-conflict-<date>-<time>-<device>.md`. Such a
   copy is never synced to iCloud (it would otherwise go up as a second
-  note): **Sync status** in the window, `icloud-notes push --dry-run` and
+  note): **Sync status** in the window, `icloud notes sync --only push --dry-run` and
   every push list it with a warning until you have merged what you want
   from it into the note and deleted it. The window's note list shows it
-  too, with a "Syncthing copy, not synced" badge (`icloud-notes list
+  too, with a "Syncthing copy, not synced" badge (`icloud notes list
   --flag conflict-copy` from a terminal): open it to read and copy from
   it. It does not get in the way of editing the note it copies.
   Syncthing's own files (`.stfolder`, `.stversions`, `.syncthing.*.tmp`)
@@ -467,7 +468,7 @@ Open **Sync log** to see exactly what the last operation did. To throw
 away local edits on one note and go back to the last synced copy:
 
 ```bash
-icloud-notes restore "<note>" --yes
+icloud notes revert "<note>" --yes
 ```
 
 It takes the vault's lock, which the Notes window holds while it is open:

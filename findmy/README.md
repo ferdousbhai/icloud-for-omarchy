@@ -5,7 +5,7 @@ sound on one, or turn on Lost Mode. The app also keeps a local history of
 where each device has been, so the map can draw its trail.
 
 The iCloud sign-in comes from the
-[`icloud-session`](../session/README.md) package,
+[`icloud`](../session/README.md) package,
 which every iCloud app on the machine shares: after the first sign-in from
 any of them (Notes, Find My, Photos), Find My opens with no prompt.
 
@@ -56,7 +56,7 @@ uninstalling.
   last heard, so the devices are not woken every minute.
 - When no one is signed in to iCloud, or the sign-in has expired, a
   banner offers **Sign In**, which opens Apple's sign-in page (the
-  icloud-session sign-in window). The banner follows the sign-in as it
+  icloud auth sign-in window). The banner follows the sign-in as it
   happens, in this app or any other, and the list loads once it is done.
 - Apple's Find My also asks for your Apple password again from time to
   time, even while you are signed in (as icloud.com does on its Find
@@ -94,24 +94,25 @@ with every refresh that is stored. The directory is readable only by you
 
 ## Command line
 
-`icloud-findmy` given a command runs it without the window, with the
-same Find My client and history as the app; `icloud-findmy open` (what
-the desktop entry, `icloud-findmy.desktop`, runs) or no command opens the
+`icloud findmy <verb>` (the icloud package's command) runs without the window, with the
+same Find My client and history as the app; `icloud findmy open` (what
+the desktop entry, `icloud-findmy.desktop`, runs) opens the
 app, `icloud-findmy-app`, which the package keeps in
 `/usr/lib/icloud-findmy/`:
 
 ```console
-$ icloud-findmy open                     # the window
-$ icloud-findmy open ID                  # the window at that device (an id as devices prints it)
-$ icloud-findmy devices                  # name, model, battery, online, last fix
-$ icloud-findmy devices --cached         # the same as last heard here: no request, nothing woken
-$ icloud-findmy devices --locate --coords
-$ icloud-findmy locate "Dous iPhone 15 Pro" --wait 60
-$ icloud-findmy play-sound iphone        # asks first; --yes to skip
-$ icloud-findmy lost-mode ipad --phone "+358 40 123 4567" --message "Please call me" --yes
-$ icloud-findmy history iphone --since 7d
-$ icloud-findmy prune-history
-$ icloud-findmy help
+$ icloud findmy open                     # the window
+$ icloud findmy open ID                  # the window at that device (an id as list prints it)
+$ icloud findmy list                  # name, model, battery, online, last fix
+$ icloud findmy list --cached         # the same as last heard here: no request, nothing woken
+$ icloud findmy list --locate --coords
+$ icloud findmy show iphone --cached    # one device
+$ icloud findmy locate "Dous iPhone 15 Pro" --wait 60
+$ icloud findmy sound iphone        # asks first; --yes to skip
+$ icloud findmy lost-mode ipad --phone "+358 40 123 4567" --message "Please call me" --yes
+$ icloud findmy history iphone --since 7d
+$ icloud findmy prune
+$ icloud findmy --help
 ```
 
 Every command, the output modes (text on a terminal, JSON when piped), the
@@ -121,12 +122,12 @@ exit and error codes and the JSON shapes are in the
 ## Building from source
 
 Needs `rust`, `cargo`, `gtk4` and `libshumate`; the
-`icloud-session` crate is the workspace's [`session/`](../session). From
+`icloud-session` client crate is the workspace's [`session/`](../session). From
 the repository root:
 
 ```bash
 bin/build icloud-findmy
-target/release/icloud-findmy open     # the app (target/release/icloud-findmy-app)
+target/release/icloud findmy open     # the app (target/release/icloud-findmy-app)
 ```
 
 ### Running without an Apple account
@@ -175,8 +176,8 @@ cargo test -p icloud-findmy
 runs the full Rust test suite (the root `bin/check` runs every crate's). The core
 (`findme.rs`, `history.rs`, `models.rs`) and the command line (`cli.rs`)
 have no GTK dependency, so `cargo test --no-default-features` tests them
-on a machine without the GTK stack (only `icloud-findmy`, the command
-line, is built then).
+on a machine without the GTK stack (the window is not built then). `cargo test -p icloud --test findmy` runs
+`icloud findmy` against the fake.
 
 ## How it works
 

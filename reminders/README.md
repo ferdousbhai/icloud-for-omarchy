@@ -5,7 +5,7 @@ check box to complete each reminder, a line to add one, and a desktop
 notification when one falls due, whether the window is open or not.
 
 The iCloud sign-in comes from the
-[`icloud-session`](../session/README.md) package, which every iCloud app
+[`icloud`](../session/README.md) package, which every iCloud app
 on the machine shares: after the first sign-in from any of them,
 Reminders opens with no prompt.
 
@@ -79,7 +79,7 @@ so, and nothing is queued.
 ### Notifications
 
 A systemd user timer, `icloud-reminders-background.timer`, runs
-`icloud-reminders background --styled` every minute. That syncs when the last
+`icloud reminders background --styled` every minute. That syncs when the last
 attempt is over 4 minutes old (skipped when signed out, offline or the keyring is
 locked; the journal says why), then shows a notification for each open reminder that
 has just fallen due:
@@ -128,7 +128,7 @@ The marks after a title are the ones Obsidian's Tasks plugin uses, so the
 folder reads well as an Obsidian vault.
 
 A changed file is sent within a minute, and what changed in iCloud is
-written at the next sync. `icloud-reminders sync` does both at once and
+written at the next sync. `icloud reminders sync` does both at once and
 says what it did, and any file it refused or could not read.
 
 - Tick a box to complete a reminder; untick to reopen it.
@@ -203,7 +203,7 @@ writes. Each computer gets its reminders from iCloud.
 
 Optional: nothing offers it, no window has a button for it, and at a terminal it asks you to type `leave`. Elsewhere it needs `--yes`, which an agent passes only when you asked to leave iCloud for this app.
 
-`icloud-reminders leave` makes the folder the reminders, for good, on
+`icloud reminders leave` makes the folder the reminders, for good, on
 this computer: [Omacloud](https://omacloud.computer) carries the files
 to your other computers and nothing here talks to iCloud again. iCloud
 keeps its copy as it was. It needs Omacloud installed, set up and syncing
@@ -212,7 +212,7 @@ keeps its copy as it was. It needs Omacloud installed, set up and syncing
 ```console
 $ omacloud init                                                # if needed
 $ omacloud folders add ~/Documents                             # if needed
-$ icloud-reminders leave
+$ icloud reminders leave
 ```
 
 It syncs with iCloud a last time, so the files hold every reminder, and
@@ -238,27 +238,29 @@ Delete the directory to start over; the next sync fetches everything.
 
 ## Command line
 
-`icloud-reminders` given a command runs it without the window. It links
-no GTK, so the timer can run it every minute; `icloud-reminders open` (and
-no command) opens the app, running the window's binary
+`icloud reminders <verb>` (the icloud package's command) runs without the window. It links
+no GTK, so the timer can run it every minute; `icloud reminders open` opens the app, running the window's binary
 `/usr/lib/icloud-reminders/icloud-reminders-app` (beside the command in a
-cargo build). Reminders are changed in the files above, not by commands;
-`list` and `show` print the ones this computer holds (as last synced: no
+cargo build). `add`, `edit` and `delete` change one reminder in iCloud at once, `lists` the lists, and the files
+above the rest; `list`, `search` and `show` print the ones this computer holds (as last synced: no
 network, nothing changed), each with the id `open` takes to show it in the
 window.
 
 ```console
-$ icloud-reminders open                       # the window (the desktop entry runs this)
-$ icloud-reminders list [--list NAME] [--done | --all] [--flagged] [--query WORDS]
+$ icloud reminders open                       # the window (the desktop entry runs this)
+$ icloud reminders list [--list NAME] [--done | --include-done] [--flagged]
                         [--due-before WHEN] [--due-after WHEN] [--limit N]
-$ icloud-reminders show ID                    # one reminder in full: notes, tags, subtasks
-$ icloud-reminders open ID                    # the window at that reminder
-$ icloud-reminders done ID                    # complete that one reminder in iCloud now
-$ icloud-reminders undone ID                  # and reopen it
-$ icloud-reminders sync [--full]              # sync now and apply the files' edits
-$ icloud-reminders background                 # what the timer runs
-$ icloud-reminders watch                      # stays running: a JSON line as each reminder falls due, for a program
-$ icloud-reminders leave [--yes]              # leave iCloud: the folder goes to Omacloud
+$ icloud reminders search WORDS               # the same options
+$ icloud reminders show ID                    # one reminder in full: notes, tags, subtasks
+$ icloud reminders open ID                    # the window at that reminder
+$ icloud reminders add TITLE --list NAME [--due WHEN] [--notes T] [--priority P] [--flagged] [--tag T]
+$ icloud reminders edit ID --done             # complete that one reminder in iCloud now (--undone reopens it)
+$ icloud reminders edit ID --title T --due WHEN
+$ icloud reminders delete ID --yes            # to Recently Deleted
+$ icloud reminders lists list | add NAME | edit LIST --name NEW | delete LIST --yes
+$ icloud reminders sync [--full]              # sync now and apply the files' edits
+$ icloud reminders watch                      # stays running: a JSON line as each reminder falls due, for a program
+$ icloud reminders leave [--yes]              # leave iCloud: the folder goes to Omacloud
 ```
 
 Every command, the files' format, the output modes
@@ -271,7 +273,7 @@ Needs `rust`, `cargo` and `gtk4`. From the repository root:
 
 ```bash
 bin/build icloud-reminders
-target/release/icloud-reminders open     # the app (target/release/icloud-reminders-app); without `open`, the command line
+target/release/icloud reminders open     # the app (target/release/icloud-reminders-app)
 ```
 
 ### Running without an Apple account
@@ -284,14 +286,14 @@ Reminders zone (sync tokens, paging, partial updates, change tags and
 ```bash
 cargo run -p icloud-reminders --example fake_reminders &     # 127.0.0.1:8765
 ICLOUD_SESSION_MOCK=1 XDG_DATA_HOME=/tmp/reminders-dev cargo run -p icloud-reminders --bin icloud-reminders-app
-ICLOUD_SESSION_MOCK=1 HOME=/tmp/reminders-dev cargo run -p icloud-reminders -- sync --data-dir /tmp/reminders-dev/icloud-reminders   # writes /tmp/reminders-dev/Documents/Reminders
+ICLOUD_SESSION_MOCK=1 HOME=/tmp/reminders-dev cargo run -p icloud -- reminders sync --data-dir /tmp/reminders-dev/icloud-reminders   # writes /tmp/reminders-dev/Documents/Reminders
 curl -s http://127.0.0.1:8765/fake/requests                    # what was sent
 ```
 
 ### Tests
 
 ```bash
-cargo test -p icloud-reminders
+cargo test -p icloud-reminders -p icloud --test reminders   # the library, then `icloud reminders` against the fake
 cargo build -p icloud-reminders --bins --examples --features icloud-reminders/qa && bin/qa reminders
 ```
 

@@ -53,8 +53,8 @@ Error codes: `usage`, `ambiguous` (the hint lists the matches with their ids), `
 `bad_response`, `http`, `error`.
 
 Where `GHOST_SOURCES` names a file, `list`, `search`, `show` and an `export` of named contacts to stdout add one line
-for each contact shown: `{app: "icloud-contacts", id, how: "listed"|"read", title, from?, text?}` (`from` the
-company, `text` the first phone numbers and email addresses). The id is the one `icloud contacts open` takes.
+for each contact shown: `{app: "icloud", id: "contacts:<id>", how: "listed"|"read", title, from?, text?}` (`from` the
+company, `text` the first phone numbers and email addresses). After `contacts:`, the id is the one `icloud contacts open` takes.
 
 ## What is kept on this computer
 
