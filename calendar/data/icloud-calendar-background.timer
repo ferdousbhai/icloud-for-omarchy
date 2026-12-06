@@ -1,0 +1,12 @@
+[Unit]
+Description=Check iCloud Calendar for events that start soon, every minute
+Documentation=https://github.com/ferdousbhai/icloud-for-omarchy/tree/main/calendar#notifications
+
+[Timer]
+OnBootSec=1min
+OnCalendar=*:*:00
+# A notification is to the minute; systemd's default accuracy is a minute.
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

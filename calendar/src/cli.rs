@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::error::Error;
 use crate::icloud::ICloud;
 use crate::types::{Event, EventChange, NewEvent, Range, check_span, soonest_first};
-use crate::{ids, render, time, watch};
+use crate::{ids, notify, render, time, watch};
 use icloud_app::push::{Topic, Waiter};
 
 const AFTER_HELP: &str = "\
@@ -126,15 +126,40 @@ enum Command {
         #[arg(long, value_name = "MINUTES", value_delimiter = ',', default_values_t = [watch::DEFAULT_LEAD])]
         minutes_before: Vec<u32>,
     },
-    /// Open iCloud Calendar on the web, for an event
+    /// Open the Calendar window; with an event's ID, at that event
     ///
-    /// Takes an event's ID, as the listings print it (an occurrence of a repeating event included), and opens
-    /// https://www.icloud.com/calendar/ in the desktop's browser (xdg-open): there is no window, and
-    /// icloud.com has no address for one event. Anything that is not written as an event's ID is a usage error,
-    /// and opens nothing.
+    /// Runs icloud-calendar-app in this process's place, from /usr/lib/icloud-calendar/ (or beside this command in a
+    /// build, or $ICLOUD_CALENDAR_APP); the desktop entry and a click on an event's notification run this. With ID
+    /// (as the listings print it, an occurrence of a repeating event included) the window opens, or the one already
+    /// open comes forward, on the day that event starts, with the event shown; nothing is asked of iCloud before. An
+    /// ID not written as one is a usage error, and opens nothing. Where the window is not installed (the icloud
+    /// package alone, without icloud-calendar) it opens https://www.icloud.com/calendar/ in the desktop's browser
+    /// (xdg-open) instead, which has no address for one event.
+    ///
+    /// Examples:
+    ///   icloud calendar open
+    ///   icloud calendar open home/1F2E3D4C-0000-4000-8000-000000000000
+    #[command(verbatim_doc_comment)]
     Open {
-        /// The event's ID, as `list` and `search` print it.
-        id: String,
+        /// The event to show, by the ID `list` and `search` print.
+        #[arg(value_name = "ID")]
+        id: Option<String>,
+    },
+    /// Notify about events that start soon: what the icloud-calendar package's timer runs every minute
+    ///
+    /// Reads the next day's events from iCloud at most every ten minutes (or now, with --refresh), keeps them in
+    /// ~/.local/share/icloud-calendar/notify.json, and shows a desktop notification for each timed event ten minutes
+    /// before it starts, once. Clicking one opens the event in the window.
+    ///
+    /// JSON: {refreshed, refresh_error, notified: [{id, title, start}]}
+    #[command(hide = true)]
+    Background {
+        /// Read the events from iCloud now, not only when the kept ones are ten minutes old.
+        #[arg(long)]
+        refresh: bool,
+        /// Print what would run, and do nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// The calendars themselves
     #[command(subcommand)]
@@ -246,8 +271,12 @@ struct EventEditArgs {
 /// The command's own name: what its lines of `GHOST_SOURCES` say.
 const NAME: &str = "calendar";
 
-/// What `open` opens: iCloud Calendar on the web, which has no address for one event.
+/// What `open` opens where the window is not installed: iCloud Calendar on the web, which has no address for one
+/// event.
 const WEB: &str = "https://www.icloud.com/calendar/";
+
+/// The window's package and binary name (`icloud-calendar-app`), for `open`.
+const WINDOW: &str = "icloud-calendar";
 
 /// The longest window a search reads, in days: ten years.
 const SEARCH_DAYS: i64 = 3660;
@@ -324,7 +353,8 @@ impl Ctx {
                 max_polls,
                 minutes_before,
             } => self.watch(since, interval, max_polls, minutes_before),
-            Command::Open { id } => open(&id, xdg_open),
+            Command::Open { id } => open(id.as_deref(), window_installed(), window, xdg_open),
+            Command::Background { refresh, dry_run: _ } => self.background(refresh),
         }
     }
 
@@ -547,6 +577,58 @@ impl Ctx {
         Ok(Response::new(json!({ "id": id }), format!("deleted {id}")).ids(vec![id.to_string()]))
     }
 
+    /// `background`: one run of the notifier ([`crate::notify`]). The kept events are read again when stale; a read
+    /// that fails keeps them, is said, and is tried again next minute, and what is due from them is still sent. A
+    /// notification that could not be shown is tried again next minute.
+    fn background(&self, refresh: bool) -> Outcome {
+        let dir = notify::data_dir().ok_or_else(icloud_app::cli::no_data_dir)?;
+        let file = |e: std::io::Error| other(e.to_string());
+        let _lock = icloud_app::store::lock(&dir, ".lock").map_err(file)?;
+        let mut state = notify::load(&dir).map_err(file)?;
+        let now = Utc::now();
+        let mut refreshed = false;
+        let mut refresh_error = None;
+        if refresh || notify::stale(&state, now) {
+            match self.icloud.events(&notify::window(now)) {
+                Ok(events) => {
+                    notify::refreshed(&mut state, &events, now);
+                    refreshed = true;
+                }
+                Err(e) => {
+                    let e = failure(e);
+                    warning(&format!(
+                        "the calendar could not be read ({}); trying again next minute",
+                        e.message
+                    ));
+                    refresh_error = Some(e.code);
+                }
+            }
+        }
+        let mut notified = Vec::new();
+        for due in notify::due(&state, notify::LEAD, now) {
+            match notify::send(&due.event, now) {
+                Ok(()) => {
+                    state.sent.insert(due.key.clone(), due.event.start);
+                    notified.push(due.event);
+                }
+                Err(e) => warning(&format!("could not notify about \"{}\": {e}", due.event.title)),
+            }
+        }
+        notify::tidy(&mut state, now);
+        notify::save(&dir, &state).map_err(file)?;
+        let count = notified.len();
+        if count == 0 && self.mode == Mode::Human {
+            return Ok(Response::silent());
+        }
+        let out = json!({
+            "refreshed": refreshed,
+            "refresh_error": refresh_error,
+            "notified": notified.iter().map(|e| json!({ "id": e.id, "title": e.title, "start": e.start })).collect::<Vec<_>>(),
+        });
+        Ok(Response::new(out, format!("notified about {count} event(s)"))
+            .ids(notified.iter().map(|e| e.id.clone()).collect()))
+    }
+
     /// `watch`: follows the calendar and prints each line, flushed, until the reader is gone.
     fn watch(&self, since: Option<i64>, interval: u64, max_polls: Option<u64>, mut leads: Vec<u32>) -> Outcome {
         if !(1..=3600).contains(&interval) {
@@ -612,18 +694,48 @@ fn xdg_open(url: &str) -> Result<(), CliError> {
     }
 }
 
-/// `open`: see [`Command::Open`]. `opener` is the desktop's program for an address, passed in so a test runs
-/// without a desktop. Nothing is asked of iCloud: an event deleted since still has an ID written as one.
-fn open(id: &str, opener: impl FnOnce(&str) -> Result<(), CliError>) -> Outcome {
-    if !ids::is_event_id(id) {
+/// The window, at `id` when given, in this process's place: returns only when it could not be started, with why.
+fn window(id: Option<&str>) -> CliError {
+    match id {
+        Some(id) => icloud_app::cli::open_app_at(WINDOW, id),
+        None => icloud_app::cli::open_app(WINDOW),
+    }
+}
+
+/// Whether the window's binary is there to run: the one `$ICLOUD_CALENDAR_APP` names, the package's, or one beside
+/// this command; else the web page is opened instead.
+fn window_installed() -> bool {
+    let app = icloud_app::cli::app_binary(WINDOW);
+    app.is_file()
+        || (app.components().count() == 1
+            && std::env::var_os("PATH")
+                .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&app).is_file())))
+}
+
+/// `open`: see [`Command::Open`]. `window` runs the window in this process's place and `opener` is the desktop's
+/// program for an address, both passed in so a test runs without a desktop. Nothing is asked of iCloud: an event
+/// deleted since still has an ID written as one, and the window says so.
+fn open(
+    id: Option<&str>,
+    installed: bool,
+    window: impl FnOnce(Option<&str>) -> CliError,
+    opener: impl FnOnce(&str) -> Result<(), CliError>,
+) -> Outcome {
+    if let Some(id) = id
+        && !ids::is_event_id(id)
+    {
         return Err(usage(format!("`open` takes an event's ID, and {id:?} is not one"))
             .hint("event IDs are <calendar>/<event>, as `icloud calendar search --ids-only` prints them"));
     }
+    if installed {
+        return Err(window(id));
+    }
     opener(WEB)?;
-    Ok(
-        Response::new(json!({ "id": id, "url": WEB, "opened": true }), format!("opened {WEB}"))
-            .ids(vec![id.to_string()]),
-    )
+    let data = match id {
+        Some(id) => json!({ "id": id, "url": WEB, "opened": true }),
+        None => json!({ "url": WEB, "opened": true }),
+    };
+    Ok(Response::new(data, format!("opened {WEB}")).ids(id.map(str::to_string).into_iter().collect()))
 }
 
 #[cfg(test)]
@@ -692,16 +804,37 @@ mod tests {
 
     #[test]
     fn open_checks_the_id_before_anything_is_opened() {
-        let refused = open("dentist", |_| panic!("nothing is opened for what is no ID")).unwrap_err();
+        let never = |_: Option<&str>| -> CliError { panic!("no window for what is no ID") };
+        let refused = open(Some("dentist"), true, never, |_| {
+            panic!("nothing is opened for what is no ID")
+        })
+        .unwrap_err();
         assert_eq!(refused.code, "usage");
+        // The window, at the event, where it is installed.
+        let mut shown = None;
+        let failed = open(
+            Some("home/dentist"),
+            true,
+            |id| {
+                shown = Some(id.map(str::to_string));
+                other("no display")
+            },
+            |_| panic!("the web is for where there is no window"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            (failed.code.as_str(), shown),
+            ("error", Some(Some("home/dentist".to_string())))
+        );
+        // Else iCloud Calendar on the web.
         let mut opened = None;
-        open("home/dentist", |url| {
+        open(Some("home/dentist"), false, never, |url| {
             opened = Some(url.to_string());
             Ok(())
         })
         .unwrap();
         assert_eq!(opened.as_deref(), Some(WEB));
-        let failed = open("home/dentist", |_| Err(other("no browser"))).unwrap_err();
+        let failed = open(None, false, never, |_| Err(other("no browser"))).unwrap_err();
         assert_eq!(failed.code, "error");
     }
 }

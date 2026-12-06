@@ -115,7 +115,7 @@ BarWidget {
   // The command line and the apps, by the fixed word each goes by here (its package's name); the packages are
   // separate, and any of them may be missing. `icloud` is there when its command is; an app with a window when
   // the window's command is (/usr/bin/icloud-<app>-app); iCloud Drive, which has none, when systemd knows its service.
-  readonly property var tools: ["icloud", "icloud-reminders", "icloud-drive", "icloud-photos", "icloud-notes", "icloud-findmy"]
+  readonly property var tools: ["icloud", "icloud-reminders", "icloud-calendar", "icloud-drive", "icloud-photos", "icloud-notes", "icloud-findmy"]
   property var installed: []
   // An app is asked through `icloud`, which every app's package brings: without it, no app is had here.
   function has(tool) { return installed.indexOf(tool) >= 0 && installed.indexOf("icloud") >= 0 }
@@ -708,6 +708,8 @@ BarWidget {
         out.push({ key: key, name: strings.t("app." + key), words: held !== "" ? "" : words !== "" || dot !== "green" ? words : fact, dot: held !== "" ? held : dot, note: note })
     }
     row("reminders", true, remindersKnown ? "green" : "red", remindersKnown ? "" : strings.t("reminders.stopped"), "", fact("fact.reminders", openReminders))
+    // Calendar asks iCloud each time and keeps only its notifier's file: with the sign-in it works.
+    row("calendar", true, signIn === "in" ? "green" : "", "", "", "")
     row("drive", !drive.left, driveDot, driveWords, driveNote, drive.asked ? fact("fact.drive", drive.held) : "")
     row("photos", !photos.left, !photos.asked ? "" : !photos.answered ? "red" : photos.synced > 0 ? "green" : "yellow", photosWords, "", photos.asked ? fact("fact.photos", photos.held) : "")
     row("notes", !notes.left, notesDot, notesWords, "", notes.asked ? fact("fact.notes", notes.held) : "")

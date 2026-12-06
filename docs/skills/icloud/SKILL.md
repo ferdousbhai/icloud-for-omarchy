@@ -15,10 +15,10 @@ reference: `docs/CLI.md` in ferdousbhai/icloud-for-omarchy.
 
 ## Install when needed
 
-Check `command -v icloud` first. On Omarchy/Arch, install it (the windows of Notes, Photos, Find My,
-Reminders, Mail and Contacts, the Notes sync engine, the Reminders timer and the Drive service are the packages
-`icloud-notes`, `icloud-photos`, `icloud-findmy`, `icloud-reminders`, `icloud-mail`, `icloud-contacts` and
-`icloud-drive`; install one only when its app is asked for):
+Check `command -v icloud` first. On Omarchy/Arch, install it (the windows of Notes, Photos, Find My, Reminders,
+Mail, Contacts and Calendar, the Notes sync engine, the Reminders and Calendar timers and the Drive service are the
+packages `icloud-notes`, `icloud-photos`, `icloud-findmy`, `icloud-reminders`, `icloud-mail`, `icloud-contacts`,
+`icloud-calendar` and `icloud-drive`; install one only when its app is asked for):
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
@@ -393,8 +393,10 @@ Ids: a calendar's `id` from `calendar list`; an event is `<calendar>/<event>`
   loosely.
 - `watch [--minutes-before 10[,60]]` stays running and prints a JSON line
   as each timed event reaches the lead: `{source:"calendar", id, at, from,
-  title, text, event, start, end, minutes_before}`. `open ID` opens
-  icloud.com's Calendar in the browser: only when the user asks to see it.
+  title, text, event, start, end, minutes_before}`. `open [ID]` opens the
+  Calendar window at the event (icloud.com's Calendar in the browser where
+  the icloud-calendar package is not installed): only when the user asks to
+  see it. That package's timer notifies ten minutes before each timed event.
 
 Limits:
 - Missing: repeating events cannot be added, changed or deleted
@@ -403,8 +405,10 @@ Limits:
   shown, not set (an event added here has none); calendars cannot be made,
   renamed or deleted; an event cannot move to another calendar; an event's
   time zone is always this computer's.
-- Never saved: anything. Every command asks iCloud then, so nothing works
-  offline, and `watch` keeps the coming day only in memory.
+- Saved: only the notifier's coming day of events and what it notified
+  (`~/.local/share/icloud-calendar/notify.json`) and the window's view.
+  Every command asks iCloud then, so nothing works offline, and `watch`
+  keeps the coming day only in memory.
 - Still arriving: a change made elsewhere shows at the next command;
   `watch` says each lead at the moment it is reached, and reads the events
   again when iCloud's push says the calendar changed (every 15 minutes

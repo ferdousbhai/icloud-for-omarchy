@@ -1,0 +1,4 @@
+#!/bin/sh
+# The tests' stand-in for the Calendar window (ICLOUD_CALENDAR_APP): it writes down what it was started with, and
+# opens nothing.
+printf 'window %s\n' "$*" >> "$FAKE_OPEN_LOG"

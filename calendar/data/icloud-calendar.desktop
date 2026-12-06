@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Calendar
+GenericName=Calendar
+Comment=Your iCloud calendars and events, with notifications before they start
+Exec=icloud calendar open
+Icon=icloud-calendar
+Terminal=false
+Categories=Office;Calendar;
+Keywords=calendar;events;schedule;agenda;iCloud;apple;
+StartupNotify=true
+StartupWMClass=icloud-calendar

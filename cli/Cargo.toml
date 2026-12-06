@@ -30,7 +30,7 @@ icloud-app.workspace = true
 # `icloud auth`, `icloud skill`, `icloud leave`: the sign-in daemon's commands, from its library.
 icloud-sessiond = { path = "../sessiond" }
 icloud-mail = { path = "../mail", default-features = false }
-icloud-calendar = { path = "../calendar" }
+icloud-calendar = { path = "../calendar", default-features = false }
 icloud-contacts = { path = "../contacts", default-features = false }
 # The apps with a window: their libraries only, without the window's toolkit (feature `ui`).
 icloud-notes = { path = "../notes", default-features = false }

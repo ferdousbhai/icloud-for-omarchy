@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Drives the windows through their QA scripts, each app's dev/qa/*.jsonl: omui's scripted QA (feature `qa`, its
 # protocol in omui's README), on a broadway display of the run's own, with a private HOME and XDG directories, no
-# session bus, and the app's stand-in data: the repository's fake iCloud for Photos, Find My, Reminders, Mail and Contacts, a
+# session bus, and the app's stand-in data: the repository's fake iCloud for Photos, Find My, Reminders, Mail, Contacts and Calendar, a
 # seeded scratch vault and the stub engine for Notes. No window opens anywhere visible, and nothing of the desktop
 # or the account it is run from is read. bin/check runs it; it builds nothing itself:
 #
 #   cargo build -p icloud-notes -p icloud-notes-sync -p icloud-photos -p icloud-findmy -p icloud-reminders \
-#     -p icloud-mail -p icloud-contacts --bins --examples \
-#     --features icloud-notes/qa,icloud-photos/qa,icloud-findmy/qa,icloud-reminders/qa,icloud-mail/qa,icloud-contacts/qa
-#   bin/qa [notes|photos|findmy|reminders|mail|contacts|<app>/dev/qa/<script>.jsonl ...]   (default: every app's scripts)
+#     -p icloud-mail -p icloud-contacts -p icloud-calendar --bins --examples \
+#     --features icloud-notes/qa,icloud-photos/qa,icloud-findmy/qa,icloud-reminders/qa,icloud-mail/qa,icloud-contacts/qa,icloud-calendar/qa
+#   bin/qa [notes|photos|findmy|reminders|mail|contacts|calendar|<app>/dev/qa/<script>.jsonl ...]   (default: every app's scripts)
 #
 # A script fails on a command that fails, on GLib logging a warning or a critical, or on ending without `quit`; the
 # run then prints each command beside its answer and the app's output. A script may instead close the windows with
@@ -29,7 +29,7 @@ cd "$(dirname "$0")/.."
 repo=$PWD
 target=$(realpath -m -- "${CARGO_TARGET_DIR:-target}")
 apps=("$@")
-(( ${#apps[@]} )) || apps=(notes photos findmy reminders mail contacts)
+(( ${#apps[@]} )) || apps=(notes photos findmy reminders mail contacts calendar)
 command -v gtk4-broadwayd >/dev/null || { echo "qa: gtk4-broadwayd (gtk4) is required" >&2; exit 1; }
 
 root=""
@@ -105,6 +105,7 @@ start_stand_in() {
   # run; WebKit's other renderer draws the same page without asking for OpenGL.
   mail) fake fake_mail -- 'Fake iCloud Mail on ' && stand_in+=(WEBKIT_DISABLE_DMABUF_RENDERER=1) ;;
   contacts) fake fake_contacts 127.0.0.1:0 -- 'Fake iCloud Contacts on ' ;;
+  calendar) fake fake_calendar 127.0.0.1:0 -- 'Fake iCloud Calendar on ' ;;
   *) echo "qa: no app named $1" >&2; return 2 ;;
   esac
 }

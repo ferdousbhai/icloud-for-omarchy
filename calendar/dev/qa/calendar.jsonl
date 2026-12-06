@@ -1,0 +1,107 @@
+# Calendar on the fake: the month, then a week, a day and the agenda, an event's details, and an event added,
+# changed and deleted. The fake's events are made up and seeded around today, in the run's zone.
+{"do":"wait","role":"button","name":"Dentist","visible":true,"timeout_ms":15000}
+{"do":"wait","role":"toggle-button","name":"Month","checked":true}
+{"do":"shot","path":"month.png"}
+
+# The keys of the views: w, d, a, and m again.
+{"do":"key","keys":"w"}
+{"do":"wait","role":"toggle-button","name":"Week","checked":true}
+{"do":"wait","role":"button","name":"Design review","visible":true}
+{"do":"shot","path":"week.png"}
+{"do":"key","keys":"d"}
+{"do":"wait","role":"toggle-button","name":"Day","checked":true}
+{"do":"wait","role":"button","name":"Lunch with Mira","visible":true}
+{"do":"wait","role":"button","name":"Yoga","visible":false}
+{"do":"key","keys":"l"}
+{"do":"wait","role":"button","name":"Yoga","visible":true}
+{"do":"key","keys":"t"}
+{"do":"wait","role":"button","name":"Dentist","visible":true}
+{"do":"key","keys":"a"}
+{"do":"wait","role":"toggle-button","name":"Agenda","checked":true}
+{"do":"wait","role":"button","name":"Launch party","visible":true}
+{"do":"shot","path":"agenda.png"}
+
+# An event in full: what the list has at once, and what reading it adds (the invitees).
+{"do":"click","role":"button","name":"Design review"}
+{"do":"wait","dialog":"Design review"}
+{"do":"wait","role":"list-item","name":"Mira Okafor","visible":true}
+{"do":"shot","path":"details.png"}
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":null}
+
+# A read-only calendar's event: no Edit, no Delete.
+{"do":"click","role":"button","name":"Ada's birthday"}
+{"do":"wait","dialog":"Ada's birthday"}
+{"do":"wait","role":"button","name":"Edit","sensitive":false}
+{"do":"wait","role":"button","name":"Delete","sensitive":false}
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":null}
+
+# A calendar hidden in the sidebar hides its events, and shown again shows them.
+{"do":"click","role":"checkbox","name":"Work"}
+{"do":"wait","role":"button","name":"Launch party","visible":false}
+{"do":"click","role":"checkbox","name":"Work"}
+{"do":"wait","role":"button","name":"Launch party","visible":true}
+
+# Ctrl+N: a new event. No title is refused in the dialog; closing with work in it asks first, and keeping it brings
+# the dialog back as it was.
+{"do":"key","keys":"<Control>n"}
+{"do":"wait","dialog":"New Event"}
+{"do":"wait","role":"text-box","name":"Title","focused":true}
+{"do":"click","role":"button","name":"Save"}
+{"do":"wait","role":"label","name":"An event needs a title.","visible":true}
+{"do":"focus","role":"text-box","name":"Title"}
+{"do":"type","text":"Tea with Ada"}
+{"do":"shot","path":"new.png"}
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":"Discard changes?"}
+{"do":"click","role":"button","name":"Keep Editing"}
+{"do":"wait","dialog":"New Event"}
+{"do":"wait","role":"text-box","name":"Title","text":"Tea with Ada"}
+{"do":"click","role":"button","name":"Save"}
+{"do":"wait","dialog":null}
+{"do":"wait","toasts":["Added “Tea with Ada”"]}
+{"do":"wait","role":"button","name":"Tea with Ada","visible":true}
+
+# Changed: the title.
+{"do":"click","role":"button","name":"Tea with Ada"}
+{"do":"wait","dialog":"Tea with Ada"}
+{"do":"click","role":"button","name":"Edit"}
+{"do":"wait","dialog":"Edit Event"}
+{"do":"wait","role":"text-box","name":"Title","focused":true}
+{"do":"key","keys":"<Control>a"}
+{"do":"type","text":"Tea with Sam"}
+{"do":"click","role":"button","name":"Save"}
+{"do":"wait","dialog":null}
+{"do":"wait","toasts":["Saved “Tea with Sam”"]}
+{"do":"wait","role":"button","name":"Tea with Sam","visible":true}
+
+# Deleted, once asked.
+{"do":"click","role":"button","name":"Tea with Sam"}
+{"do":"wait","dialog":"Tea with Sam"}
+{"do":"click","role":"button","name":"Delete"}
+{"do":"wait","dialog":"Delete “Tea with Sam”?"}
+{"do":"click","role":"button","name":"Delete"}
+{"do":"wait","toasts":["Deleted “Tea with Sam”"]}
+{"do":"wait","role":"button","name":"Tea with Sam","visible":false}
+
+# Ctrl+F: a search over a year back and a year ahead, its results under their days; Escape ends it.
+{"do":"key","keys":"<Control>f"}
+{"do":"wait","role":"search-box","focused":true}
+{"do":"type","text":"harbour"}
+{"do":"wait","role":"label","name":"Results for “harbour”","visible":true}
+{"do":"wait","role":"button","name":"Dentist","visible":true}
+{"do":"wait","role":"button","name":"Yoga","visible":false}
+{"do":"shot","path":"search.png"}
+{"do":"key","keys":"Escape"}
+{"do":"wait","role":"button","name":"Yoga","visible":true}
+
+# A narrow window: the sidebar goes, the days stay.
+{"do":"key","keys":"m"}
+{"do":"resize","width":480,"height":640}
+{"do":"wait","size":[480,640]}
+{"do":"wait","role":"checkbox","name":"Work","visible":false}
+{"do":"wait","role":"button","name":"Dentist","visible":true}
+{"do":"shot","path":"narrow.png"}
+{"do":"quit"}

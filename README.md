@@ -23,12 +23,12 @@ one Apple sign-in, published as one signed pacman repository.
   with pictures from the web blocked until you ask for them.
 - **Contacts**: search your contacts, open a card, add, edit and delete
   one, and export them as vCard.
+- **Calendar**: your iCloud calendars by day, week, month or a two-week
+  agenda, events added, changed and deleted, each calendar shown or hidden,
+  and a desktop notification ten minutes before an event, window open or
+  not.
 - **iCloud Drive**: `~/iCloud Drive`, a folder kept in sync both ways. No
   app: use your file manager.
-- **Calendar**, from the terminal: `icloud calendar` reads and changes
-  your calendars (and `icloud mail` and `icloud contacts` your mail and
-  contacts). No window: it is a command, for you and for an agent that
-  works through a shell.
 - One command, `icloud <app> <verb>`, does every window action from the terminal, with JSON output for scripts
   and AI agents: `icloud --help`, and [docs/CLI.md](docs/CLI.md) for all of it.
 
@@ -47,6 +47,7 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
 | [reminders/](reminders/README.md) | `icloud-reminders` | iCloud Reminders in GTK4 with Omarchy's current theme, and a systemd timer that notifies through Omarchy's notifications when a reminder falls due. |
 | [mail/](mail/README.md) | `icloud-mail` | iCloud Mail in GTK4 (`icloud mail open` starts it): mailboxes, conversations, reading, archiving, writing and sending; its commands are `icloud mail`, in the icloud package. |
 | [contacts/](contacts/README.md) | `icloud-contacts` | iCloud Contacts in GTK4: search, add, edit, delete and export as vCard (`icloud contacts`, in the icloud package, is its command line). |
+| [calendar/](calendar/README.md) | `icloud-calendar` | iCloud Calendar in GTK4 (`icloud calendar open` starts it): day, week, month and agenda, events added, changed and deleted, and a systemd timer that notifies ten minutes before an event. Its commands are in `icloud`. |
 | [drive/](drive/README.md) | `icloud-drive` | iCloud Drive as the folder `~/iCloud Drive`, synced both ways by a background service; `icloud drive start` turns it on. |
 | [session/](session/README.md), [sessiond/](sessiond/) | (in `icloud`) | The shared sign-in: the daemon and the sign-in window (sessiond/, built into the icloud package as `icloud-sessiond`), and the Rust client crate every app links (session/); `icloud auth` drives it. |
 
@@ -69,6 +70,7 @@ field has the keyboard.
 | Reminders | [table](reminders/README.md#keyboard-shortcuts) | `Ctrl+N` new reminder, `Ctrl+R` sync |
 | Mail | [table](mail/README.md#the-window) | `j` / `k` move, `e` archive, `#` delete, `r` reply, `c` new message, `/` search, `L` remote images |
 | Contacts | [table](contacts/README.md#keyboard-shortcuts) | `Ctrl+N` new contact, `Ctrl+E` edit, `Ctrl+F` search, `Ctrl+R` fetch |
+| Calendar | [table](calendar/README.md#keyboard-shortcuts) | `d`/`w`/`m`/`a` the view, `t` today, `n` or `Ctrl+N` new event |
 
 ## Bar widget
 
@@ -98,7 +100,7 @@ there is something for it:
 - **Recent photos**: the five newest, as small pictures. A click opens one
   in your image viewer. A photo whose preview is not on this computer yet
   is a plain tile until it has been fetched.
-- **A row for each app that is installed** (Reminders, iCloud Drive, Photos,
+- **A row for each app that is installed** (Reminders, Calendar, iCloud Drive, Photos,
   Notes, Find My): a click opens the app, or for iCloud Drive its folder. A
   dot at the end of a row is the app's health: green working as it should,
   with what it holds beside it (12 open, 90 files, 1563 items, 99 notes, 4
@@ -145,10 +147,10 @@ in [docs/CLI.md](docs/CLI.md#status-files-for-the-bar-widget), and
 ## Names
 
 Each app has one name, Omarchy's way: `icloud-photos`, `icloud-notes`,
-`icloud-findmy`, `icloud-reminders`, `icloud-mail` and `icloud-contacts` are the package, the
+`icloud-findmy`, `icloud-reminders`, `icloud-mail`, `icloud-contacts` and `icloud-calendar` are the package, the
 desktop entry, the icon, and the window's Wayland app id (Hyprland's
 `class`); the command is `icloud <app>` (`icloud photos`), `icloud <app> open` opens the window, and `icloud
-notes open PATH`, `icloud reminders open ID`, `icloud mail open ID` or `icloud contacts open ID` opens it at one note, reminder, conversation or contact. The sign-in window is the browser's
+notes open PATH`, `icloud reminders open ID`, `icloud mail open ID`, `icloud contacts open ID` or `icloud calendar open ID` opens it at one note, reminder, conversation, contact or event. The sign-in window is the browser's
 (an app window, as Omarchy's web apps are), so its app id is the browser's
 own, not the daemon's. After upgrading from an earlier version: a Hyprland window rule
 that matched the old class (`com.ferdousbhai.IcloudPhotos` and the like)
@@ -232,7 +234,7 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
 Root downloads the installer to a file of its own, checks it is the file this
 page was written for (its SHA-256), and runs that same file, so nothing
 unchecked runs as root, and nothing can change it in between. It
-installs Notes, Photos, Find My, Reminders, Mail, Contacts and iCloud Drive (icloud-notes, icloud-photos, icloud-findmy, icloud-reminders, icloud-mail, icloud-contacts, icloud-drive) and the command line, `icloud`, with Mail, Calendar and Contacts (the icloud package, which every app pulls in). iCloud Drive syncs nothing until you run `icloud drive start`. To install only some, name them after `bash "$f"`, as in `bash "$f" icloud-photos icloud-findmy'`, or `bash "$f" icloud'` for the command line alone.
+installs Notes, Photos, Find My, Reminders, Mail, Contacts, Calendar and iCloud Drive (icloud-notes, icloud-photos, icloud-findmy, icloud-reminders, icloud-mail, icloud-contacts, icloud-calendar, icloud-drive) and the command line, `icloud`, with Mail, Calendar and Contacts (the icloud package, which every app pulls in). iCloud Drive syncs nothing until you run `icloud drive start`. To install only some, name them after `bash "$f"`, as in `bash "$f" icloud-photos icloud-findmy'`, or `bash "$f" icloud'` for the command line alone.
 
 Coming from a Mac? One more script installs these, offers [Recall](https://github.com/ferdousbhai/recall-for-omarchy), then signs you in to iCloud once for all of them:
 
@@ -283,8 +285,8 @@ printf '[icloud-for-omarchy]\nSigLevel = Required DatabaseRequired\nServer = htt
   | sudo tee /etc/pacman.d/icloud-for-omarchy.conf
 echo 'Include = /etc/pacman.d/icloud-for-omarchy.conf' | sudo tee -a /etc/pacman.conf
 
-# 4. Install (on Omarchy: sudo pacman -Sy && omarchy-pkg-add icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-contacts)
-sudo pacman -Syu icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-contacts
+# 4. Install (on Omarchy: sudo pacman -Sy && omarchy-pkg-add icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-contacts icloud-calendar)
+sudo pacman -Syu icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-contacts icloud-calendar
 ```
 
 On Omarchy, `omarchy refresh pacman` rewrites `/etc/pacman.conf`; the
@@ -334,8 +336,8 @@ drive/                   icloud-drive: the sync of ~/iCloud Drive and its servic
 reminders/               icloud-reminders: a library with its commands, the window and its systemd timer (reminders/data/)
 mail/                    icloud-mail: a library with its commands, mounted in icloud, and the window
 contacts/                icloud-contacts: a library with its commands (mounted in icloud) and the window
-calendar/                Calendar: a library with its commands, mounted in icloud
-packaging/PKGBUILD       one split recipe builds all eight packages
+calendar/                icloud-calendar: a library with its commands (mounted in icloud), the window and its systemd timer (calendar/data/)
+packaging/PKGBUILD       one split recipe builds all nine packages
 install.sh               the one installer (per-app copies are generated at release)
 bin/                     build, check, build-packages, arch-run, collect-packages, make-installers, release, verify-release; dev-install/dev-uninstall for the daemon
 tests/                   the add_signed_repo hash pin; install_test.sh (installers against stubbed pacman); packaging_test.py
@@ -382,7 +384,7 @@ bin/release 0.9.1
 ```
 
 One suite version in `[workspace.package]` of `Cargo.toml` is inherited by
-all Rust crates and the eight packages. Releases use `v<version>` tags;
+all Rust crates and the nine packages. Releases use `v<version>` tags;
 older per-app tags remain historical. Development packages add
 `.r<count>.<commit>` to the suite version. `bin/release` refuses a version
 that is not newer than the current one, so installations always upgrade.
@@ -396,7 +398,7 @@ pages that name a release whose `install.sh` is not this one's.
 commits and tags, then dispatches native x86_64 and ARM CI at that commit, and
 waits for the tag's own full run of the Check workflow as well.
 One split `packaging/PKGBUILD` builds and tests the workspace once and emits
-all eight independently installable packages. Before signing,
+all nine independently installable packages. Before signing,
 `bin/collect-packages` checks the complete package set, source commit,
 architectures, filenames and exact suite version. Failed builds publish
 nothing and leave the candidate tag for inspection.
@@ -407,7 +409,7 @@ with the same pinned key. Output goes to `dist/release/`, separately from
 build artifacts and download caches.
 
 After publication, CI alone runs `bin/verify-release <tag>` on both
-architectures. It compares all nine published installers with the tagged
+architectures. It compares all ten published installers with the tagged
 source, installs the complete suite once in a fresh Arch root, then checks
 every installed version. Per-app installer behavior is covered by
 `tests/install_test.sh`. Failures leave releases available for diagnosis;

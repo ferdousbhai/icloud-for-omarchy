@@ -1,14 +1,74 @@
-# iCloud Calendar: `icloud calendar`
+# iCloud Calendar: the Calendar window and `icloud calendar`
 
-iCloud Calendar on Omarchy, from the command line: list calendars, read the events of a day, a week or any
-range, search them, show one in full, add, change and delete events, and be told as an event comes up. It is
-for a person at a terminal and for a program or an agent that runs commands. There is no window.
+iCloud Calendar on Omarchy: a window (the icloud-calendar package, "Calendar" in the app launcher) that shows
+your calendars by day, week, month or a two-week agenda and adds, changes and deletes events; a desktop
+notification ten minutes before each event, window open or not (the same package's timer); and the command
+line, `icloud calendar` (in the icloud package): list calendars, read the events of a day, a week or any range,
+search them, show one in full, add, change and delete events, and be told as an event comes up, for a person at
+a terminal and for a program or an agent that runs commands.
 
 It speaks to icloud.com's own calendar service through the one iCloud sign-in `icloud auth` keeps for every
 iCloud tool on this computer: there is no account to link here, no password and no configuration. Signed out,
 every command says `sign_in_required`; `icloud auth sign-in` opens the sign-in window.
 
 Installed with the suite, see the repository's README.
+
+## The window
+
+`icloud calendar open` starts it, as the app launcher's "Calendar" does, and `icloud calendar open ID` starts it
+at one event (or shows that event in the window already open): what a click on a notification runs. It is GTK 4
+with omui's widgets, in Omarchy's current theme and language, and links no libadwaita.
+
+- **Month**, **Week**, **Day** and **Agenda** (fourteen days from the day shown), with the period's name above
+  and Back, Today and Ahead beside it. An event is a button in its calendar's colour: its time and title, and in
+  a week, a day or the agenda its place and calendar. A day's number goes to that day. The view is kept for the
+  next start.
+- **The sidebar**: a search, the calendars, each with its colour and a box that shows or hides its events (kept
+  for the next start; a lock marks one that takes no events), and a month to pick a day from. A narrow window
+  hides it; the header's first button brings it back.
+- **Search** looks at every event from a year back to a year ahead with each word in its title, place or
+  notes, what is ahead first, as `icloud calendar search` does. Escape ends it.
+- **An event** opens in a dialog: when, its calendar, place and notes, and from a read of the event how it
+  repeats, its alerts, who is invited and what they answered, and its link. **Edit** and **Delete** are there
+  unless the event repeats or its calendar is read-only, which the dialog says.
+- **New Event** (`n`, `Ctrl+N`, the header's `+`) and **Edit**: a title, a calendar (a new event's only), all day
+  or from a time to a time (a moved start keeps the length), a place and notes. What cannot be read is said in
+  the dialog, which keeps the work; closing it with changes asks first. **Delete** asks first.
+- Signed out, a banner offers the sign-in. The events are read from iCloud as a period is shown, every five
+  minutes while the window is on screen, and after every change; nothing of them is kept.
+
+### Keyboard shortcuts
+
+| Key | Does |
+|---|---|
+| `h` / `Left`, `l` / `Right` | Back and ahead a day, a week, a month or two weeks |
+| `t` | Today |
+| `d` / `w` / `m` / `a` | Day, Week, Month or Agenda |
+| `n` / `Ctrl+N` | New event |
+| `r` / `Ctrl+R` / `F5` | Read the events from iCloud again |
+| `/` / `Ctrl+F` | Search |
+| `Alt+E` / `Alt+D` / `Alt+S` / `Escape` | In a dialog: edit, delete, save, close |
+| `Ctrl+W` | Close the window |
+| `Ctrl+Q` | Quit |
+| `?` / `F1` | Show every shortcut (`?` and the single letters only outside a text field) |
+
+## Notifications
+
+A systemd user timer, `icloud-calendar-background.timer` (in the icloud-calendar package, on for every user;
+the installer starts it at once), runs `icloud calendar background --styled` every minute. It reads the coming
+day's events from iCloud when the ones it kept are ten minutes old (a failed read keeps them, and the journal
+says why), then shows a notification for each timed event that starts in ten minutes or less:
+
+- through Omarchy's own `omarchy-notification-send` (its look, a calendar glyph); a click runs
+  `icloud calendar open ID`, which shows the event in the window;
+- once for each start: an event moved notifies again at its new time;
+- never for an event that has started, so a computer that slept through the moment says nothing late, and
+  never for an all-day event;
+- at ten minutes for every timed event of every calendar: the alerts an event has in iCloud are not read.
+
+Between reads it reads only its file, `~/.local/share/icloud-calendar/notify.json` (the coming day's events and
+the notifications sent). `icloud calendar background --dry-run` says what it would send; it is hidden from
+`--help`, as it is the timer's.
 
 ## Commands
 
@@ -26,7 +86,7 @@ Every command takes `--json`, `--styled`, `--quiet`, `--ids-only` and `--count` 
 | `edit ID [--title T] [--start WHEN] [--end WHEN] [--location X] [--notes X]` | Change an event; only what is given changes |
 | `delete ID [--yes]` | Delete an event (asks on a terminal, needs `--yes` anywhere else) |
 | `watch [--minutes-before M[,M...]] [--since UNIX_MS] [--interval SECONDS] [--max-polls N]` | Print a JSON line as each event reaches its lead time, until stopped |
-| `open ID` | Open iCloud Calendar on the web in the desktop's browser |
+| `open [ID]` | Open the Calendar window, at the event when given; without the window, iCloud Calendar on the web |
 
 ```sh
 icloud calendar calendar list
@@ -93,9 +153,11 @@ a later read that fails is a warning on stderr and is tried again at every look.
 
 ### open
 
-Takes an event's ID and runs the desktop's `xdg-open` on `https://www.icloud.com/calendar/`. This tool has no
-window and icloud.com has no address for one event, so the page it opens is Calendar's own, not the event's.
-Nothing is asked of iCloud. Anything not written as an event's ID is `usage`, and opens nothing.
+Starts the Calendar window (`icloud-calendar-app`, in `/usr/lib/icloud-calendar/`), at the event when given an
+ID: the window reads it and shows it, or says it cannot. Anything not written as an event's ID is `usage`, and
+opens nothing. Where the window is not installed (the icloud package alone), it runs the desktop's `xdg-open` on
+`https://www.icloud.com/calendar/` instead: icloud.com has no address for one event, so the page is Calendar's
+own, not the event's.
 
 ## Output
 
@@ -115,7 +177,7 @@ even when piped. They combine: ids-only > count > quiet > json > styled.
 | `search` | `[Event]`, ahead first | event IDs | events shown |
 | `show` | `EventDetail` | the event's ID | 1 |
 | `add`, `edit`, `delete` | `{"id"}` | the event's ID | 1 |
-| `open` | `{"id", "url", "opened": true}` | the event's ID | 1 |
+| `open` | none: the window takes the process's place; without it, `{"id"?, "url", "opened": true}` | the event's ID | 1 |
 | `watch` | none: JSON lines | (ignored) | (ignored) |
 
 `Calendar`:
@@ -225,23 +287,29 @@ What icloud.com's Calendar does and this tool does not:
 - **Time zones.** An event added here is written in this computer's time zone, and one whose time is changed
   here is rewritten in it; a zone cannot be chosen.
 - **Calendars** are listed only: none can be made, renamed, recoloured, shared, subscribed to or deleted.
-- **One event on the web.** `open` opens iCloud Calendar's page, not the event: icloud.com has no address for
-  one event.
+- **One event on the web.** Without the window, `open` opens iCloud Calendar's page, not the event:
+  icloud.com has no address for one event.
 - **Search** reads every event of its window and matches the words here, so a long window is a large read,
   ten years is the most, and attendees are not searched.
-- **No window, no notifications, no bar widget.** `watch` prints lines for a program to act on; it shows
-  nothing on the desktop.
+- **The window and the notifications** have the same limits: no repeating event, invitation, alert, calendar
+  or move to another calendar can be changed there either. A notification comes ten minutes before every timed
+  event, whatever alerts the event has in iCloud, and never for an all-day one; it cannot be snoozed. The
+  window has no time grid to drag events on, no year view, and shows nothing offline. The bar widget's card
+  has a row for Calendar, and names no event.
 - **Changing an event** is the least established request here (one old client is its only source), and what
   an answer of icloud.com looks like is known from other clients' code and a few answers seen. A shape this
   version cannot read is `bad_response`, not a guess.
 
-What is never saved on this computer: everything. No event, calendar, cache, configuration, state or log is
-written; every command asks iCloud at that moment, so nothing works offline. `watch` keeps the coming day's
-events in memory while it runs. The sign-in is icloud-sessiond's, in the keyring, not this tool's. The one
-file written is the one a harness names in `GHOST_SOURCES` (titles, calendar names, and a location or the
-first words of the notes of what a command showed).
+What is saved on this computer: the notifier's `~/.local/share/icloud-calendar/notify.json` (the next day's
+timed events, their titles, places and calendars, and which were notified, forgotten a day after they start),
+and the window's `~/.config/icloud-calendar/window.json` (its view and the calendars hidden). Nothing else: no
+event cache, so the window and every command ask iCloud at that moment and nothing works offline. `watch` keeps
+the coming day's events in memory while it runs. The sign-in is icloud-sessiond's, in the keyring, not this
+tool's. One more file is written where a harness names it in `GHOST_SOURCES` (titles, calendar names, and a
+location or the first words of the notes of what a command showed).
 
-What is still arriving: nothing arrives in the background, since nothing is kept. A change made on another
-device is there at the next command; for `watch`, when iCloud's push says so (a lead reached between the change
-and the push, a second or so, is said as soon as it is read). Writing to repeating events waits on how
+What is still arriving: a change made on another device is there at the next command, and in the window at its
+next read (every five minutes, or `r`); for `watch`, when iCloud's push says so (a lead reached between the change
+and the push, a second or so, is said as soon as it is read). The notifier reads every ten minutes, so an event
+added or moved less than ten minutes before its lead time may be notified late, or not at all. Writing to repeating events waits on how
 icloud.com changes a series being established.

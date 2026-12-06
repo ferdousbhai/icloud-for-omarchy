@@ -132,7 +132,6 @@ class Packaging(unittest.TestCase):
         self.assertIn("conflicts=('icloud-session')", body)
         self.assertIn("icloud-contacts", PACKAGES)
         code = "\n".join(line for line in recipe.splitlines() if not line.strip().startswith("#"))
-        self.assertNotRegex(code, r"icloud-calendar\b")
         self.assertNotRegex(code, r"(replaces|conflicts|provides)=\([^)]*icloud-contacts")
 
     def check_links(self, pkgdir, *libraries, ceiling=None):
@@ -217,7 +216,7 @@ class Packaging(unittest.TestCase):
                         self.assertNotIn(library, gtk)
         for library in gtk | set(owner):
             self.assertNotRegex(library, r"ssl|crypto|Qt|adwaita")
-        for app in ["photos", "findmy", "reminders", "notes", "mail", "contacts"]:
+        for app in ["photos", "findmy", "reminders", "notes", "mail", "contacts", "calendar"]:
             body = recipe.split(f"package_icloud-{app}() {{", 1)[1].split("\n}", 1)[0]
             # The one-name layout, and with it the old /usr/bin/icloud-<app>-app for existing key bindings.
             self.assertIn("_package_gtk_app", body)
@@ -261,7 +260,7 @@ class Packaging(unittest.TestCase):
         self.assertTrue((pkg / "usr/share/applications/icloud-photos.desktop").is_file())
         self.assertTrue((pkg / "usr/share/icons/hicolor/scalable/apps/icloud-photos.svg").is_file())
         # Every app's entry is named by the app and opens the window through `icloud <app> open`.
-        for app in ["photos", "findmy", "reminders", "notes", "mail", "contacts"]:
+        for app in ["photos", "findmy", "reminders", "notes", "mail", "contacts", "calendar"]:
             name = f"icloud-{app}"
             entry = (ROOT / app / "data" / f"{name}.desktop").read_text().splitlines()
             for line in [f"Exec=icloud {app} open", f"Icon={name}", f"StartupWMClass={name}"]:

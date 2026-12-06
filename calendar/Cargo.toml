@@ -2,14 +2,28 @@
 name = "icloud-calendar"
 version.workspace = true
 edition.workspace = true
-description = "iCloud Calendar on Omarchy, from the command line"
+description = "iCloud Calendar on Omarchy: a window, event notifications and the command line"
 license.workspace = true
 repository.workspace = true
 publish = false
 
-# The library alone: its command line is `icloud calendar`, mounted by the `icloud` command (cli/).
+# The library: its command line is `icloud calendar`, mounted by the `icloud` command (cli/), which links no GTK, and
+# the notifier the icloud-calendar package's timer runs through it (`icloud calendar background`).
 [lib]
 name = "icloud_calendar"
+
+# The window. Its code is in the binary, so none of it can reach the library the command line links.
+[[bin]]
+name = "icloud-calendar-app"
+path = "src/bin/app/main.rs"
+required-features = ["ui"]
+
+# The library needs no GTK, so `cargo test --no-default-features` runs on a machine without the GTK stack.
+[features]
+default = ["ui"]
+ui = ["dep:icloud-app-ui", "dep:gtk", "dep:omui"]
+# The window driven by a script (bin/qa): omui's scripted QA, which a release build leaves out.
+qa = ["ui", "omui/qa", "icloud-app-ui/qa"]
 
 [dependencies]
 # The workspace's session/ crate: the shared Apple sign-in.
@@ -24,6 +38,11 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+# The GTK 4 omui is built on; cargo resolves both to one gtk4.
+gtk = { workspace = true, optional = true }
+omui = { workspace = true, optional = true }
+# What the apps' windows share (app/ui/): only `icloud-calendar-app` uses it.
+icloud-app-ui = { workspace = true, optional = true }
 
 [dev-dependencies]
 icloud-app = { workspace = true, features = ["testing"] }

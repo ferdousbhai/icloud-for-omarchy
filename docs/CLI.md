@@ -20,12 +20,12 @@ each command's options, effect, output and error codes, generated from
 | `icloud reminders <verb>` | icloud (the window and the timer: icloud-reminders) | Reminders: `list`, `search` and `show` (the reminders this computer holds), `add`, `edit` and `delete` (one reminder, in iCloud at once), `lists` (the reminder lists), `sync` (iCloud and the Markdown lists in `~/Documents/Reminders`); `background` is its notification timer; `leave` hands the folder to Omacloud for good |
 | `icloud drive <verb>` | icloud (the service: icloud-drive) | the sync of the folder `~/iCloud Drive`: status, a sync now, on and off; `list`, `search`, `show` and `open` name its files and open one (no window) |
 | `icloud mail <verb>` | icloud (the window: icloud-mail) | iCloud Mail: the Inbox, the Archive and Sent, a refined search, a thread and its attachments, drafts, replying and sending, read marks, archive and trash, and `watch` for a program that waits for mail; it asks iCloud each time and keeps nothing |
-| `icloud calendar <verb>` | icloud | iCloud Calendar (no window): the calendars, the events of a range, a search, one event in full, adding, changing and deleting an event, and `watch` for a program that waits for events; it asks iCloud each time and keeps nothing |
+| `icloud calendar <verb>` | icloud (the window and the timer: icloud-calendar) | iCloud Calendar: the calendars, the events of a range, a search, one event in full, adding, changing and deleting an event, `open` (the window), and `watch` for a program that waits for events; it asks iCloud each time; `background` is its notification timer |
 | `icloud contacts <verb>` | icloud | iCloud Contacts: list, search, show, add, edit, delete and export contacts, straight in iCloud, with a cache of the last fetch on this computer; `open` starts the window (icloud-contacts) |
 
 `icloud` is one program, `/usr/bin/icloud` in the icloud package, built from
 every app's library; it links no GTK, and `--help` needs no display. The
-windows of Notes, Photos, Find My, Reminders, Mail and Contacts are separate programs their
+windows of Notes, Photos, Find My, Reminders, Mail, Contacts and Calendar are separate programs their
 packages install off `PATH`, as `/usr/lib/<name>/<name>-app`
 (`/usr/bin/<name>-app` is kept as a link to it), where `<name>` is the app's
 one name: its package, desktop entry, icon and window (Wayland app id,
@@ -39,14 +39,13 @@ moves to it when it is open already (without the icloud-mail package, `icloud
 mail open` opens icloud.com's Mail in the browser instead); `icloud photos open <id>` opens one
 photo in the default app (`--medium` without an id is a `usage` error), and
 `icloud drive open PATH` one file, iCloud Drive having no window; `icloud
-calendar open ID`, which has no window either, checks the id and opens
-icloud.com's Calendar in the browser. The id is the one the app's `list` prints and its
+calendar open ID` shows the event in the Calendar window (icloud.com's Calendar
+in the browser where that window is not installed). The id is the one the app's `list` prints and its
 line of `GHOST_SOURCES` records. What is not written as an id is a `usage`
 error and an id nothing has is `not_found`; both exit 1 and open nothing.
 `icloud open <app>:<id>` is the same with the app in the one argument.
 
-Calendar is a command line alone, and Mail and Contacts command lines with a
-window each: the iCloud halves of
+Mail, Calendar and Contacts are command lines with a window each: the iCloud halves of
 Cloudmail, Cloud Calendar and Cloud Contacts, which showed iCloud beside
 Google and HEY, moved here so that one set of commands reaches everything in
 iCloud. Nothing of the other services came with them: no accounts to link,
@@ -362,8 +361,8 @@ files as a file manager's iCloud column does.
 
 ### iCloud Mail, Calendar and Contacts (`mail/`, `calendar/`, `contacts/`)
 
-No windows but Mail's, whose keys are in [its README](../mail/README.md#the-window), and Contacts' (`icloud
-contacts open`). What icloud.com's own Mail, Calendar and Contacts do, as far as each tool goes:
+Each has a window: Mail's keys are in [its README](../mail/README.md#the-window), Contacts' and Calendar's in
+theirs (`icloud contacts open`, `icloud calendar open`). What icloud.com's own Mail, Calendar and Contacts do, as far as each tool goes:
 
 | On icloud.com | Command |
 |---|---|
@@ -2365,16 +2364,30 @@ effect: read; needs the sign-in.
 
 #### `icloud calendar open`
 
-Open iCloud Calendar on the web, for an event
+Open the Calendar window; with an event's ID, at that event
 
 effect: read; works without the sign-in.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `ID` (required) | string |  | The event's ID, as `list` and `search` print it |
+| `ID` | string |  | The event to show, by the ID `list` and `search` print |
 
-- data: `{id, url, opened: true}`
+- data: `nothing: the Calendar window takes this process's place; where it is not installed, {id?, url, opened: true} for icloud.com's page opened instead`
 - errors: `error`, `usage`
+
+#### `icloud calendar background` (hidden: for a timer or a service)
+
+Notify about events that start soon: what the icloud-calendar package's timer runs every minute
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--refresh` | boolean |  | Read the events from iCloud now, not only when the kept ones are ten minutes old |
+| `--dry-run` | boolean |  | Print what would run, and do nothing |
+
+- data: `{refreshed, refresh_error: code | null, notified: [{id, title, start}]}; a read that failed keeps the events read before and still notifies from them`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
 
 #### `icloud calendar calendar list`
 

@@ -10,11 +10,11 @@
 #
 # With no arguments it installs DEFAULT_PACKAGES below: every app
 # (icloud-notes, icloud-photos, icloud-findmy, icloud-drive, icloud-reminders,
-# icloud-mail, icloud-contacts). Name packages to install only those; icloud (the one command
+# icloud-mail, icloud-contacts, icloud-calendar). Name packages to install only those; icloud (the one command
 # line, with Mail, Calendar and Contacts, and the Apple sign-in every app shares) can be
 # named alone, and comes in with every app anyway. Each release also carries
 # an installer for each app (install-notes.sh, install-photos.sh, ...
-# install-mail.sh, install-contacts.sh): this script with DEFAULT_PACKAGES set to that one
+# install-mail.sh, install-contacts.sh, install-calendar.sh): this script with DEFAULT_PACKAGES set to that one
 # app (bin/make-installers writes them).
 #
 # Every step is idempotent, so re-running is safe. It trusts the
@@ -30,7 +30,7 @@ set -euo pipefail
 REPO=icloud-for-omarchy
 RELEASES=${ICLOUD_RELEASES:-https://github.com/ferdousbhai/icloud-for-omarchy/releases/latest/download}
 SIGNING_KEY_FINGERPRINT=52130299581DAD685226900CA89CA1A6A1E74251
-PACKAGES=(icloud icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-contacts)
+PACKAGES=(icloud icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-contacts icloud-calendar)
 # What a run with no arguments installs: every app, which is all but
 # icloud. bin/make-installers rewrites this one line for the
 # per-app installers.
@@ -165,8 +165,9 @@ remove_old_repos() {
 
 # The apps' systemd user timers: Notes' background sync (every minute
 # while Notes is closed: edits there within a minute, a full sync every 15)
-# and Reminders' due-time notifications (every minute). Each package enables its timer for every user from their next
-# login; this starts it now in the desktop user's systemd, not root's.
+# and the notifications of Reminders and Calendar (every minute). Each
+# package enables its timer for every user from their next login; this
+# starts it now in the desktop user's systemd, not root's.
 # Usage: start_timer <timer> <what> <is on, ...>
 start_timer() {
   local timer=$1 what=$2 on=$3 user uid
@@ -261,6 +262,9 @@ main() {
   if [[ " ${wanted[*]} " == *" icloud-reminders "* ]]; then
     start_timer icloud-reminders-background.timer "Reminder notifications" "checked every minute"
   fi
+  if [[ " ${wanted[*]} " == *" icloud-calendar "* ]]; then
+    start_timer icloud-calendar-background.timer "Event notifications" "ten minutes before each event"
+  fi
 
   # The agent skill for `icloud`, which it carries, for the desktop user and
   # as them: coding agents then know the commands. A skill of that name
@@ -285,6 +289,7 @@ main() {
       icloud-reminders) echo 'Launch "Reminders" from the app launcher (Super + Space).' ;;
       icloud-mail) echo 'Launch "Mail" from the app launcher (Super + Space).' ;;
       icloud-contacts) echo 'Launch "Contacts" from the app launcher (Super + Space).' ;;
+      icloud-calendar) echo 'Launch "Calendar" from the app launcher (Super + Space).' ;;
       icloud-drive) echo 'Turn on iCloud Drive (it syncs ~/iCloud Drive, downloading your whole Drive first): icloud drive start' ;;
     esac
   done

@@ -26,7 +26,11 @@ pub const APP: App = App {
             .errors(&["not_found", "read_only", "conflict", "cancelled"]),
         Record::new("calendar.watch", Read)
             .data("no envelope: one JSON object a line, {source: \"calendar\", id, at (Unix ms, when the lead was reached), from (the calendar), title, text, event (the event's ID), start, end (RFC 3339, UTC), location?, minutes_before}"),
-        Record::new("calendar.open", Read).local().data("{id, url, opened: true}"),
+        Record::new("calendar.open", Read)
+            .local()
+            .data("nothing: the Calendar window takes this process's place; where it is not installed, {id?, url, opened: true} for icloud.com's page opened instead"),
+        Record::new("calendar.background", Write)
+            .data("{refreshed, refresh_error: code | null, notified: [{id, title, start}]}; a read that failed keeps the events read before and still notifies from them"),
         Record::new("calendar.calendar.list", Read)
             .data("[{id, name, color?, writable}]")
             .meta("{next_page_token?}"),

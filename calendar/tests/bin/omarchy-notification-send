@@ -1,0 +1,6 @@
+#!/bin/sh
+# The tests' stand-in for Omarchy's notifier: it writes down each notification as one line of its arguments, tab
+# separated, and shows nothing. FAKE_NOTIFY_EXIT makes it fail.
+printf '%s\t' "$@" >> "$FAKE_NOTIFY_LOG"
+printf '\n' >> "$FAKE_NOTIFY_LOG"
+exit "${FAKE_NOTIFY_EXIT:-0}"

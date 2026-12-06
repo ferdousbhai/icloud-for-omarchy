@@ -1,8 +1,8 @@
 # Maintainer: Ferdous Bhai <https://github.com/ferdousbhai>
-# One committed workspace build emits the seven independently installable packages: `icloud` (the one command
+# One committed workspace build emits the nine independently installable packages: `icloud` (the one command
 # line and the sign-in) and the apps beside it, each of which depends on it.
 pkgbase=icloud-for-omarchy
-pkgname=(icloud icloud-photos icloud-findmy icloud-notes icloud-drive icloud-reminders icloud-mail icloud-contacts)
+pkgname=(icloud icloud-photos icloud-findmy icloud-notes icloud-drive icloud-reminders icloud-mail icloud-contacts icloud-calendar)
 _root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 _suite_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$_root/Cargo.toml")
 _rustflags=${RUSTFLAGS:-}
@@ -258,5 +258,16 @@ package_icloud-contacts() {
   license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
   depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme')
   _package_gtk_app
+  _check_links "${_gtk_links[@]}"
+}
+
+package_icloud-calendar() {
+  pkgdesc='iCloud Calendar on Omarchy: day, week, month and agenda, events added and changed, notifications before they start'
+  license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
+  depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme')
+  # `icloud calendar` is in the icloud package; this one is the window and the timer that runs its notifier.
+  _package_gtk_app
+  # Notifications ten minutes before an event starts, every minute, window open or not.
+  _install_background_timer calendar/data
   _check_links "${_gtk_links[@]}"
 }

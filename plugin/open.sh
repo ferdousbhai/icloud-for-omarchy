@@ -3,10 +3,10 @@
 # iCloud Drive, which has no window, its folder. With an id, one item in its app: a reminder, a note or a device
 # shown in its window, a photo in the desktop's viewer (`icloud <app> open ID`).
 #
-#   open.sh reminders|drive|photos|notes|findmy
+#   open.sh reminders|calendar|drive|photos|notes|findmy
 #   open.sh reminders|photos|notes|findmy ID
 #
-# The app is one of those five words. The id is whatever a status file or a command's answer held, so it is
+# The app is one of those six words. The id is whatever a status file or a command's answer held, so it is
 # taken only if it is written as that app writes its ids, and then handed on as one argument and nothing else:
 # never part of a line a shell reads, never an option. Nothing else is read from the card.
 set -u
@@ -40,7 +40,7 @@ written() {
 }
 
 case $app in
-  reminders | photos | notes | findmy)
+  reminders | calendar | photos | notes | findmy)
     have icloud || { echo "open.sh: icloud is not installed" >&2; exit 1; }
     if (($# > 2)); then
       echo "open.sh: one id, not $(($# - 1))" >&2
@@ -72,7 +72,7 @@ case $app in
     exit 1
     ;;
   *)
-    echo "open.sh: reminders, drive, photos, notes or findmy, not '$app'" >&2
+    echo "open.sh: reminders, calendar, drive, photos, notes or findmy, not '$app'" >&2
     exit 2
     ;;
 esac

@@ -1,0 +1,18 @@
+# `icloud calendar open ID` (open.args: the window started with `open home/dentist`, as that command starts it): the
+# window comes up with that event open.
+{"do":"wait","dialog":"Dentist","timeout_ms":15000}
+{"do":"wait","role":"list-item","name":"Location","visible":true}
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":null}
+
+# A second `open ID` reaches the window already open as the application's action.
+{"do":"action","name":"app.show-event","parameter":"'work/review'"}
+{"do":"wait","dialog":"Design review"}
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":null}
+
+# What is not written as an id opens nothing; an id no event has is said.
+{"do":"action","name":"app.show-event","parameter":"'--help'"}
+{"do":"action","name":"app.show-event","parameter":"'home/nothing'"}
+{"do":"wait","dialog":null}
+{"do":"quit"}

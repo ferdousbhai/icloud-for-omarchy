@@ -53,6 +53,9 @@ impl Env {
                 Path::new(env!("CARGO_MANIFEST_DIR")).join("../calendar/tests/bin"),
             )
             .env("FAKE_OPEN_LOG", self.path("opened.log"))
+            .env("FAKE_NOTIFY_LOG", self.path("notified.log"))
+            // No window, unless a test names the stand-in: `open` then opens icloud.com's page.
+            .env("ICLOUD_CALENDAR_APP", self.path("no-window"))
             .env("LC_ALL", "C")
             .env("TZ", "UTC")
             .stdin(Stdio::null());
@@ -1017,7 +1020,6 @@ fn open_takes_the_id_of_every_event_a_command_shows_and_nothing_else() {
         &["open", "home/.."],
         &["open", "../dentist"],
         &["open", ""],
-        &["open"],
         &["open", "-x/dentist"],
         &["open", "--yes"],
         &["open", "home/den\ntist"],
@@ -1055,6 +1057,105 @@ fn open_takes_the_id_of_every_event_a_command_shows_and_nothing_else() {
     let error = failure(&out)["error"].clone();
     assert_eq!(error["code"], "error", "{error}");
     assert!(error["message"].as_str().unwrap().contains("xdg-open"), "{error}");
+}
+
+/// With the window installed, `open` is the window, at the event when given; without it, icloud.com's page.
+#[test]
+fn open_starts_the_window_at_the_event_where_it_is_installed() {
+    let env = start();
+    let window = Path::new(env!("CARGO_MANIFEST_DIR")).join("../calendar/tests/bin/window");
+    let vars = [("ICLOUD_CALENDAR_APP", window.as_path())];
+    for (args, started) in [
+        (&["open"][..], "window "),
+        (&["open", "home/dentist"], "window open home/dentist"),
+        (
+            &["open", "home/standup~20261013T080000Z"],
+            "window open home/standup~20261013T080000Z",
+        ),
+    ] {
+        let before = env.opened().len();
+        let out = env.command(args).envs(vars).output().unwrap();
+        assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
+        assert!(out.stdout.is_empty(), "the window prints nothing of the command's");
+        assert_eq!(env.opened()[before..], [started.to_string()], "{args:?}");
+    }
+    // What is no event's ID starts nothing; nothing was asked of iCloud.
+    assert_eq!(env.fails(&["open", "dentist"])["code"], "usage");
+    assert_eq!(env.opened().len(), 3);
+    assert!(env.fake.log.lock().unwrap().is_empty());
+    // Without the window, `open` alone is icloud.com's page.
+    let v = env.json(&["open"]);
+    assert_eq!(
+        v["data"],
+        json!({ "url": "https://www.icloud.com/calendar/", "opened": true })
+    );
+}
+
+/// `background`, the timer's: a notification for each timed event ten minutes before it starts, once, clicked to
+/// open it; the events read from iCloud at most every ten minutes, and kept on this computer for that.
+#[test]
+fn background_notifies_once_of_an_event_about_to_start() {
+    let env = start();
+    let now = chrono::Utc::now();
+    let minute =
+        |t: chrono::DateTime<chrono::Utc>| t - chrono::Duration::seconds(i64::from(chrono::Timelike::second(&t)));
+    env.add(
+        "soon",
+        "-Standup",
+        minute(now) + chrono::Duration::minutes(6),
+        json!({"location": "Room 2"}),
+    );
+    env.add("later", "Lunch", minute(now) + chrono::Duration::minutes(90), json!({}));
+    env.add("started", "Gym", minute(now) - chrono::Duration::minutes(5), json!({}));
+    let notified = || -> Vec<Vec<String>> {
+        std::fs::read_to_string(env.path("notified.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| l.trim_end_matches('\t').split('\t').map(str::to_string).collect())
+            .collect()
+    };
+    let v = env.json(&["background"]);
+    assert_eq!(v["data"]["refreshed"], true, "{v}");
+    assert_eq!(v["data"]["notified"].as_array().unwrap().len(), 1, "{v}");
+    let sent = notified();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let line = &sent[0];
+    assert_eq!(
+        line[..7],
+        ["--app-name", "Calendar", "-g", "󰃭", "-u", "normal", "\u{2060}-Standup"]
+    );
+    assert!(
+        line[7].starts_with("in ") && line[7].ends_with(" · Room 2 · Home"),
+        "{line:?}"
+    );
+    assert_eq!(line[8..], ["--exec", "icloud", "calendar", "open", "home/soon"]);
+    // Once; and the next minute reads nothing from iCloud.
+    let reads = |env: &Env| env.requests("GET").iter().filter(|r| r.path == "/ca/events").count();
+    let before = reads(&env);
+    // Run as the timer runs it: text, and none when there is nothing to say.
+    let out = env.run(&["background", "--styled"]);
+    assert_eq!((code(&out), out.stdout.is_empty()), (0, true), "{}", stderr(&out));
+    assert_eq!(reads(&env), before);
+    assert_eq!(notified().len(), 1);
+    assert!(env.path("data/icloud-calendar/notify.json").is_file());
+    // A notifier that fails is said and tried again next minute.
+    env.add("soon2", "Call", minute(now) + chrono::Duration::minutes(8), json!({}));
+    let out = env
+        .command(&["--json", "background", "--refresh"])
+        .env("FAKE_NOTIFY_EXIT", "1")
+        .output()
+        .unwrap();
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(stderr(&out).contains("could not notify"), "{}", stderr(&out));
+    let v = env.json(&["background"]);
+    assert_eq!(v["data"]["notified"][0]["id"], "home/soon2", "{v}");
+    // Signed out: the kept events still notify, and the failure is said.
+    env.fake.signed_out.store(true, std::sync::atomic::Ordering::SeqCst);
+    let v = env.json(&["background", "--refresh"]);
+    assert_eq!(v["data"]["refresh_error"], "sign_in_required", "{v}");
+    // And --dry-run does nothing.
+    let v = env.json(&["background", "--dry-run"]);
+    assert_eq!(v["data"]["dry_run"], true, "{v}");
 }
 
 #[test]

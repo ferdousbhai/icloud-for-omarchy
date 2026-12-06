@@ -50,7 +50,7 @@ for catalog in "$plugin"/i18n/*.json; do
 done
 {
   grep -ohE '(strings|words)\.tn?\("[^"]*"' "$plugin"/*.qml | sed 's/.*("//; s/"$//' | grep -v '\.$'
-  printf 'app.%s\n' reminders drive photos notes findmy
+  printf 'app.%s\n' reminders calendar drive photos notes findmy
   printf 'fact.%s\n' reminders drive photos notes findmy
   printf 'tick.%s\n' done failed unfailed
   printf 'device.%s\n' online offline battery charging
@@ -146,7 +146,7 @@ opens() { # path home expected-output arguments...
 mkdir -p "$work/bare" "$work/none" "$work/home/iCloud Drive"
 for tool in setsid icloud xdg-open; do ln -s "$work/stubs/$tool" "$work/bare/$tool"; done
 ln -s "$work/stubs/setsid" "$work/none/setsid"
-for app in reminders photos notes findmy; do
+for app in reminders calendar photos notes findmy; do
   opens "$work/stubs" "$work/home" "omarchy-launch-or-focus icloud-$app uwsm-app -- icloud $app open" "$app"
 done
 # With an id: the app's own `open ID`, the id one argument whatever is in it, for an id written as that app's are.
@@ -169,6 +169,8 @@ for id in '' '-x' 'two words' 'a;b' "$(printf 'x%.0s' $(seq 129))"; do refused p
 for id in '' '.md' '-x.md' 'Notes/x' 'Notes/x.txt' '../x.md' 'Notes/../x.md' 'Notes/.git/x.md' '.hidden.md' '/x.md' 'Notes//x.md' 'Notes/x.md/' "$(printf 'a\nb.md')" "$(printf 'x%.0s' $(seq 1030)).md"; do
   refused notes "$id"
 done
+# The card names no event, so Calendar takes none.
+refused calendar home/dentist
 opens "$work/stubs" "$work/home" 'open.sh: one id, not 2' reminders REM-1 REM-2
 # Without Omarchy's launcher: the app's own command.
 opens "$work/bare" "$work/home" 'setsid icloud notes open' notes
@@ -176,8 +178,8 @@ opens "$work/none" "$work/home" 'open.sh: icloud is not installed' photos
 opens "$work/stubs" "$work/home" "xdg-open $work/home/iCloud Drive" drive
 opens "$work/stubs" "$work/off" "open.sh: no $work/off/iCloud Drive yet; turn the sync on with: icloud drive start" drive
 # Any other word is refused, and none is run.
-opens "$work/stubs" "$work/home" "open.sh: reminders, drive, photos, notes or findmy, not 'x; touch $work/pwned'" "x; touch $work/pwned"
-opens "$work/stubs" "$work/home" "open.sh: reminders, drive, photos, notes or findmy, not ''"
+opens "$work/stubs" "$work/home" "open.sh: reminders, calendar, drive, photos, notes or findmy, not 'x; touch $work/pwned'" "x; touch $work/pwned"
+opens "$work/stubs" "$work/home" "open.sh: reminders, calendar, drive, photos, notes or findmy, not ''"
 [ ! -e "$work/pwned" ] || fail "open.sh ran its argument"
 
 # "Sign in" (plugin/signin.sh) runs the apps' own sign-in command and nothing else: never the real one here.
