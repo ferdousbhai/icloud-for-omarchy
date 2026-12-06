@@ -21,30 +21,30 @@ each command's options, effect, output and error codes, generated from
 | `icloud drive <verb>` | icloud (the service: icloud-drive) | the sync of the folder `~/iCloud Drive`: status, a sync now, on and off; `list`, `search`, `show` and `open` name its files and open one (no window) |
 | `icloud mail <verb>` | icloud | iCloud Mail (no window): the Inbox, the Archive and Sent, a refined search, a thread and its attachments, drafts, replying and sending, read marks, archive and trash, and `watch` for a program that waits for mail; it asks iCloud each time and keeps nothing |
 | `icloud calendar <verb>` | icloud | iCloud Calendar (no window): the calendars, the events of a range, a search, one event in full, adding, changing and deleting an event, and `watch` for a program that waits for events; it asks iCloud each time and keeps nothing |
-| `icloud contacts <verb>` | icloud | iCloud Contacts (no window): list, search, show, add, edit, delete and export contacts, straight in iCloud, with a cache of the last fetch on this computer |
+| `icloud contacts <verb>` | icloud | iCloud Contacts: list, search, show, add, edit, delete and export contacts, straight in iCloud, with a cache of the last fetch on this computer; `open` starts the window (icloud-contacts) |
 
 `icloud` is one program, `/usr/bin/icloud` in the icloud package, built from
 every app's library; it links no GTK, and `--help` needs no display. The
-windows of Notes, Photos, Find My and Reminders are separate programs their
+windows of Notes, Photos, Find My, Reminders and Contacts are separate programs their
 packages install off `PATH`, as `/usr/lib/<name>/<name>-app`
 (`/usr/bin/<name>-app` is kept as a link to it), where `<name>` is the app's
 one name: its package, desktop entry, icon and window (Wayland app id,
 Hyprland's `class`). `icloud <app> open` starts the window (what the desktop
 entries run), and `open` with an item's id opens that item, and is what a
 card of the item runs (Ghost, and the bar widget's card): `icloud notes open
-Groceries.md`, `icloud reminders open ID` and `icloud findmy open ID`
-show the note, the reminder or the device in the window, which comes forward
+Groceries.md`, `icloud reminders open ID`, `icloud contacts open ID` and `icloud findmy open ID`
+show the note, the reminder, the contact or the device in the window, which comes forward
 and moves to it when it is open already; `icloud photos open <id>` opens one
 photo in the default app (`--medium` without an id is a `usage` error), and
 `icloud drive open PATH` one file, iCloud Drive having no window; `icloud mail
-open ID`, `icloud calendar open ID` and `icloud contacts open ID`, which have
-no window either, check the id and open icloud.com's Mail, Calendar or
-Contacts in the browser. The id is the one the app's `list` prints and its
+open ID` and `icloud calendar open ID`, which have
+no window either, check the id and open icloud.com's Mail or Calendar in the
+browser. The id is the one the app's `list` prints and its
 line of `GHOST_SOURCES` records. What is not written as an id is a `usage`
 error and an id nothing has is `not_found`; both exit 1 and open nothing.
 `icloud open <app>:<id>` is the same with the app in the one argument.
 
-Mail, Calendar and Contacts are command lines alone: the iCloud halves of
+Mail and Calendar are command lines alone, and Contacts has a window too: the iCloud halves of
 Cloudmail, Cloud Calendar and Cloud Contacts, which showed iCloud beside
 Google and HEY, moved here so that one set of commands reaches everything in
 iCloud. Nothing of the other services came with them: no accounts to link,
@@ -360,7 +360,7 @@ files as a file manager's iCloud column does.
 
 ### iCloud Mail, Calendar and Contacts (`mail/`, `calendar/`, `contacts/`)
 
-No windows. What icloud.com's own Mail, Calendar and Contacts do, as far as
+No windows but Contacts' (`icloud contacts open`). What icloud.com's own Mail, Calendar and Contacts do, as far as
 each tool goes:
 
 | On icloud.com | Command |
@@ -395,7 +395,7 @@ each tool goes:
 | Contacts: Delete | `icloud contacts delete CONTACT --yes` (asks on a terminal) |
 | Contacts: Export vCard | `icloud contacts export [CONTACT...] [-o FILE]` |
 | (the cache) | `icloud contacts sync` fetches every contact; `--cached` on a reading command reads the last fetch instead; `icloud contacts status` |
-| (a card of a contact, in Ghost) | `icloud contacts open CONTACT_ID` opens icloud.com's Contacts in the browser |
+| (a card of a contact, in Ghost) | `icloud contacts open CONTACT_ID` opens the Contacts window at that contact; `icloud contacts open`, the window |
 | Contacts: photos, groups, My Card, import | not here (see the README's Limits) |
 
 ### Sign-in (`sessiond`)
@@ -1430,8 +1430,9 @@ $ icloud contacts --quiet show "ann lee"
 - `export` writes vCard 3.0, without photos: to `-o FILE` (replaced in one
   step), or to stdout, as the cards themselves with `--styled` and inside
   the JSON otherwise.
-- `open CONTACT_ID` takes an id only, looks for it in the cache (no
-  request) and opens icloud.com's Contacts with `xdg-open`.
+- `open [CONTACT_ID]` starts the Contacts window (the icloud-contacts
+  package); with an id, which it looks for in the cache (no request), the
+  window opens at that contact, or the window already open shows it.
 - There is no `watch`: nothing in an address book happens at a time.
 
 ## JSON shapes
@@ -2570,17 +2571,17 @@ effect: write; needs the sign-in; --dry-run: echo.
 
 #### `icloud contacts open`
 
-Open icloud.com's Contacts in the browser, for a contact by its ID
+Open the Contacts window, at a contact when given its ID
 
 effect: read; works without the sign-in.
 
 | Argument | Type | Default | Description |
 |---|---|---|---|
-| `CONTACT_ID` (required) | string |  | The contact's ID, as list --ids-only prints it |
+| `CONTACT_ID` | string |  | The contact's ID, as list --ids-only prints it |
 | `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-contacts) |
 | `--cached` | boolean |  | Read the cache without fetching first |
 
-- data: `{id, url, opened: true}`
+- data: `nothing: the Contacts window opens (at the contact), in this command's place`
 - errors: `error`, `not_found`, `usage`
 
 ### icloud notes

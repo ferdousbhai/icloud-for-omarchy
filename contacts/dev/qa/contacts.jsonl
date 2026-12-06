@@ -1,0 +1,70 @@
+# Contacts on the fake, once the first fetch is done: sorted by last name, the first one's card open beside them.
+{"do":"wait","role":"list-item","name":"Ann Lee, Acme","visible":true,"timeout_ms":15000}
+{"do":"wait","role":"list-item","name":"Mock User, My Card","visible":true}
+{"do":"wait","role":"list-item","name":"Acme Hardware","selected":true}
+{"do":"wait","role":"search-box","name":"Search (Ctrl+F)","focused":true}
+
+# A contact chosen: its card, with its work line, phones, email, address and birthday.
+{"do":"click","role":"list-item","name":"Ann Lee, Acme"}
+{"do":"wait","role":"label","name":"Engineer · Acme","visible":true}
+{"do":"wait","role":"label","name":"+1 (555) 010-0100","visible":true}
+{"do":"wait","role":"label","name":"ann@acme.example","visible":true}
+{"do":"wait","role":"label","name":"1 Main St\n12345 Springfield\nUnited States","visible":true}
+{"do":"shot","path":"card.png"}
+
+# A phone number copies on a click.
+{"do":"click","role":"list-item","name":"mobile"}
+{"do":"wait","toasts":["Copied"]}
+
+# The search: by name, then by part of a phone number; one that finds nobody says so.
+{"do":"key","keys":"<Control>f"}
+{"do":"type","text":"berg","role":"search-box","name":"Search (Ctrl+F)"}
+{"do":"wait","role":"list-item","name":"Ann Lee, Acme","visible":false}
+{"do":"wait","role":"list-item","name":"Bob Berg","visible":true,"selected":true}
+{"do":"wait","role":"label","name":"Met at the conference","visible":true}
+{"do":"shot","path":"search.png"}
+{"do":"key","keys":"<Control>a"}
+{"do":"type","text":"01 234"}
+{"do":"wait","role":"list-item","name":"Bob Berg","visible":true}
+{"do":"wait","role":"list-item","name":"Acme Hardware","visible":false}
+{"do":"key","keys":"<Control>a"}
+{"do":"type","text":"nobody"}
+{"do":"wait","role":"label","name":"No Results","visible":true}
+{"do":"key","keys":"<Control>a"}
+{"do":"key","keys":"BackSpace"}
+{"do":"wait","role":"list-item","name":"Ann Lee, Acme","visible":true}
+# Enter in the search opens the first match.
+{"do":"type","text":"mock"}
+{"do":"key","keys":"Return"}
+{"do":"wait","role":"list-item","name":"Mock User, My Card","selected":true}
+{"do":"wait","role":"label","name":"mock@example.com","visible":true}
+
+# The shortcuts, on F1.
+{"do":"key","keys":"F1"}
+{"do":"wait","dialog":"Keyboard shortcuts"}
+{"do":"wait","role":"label","name":"Edit the chosen contact","visible":true}
+{"do":"shot","path":"shortcuts.png"}
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":null}
+
+# A narrow window: one pane at a time. The card that was open stays, over the list, with a way back.
+{"do":"resize","width":480,"height":640}
+{"do":"wait","size":[480,640]}
+{"do":"wait","role":"label","name":"mock@example.com","visible":true}
+{"do":"wait","role":"list-item","name":"Mock User, My Card","visible":false}
+{"do":"click","role":"button","name":"Contacts"}
+{"do":"wait","role":"list-item","name":"Mock User, My Card","visible":true}
+{"do":"wait","role":"button","name":"Edit (Ctrl+E)","visible":false}
+# Ctrl+F: the search, which still holds what was typed.
+{"do":"key","keys":"<Control>f"}
+{"do":"wait","role":"search-box","name":"Search (Ctrl+F)","focused":true,"text":"mock"}
+{"do":"key","keys":"<Control>a"}
+{"do":"key","keys":"BackSpace"}
+{"do":"wait","role":"list-item","name":"Ann Lee, Acme","visible":true}
+{"do":"click","role":"list-item","name":"Bob Berg"}
+{"do":"wait","role":"label","name":"Met at the conference","visible":true}
+{"do":"wait","role":"list-item","name":"Ann Lee, Acme","visible":false}
+{"do":"shot","path":"narrow.png"}
+{"do":"click","role":"button","name":"Contacts"}
+{"do":"wait","role":"list-item","name":"Ann Lee, Acme","visible":true}
+{"do":"quit"}

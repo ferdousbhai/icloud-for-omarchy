@@ -1184,8 +1184,11 @@ name = "icloud-contacts"
 version = "0.17.0"
 dependencies = [
  "clap",
+ "gtk4",
  "icloud-app",
+ "icloud-app-ui",
  "icloud-session",
+ "omui",
  "serde",
  "serde_json",
  "tempfile",

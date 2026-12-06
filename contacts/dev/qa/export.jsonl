@@ -1,0 +1,17 @@
+# Export as vCard: the chosen contact, and every contact, through the desktop's file dialog (answered by the script
+# in place of the portal; a relative path is the working directory's, target/qa/contacts/).
+{"do":"wait","role":"list-item","name":"Ann Lee, Acme","visible":true,"timeout_ms":15000}
+{"do":"click","role":"list-item","name":"Ann Lee, Acme"}
+{"do":"picker","files":["ann-lee.vcf"]}
+{"do":"click","role":"button","name":"Export as vCard…"}
+{"do":"wait","toasts":["Exported 1 contact to ann-lee.vcf"]}
+{"do":"picker","files":["all.vcf"]}
+{"do":"action","name":"win.export-all"}
+{"do":"wait","toasts":["Exported 4 contacts to all.vcf"]}
+# Cancelled: nothing said. A file chooser that is not there: said.
+{"do":"picker","fail":"cancel"}
+{"do":"click","role":"button","name":"Export as vCard…"}
+{"do":"picker","fail":"unavailable"}
+{"do":"click","role":"button","name":"Export as vCard…"}
+{"do":"wait","toasts":["No file chooser is available on this desktop."]}
+{"do":"quit"}

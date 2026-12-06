@@ -35,7 +35,7 @@ pub const APP: App = App {
         Record::new("contacts.sync", Write).data("{contacts, changed}; --count prints changed"),
         Record::new("contacts.open", Read)
             .local()
-            .data("{id, url, opened: true}")
+            .data("nothing: the Contacts window opens (at the contact), in this command's place")
             .errors(&["not_found"]),
     ],
 };

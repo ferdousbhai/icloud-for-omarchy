@@ -15,15 +15,15 @@ reference: `docs/CLI.md` in ferdousbhai/icloud-for-omarchy.
 
 ## Install when needed
 
-Check `command -v icloud` first. On Omarchy/Arch, install it (the windows of Notes, Photos, Find My and
-Reminders, the Notes sync engine, the Reminders timer and the Drive service are the packages `icloud-notes`,
-`icloud-photos`, `icloud-findmy`, `icloud-reminders` and `icloud-drive`; install one only when its app is asked
-for):
+Check `command -v icloud` first. On Omarchy/Arch, install it (the windows of Notes, Photos, Find My,
+Reminders and Contacts, the Notes sync engine, the Reminders timer and the Drive service are the packages
+`icloud-notes`, `icloud-photos`, `icloud-findmy`, `icloud-reminders`, `icloud-contacts` and `icloud-drive`; install
+one only when its app is asked for):
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install.sh &&
-  echo "da113ddb50fededcd85ea0acb418c41631f19ef679268852e963c3ac987e5004  $f" | sha256sum -c && bash "$f" icloud'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.18.0/install.sh &&
+  echo "1c5a98d0d29da5498b092075f3c41d56c62dddeb385d3d5e2318f27dde12485d  $f" | sha256sum -c && bash "$f" icloud'
 ```
 
 Root downloads the installer to a file of its own and runs that same file
@@ -429,7 +429,7 @@ phone number (by digits), or a part of a name only one contact has;
   `delete CONTACT --yes`. Only what the user asked for; show them the card
   first when the match was by a part of a name.
 - `export [CONTACT...] [-o FILE]` writes vCards. `open CONTACT_ID` opens
-  icloud.com's Contacts in the browser: only when the user asks to see it.
+  the Contacts window at that contact: only when the user asks to see it.
 
 Limits:
 - Missing: photos, groups and lists, social profiles and related names (kept, not shown),

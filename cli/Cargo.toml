@@ -31,7 +31,7 @@ icloud-app.workspace = true
 icloud-sessiond = { path = "../sessiond" }
 icloud-mail = { path = "../mail" }
 icloud-calendar = { path = "../calendar" }
-icloud-contacts = { path = "../contacts" }
+icloud-contacts = { path = "../contacts", default-features = false }
 # The apps with a window: their libraries only, without the window's toolkit (feature `ui`).
 icloud-notes = { path = "../notes", default-features = false }
 icloud-reminders = { path = "../reminders", default-features = false }

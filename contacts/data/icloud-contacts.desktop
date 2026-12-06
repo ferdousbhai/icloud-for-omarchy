@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Contacts
+GenericName=Contacts
+Comment=Your iCloud contacts: search, call details, add, edit and export
+Exec=icloud contacts open
+Icon=icloud-contacts
+Terminal=false
+Categories=Office;ContactManagement;
+Keywords=contacts;address book;people;phone;email;vcard;iCloud;apple;
+StartupNotify=true
+StartupWMClass=icloud-contacts

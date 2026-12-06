@@ -124,16 +124,16 @@ class Packaging(unittest.TestCase):
             depends = next(line for line in body.splitlines() if line.strip().startswith("depends="))
             self.assertIn('"icloud>=$pkgver"', depends, package)
         # icloud takes icloud-session's place, under its name for what still names it, and no other package's.
-        # It takes away icloud-contacts, the Contacts window of releases up to 0.11, without providing that name:
-        # Cloud Contacts' package replaces it too, and a provided name would make icloud conflict with that.
+        # icloud-contacts, which 0.17.0's icloud replaced, is the Contacts window's package again: nothing replaces
+        # or conflicts with it, so the Contacts window of 0.11 to 0.12 upgrades to it.
         body = recipe.split("package_icloud() {", 1)[1].split("\n}", 1)[0]
         self.assertIn('provides=("icloud-session=$pkgver")', body)
-        self.assertIn("replaces=('icloud-session' 'icloud-contacts')", body)
-        self.assertIn("conflicts=('icloud-session' 'icloud-contacts')", body)
+        self.assertIn("replaces=('icloud-session')", body)
+        self.assertIn("conflicts=('icloud-session')", body)
+        self.assertIn("icloud-contacts", PACKAGES)
         code = "\n".join(line for line in recipe.splitlines() if not line.strip().startswith("#"))
         self.assertNotRegex(code, r"icloud-(mail|calendar)\b")
-        self.assertEqual(re.findall(r".*icloud-contacts.*", code), [
-            "  replaces=('icloud-session' 'icloud-contacts')", "  conflicts=('icloud-session' 'icloud-contacts')"])
+        self.assertNotRegex(code, r"(replaces|conflicts|provides)=\([^)]*icloud-contacts")
 
     def check_links(self, pkgdir, *libraries, ceiling=None):
         script = 'source packaging/PKGBUILD; pkgname=icloud-test; _glibc_ceiling=${CEILING:-$_glibc_ceiling}; _check_links "$@"'
@@ -217,7 +217,7 @@ class Packaging(unittest.TestCase):
                         self.assertNotIn(library, gtk)
         for library in gtk | set(owner):
             self.assertNotRegex(library, r"ssl|crypto|Qt|adwaita")
-        for app in ["photos", "findmy", "reminders", "notes"]:
+        for app in ["photos", "findmy", "reminders", "notes", "contacts"]:
             body = recipe.split(f"package_icloud-{app}() {{", 1)[1].split("\n}", 1)[0]
             # The one-name layout, and with it the old /usr/bin/icloud-<app>-app for existing key bindings.
             self.assertIn("_package_gtk_app", body)
@@ -261,7 +261,7 @@ class Packaging(unittest.TestCase):
         self.assertTrue((pkg / "usr/share/applications/icloud-photos.desktop").is_file())
         self.assertTrue((pkg / "usr/share/icons/hicolor/scalable/apps/icloud-photos.svg").is_file())
         # Every app's entry is named by the app and opens the window through `icloud <app> open`.
-        for app in ["photos", "findmy", "reminders", "notes"]:
+        for app in ["photos", "findmy", "reminders", "notes", "contacts"]:
             name = f"icloud-{app}"
             entry = (ROOT / app / "data" / f"{name}.desktop").read_text().splitlines()
             for line in [f"Exec=icloud {app} open", f"Icon={name}", f"StartupWMClass={name}"]:

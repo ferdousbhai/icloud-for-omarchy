@@ -731,28 +731,33 @@ fn search_is_list_with_a_query() {
     assert_eq!(env.error(&["search"]), (1, "usage".into()));
 }
 
-/// `open ID` takes the ids the listings and the sources' lines give: one this computer holds opens icloud.com's
-/// Contacts in the desktop's browser (a stand-in for xdg-open here, which records what it was given), with no
-/// request to iCloud and no line said; anything else opens nothing.
+/// `open` runs the window's binary (the one `$ICLOUD_CONTACTS_APP` names here) in its place: with no ID, with no
+/// arguments; with an ID the listings and the sources' lines give, one this computer holds, with `open` and the ID,
+/// with no request to iCloud and no line said. Anything else opens nothing.
 #[test]
-fn open_takes_a_listed_id_and_opens_nothing_for_any_other() {
+fn open_runs_the_window_at_a_listed_id_and_opens_nothing_for_any_other() {
     let env = start();
-    let bin = env.dir.path().join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    let opened = env.dir.path().join("opened");
+    let app = env.dir.path().join("icloud-contacts-app");
+    let marker = env.dir.path().join("ran");
     write_script(
-        &bin.join("xdg-open"),
-        &format!("#!/bin/sh\necho \"$1\" >> '{}'\n", opened.display()),
+        &app,
+        &format!("#!/bin/sh\necho \"$#\" \"$@\" > '{}'\nexit 7\n", marker.display()),
     );
     let open = |args: &[&str]| {
         let file = env.dir.path().join("sources.jsonl");
         app_command(env!("CARGO_BIN_EXE_icloud"), "contacts", &env.base, env.dir.path())
-            .env("PATH", &bin)
+            .env("ICLOUD_CONTACTS_APP", &app)
             .env("GHOST_SOURCES", &file)
             .args(args)
             .output()
             .unwrap()
     };
+    // No ID: the window as the launcher opens it, with nothing fetched.
+    let out = open(&["open"]);
+    assert_eq!(code(&out), 7, "{}", stderr(&out));
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "0");
+    std::fs::remove_file(&marker).unwrap();
+    assert_eq!(env.state.request_count(), 0, "open talked to iCloud");
     // Nothing fetched yet: no contact has the id.
     let out = open(&["open", "ANN-LEE"]);
     assert_eq!(icloud_app::testing::failure_code(&out), "not_found");
@@ -762,15 +767,9 @@ fn open_takes_a_listed_id_and_opens_nothing_for_any_other() {
     let said_id = said[0]["id"].as_str().unwrap();
     let id = said_id.strip_prefix("contacts:").unwrap();
     let out = open(&["open", id]);
-    assert_eq!(code(&out), 0, "{}", stderr(&out));
-    assert_eq!(
-        envelope(&out.stdout)["data"],
-        json!({ "id": "ANN-LEE", "url": "https://www.icloud.com/contacts/", "opened": true })
-    );
-    assert_eq!(
-        std::fs::read_to_string(&opened).unwrap(),
-        "https://www.icloud.com/contacts/\n"
-    );
+    assert_eq!(code(&out), 7, "{}", stderr(&out));
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "2 open ANN-LEE");
+    std::fs::remove_file(&marker).unwrap();
     assert!(env.state.requests_since(sent).is_empty());
     // A name is no id, nor is an option or a path; an id nobody has is not found.
     for (arg, code) in [
@@ -785,10 +784,16 @@ fn open_takes_a_listed_id_and_opens_nothing_for_any_other() {
             "{arg:?}"
         );
     }
-    assert_eq!(std::fs::read_to_string(&opened).unwrap().lines().count(), 1);
-    // The browser that cannot be started is a failure, said.
-    write_script(&bin.join("xdg-open"), "#!/bin/sh\nexit 3\n");
-    assert_eq!(icloud_app::testing::failure_code(&open(&["open", "ANN-LEE"])), "error");
+    assert!(!marker.exists(), "a refused id opened the window");
+    // A window that cannot be started is a failure, said.
+    let gone = env.dir.path().join("nowhere/icloud-contacts-app");
+    let out = app_command(env!("CARGO_BIN_EXE_icloud"), "contacts", &env.base, env.dir.path())
+        .env("ICLOUD_CONTACTS_APP", &gone)
+        .args(["open", "ANN-LEE", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(icloud_app::testing::failure_code(&out), "error");
+    assert!(stderr(&out).contains("cannot open the app"), "{}", stderr(&out));
     // Opening is no look at a contact: the one line is `list`'s.
     assert_eq!(
         std::fs::read_to_string(env.dir.path().join("sources.jsonl"))

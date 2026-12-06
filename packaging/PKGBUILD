@@ -1,8 +1,8 @@
 # Maintainer: Ferdous Bhai <https://github.com/ferdousbhai>
-# One committed workspace build emits the six independently installable packages: `icloud` (the one command
+# One committed workspace build emits the seven independently installable packages: `icloud` (the one command
 # line and the sign-in) and the apps beside it, each of which depends on it.
 pkgbase=icloud-for-omarchy
-pkgname=(icloud icloud-photos icloud-findmy icloud-notes icloud-drive icloud-reminders)
+pkgname=(icloud icloud-photos icloud-findmy icloud-notes icloud-drive icloud-reminders icloud-contacts)
 _root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 _suite_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$_root/Cargo.toml")
 _rustflags=${RUSTFLAGS:-}
@@ -145,11 +145,10 @@ package_icloud() {
   pkgdesc='iCloud on Omarchy from the command line (icloud <app> <verb>: Mail, Calendar, Contacts, Notes, Reminders, Drive, Photos, Find My), and the one iCloud sign-in every app shares'
   # It is icloud-session's successor: the same D-Bus service and sign-in window, whose CLI is now `icloud auth`. It
   # provides the old name, so what names icloud-session (Cloud Calendar's and Cloud Contacts' optdepends) still finds it.
-  # It also takes over from icloud-contacts, the Contacts window of releases up to 0.11: contacts are `icloud contacts`.
-  # Cloud Contacts' package replaces that name too and provides nothing of it, so the two never conflict.
+  # icloud-contacts, which 0.17.0 replaced too, is the Contacts window's package again: an older one upgrades to it.
   provides=("icloud-session=$pkgver")
-  replaces=('icloud-session' 'icloud-contacts')
-  conflicts=('icloud-session' 'icloud-contacts')
+  replaces=('icloud-session')
+  conflicts=('icloud-session')
   # The sign-in window is a Chromium-family browser the system has, run by icloud-session-signin (a program,
   # not a library either binary links). Omarchy leaves the browser to its owner and the family's packages
   # provide no name in common, so none is required: requiring chromium would install it again for an owner
@@ -175,7 +174,7 @@ package_icloud() {
   install -Dm644 sessiond/data/icloud-session.desktop "$pkgdir/usr/share/applications/icloud-session.desktop"
   install -Dm644 session/README.md "$pkgdir/usr/share/doc/$pkgname/session.md"
   install -Dm644 docs/CLI.md "$pkgdir/usr/share/doc/$pkgname/CLI.md"
-  # The command lines with no window have their reference in their README.
+  # Mail, Calendar and Contacts have their reference in their README (Contacts' window package has it too).
   for app in mail calendar contacts; do
     install -Dm644 "$app/README.md" "$pkgdir/usr/share/doc/$pkgname/$app.md"
   done
@@ -242,5 +241,13 @@ package_icloud-reminders() {
   _package_gtk_app
   # Sync and due-time notifications every minute, window open or not.
   _install_background_timer reminders/data
+  _check_links "${_gtk_links[@]}"
+}
+
+package_icloud-contacts() {
+  pkgdesc='iCloud Contacts on Omarchy: search, add, edit, delete and export your contacts'
+  license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
+  depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme')
+  _package_gtk_app
   _check_links "${_gtk_links[@]}"
 }

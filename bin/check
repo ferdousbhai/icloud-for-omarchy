@@ -137,6 +137,7 @@ if selected qa-reminders; then
 else
   skipped+=(qa-reminders)
 fi
+if selected qa-contacts; then apps+=(contacts) build+=(-p icloud-contacts) features+=(icloud-contacts/qa); else skipped+=(qa-contacts); fi
 if ((${#apps[@]})); then
   step "the windows' QA scripts (bin/qa ${apps[*]})"
   cargo build --locked "${build[@]}" --bins --examples --features "$(IFS=,; echo "${features[*]}")"

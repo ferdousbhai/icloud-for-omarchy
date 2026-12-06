@@ -13,7 +13,6 @@
 
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command as Process, Stdio};
 
 use clap::Subcommand;
 use icloud_app::cli::{confirm, no_data_dir, other, usage, warn};
@@ -32,8 +31,8 @@ use crate::vcard;
 
 const NAME: &str = "contacts";
 
-/// Where `open` sends the browser: icloud.com's Contacts.
-const WEB: &str = "https://www.icloud.com/contacts/";
+/// The window's app: `open` runs `icloud-contacts-app` (`icloud_app::cli::app_binary`).
+const APP: &str = "icloud-contacts";
 
 const AFTER_HELP: &str = "\
 CONTACT is a contact's ID (as list --ids-only and every command's JSON give
@@ -47,8 +46,8 @@ email home and a URL homepage.
 
 Reading commands fetch every contact from iCloud first; --cached reads what
 the last fetch left on this computer instead (no network). A change goes
-straight to iCloud, and so to every device. `icloud open contacts:<id>`
-opens a contact.";
+straight to iCloud, and so to every device. `icloud contacts open` opens
+the Contacts window; `icloud open contacts:<id>` opens it at a contact.";
 
 /// `icloud contacts`: iCloud Contacts.
 #[derive(clap::Args)]
@@ -227,17 +226,19 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Open icloud.com's Contacts in the browser, for a contact by its ID
+    /// Open the Contacts window, at a contact when given its ID
     ///
-    /// There is no window here: the contact is one of those the last fetch
-    /// left on this computer (no request to iCloud), and the desktop's
-    /// browser opens icloud.com's Contacts (xdg-open). An ID not written as
-    /// one is refused (usage) and one no contact has is not_found: neither
-    /// opens anything. A name or a number is not taken.
+    /// With no ID: the window, as the app launcher opens it. With one: the
+    /// window at that contact (in the window already open when there is
+    /// one), which must be one of those the last fetch left on this
+    /// computer (no request to iCloud). An ID not written as one is refused
+    /// (usage) and one no contact has is not_found: neither opens anything.
+    /// A name or a number is not taken. The window runs in this command's
+    /// place.
     Open {
         /// The contact's ID, as list --ids-only prints it.
         #[arg(value_name = "CONTACT_ID")]
-        id: String,
+        id: Option<String>,
     },
 }
 
@@ -284,6 +285,10 @@ pub fn valid_id(id: &str) -> bool {
 
 /// Runs `icloud contacts` with what `icloud` parsed, in `mode`, and returns the exit code.
 pub fn run(args: Cli, mode: Mode) -> u8 {
+    // Needs no data directory: the window finds its own.
+    if let Command::Open { id: None } = args.command {
+        return icloud_app::cli::open_app(APP).report(mode);
+    }
     let transport = SessionTransport::default();
     let result = (|| {
         let dir = args.data_dir.or_else(Store::default_dir).ok_or_else(no_data_dir)?;
@@ -343,7 +348,7 @@ impl Ctx<'_> {
             Command::Delete { contact, yes, .. } => self.delete(&contact, yes),
             Command::Export { contacts, output } => self.export(&contacts, output),
             Command::Sync { .. } => self.refresh(),
-            Command::Open { id } => self.open(&id),
+            Command::Open { id } => self.open(id.as_deref().unwrap_or_default()),
         }
     }
 
@@ -514,7 +519,10 @@ impl Ctx<'_> {
         .count(report.changed))
     }
 
-    /// `open`: see [`Command::Open`].
+    /// `open ID`: the window at that contact, in this process's place
+    /// ([`Command::Open`]). Returns only to say why not: an id that is none,
+    /// a contact this computer does not hold, or a window that cannot be
+    /// started.
     fn open(&self, id: &str) -> Outcome {
         if !valid_id(id) {
             return Err(usage(format!("`open` takes a contact's ID, and {id:?} is not one"))
@@ -526,29 +534,7 @@ impl Ctx<'_> {
                     .hint("`icloud contacts list` fetches the contacts and prints their IDs"),
             );
         }
-        browse(WEB)?;
-        Ok(Response::new(
-            json!({ "id": id, "url": WEB, "opened": true }),
-            "Opened iCloud Contacts",
-        )
-        .ids(vec![id.to_owned()]))
-    }
-}
-
-/// The desktop's browser at `url` (`xdg-open`).
-fn browse(url: &str) -> Result<(), CliError> {
-    let opener = "xdg-open";
-    let status = Process::new(opener)
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| other(format!("could not run {opener}: {e}")))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(other(format!("{opener} {url} failed ({status})")))
+        Err(icloud_app::cli::open_app_at(APP, id))
     }
 }
 

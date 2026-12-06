@@ -1,0 +1,71 @@
+# Add, edit and delete against the fake.
+{"do":"wait","role":"list-item","name":"Ann Lee, Acme","visible":true,"timeout_ms":15000}
+
+# Ctrl+N: an empty card cannot be saved, and says why.
+{"do":"key","keys":"<Control>n"}
+{"do":"wait","dialog":"New Contact"}
+{"do":"wait","role":"label","name":"A contact needs a name, a company, a phone number or an email.","visible":true}
+{"do":"type","text":"Dee","role":"text-box","name":"First name"}
+{"do":"type","text":"Park","role":"text-box","name":"Last name"}
+{"do":"type","text":"work=+1 555 0111","role":"text-box","name":"Add phone (work=+1 555 0100)"}
+{"do":"type","text":"not an address","role":"text-box","name":"Add email"}
+{"do":"wait","role":"label","name":"\"not an address\" is not an email address","visible":true}
+{"do":"focus","role":"text-box","name":"Add email"}
+{"do":"key","keys":"<Control>a"}
+{"do":"type","text":"dee@example.com"}
+{"do":"type","text":"9 Elm St","role":"text-box","name":"Street","in":{"role":"list","name":"New address"}}
+{"do":"type","text":"Shelbyville","role":"text-box","name":"City","in":{"role":"list","name":"New address"}}
+{"do":"type","text":"03-14","role":"text-box","name":"Birthday (1990-05-01, or 05-01)"}
+{"do":"shot","path":"new.png"}
+{"do":"click","role":"button","name":"Save"}
+{"do":"wait","toasts":["Added Dee Park"]}
+{"do":"wait","role":"list-item","name":"Dee Park","selected":true}
+{"do":"wait","role":"label","name":"+1 555 0111","visible":true}
+{"do":"wait","role":"label","name":"9 Elm St\nShelbyville","visible":true}
+{"do":"shot","path":"added.png"}
+
+# Ctrl+E: the dialog filled from the card; a company added and the phone retyped.
+{"do":"key","keys":"<Control>e"}
+{"do":"wait","dialog":"Edit Contact"}
+{"do":"wait","role":"text-box","name":"Last name","text":"Park"}
+{"do":"wait","role":"text-box","name":"Street","in":{"role":"list","name":"Address"},"text":"9 Elm St"}
+{"do":"wait","role":"text-box","name":"Street","in":{"role":"list","name":"New address"},"text":""}
+{"do":"type","text":"Initech","role":"text-box","name":"Company"}
+{"do":"focus","role":"text-box","name":"work"}
+{"do":"key","keys":"<Control>a"}
+{"do":"type","text":"+1 555 0122"}
+{"do":"shot","path":"edit.png"}
+{"do":"click","role":"button","name":"Save"}
+{"do":"wait","dialog":null}
+{"do":"wait","role":"list-item","name":"Dee Park, Initech","selected":true}
+{"do":"wait","role":"label","name":"+1 555 0122","visible":true}
+{"do":"wait","role":"label","name":"+1 555 0111","visible":false}
+
+# Typed and cancelled: asked first; Keep Editing goes back to what was typed, Discard loses it.
+{"do":"key","keys":"<Control>e"}
+{"do":"wait","dialog":"Edit Contact"}
+{"do":"type","text":"Dee-Dee","role":"text-box","name":"Nickname"}
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":"Discard your changes?"}
+{"do":"click","role":"button","name":"Keep Editing"}
+{"do":"wait","dialog":"Edit Contact"}
+{"do":"wait","role":"text-box","name":"Nickname","text":"Dee-Dee"}
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":"Discard your changes?"}
+{"do":"click","role":"button","name":"Discard"}
+{"do":"wait","dialog":null}
+{"do":"wait","role":"label","name":"Dee-Dee","visible":false}
+
+# Delete asks, and Cancel is the default.
+{"do":"click","role":"button","name":"Delete"}
+{"do":"wait","dialog":"Delete Dee Park?"}
+{"do":"shot","path":"delete.png"}
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":null}
+{"do":"wait","role":"list-item","name":"Dee Park, Initech","visible":true}
+{"do":"click","role":"button","name":"Delete"}
+{"do":"wait","dialog":"Delete Dee Park?"}
+{"do":"click","role":"button","name":"Delete","in":{"role":"dialog","name":"Delete Dee Park?"}}
+{"do":"wait","toasts":["Deleted Dee Park"]}
+{"do":"wait","role":"list-item","name":"Dee Park, Initech","visible":false}
+{"do":"quit"}

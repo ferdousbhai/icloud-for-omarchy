@@ -9,12 +9,12 @@
 # and run it only if its SHA-256 is the one written there.
 #
 # With no arguments it installs DEFAULT_PACKAGES below: every app
-# (icloud-notes, icloud-photos, icloud-findmy, icloud-drive, icloud-reminders).
-# Name packages to install only those; icloud (the one command line, with
-# Mail, Calendar and Contacts, and the Apple sign-in every app shares) can be
+# (icloud-notes, icloud-photos, icloud-findmy, icloud-drive, icloud-reminders,
+# icloud-contacts). Name packages to install only those; icloud (the one command
+# line, with Mail, Calendar and Contacts, and the Apple sign-in every app shares) can be
 # named alone, and comes in with every app anyway. Each release also carries
 # an installer for each app (install-notes.sh, install-photos.sh, ...
-# install-reminders.sh): this script with DEFAULT_PACKAGES set to that one
+# install-contacts.sh): this script with DEFAULT_PACKAGES set to that one
 # app (bin/make-installers writes them).
 #
 # Every step is idempotent, so re-running is safe. It trusts the
@@ -30,7 +30,7 @@ set -euo pipefail
 REPO=icloud-for-omarchy
 RELEASES=${ICLOUD_RELEASES:-https://github.com/ferdousbhai/icloud-for-omarchy/releases/latest/download}
 SIGNING_KEY_FINGERPRINT=52130299581DAD685226900CA89CA1A6A1E74251
-PACKAGES=(icloud icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders)
+PACKAGES=(icloud icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-contacts)
 # What a run with no arguments installs: every app, which is all but
 # icloud. bin/make-installers rewrites this one line for the
 # per-app installers.
@@ -220,13 +220,13 @@ main() {
   echo "Adding the [$REPO] repository"
   add_signed_repo "$REPO" "$RELEASES" "$SIGNING_KEY_FINGERPRINT"
 
-  # icloud takes over from icloud-session (the sign-in, whose commands are now `icloud auth`) and from the
-  # Contacts app of releases up to 0.11, icloud-contacts (contacts are `icloud contacts` now). It replaces
-  # both, which `omarchy update` carries out, but an install answers pacman's own "Remove icloud-session?"
-  # with no when nobody is asked, and fails. So they go first. -dd: the apps that need icloud-session get
-  # icloud, which provides it, in the install that follows. What they kept on this computer stays.
+  # icloud takes over from icloud-session (the sign-in, whose commands are now `icloud auth`). It replaces
+  # it, which `omarchy update` carries out, but an install answers pacman's own "Remove icloud-session?"
+  # with no when nobody is asked, and fails. So it goes first. -dd: the apps that need icloud-session get
+  # icloud, which provides it, in the install that follows. What they kept on this computer stays. The
+  # Contacts window of releases 0.11 to 0.12, icloud-contacts, is not in the way: it upgrades to this one.
   local old superseded=()
-  for old in icloud-session icloud-contacts; do
+  for old in icloud-session; do
     if pacman -Q "$old" >/dev/null 2>&1; then
       superseded+=("$old")
     fi
@@ -283,13 +283,11 @@ main() {
       icloud-photos) echo 'Launch "Photos" from the app launcher (Super + Space).' ;;
       icloud-findmy) echo 'Launch "Find My" from the app launcher (Super + Space).' ;;
       icloud-reminders) echo 'Launch "Reminders" from the app launcher (Super + Space).' ;;
+      icloud-contacts) echo 'Launch "Contacts" from the app launcher (Super + Space).' ;;
       icloud-drive) echo 'Turn on iCloud Drive (it syncs ~/iCloud Drive, downloading your whole Drive first): icloud drive start' ;;
     esac
   done
   echo 'Every app, and iCloud Mail, Calendar and Contacts, from a terminal: icloud --help'
-  if [[ " ${superseded[*]} " == *" icloud-contacts "* ]]; then
-    echo 'The Contacts app is gone: contacts are icloud contacts, part of icloud (icloud contacts --help)'
-  fi
   if [[ -n $skill ]]; then
     echo 'Coding agents have the icloud skill (take it out with: icloud skill remove)'
   else

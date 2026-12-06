@@ -33,9 +33,9 @@ product() {
   NAME[$1]=$2 NEED[$1]=$3 CLI[$1]=$4 FROM[$1]=$5 SHA256[$1]=$6 OFFER[$1]=$7
 }
 # --- products ---
-product icloud 'iCloud for Omarchy' 'Apple Notes, Reminders, Photos and Find My as native apps, iCloud Drive as a synced folder, and Mail, Calendar and Contacts as commands, on one iCloud sign in' icloud \
-  https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install.sh \
-  da113ddb50fededcd85ea0acb418c41631f19ef679268852e963c3ac987e5004 \
+product icloud 'iCloud for Omarchy' 'Apple Notes, Reminders, Photos, Find My and Contacts as native apps, iCloud Drive as a synced folder, and Mail and Calendar as commands, on one iCloud sign in' icloud \
+  https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.18.0/install.sh \
+  1c5a98d0d29da5498b092075f3c41d56c62dddeb385d3d5e2318f27dde12485d \
   ''
 product recall 'Recall' 'Search your documents, screenshots, photos, recordings and code by meaning, locally' recall \
   https://github.com/ferdousbhai/recall-for-omarchy/releases/download/v0.7.2/install.sh \

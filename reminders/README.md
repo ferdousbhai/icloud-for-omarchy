@@ -26,8 +26,8 @@ app:
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install.sh &&
-  echo "da113ddb50fededcd85ea0acb418c41631f19ef679268852e963c3ac987e5004  $f" | sha256sum -c && bash "$f" icloud-reminders'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.18.0/install.sh &&
+  echo "1c5a98d0d29da5498b092075f3c41d56c62dddeb385d3d5e2318f27dde12485d  $f" | sha256sum -c && bash "$f" icloud-reminders'
 ```
 
 Root downloads the installer to a file of its own, checks it is the file this

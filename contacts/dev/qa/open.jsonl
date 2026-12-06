@@ -1,0 +1,20 @@
+# `icloud contacts open ID` (open.args: the window started with `open ANN-LEE`, as that command starts it), on a cache
+# that is empty until the first fetch: the window comes up on that contact, its row chosen and its card open.
+{"do":"wait","role":"list-item","name":"Ann Lee, Acme","selected":true,"focused":true,"timeout_ms":15000}
+{"do":"wait","role":"label","name":"Engineer · Acme","visible":true}
+{"do":"shot","path":"open.png"}
+
+# A second `open ID` reaches the window already open as the application's action: it moves to that contact, the
+# search cleared so that nothing hides it.
+{"do":"type","text":"acme","role":"search-box","name":"Search (Ctrl+F)"}
+{"do":"wait","role":"list-item","name":"Bob Berg","visible":false}
+{"do":"action","name":"app.show-contact","parameter":"'BOB-BERG'"}
+{"do":"wait","role":"list-item","name":"Bob Berg","visible":true,"selected":true}
+{"do":"wait","role":"search-box","name":"Search (Ctrl+F)","text":""}
+{"do":"wait","role":"label","name":"Met at the conference","visible":true}
+
+# What is not written as an ID, and an ID no contact has, move nothing.
+{"do":"action","name":"app.show-contact","parameter":"'--help'"}
+{"do":"action","name":"app.show-contact","parameter":"'NOBODY'"}
+{"do":"wait","role":"list-item","name":"Bob Berg","selected":true}
+{"do":"quit"}

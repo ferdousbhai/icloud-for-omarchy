@@ -364,17 +364,18 @@ without_omarchy() { awk '/^[[:space:]]*\[/ { omit = ($0 ~ /^[[:space:]]*\[omarch
 
 setup
 bash install.sh >"$work/out" 2>&1
-check "install.sh with no arguments installs every app" [ "$(installed)" = "icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders" ]
+check "install.sh with no arguments installs every app" [ "$(installed)" = "icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-contacts" ]
 check "the repository config is written" grep -qx 'Server = https://github.com/ferdousbhai/icloud-for-omarchy/releases/latest/download' /etc/pacman.d/icloud-for-omarchy.conf
 check "the Include line is added" [ "$(count_include icloud-for-omarchy)" = 1 ]
 check "the Omarchy hook is installed" [ -x "$hooks/icloud-for-omarchy" ]
 check "Notes' background sync is mentioned" grep -q 'Background sync' "$work/out"
 check "Reminders' notifications are mentioned" grep -q 'Reminder notifications' "$work/out"
+check "Contacts is said to be in the app launcher" grep -qx 'Launch "Contacts" from the app launcher (Super + Space).' "$work/out"
 bash install.sh >"$work/out" 2>&1
 check "re-running keeps one Include line" [ "$(count_include icloud-for-omarchy)" = 1 ]
 check "on Omarchy it installs with omarchy-pkg-add" grep -q '^omarchy-pkg-add icloud-notes' "$PACMAN_LOG"
 check "on Omarchy it never runs pacman -Syu (Omarchy's update guard aborts it)" not grep -q '^pacman -Syu' "$PACMAN_LOG"
-check "on Omarchy an app that was already installed is brought to the repository's version" [ "$(grep -A1 '^omarchy-pkg-add ' "$PACMAN_LOG" | tail -1)" = "pacman -S --needed --noconfirm icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders" ]
+check "on Omarchy an app that was already installed is brought to the repository's version" [ "$(grep -A1 '^omarchy-pkg-add ' "$PACMAN_LOG" | tail -1)" = "pacman -S --needed --noconfirm icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-contacts" ]
 check "each run installs the agent skill once, in the desktop user's home" [ "$(grep -c '^icloud ' "$PACMAN_LOG")/$(grep -cx 'icloud skill install HOME=/root' "$PACMAN_LOG")" = 2/2 ]
 check "the skill is in that home" [ -d /root/.agents/skills/icloud ]
 check "and it says so, with the way to take it out" grep -qx 'Coding agents have the icloud skill (take it out with: icloud skill remove)' "$work/out"
@@ -383,18 +384,19 @@ check "the one command line is said, with its help" [ "$(grep -c 'from a termina
 check "nothing sends anyone to Cloud Contacts: iCloud Contacts is this suite's again" not grep -q 'ferdousbhai/cloud-contacts' "$work/out"
 check "where nothing icloud replaces is installed, nothing is removed" not grep -q '^pacman -R' "$PACMAN_LOG"
 check "nor is the Contacts app said to be gone" not grep -q 'Contacts app' "$work/out"
-# A machine of earlier releases: icloud-session, and the Contacts window of releases up to 0.11. pacman would answer
-# its own "Remove icloud-session?" with no, so both go first, before anything is installed.
+# A machine of earlier releases: icloud-session, and the Contacts window of releases 0.11 to 0.12. pacman would answer
+# its own "Remove icloud-session?" with no, so it goes first, before anything is installed. icloud-contacts is that
+# window's package again: it stays, and is brought up to date with the rest.
 setup
 PACMAN_INSTALLED='icloud-session icloud-contacts icloud-notes' bash install.sh >"$work/out" 2>&1
-check "what icloud replaces is removed first, in one step" [ "$(grep -m1 -E '^(pacman -R|pacman -S |omarchy-pkg-add)' "$PACMAN_LOG")" = "pacman -Rdd --noconfirm icloud-session icloud-contacts" ]
-check "and said" grep -qx 'Removing what icloud replaces: icloud-session icloud-contacts' "$work/out"
-check "then the apps install" [ "$(installed)" = "icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders" ]
-check "the old Contacts app is said to be icloud contacts now" grep -qx 'The Contacts app is gone: contacts are icloud contacts, part of icloud (icloud contacts --help)' "$work/out"
+check "what icloud replaces is removed first" [ "$(grep -m1 -E '^(pacman -R|pacman -S |omarchy-pkg-add)' "$PACMAN_LOG")" = "pacman -Rdd --noconfirm icloud-session" ]
+check "and said" grep -qx 'Removing what icloud replaces: icloud-session' "$work/out"
+check "the old Contacts window is not removed" not grep -qE '^pacman -R.*icloud-contacts' "$PACMAN_LOG"
+check "then the apps install, Contacts with them" [ "$(installed)" = "icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-contacts" ]
+check "nothing says the Contacts app is gone" not grep -q 'Contacts app' "$work/out"
 setup
 PACMAN_INSTALLED='icloud-session icloud-notes' bash install.sh icloud-notes >"$work/out" 2>&1
 check "icloud-session alone is removed alone" grep -qx 'pacman -Rdd --noconfirm icloud-session' "$PACMAN_LOG"
-check "and the Contacts app is not mentioned" not grep -q 'Contacts app' "$work/out"
 PACMAN_HAVE=0.11.1-1 bash install.sh icloud-notes >"$work/out" 2>&1
 check "named apps alone are brought up to date" [ "$(grep '^pacman -S ' "$PACMAN_LOG" | tail -1)" = "pacman -S --needed --noconfirm icloud-notes" ]
 # A skill of that name icloud did not write is refused by it: said, and nothing stops.
@@ -429,12 +431,12 @@ for tool in bash sh sed grep mktemp mkdir rm tee id getent cut install chown chm
   ln -sf "$(command -v "$tool")" "$work/plain/$tool"
 done
 PATH="$work/plain" bash install.sh >"$work/plain.out" 2>&1 || true
-check "without Omarchy it installs in one pacman -Syu" grep -qx 'pacman -Syu --needed --noconfirm icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders' "$PACMAN_LOG"
+check "without Omarchy it installs in one pacman -Syu" grep -qx 'pacman -Syu --needed --noconfirm icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-contacts' "$PACMAN_LOG"
 check "without Omarchy that one transaction is the only install" not grep -q '^pacman -S ' "$PACMAN_LOG"
 check "without Omarchy the agent skill is installed too" grep -qx 'icloud skill install HOME=/root' "$PACMAN_LOG"
 
 # Reminders last: the checks after the loop read its output.
-for app in notes photos findmy drive reminders; do
+for app in notes photos findmy drive contacts reminders; do
   setup
   bash "$work/dist/install-$app.sh" >"$work/out" 2>&1
   check "install-$app.sh installs only icloud-$app" [ "$(installed)" = "icloud-$app" ]
@@ -562,7 +564,7 @@ check "a truncated installer runs no pacman" [ ! -e "$PACMAN_LOG" ]
 setup
 status=0
 SERVED_INSTALLER="$root/install.sh" bash install-everything.sh icloud </dev/null >"$work/out" 2>&1 || status=$?
-check "install-everything.sh icloud runs this tree's install.sh" [ "$status $(installed)" = "0 icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders" ]
+check "install-everything.sh icloud runs this tree's install.sh" [ "$status $(installed)" = "0 icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-contacts" ]
 check "and leaves the sign in as a command, with no terminal" grep -qx '  icloud auth sign-in' "$work/out"
 setup
 { cat install.sh; echo 'echo changed'; } >"$work/changed.sh"
