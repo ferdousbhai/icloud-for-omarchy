@@ -7,13 +7,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# The library alone: its command line is `icloud mail`, mounted by the `icloud` command (cli/).
 [lib]
 name = "icloud_mail"
-
-# The command line; there is no window.
-[[bin]]
-name = "icloud-mail"
-path = "src/main.rs"
 
 [dependencies]
 # The workspace's session/ crate: the shared Apple sign-in.

@@ -95,6 +95,7 @@ else
   if selected mail; then pkgs+=(-p icloud-mail); else skipped+=(mail); fi
   if selected calendar; then pkgs+=(-p icloud-calendar); else skipped+=(calendar); fi
   if selected contacts; then pkgs+=(-p icloud-contacts); else skipped+=(contacts); fi
+  if selected cli; then pkgs+=(-p icloud); else skipped+=(cli); fi
 fi
 
 # Notes' black-box suite (notes/tests/blackbox/) is one of icloud-notes' tests, and fails without a binary to drive:

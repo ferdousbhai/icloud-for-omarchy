@@ -288,7 +288,7 @@ fn a_listed_path_is_said_and_is_what_open_takes() {
     assert_eq!(
         lines[0],
         json!({
-            "app": "icloud-drive", "id": "Budget.numbers", "how": "listed", "title": "Budget.numbers",
+            "app": "icloud", "id": "drive:Budget.numbers", "how": "listed", "title": "Budget.numbers",
             "from": "iCloud Drive", "at": lines[0]["at"]
         })
     );
@@ -299,7 +299,7 @@ fn a_listed_path_is_said_and_is_what_open_takes() {
     assert_eq!(
         (&lines[1]["id"], &lines[1]["how"], &lines[1]["title"], &lines[1]["from"]),
         (
-            &json!("Docs/Plan.pdf"),
+            &json!("drive:Docs/Plan.pdf"),
             &json!("read"),
             &json!("Plan.pdf"),
             &json!("Docs")
@@ -313,7 +313,7 @@ fn a_listed_path_is_said_and_is_what_open_takes() {
     // Every id a line records is one `show` takes and `open` opens, as one argument.
     fs::remove_file(home.opened_log()).unwrap();
     for line in &lines {
-        let id = line["id"].as_str().unwrap();
+        let id = line["id"].as_str().unwrap().strip_prefix("drive:").unwrap();
         assert_eq!(home.json(&["show", id])["path"], id);
         let opened = home.json(&["open", id]);
         assert_eq!(

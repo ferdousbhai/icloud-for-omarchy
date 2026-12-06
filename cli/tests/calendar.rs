@@ -1,8 +1,9 @@
-//! The built `icloud-calendar` against a fake icloud.com calendar service (`fake/`), through icloud-session's mock
+//! The built `icloud calendar` against a fake icloud.com calendar service (`calendar/tests/fake/`), through icloud-session's mock
 //! mode: no session bus, no network beyond loopback, a home of its own, and a stand-in `xdg-open` that only writes
-//! down what it was asked to open (`bin/xdg-open`). Clock times are UTC (`TZ`), whatever this machine's zone.
+//! down what it was asked to open (`calendar/tests/bin/xdg-open`). Clock times are UTC (`TZ`), whatever this machine's zone.
 //! (From Cloud Calendar v0.5.0 `crates/cloud-calendar/tests/cli.rs`, its iCloud half.)
 
+#[path = "../../calendar/tests/fake/mod.rs"]
 mod fake;
 
 use std::path::{Path, PathBuf};
@@ -30,7 +31,12 @@ impl Env {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_icloud-calendar"));
+        self.command_of(&[&["calendar"], args].concat())
+    }
+
+    /// `icloud` itself with these arguments (`icloud open calendar:<id>`).
+    fn command_of(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_icloud"));
         c.args(args)
             .env_clear()
             .env("ICLOUD_SESSION_MOCK", "1")
@@ -42,7 +48,10 @@ impl Env {
             .env("XDG_RUNTIME_DIR", self.path("run"))
             .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
             // Only the stand-in xdg-open: the real one is never on the path.
-            .env("PATH", Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/bin"))
+            .env(
+                "PATH",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../calendar/tests/bin"),
+            )
             .env("FAKE_OPEN_LOG", self.path("opened.log"))
             .env("LC_ALL", "C")
             .env("TZ", "UTC")
@@ -147,7 +156,7 @@ fn search(env: &Env, args: &[&str]) -> Value {
 #[test]
 fn calendars_and_the_events_of_a_range_are_read_from_the_web_calendar() {
     let env = start();
-    let v = env.json(&["calendars"]);
+    let v = env.json(&["calendar", "list"]);
     assert_eq!(
         v["data"],
         json!([
@@ -157,7 +166,7 @@ fn calendars_and_the_events_of_a_range_are_read_from_the_web_calendar() {
     );
     assert_eq!(v["summary"], "2 calendars");
 
-    let v = env.json(&["agenda", "--from", "2026-10-12", "--days", "7"]);
+    let v = env.json(&["list", "--from", "2026-10-12", "--days", "7"]);
     assert_eq!(ids(&v), ["home/standup~20261013T080000Z", "home/dentist", "home/trip"]);
     assert_eq!(v["summary"], "3 events in 7 days from 2026-10-12");
     // 10:00 in London (BST) is 09:00 UTC.
@@ -191,24 +200,27 @@ fn calendars_and_the_events_of_a_range_are_read_from_the_web_calendar() {
     );
 
     // The week a day falls in, Monday to Sunday.
-    let v = env.json(&["week", "2026-10-14"]);
+    let v = env.json(&["list", "--range", "week", "--from", "2026-10-14"]);
     assert_eq!(ids(&v), ["home/standup~20261013T080000Z", "home/dentist", "home/trip"]);
     assert_eq!(v["summary"], "3 events in the week of 2026-10-12");
-    assert_eq!(ids(&env.json(&["week", "2026-10-19"])).len(), 0);
+    assert_eq!(
+        ids(&env.json(&["list", "--range", "week", "--from", "2026-10-19"])).len(),
+        0
+    );
 
     // Today, and this week: an event at noon today (UTC, as the command is run).
     let noon = chrono::Utc::now().date_naive().and_hms_opt(12, 0, 0).unwrap().and_utc();
     env.add("now", "Now", noon, json!({}));
-    assert_eq!(ids(&env.json(&["today"])), ["home/now"]);
-    assert_eq!(ids(&env.json(&["week"])), ["home/now"]);
-    assert_eq!(ids(&env.json(&["agenda"])), ["home/now"]);
-    assert_eq!(ids(&env.json(&["agenda", "--from", "-1", "--days", "1"])).len(), 0);
+    assert_eq!(ids(&env.json(&["list", "--range", "today"])), ["home/now"]);
+    assert_eq!(ids(&env.json(&["list", "--range", "week"])), ["home/now"]);
+    assert_eq!(ids(&env.json(&["list"])), ["home/now"]);
+    assert_eq!(ids(&env.json(&["list", "--from", "-1", "--days", "1"])).len(), 0);
 }
 
 #[test]
 fn each_mode_prints_its_own_and_text_is_for_a_terminal() {
     let env = start();
-    let agenda = ["agenda", "--from", "2026-10-12", "--days", "7"];
+    let agenda = ["list", "--from", "2026-10-12", "--days", "7"];
     let out = |mode: &str, args: &[&str]| {
         let mut all = vec![mode];
         all.extend(args);
@@ -216,8 +228,8 @@ fn each_mode_prints_its_own_and_text_is_for_a_terminal() {
         assert_eq!(code(&out), 0, "{}", stderr(&out));
         stdout(&out)
     };
-    assert_eq!(out("--ids-only", &["calendars"]), "birthdays\nhome\n");
-    assert_eq!(out("--count", &["calendars"]), "2\n");
+    assert_eq!(out("--ids-only", &["calendar", "list"]), "birthdays\nhome\n");
+    assert_eq!(out("--count", &["calendar", "list"]), "2\n");
     assert_eq!(
         out("--ids-only", &agenda),
         "home/standup~20261013T080000Z\nhome/dentist\nhome/trip\n"
@@ -225,10 +237,10 @@ fn each_mode_prints_its_own_and_text_is_for_a_terminal() {
     assert_eq!(out("--count", &agenda), "3\n");
     let quiet: Value = serde_json::from_str(&out("--quiet", &agenda)).unwrap();
     assert_eq!(quiet.as_array().map(Vec::len), Some(3), "the data alone: {quiet}");
-    assert_eq!(out("--ids-only", &["event", "show", "home/dentist"]), "home/dentist\n");
-    assert_eq!(out("--count", &["event", "show", "home/dentist"]), "1\n");
+    assert_eq!(out("--ids-only", &["show", "home/dentist"]), "home/dentist\n");
+    assert_eq!(out("--count", &["show", "home/dentist"]), "1\n");
 
-    let text = out("--styled", &["calendars"]);
+    let text = out("--styled", &["calendar", "list"]);
     assert_eq!(text, "Birthdays (read-only)  birthdays\nHome  home\n");
     let text = out("--styled", &agenda);
     assert!(
@@ -249,7 +261,7 @@ fn each_mode_prints_its_own_and_text_is_for_a_terminal() {
         text,
         "Wed 14 Oct 2026 09:00–10:00  Dentist  · Home · Main St\n    home/dentist\n1 events with \"dentist\" from 2026-10-01 to 2026-11-01\n"
     );
-    let text = out("--styled", &["event", "show", "home/dentist"]);
+    let text = out("--styled", &["show", "home/dentist"]);
     for line in [
         "Dentist\n",
         "  Calendar:  Home\n",
@@ -263,7 +275,7 @@ fn each_mode_prints_its_own_and_text_is_for_a_terminal() {
     ] {
         assert!(text.contains(line), "{line:?} in {text}");
     }
-    assert_eq!(out("--styled", &["agenda", "--from", "2026-11-01"]), "No events.\n");
+    assert_eq!(out("--styled", &["list", "--from", "2026-11-01"]), "No events.\n");
 }
 
 #[test]
@@ -271,15 +283,14 @@ fn signed_out_every_command_that_asks_icloud_says_to_sign_in() {
     let env = start();
     env.fake.signed_out.store(true, Ordering::SeqCst);
     for args in [
-        &["calendars"][..],
-        &["agenda"],
-        &["today"],
-        &["week"],
+        &["calendar", "list"][..],
+        &["list"],
+        &["list", "--range", "today"],
+        &["list", "--range", "week"],
         &["search", "dentist"],
         &["search", "--calendar", "Home"],
-        &["event", "show", "home/dentist"],
+        &["show", "home/dentist"],
         &[
-            "event",
             "add",
             "--calendar",
             "home",
@@ -288,8 +299,8 @@ fn signed_out_every_command_that_asks_icloud_says_to_sign_in() {
             "--start",
             "2026-10-15 12:30",
         ],
-        &["event", "edit", "home/dentist", "--title", "x"],
-        &["event", "delete", "home/dentist", "--yes"],
+        &["edit", "home/dentist", "--title", "x"],
+        &["delete", "home/dentist", "--yes"],
         &["watch", "--max-polls", "1"],
     ] {
         let error = env.fails(args);
@@ -300,7 +311,7 @@ fn signed_out_every_command_that_asks_icloud_says_to_sign_in() {
         );
     }
     assert!(env.requests("POST").is_empty(), "nothing was written");
-    let out = env.run(&["--styled", "today"]);
+    let out = env.run(&["--styled", "list", "--range", "today"]);
     assert_eq!((code(&out), stdout(&out).as_str()), (1, ""));
     let said = stderr(&out);
     assert!(
@@ -309,14 +320,16 @@ fn signed_out_every_command_that_asks_icloud_says_to_sign_in() {
     );
     // Signed in again, the same command answers.
     env.fake.signed_out.store(false, Ordering::SeqCst);
-    assert_eq!(env.json(&["calendars"])["data"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        env.json(&["calendar", "list"])["data"].as_array().map(Vec::len),
+        Some(2)
+    );
 }
 
 #[test]
 fn an_event_is_added_changed_and_deleted() {
     let env = start();
     let v = env.json(&[
-        "event",
         "add",
         "--calendar",
         "home",
@@ -367,16 +380,7 @@ fn an_event_is_added_changed_and_deleted() {
     assert!(!post.query.contains_key("methodOverride"));
 
     // A date alone is an all-day event of one day; an end makes it longer.
-    let v = env.json(&[
-        "event",
-        "add",
-        "--calendar",
-        "home",
-        "--title",
-        "Fair",
-        "--start",
-        "2026-10-20",
-    ]);
+    let v = env.json(&["add", "--calendar", "home", "--title", "Fair", "--start", "2026-10-20"]);
     let fair = v["data"]["id"].as_str().unwrap().to_string();
     let ev = env.last_post().body["Event"].clone();
     assert_eq!(
@@ -393,7 +397,7 @@ fn an_event_is_added_changed_and_deleted() {
             json!([20261021, 2026, 10, 21, 0, 0, 0])
         )
     );
-    let shown = env.json(&["event", "show", &fair]);
+    let shown = env.json(&["show", &fair]);
     assert_eq!(
         (
             &shown["data"]["start"],
@@ -405,16 +409,7 @@ fn an_event_is_added_changed_and_deleted() {
 
     // What cannot be added, and why.
     let add = |calendar: &'static str, title: &'static str, start: &'static str, more: &[&'static str]| {
-        let mut args = vec![
-            "event",
-            "add",
-            "--calendar",
-            calendar,
-            "--title",
-            title,
-            "--start",
-            start,
-        ];
+        let mut args = vec!["add", "--calendar", calendar, "--title", title, "--start", start];
         args.extend(more);
         env.fails(&args)
     };
@@ -445,7 +440,6 @@ fn an_event_is_added_changed_and_deleted() {
 
     // A move keeps the length and sends the whole event back with its etag and its own alarms.
     let v = env.json(&[
-        "event",
         "edit",
         "home/dentist",
         "--start",
@@ -491,15 +485,7 @@ fn an_event_is_added_changed_and_deleted() {
         )
     );
     // An empty location clears it, and the times stay as they were.
-    env.json(&[
-        "event",
-        "edit",
-        "home/dentist",
-        "--location",
-        "",
-        "--notes",
-        "new notes",
-    ]);
+    env.json(&["edit", "home/dentist", "--location", "", "--notes", "new notes"]);
     let stored = env.fake.events.lock().unwrap()["dentist"].clone();
     assert_eq!(
         (
@@ -516,40 +502,31 @@ fn an_event_is_added_changed_and_deleted() {
 
     // What cannot be changed.
     let posts = env.requests("POST").len();
-    assert_eq!(env.fails(&["event", "edit", "home/dentist"])["code"], "usage");
+    assert_eq!(env.fails(&["edit", "home/dentist"])["code"], "usage");
+    assert_eq!(env.fails(&["edit", "home/dentist", "--title", " "])["code"], "usage");
     assert_eq!(
-        env.fails(&["event", "edit", "home/dentist", "--title", " "])["code"],
+        env.fails(&["edit", "home/dentist", "--end", "2026-10-14 01:00"])["code"],
         "usage"
     );
-    assert_eq!(
-        env.fails(&["event", "edit", "home/dentist", "--end", "2026-10-14 01:00"])["code"],
-        "usage"
-    );
-    assert_eq!(
-        env.fails(&["event", "edit", "dentist", "--title", "x"])["code"],
-        "usage"
-    );
-    assert_eq!(
-        env.fails(&["event", "edit", "home/nope", "--title", "x"])["code"],
-        "not_found"
-    );
+    assert_eq!(env.fails(&["edit", "dentist", "--title", "x"])["code"], "usage");
+    assert_eq!(env.fails(&["edit", "home/nope", "--title", "x"])["code"], "not_found");
     // Repeating events are read-only: an occurrence by its ID, and the series by its own guid.
     for id in ["home/standup~20261013T080000Z", "home/standup"] {
-        let error = env.fails(&["event", "edit", id, "--title", "x"]);
+        let error = env.fails(&["edit", id, "--title", "x"]);
         assert_eq!(error["code"], "read_only", "{id}: {error}");
         assert!(error["message"].as_str().unwrap().contains("repeating"), "{error}");
-        let error = env.fails(&["event", "delete", id, "--yes"]);
+        let error = env.fails(&["delete", id, "--yes"]);
         assert_eq!(error["code"], "read_only", "{id}: {error}");
     }
     assert_eq!(env.requests("POST").len(), posts, "none of them was sent");
     assert_eq!(env.fake.events.lock().unwrap()["standup"]["title"], "Standup");
 
     // A delete asks first, and here nobody can be asked.
-    let error = env.fails(&["event", "delete", &id]);
+    let error = env.fails(&["delete", &id]);
     assert_eq!(error["code"], "usage", "{error}");
     assert!(error["hint"].as_str().unwrap().contains("--yes"), "{error}");
     assert!(env.fake.events.lock().unwrap().contains_key(&guid));
-    let v = env.json(&["event", "delete", &id, "--yes"]);
+    let v = env.json(&["delete", &id, "--yes"]);
     assert_eq!(
         (&v["data"], v["summary"].as_str()),
         (&json!({"id": id}), Some(format!("deleted {id}").as_str()))
@@ -564,17 +541,17 @@ fn an_event_is_added_changed_and_deleted() {
         ("DELETE".to_string(), format!("C={guid}@U=1"), json!({}))
     );
     assert!(!env.fake.events.lock().unwrap().contains_key(&guid));
-    assert_eq!(env.fails(&["event", "delete", &id, "--yes"])["code"], "not_found");
-    assert_eq!(env.fails(&["event", "delete", "dentist", "--yes"])["code"], "usage");
+    assert_eq!(env.fails(&["delete", &id, "--yes"])["code"], "not_found");
+    assert_eq!(env.fails(&["delete", "dentist", "--yes"])["code"], "usage");
 }
 
 #[test]
 fn an_event_that_changed_elsewhere_is_a_conflict_and_iclouds_trouble_is_said_as_such() {
     let env = start();
     env.fake.stale.store(true, Ordering::SeqCst);
-    let error = env.fails(&["event", "edit", "home/dentist", "--title", "x"]);
+    let error = env.fails(&["edit", "home/dentist", "--title", "x"]);
     assert_eq!(error["code"], "conflict", "{error}");
-    let error = env.fails(&["event", "delete", "home/dentist", "--yes"]);
+    let error = env.fails(&["delete", "home/dentist", "--yes"]);
     assert_eq!(error["code"], "conflict", "{error}");
     assert_eq!(env.fake.events.lock().unwrap()["dentist"]["title"], "Dentist");
     env.fake.stale.store(false, Ordering::SeqCst);
@@ -582,19 +559,19 @@ fn an_event_that_changed_elsewhere_is_a_conflict_and_iclouds_trouble_is_said_as_
     // An event whose dates cannot be read, and one with no etag to write it by.
     let broken = fake::event("broken", "Broken", json!("soon"), json!(null), json!({}));
     env.fake.events.lock().unwrap().insert("broken".into(), broken);
-    let error = env.fails(&["agenda", "--from", "2026-10-12"]);
+    let error = env.fails(&["list", "--from", "2026-10-12"]);
     assert_eq!(error["code"], "bad_response", "{error}");
     assert!(error["hint"].as_str().unwrap().contains("try again later"), "{error}");
     env.fake.events.lock().unwrap().remove("broken");
     env.fake.events.lock().unwrap().get_mut("dentist").unwrap()["etag"] = json!("");
     assert_eq!(
-        env.fails(&["event", "edit", "home/dentist", "--title", "x"])["code"],
+        env.fails(&["edit", "home/dentist", "--title", "x"])["code"],
         "bad_response"
     );
 
     // Nothing answers at the address at all.
     let out = env
-        .command(&["--json", "calendars"])
+        .command(&["--json", "calendar", "list"])
         .env("ICLOUD_SESSION_MOCK_URL", "http://127.0.0.1:1")
         .output()
         .unwrap();
@@ -689,7 +666,7 @@ fn search_finds_events_by_their_words() {
 fn event_show_reads_one_event_in_full() {
     let env = start();
     let show = |id: &str| {
-        let v = env.json(&["event", "show", id]);
+        let v = env.json(&["show", id]);
         assert_eq!(v["data"]["id"], id, "an event keeps the ID it was asked for by");
         v["data"].clone()
     };
@@ -751,9 +728,9 @@ fn event_show_reads_one_event_in_full() {
         env.requests("GET").last()
     );
 
-    assert_eq!(env.fails(&["event", "show", "home/nope"])["code"], "not_found");
+    assert_eq!(env.fails(&["show", "home/nope"])["code"], "not_found");
     for wrong in ["dentist", "home/", "home/..", ""] {
-        assert_eq!(env.fails(&["event", "show", wrong])["code"], "usage", "{wrong:?}");
+        assert_eq!(env.fails(&["show", wrong])["code"], "usage", "{wrong:?}");
     }
 }
 
@@ -814,7 +791,7 @@ fn watch_prints_a_line_as_an_event_reaches_its_lead() {
         "{text}"
     );
     // The line's `event` is the ID the other commands take.
-    assert_eq!(env.json(&["event", "show", "home/soon"])["data"]["title"], "Soon");
+    assert_eq!(env.json(&["show", "home/soon"])["data"]["title"], "Soon");
 
     // Other leads: each is a line, in the order they were reached; one not reached yet is not said.
     let out = env.run(&[
@@ -873,19 +850,19 @@ fn watch_prints_a_line_as_an_event_reaches_its_lead() {
 #[test]
 fn days_dates_and_lengths_out_of_range_are_refused() {
     let env = start();
-    let add = ["event", "add", "--calendar", "home", "--title", "X", "--start"];
+    let add = ["add", "--calendar", "home", "--title", "X", "--start"];
     let with = |start: &'static str, length: &'static str| {
         let mut args = add.to_vec();
         args.extend([start, "--length", length]);
         args
     };
     for args in [
-        vec!["agenda", "--days", "0"],
-        vec!["agenda", "--days", "367"],
-        vec!["agenda", "--from", "+999999999999"],
-        vec!["agenda", "--from", "+99999999999999999999"],
-        vec!["agenda", "--from", "next week"],
-        vec!["week", "+999999999999"],
+        vec!["list", "--days", "0"],
+        vec!["list", "--days", "367"],
+        vec!["list", "--from", "+999999999999"],
+        vec!["list", "--from", "+99999999999999999999"],
+        vec!["list", "--from", "next week"],
+        vec!["list", "--range", "week", "--from", "+999999999999"],
         with("2026-10-15 09:00", "100000000d"),
         with("2026-10-15 09:00", "1000000000000000m"),
         with("9999-12-31 23:30", "1h"),
@@ -907,19 +884,12 @@ fn failures_exit_1_on_stderr_in_every_mode() {
     assert_eq!(env.fails(&[])["code"], "usage", "a command is needed");
     for (args, kind) in [
         (&["--styled", "no-such-command"][..], None),
-        (&["--styled", "agenda", "--days", "0"], None),
-        (&["--styled", "event", "show", "home/nope"], None),
-        (&["--quiet", "agenda", "--days", "0"], Some("usage")),
-        (&["--count", "event", "show", "home/nope"], Some("not_found")),
+        (&["--styled", "list", "--days", "0"], None),
+        (&["--styled", "show", "home/nope"], None),
+        (&["--quiet", "list", "--days", "0"], Some("usage")),
+        (&["--count", "show", "home/nope"], Some("not_found")),
         (
-            &[
-                "--ids-only",
-                "event",
-                "edit",
-                "home/standup~20261013T080000Z",
-                "--title",
-                "x",
-            ],
+            &["--ids-only", "edit", "home/standup~20261013T080000Z", "--title", "x"],
             Some("read_only"),
         ),
     ] {
@@ -964,45 +934,49 @@ fn open_takes_the_id_of_every_event_a_command_shows_and_nothing_else() {
             .timestamp_millis()
     };
     // Every kind of event there is, listed, found and read in full.
-    let v = env.json_with(&["agenda", "--from", "2026-10-12", "--days", "7"], &vars);
+    let v = env.json_with(&["list", "--from", "2026-10-12", "--days", "7"], &vars);
     assert_eq!(ids(&v).len(), 3);
     let mut find = vec!["search", "standup"];
     find.extend(OCTOBER);
     env.json_with(&find, &vars);
-    env.json_with(&["event", "show", "home/dentist"], &vars);
+    env.json_with(&["show", "home/dentist"], &vars);
     let lines = said();
     assert_eq!(lines.len(), 3 + 1 + 1, "{lines:?}");
     assert_eq!(
         lines[1],
-        json!({ "app": "icloud-calendar", "id": "home/dentist", "how": "listed", "title": "Dentist", "from": "Home",
+        json!({ "app": "icloud", "id": "calendar:home/dentist", "how": "listed", "title": "Dentist", "from": "Home",
             "at": at(14, 9), "text": "Main St" })
     );
     assert_eq!(
         lines[2],
-        json!({ "app": "icloud-calendar", "id": "home/trip", "how": "listed", "title": "Trip", "from": "Home",
+        json!({ "app": "icloud", "id": "calendar:home/trip", "how": "listed", "title": "Trip", "from": "Home",
             "at": at(16, 0) }),
         "what an event lacks is left out, and an all-day event is of its first midnight"
     );
     assert_eq!(
         (&lines[3]["id"], &lines[3]["how"]),
-        (&json!("home/standup~20261013T080000Z"), &json!("listed"))
+        (&json!("calendar:home/standup~20261013T080000Z"), &json!("listed"))
     );
     assert_eq!(
         (&lines[4]["id"], &lines[4]["how"]),
-        (&json!("home/dentist"), &json!("read"))
+        (&json!("calendar:home/dentist"), &json!("read"))
     );
 
-    // Each ID said is one `open` takes: the stand-in xdg-open is handed iCloud Calendar's address, and nothing
-    // is asked of iCloud.
+    // Each ID said is one `icloud open` takes, and without its `calendar:` one `icloud calendar open` takes: the
+    // stand-in xdg-open is handed iCloud Calendar's address, and nothing is asked of iCloud.
     let asked = env.fake.log.lock().unwrap().len();
     for (n, line) in lines.iter().enumerate() {
-        let id = line["id"].as_str().unwrap();
+        let said = line["id"].as_str().unwrap();
+        let id = said.strip_prefix("calendar:").unwrap();
         let v = env.json_with(&["open", id], &vars);
         assert_eq!(
             v["data"],
             json!({ "id": id, "url": "https://www.icloud.com/calendar/", "opened": true })
         );
-        assert_eq!(env.opened().len(), n + 1);
+        let out = env.command_of(&["--json", "open", said]).envs(vars).output().unwrap();
+        assert_eq!(code(&out), 0, "{said}: {}", stderr(&out));
+        assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"]["id"], id);
+        assert_eq!(env.opened().len(), 2 * (n + 1));
     }
     assert!(env.opened().iter().all(|url| url == "https://www.icloud.com/calendar/"));
     assert_eq!(env.fake.log.lock().unwrap().len(), asked);
@@ -1011,15 +985,14 @@ fn open_takes_the_id_of_every_event_a_command_shows_and_nothing_else() {
     let opened = env.opened().len();
 
     // A command that only counts, changes, deletes, lists calendars or opens says nothing.
-    env.command(&["--count", "agenda", "--from", "2026-10-12"])
+    env.command(&["--count", "list", "--from", "2026-10-12"])
         .envs(vars)
         .output()
         .unwrap();
-    env.json_with(&["calendars"], &vars);
-    env.json_with(&["event", "edit", "home/dentist", "--title", "Dentist!"], &vars);
+    env.json_with(&["calendar", "list"], &vars);
+    env.json_with(&["edit", "home/dentist", "--title", "Dentist!"], &vars);
     let added = env.json_with(
         &[
-            "event",
             "add",
             "--calendar",
             "home",
@@ -1030,10 +1003,7 @@ fn open_takes_the_id_of_every_event_a_command_shows_and_nothing_else() {
         ],
         &vars,
     );
-    env.json_with(
-        &["event", "delete", added["data"]["id"].as_str().unwrap(), "--yes"],
-        &vars,
-    );
+    env.json_with(&["delete", added["data"]["id"].as_str().unwrap(), "--yes"], &vars);
     env.command(&["watch", "--max-polls", "1"]).envs(vars).output().unwrap();
     assert_eq!(said().len(), 5, "{:?}", said());
 
@@ -1096,40 +1066,30 @@ fn help_and_version_work_for_every_command_and_the_binary_links_no_toolkit() {
         assert!(!out.stdout.is_empty(), "{args:?} printed nothing");
         stdout(&out)
     };
-    assert!(help(&["--version"]).starts_with("icloud-calendar "));
     let top = help(&["--help"]);
     for command in [
-        "calendars",
-        "agenda",
-        "today",
-        "week",
-        "search",
-        "event",
-        "watch",
-        "open",
+        "list", "search", "show", "add", "edit", "delete", "watch", "open", "calendar",
     ] {
         assert!(top.contains(&format!("\n  {command} ")), "{command} in {top}");
         help(&[command, "--help"]);
     }
-    assert!(top.contains("Exit codes:") && top.contains("sign_in_required"), "{top}");
-    let event = help(&["event", "--help"]);
-    for command in ["show", "add", "edit", "delete"] {
-        assert!(event.contains(&format!("\n  {command} ")), "{command} in {event}");
-        help(&["event", command, "--help"]);
+    let calendar = help(&["calendar", "--help"]);
+    assert!(calendar.contains("\n  list "), "{calendar}");
+    help(&["calendar", "list", "--help"]);
+    // The help of a command to copy from ends in examples, and says its output and error codes.
+    for args in [&["list", "--help"][..], &["search", "--help"]] {
+        assert!(help(args).contains("Examples:\n  icloud calendar "), "{args:?}");
     }
-    // The help of a command to copy from ends in examples.
-    for args in [
-        &["open", "--help"][..],
-        &["search", "--help"],
-        &["event", "show", "--help"],
-    ] {
-        assert!(help(args).contains("EXAMPLES:\n  icloud-calendar "), "{args:?}");
-    }
+    let show = help(&["show", "--help"]);
+    assert!(
+        show.contains("JSON (data):") && show.contains("sign_in_required"),
+        "{show}"
+    );
     assert!(help(&["watch", "--help"]).contains("--minutes-before"));
     // Help asks nothing of iCloud.
     assert!(env.fake.log.lock().unwrap().is_empty());
     icloud_app::testing::assert_cli_links_no_gtk(
-        env!("CARGO_BIN_EXE_icloud-calendar"),
+        env!("CARGO_BIN_EXE_icloud"),
         None,
         &[],
         &[

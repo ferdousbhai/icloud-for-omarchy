@@ -1655,3 +1655,719 @@ icloud-reminders --quiet sync | jq .folder     # exit 1: read .folder.restored a
 printf -- '- [ ] Screws\n' > ~/Documents/Reminders/Hardware.md   # a new list, within a minute
 ```
 
+## Every command
+
+Made by `icloud schema --markdown` from the parser and the records
+(`cli/src/records/`); a test fails when this differs from what the command
+prints, so it cannot drift. `icloud schema` gives the same as JSON.
+
+<!-- icloud schema --markdown: start -->
+### icloud mail
+
+#### `icloud mail list`
+
+List threads in a mailbox, newest first
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--mailbox`, `-f` | inbox \| archive \| sent \| all | `inbox` | Which mailbox: the Inbox, the Archive, Sent, or the three together |
+| `--limit`, `-n` | integer | `25` | Maximum number of threads a page (iCloud gives at most 200 a mailbox) |
+| `--before` | integer |  | Only threads with mail before this time (Unix ms) |
+| `--since` | integer |  | Only threads with mail after this time (Unix ms) |
+| `--unread` | boolean |  | Only unread threads |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+
+- data: `[{id, subject, folder, snippet, from: {name, email} | null, to_address: null, message_count, unread, has_attachments, last_at (Unix ms)}]`
+- meta: `{mailbox, next_page_token?}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail search`
+
+Search the Inbox, the Archive and Sent, by words and refinements
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `QUERY` | string, repeatable |  | Words to search for (all must match); optional when a refinement is given |
+| `--from` | string |  | Sender name or address |
+| `--to` | string |  | Recipient name or address |
+| `--subject` | string |  | Words in the subject |
+| `--exact` | string |  | A phrase that must appear (iCloud finds its words in any order) |
+| `--any` | string |  | Words where at least one must appear |
+| `--none` | string |  | Words that must not appear |
+| `--date` | string |  | Date range: last_7_days, last_30_days, last_90_days, or a year (2025) |
+| `--since` | integer |  | Only mail after this time (Unix ms) |
+| `--before` | integer |  | Only mail before this time (Unix ms) |
+| `--in` | inbox \| archive \| sent |  | Only this mailbox (default: all three) |
+| `--attachment` | any \| images \| pdfs \| calendar_invites \| documents \| spreadsheets \| presentations \| media \| zip_files |  | Only mail with an attached file of this kind |
+| `--limit`, `-n` | integer | `25` | Maximum number of threads a page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+
+- data: `[thread], as mail.list gives them`
+- meta: `{query, refinements?: {from, to, subject, exact, any, none, date_since, date_before, in, attachment}, notes?: [text], next_page_token?}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail show`
+
+Show every message in a thread (nothing is marked read: `icloud mail edit ID --read` does)
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | Thread ID (t…) |
+| `--html` | boolean |  | Output the original HTML bodies as well as the text |
+
+- data: `{thread: {id, subject, folder, snippet, from, to_address (the address of yours it came to), message_count, unread, has_attachments, last_at}, messages: [{id, thread_id, outgoing, from: {name, email}, to: [..], cc: [..], reply_to: [..], subject, date (Unix ms), text, has_html, message_id, attachments: [{id, filename, mime_type, size, inline}]}]}; with --html each message has html in place of has_html`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail edit`
+
+Mark threads read or unread, or move them to the Archive or back to the Inbox
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `IDS` (required) | string, repeatable |  | Thread IDs (t…) |
+| `--read` | boolean |  | Mark them read |
+| `--unread` | boolean |  | Mark them unread |
+| `--mailbox` | inbox \| archive |  | Move them to this mailbox |
+| `--dry-run` | boolean |  | Say what would change, and change nothing |
+
+- data: `{done: [id], failed: [{id, error: {code, message}}]}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail delete`
+
+Move threads to iCloud Mail's Trash, which empties itself after 30 days
+
+effect: delete; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `IDS` (required) | string, repeatable |  | Thread IDs (t…) |
+| `--yes`, `-y` | boolean |  | Delete without asking (required where nobody can be asked) |
+| `--dry-run` | boolean |  | Say what would be deleted, and delete nothing |
+
+- data: `{done: [id], failed: [{id, error: {code, message}}]}`
+- errors: `bad_response`, `cancelled`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail send`
+
+Write and send a new message
+
+effect: send; needs the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--to` (required) | string, repeatable |  | Recipient(s); repeat or comma-separate. "Name <a@example.org>" works |
+| `--cc` | string, repeatable |  | Cc recipient(s); repeat or comma-separate |
+| `--bcc` | string, repeatable |  | Bcc recipient(s); repeat or comma-separate |
+| `--from` | string |  | One of your addresses (see `icloud mail address list`); defaults to the first |
+| `--subject`, `-s` (required) | string |  | The subject line |
+| `--message`, `-m` | string |  | Message body (plain text); use - to read it from stdin |
+| `--message-file` | path |  | Read the message body from a file (- for stdin) |
+| `--attach` | path, repeatable |  | Attach a file; repeat for more (the type is guessed from the extension; 14 MB in all) |
+| `--dry-run` | boolean |  | Show the request that would be sent, without sending |
+| `--yes`, `-y` | boolean |  | Send without asking (required where nobody can be asked) |
+
+- data: `{thread_id: the thread a reply went into | null}; with --dry-run {dry_run: true, request: {from?, to, cc, bcc, subject, text, reply_to_message_id?, attachments?: [{filename, mime_type, size}]}}`
+- errors: `bad_response`, `cancelled`, `error`, `http`, `io`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail reply`
+
+Reply to the latest incoming message in a thread
+
+effect: send; needs the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `THREAD_ID` (required) | string |  | Thread ID (t…) |
+| `--all`, `-a` | boolean |  | Reply to everyone on the latest message (your own addresses are left out) |
+| `--from` | string |  | Send from this address of yours instead of the one the thread was addressed to |
+| `--message`, `-m` | string |  | Message body (plain text); use - to read it from stdin |
+| `--message-file` | path |  | Read the message body from a file (- for stdin) |
+| `--no-quote` | boolean |  | Don't quote the original message |
+| `--attach` | path, repeatable |  | Attach a file; repeat for more (the type is guessed from the extension; 14 MB in all) |
+| `--dry-run` | boolean |  | Show the request that would be sent, without sending |
+| `--yes`, `-y` | boolean |  | Send without asking (required where nobody can be asked) |
+
+- data: `{thread_id: the thread a reply went into | null}; with --dry-run {dry_run: true, request: {from?, to, cc, bcc, subject, text, reply_to_message_id?, attachments?: [{filename, mime_type, size}]}}`
+- errors: `bad_response`, `cancelled`, `error`, `http`, `io`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail export`
+
+Download a message as it was sent (.eml)
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | Message ID (t…/m…, from `icloud mail show`) |
+| `--output`, `-o` | path |  | Write to a file instead of stdout |
+
+- data: `with -o FILE {id, path, size}; otherwise the message's bytes on stdout, no envelope`
+- errors: `bad_response`, `error`, `http`, `io`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail watch`
+
+Print one JSON object a line for each Inbox thread as mail comes into it, until stopped
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--since` | integer |  | Also print the threads with mail since this time, in Unix milliseconds |
+| `--interval` | integer | `30` | Seconds between looks |
+| `--max-polls` | integer |  | Stop after this many looks (for scripts and tests) |
+
+- data: `no envelope: one JSON object a line, {source: "mail", id (the thread's), at (Unix ms, its last message), from (the sender's name, or address), subject, text (its first words), unread}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail open`
+
+Open iCloud Mail on the web in the browser, for a thread or a draft
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | The thread or the draft, by the ID the lists print |
+
+- data: `{id, url, opened: true}`
+- errors: `error`, `usage`
+
+#### `icloud mail draft list`
+
+List the drafts in iCloud Mail's Drafts mailbox, newest first (the newest 50)
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--limit`, `-n` | integer | `50` | Maximum number of drafts a page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+
+- data: `[the draft as mail.draft.add gives it, with snippet (its first words, where iCloud lists them) in place of text]`
+- meta: `{next_page_token?}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail draft show`
+
+Show a draft whole: who it is to, its text and its files
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | Draft ID (draft:…, see `icloud mail draft list`) |
+
+- data: `the draft, as mail.draft.add gives it`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail draft add`
+
+Save a new message, or a reply (--reply-to), as a draft; nothing is sent
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--to` | string, repeatable |  | Recipient(s); repeat or comma-separate. A draft needs none until it is sent |
+| `--cc` | string, repeatable |  | Cc recipient(s); repeat or comma-separate |
+| `--bcc` | string, repeatable |  | Bcc recipient(s); repeat or comma-separate |
+| `--from` | string |  | One of your addresses (see `icloud mail address list`); defaults to the first |
+| `--subject`, `-s` | string |  | The subject line |
+| `--message`, `-m` | string |  | Message body (plain text); use - to read it from stdin |
+| `--message-file` | path |  | Read the message body from a file (- for stdin) |
+| `--attach` | path, repeatable |  | Attach a file; repeat for more (the type is guessed from the extension; 14 MB in all) |
+| `--reply-to` | string |  | Draft a reply to this thread's latest incoming message: addressed, quoted and threaded as `reply` does |
+| `--all`, `-a` | boolean |  | With --reply-to: reply to everyone on the latest message |
+| `--no-quote` | boolean |  | With --reply-to: don't quote the original message |
+| `--dry-run` | boolean |  | Say what would be saved, and save nothing |
+
+- data: `{id, from, to: [{name, email}], cc, bcc, subject, text, thread_id (the thread a reply answers) | null, attachments: [{id, filename, mime_type, size, inline}], updated_at (Unix ms)}`
+- errors: `bad_response`, `error`, `http`, `io`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail draft edit`
+
+Change a draft: only what you name changes
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | Draft ID (see `icloud mail draft list`) |
+| `--to` | string, repeatable |  | Replace the recipients; --to "" clears them |
+| `--cc` | string, repeatable |  | Replace the Cc recipients; --cc "" clears them |
+| `--bcc` | string, repeatable |  | Replace the Bcc recipients; --bcc "" clears them |
+| `--from` | string |  | Send it from another of your addresses |
+| `--subject`, `-s` | string |  | The subject line |
+| `--message`, `-m` | string |  | Message body (plain text); use - to read it from stdin |
+| `--message-file` | path |  | Read the message body from a file (- for stdin) |
+| `--attach` | path, repeatable |  | Add a file; repeat for more |
+| `--detach` | string, repeatable |  | Remove a file by its name; repeat for more |
+| `--dry-run` | boolean |  | Say what would change, and change nothing |
+
+- data: `the draft as it now stands (with its new id), as mail.draft.add gives it`
+- errors: `bad_response`, `error`, `http`, `io`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail draft delete`
+
+Delete drafts: to iCloud Mail's Trash
+
+effect: delete; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `IDS` (required) | string, repeatable |  | Draft IDs (draft:…) |
+| `--yes`, `-y` | boolean |  | Delete without asking (required where nobody can be asked) |
+| `--dry-run` | boolean |  | Say what would be deleted, and delete nothing |
+
+- data: `{done: [id], failed: [{id, error: {code, message}}]}`
+- errors: `bad_response`, `cancelled`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail draft send`
+
+Send a draft as it stands; it is then no longer a draft
+
+effect: send; needs the sign-in; --dry-run: native.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | Draft ID (see `icloud mail draft list`) |
+| `--yes`, `-y` | boolean |  | Send without asking (required where nobody can be asked) |
+| `--dry-run` | boolean |  | Show the draft that would be sent, without sending |
+
+- data: `{thread_id: the thread a reply went into | null}; with --dry-run {dry_run: true, draft}`
+- errors: `bad_response`, `cancelled`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail attachment list`
+
+List the attachments in a thread
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `THREAD_ID` (required) | string |  | Thread ID (t…) |
+| `--limit`, `-n` | integer | `100` | Maximum number of attachments a page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+
+- data: `[{message_id, attachment: {id, filename, mime_type, size, inline}}]`
+- meta: `{next_page_token?}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail attachment export`
+
+Download an attachment (a message's, or a draft's) to a file
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | Attachment ID (a…, from `icloud mail show`, `attachment list` or `draft show`) |
+| `--output`, `-o` | path |  | Output file or directory (- for stdout); defaults to the attachment's name in the current directory |
+
+- data: `{id, path, size, content_type}; with -o - the bytes alone on stdout, no envelope`
+- errors: `bad_response`, `error`, `http`, `io`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud mail address list`
+
+The addresses the account sends from, its usual one first
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--limit`, `-n` | integer | `100` | Maximum number of addresses a page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+
+- data: `[{name, email}]`
+- meta: `{next_page_token?}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+### icloud calendar
+
+#### `icloud calendar list`
+
+Events in start order: today and the next 6 days, a day, a week, or any days
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--range` | today \| tomorrow \| week \| days | `days` | Which days: today, tomorrow, the week of --from, or --days days from --from |
+| `--from` | string | `today` | First day, or a day of the week (YYYY-MM-DD, today, tomorrow, +N, -N) |
+| `--days` | integer | `7` | How many days, 1 to 366 (with --range days) |
+| `--limit`, `-n` | integer | `200` | How many events a page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+
+- data: `[{id, calendar_id, calendar, color?, title, start, end, all_day, location?, notes?, recurring}]: start and end are RFC 3339 in this computer's time zone, or dates (YYYY-MM-DD, the end exclusive) for an all-day event`
+- meta: `{next_page_token?}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud calendar search`
+
+Find events by the words in their title, location or notes
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `WORDS` | string, repeatable |  | Words that must all be in the title, the location or the notes |
+| `--calendar` | string |  | Only this calendar: its ID or its name (see `icloud calendar calendar list`) |
+| `--since` | string |  | First day looked at (YYYY-MM-DD, today, tomorrow, +N, -N); default one year back |
+| `--before` | string |  | The day after the last one looked at, in the same form; default one year ahead |
+| `--limit`, `-n` | integer | `20` | How many events a page, 1 to 500 |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+
+- data: `events as calendar.list gives them: what is still ahead first, the soonest first, then the past, the latest first`
+- meta: `{next_page_token?}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud calendar show`
+
+Show one event in full: its calendar, times, repeat rule, location, notes, attendees and their answers, alarms and link
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | The event's ID, as the listings print it |
+
+- data: `the event as calendar.list gives it, and {repeat?, attendees: [{name?, email?, answer, organizer}], alarms: [{minutes_before, how?}], link?}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud calendar add`
+
+Add an event. A date alone (2026-10-09) makes it all-day; a time (2026-10-09 14:00) makes it timed
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--calendar` (required) | string |  | The calendar's ID (see `icloud calendar calendar list`) |
+| `--title` (required) | string |  | The event's title |
+| `--start` (required) | string |  | Start: 2026-10-09 14:00, tomorrow 09:30, 14:00 (today), or a date for all-day |
+| `--end` | string |  | End, in the same form (default: an hour later, or one day for all-day) |
+| `--length` | string |  | Length instead of an end: 30m, 1h30m, 2d |
+| `--location` | string |  | Where it is |
+| `--notes` | string |  | Its notes |
+| `--dry-run` | boolean |  | Say what would be added, and add nothing |
+
+- data: `{id}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `read_only`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud calendar edit`
+
+Change an event; only the options given change. A repeating event can't be changed here
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | The event's ID, as the listings print it |
+| `--title` | string |  | New title |
+| `--start` | string |  | New start (keeps the length unless --end is given) |
+| `--end` | string |  | New end, in the same form |
+| `--location` | string |  | New location ("" clears it) |
+| `--notes` | string |  | New notes ("" clears them) |
+| `--dry-run` | boolean |  | Say what would change, and change nothing |
+
+- data: `{id}`
+- errors: `bad_response`, `conflict`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `read_only`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud calendar delete`
+
+Delete an event. A repeating event can't be deleted here
+
+effect: delete; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | The event's ID, as the listings print it |
+| `--yes`, `-y` | boolean |  | Delete without asking (required where nobody can be asked) |
+| `--dry-run` | boolean |  | Say what would be deleted, and delete nothing |
+
+- data: `{id}`
+- errors: `bad_response`, `cancelled`, `conflict`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `read_only`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud calendar watch`
+
+Print one JSON object a line as each event reaches its lead time, until stopped
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--since` | integer |  | Also print leads reached since this time, in Unix milliseconds, for events that have not started (a day back at most) |
+| `--interval` | integer | `60` | Seconds between looks |
+| `--max-polls` | integer |  | Stop after this many looks (for scripts and tests) |
+| `--minutes-before` | integer, repeatable | `10` | How long before an event starts it is printed, in minutes, 0 to 10080; several (30,10) print it at each |
+
+- data: `no envelope: one JSON object a line, {source: "calendar", id, at (Unix ms, when the lead was reached), from (the calendar), title, text, event (the event's ID), start, end (RFC 3339, UTC), location?, minutes_before}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud calendar open`
+
+Open iCloud Calendar on the web, for an event
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `ID` (required) | string |  | The event's ID, as `list` and `search` print it |
+
+- data: `{id, url, opened: true}`
+- errors: `error`, `usage`
+
+#### `icloud calendar calendar list`
+
+List the calendars
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--limit`, `-n` | integer | `100` | How many calendars a page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+
+- data: `[{id, name, color?, writable}]`
+- meta: `{next_page_token?}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+### icloud contacts
+
+#### `icloud contacts status`
+
+Whether iCloud is signed in, and what the cache holds (no request to iCloud)
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-contacts) |
+| `--cached` | boolean |  | Read the cache without fetching first |
+
+- data: `{signed_in, contacts}: contacts is how many the last fetch left on this computer; signed out, the same data and exit 1`
+- errors: `error`, `session_service`, `usage`
+
+#### `icloud contacts list`
+
+Every contact, or those matching QUERY, sorted by last name
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `QUERY` | string |  | Only the contacts matching this (a name, nickname, company or email; digits match phone numbers) |
+| `--limit`, `-n` | integer | `500` | How many contacts a page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-contacts) |
+| `--cached` | boolean |  | Read the cache without fetching first |
+
+- data: `[contact], sorted by last name: contact = {id, name, first, middle, last, nickname, company, job_title, department, is_company, me, phones: [{label, value}], emails, urls, addresses: [{label, street, city, state, postal_code, country, country_code}], birthday, notes, has_photo}`
+- meta: `{next_page_token?}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud contacts search`
+
+The contacts matching QUERY (a name, nickname, company or email; digits match phone numbers)
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `QUERY` (required) | string |  | What to look for: a name, nickname, company or email; digits match phone numbers |
+| `--limit`, `-n` | integer | `50` | How many contacts a page |
+| `--page-token` | string |  | The page after the one whose meta.next_page_token this is (with the same command and options) |
+| `--all` | boolean |  | Follow the pages, up to 1000 items (meta.next_page_token says where any rest begin) |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-contacts) |
+| `--cached` | boolean |  | Read the cache without fetching first |
+
+- data: `[contact], as contacts.list gives them`
+- meta: `{next_page_token?}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud contacts show`
+
+One contact, with everything it holds
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `CONTACT` (required) | string |  | The contact: its ID, `me`, a name or a unique part of one, an email, or a phone number |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-contacts) |
+| `--cached` | boolean |  | Read the cache without fetching first |
+
+- data: `{id, name, first, middle, last, nickname, company, job_title, department, is_company, me, phones: [{label, value}], emails, urls, addresses: [{label, street, city, state, postal_code, country, country_code}], birthday, notes, has_photo}`
+- errors: `ambiguous`, `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud contacts add`
+
+Add a contact
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--first` | string |  | First name ("" removes it) |
+| `--middle` | string |  | Middle name ("" removes it) |
+| `--last` | string |  | Last name ("" removes it) |
+| `--nickname` | string |  | Nickname ("" removes it) |
+| `--company` | string |  | Company ("" removes it) |
+| `--job-title` | string |  | Job title ("" removes it) |
+| `--department` | string |  | Department ("" removes it) |
+| `--birthday` | string |  | YYYY-MM-DD, or MM-DD without a year |
+| `--notes` | string |  | Notes ("" removes them) |
+| `--phone` | string, repeatable |  | Add a phone number (repeatable) |
+| `--email` | string, repeatable |  | Add an email address (repeatable) |
+| `--url` | string, repeatable |  | Add a URL (repeatable) |
+| `--is-company` | boolean |  | Show it as a company (by --company, not a person's name) |
+| `--dry-run` | boolean |  | Say what would be added, and add nothing |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-contacts) |
+| `--cached` | boolean |  | Read the cache without fetching first |
+
+- data: `{action: "add", contact, warning?}`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud contacts edit`
+
+Change a contact's fields, add phones, emails and URLs, or remove them
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `CONTACT` (required) | string |  | The contact: its ID, `me`, a name or a unique part of one, an email, or a phone number |
+| `--first` | string |  | First name ("" removes it) |
+| `--middle` | string |  | Middle name ("" removes it) |
+| `--last` | string |  | Last name ("" removes it) |
+| `--nickname` | string |  | Nickname ("" removes it) |
+| `--company` | string |  | Company ("" removes it) |
+| `--job-title` | string |  | Job title ("" removes it) |
+| `--department` | string |  | Department ("" removes it) |
+| `--birthday` | string |  | YYYY-MM-DD, or MM-DD without a year |
+| `--notes` | string |  | Notes ("" removes them) |
+| `--phone` | string, repeatable |  | Add a phone number (repeatable) |
+| `--email` | string, repeatable |  | Add an email address (repeatable) |
+| `--url` | string, repeatable |  | Add a URL (repeatable) |
+| `--remove-phone` | string, repeatable |  | Remove a phone number, matched by its digits (repeatable) |
+| `--remove-email` | string, repeatable |  | Remove an email address (repeatable) |
+| `--remove-url` | string, repeatable |  | Remove a URL (repeatable) |
+| `--dry-run` | boolean |  | Say what would change, and change nothing |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-contacts) |
+| `--cached` | boolean |  | Read the cache without fetching first |
+
+- data: `{action: "edit", contact, warning?}`
+- errors: `ambiguous`, `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud contacts delete`
+
+Delete a contact, on every device
+
+effect: delete; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `CONTACT` (required) | string |  | The contact: its ID, `me`, a name or a unique part of one, an email, or a phone number |
+| `--yes`, `-y` | boolean |  | Do not ask; required when nobody can be asked (not a terminal, or a machine output mode) |
+| `--dry-run` | boolean |  | Say what would be deleted, and delete nothing |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-contacts) |
+| `--cached` | boolean |  | Read the cache without fetching first |
+
+- data: `{action: "delete", contact: {id, name}, warning?}`
+- errors: `ambiguous`, `bad_response`, `cancelled`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud contacts export`
+
+Write contacts as vCard 3.0: every one, or those named
+
+effect: read; needs the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `CONTACT` | string, repeatable |  | The contacts to export (as for show); none: every one |
+| `--output`, `-o` | path |  | Write to this file instead of stdout |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-contacts) |
+| `--cached` | boolean |  | Read the cache without fetching first |
+
+- data: `{action: "export", count, file?, vcard?} (vcard when there is no --output); in text mode into a pipe, the vCards themselves`
+- errors: `ambiguous`, `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `not_found`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud contacts sync`
+
+Fetch every contact into this computer's cache (--count prints how many changed)
+
+effect: write; needs the sign-in; --dry-run: echo.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `--dry-run` | boolean |  | Say what would be fetched, and fetch nothing |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-contacts) |
+| `--cached` | boolean |  | Read the cache without fetching first |
+
+- data: `{contacts, changed}; --count prints changed`
+- errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
+
+#### `icloud contacts open`
+
+Open icloud.com's Contacts in the browser, for a contact by its ID
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `CONTACT_ID` (required) | string |  | The contact's ID, as list --ids-only prints it |
+| `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-contacts) |
+| `--cached` | boolean |  | Read the cache without fetching first |
+
+- data: `{id, url, opened: true}`
+- errors: `error`, `not_found`, `usage`
+
+### icloud open
+
+#### `icloud open`
+
+Open any item by one argument: the app's name, a colon, and the id as a command printed it
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `APP:ID` (required) | string |  | <app>:<id>, as the `id` of a line of GHOST_SOURCES |
+
+- data: `what `icloud <app> open <id>` prints: {id, url?, path?, opened: true}`
+- errors: `error`, `not_found`, `usage`
+
+### icloud schema
+
+#### `icloud schema`
+
+Every command as JSON: its options, effect, output shape and error codes
+
+effect: read; works without the sign-in.
+
+| Argument | Type | Default | Description |
+|---|---|---|---|
+| `PATH` | string |  | A command's path, its words joined by dots (`mail.draft.add`), or the start of one (`mail`) |
+| `--markdown` | boolean |  | The same for a person, as Markdown |
+
+- data: `{program, version, global_options: [argument], conventions, commands: [command]}; with PATH one command, or [command] of those below it: command = {path, command, description, effect: read|write|delete|send, needs_sign_in, arguments: [{name, kind: positional|flag|option, type, required, multiple, description, flag?, short?, value_name?, default?, values?, inherited?}], output: {data, meta?}, errors: [code], dry_run?: native|echo, hidden?}`
+- errors: `not_found`, `usage`
+<!-- icloud schema --markdown: end -->

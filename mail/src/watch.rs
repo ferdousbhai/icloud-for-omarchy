@@ -1,4 +1,4 @@
-//! `icloud-mail watch`: one JSON object a line for each Inbox thread as mail comes into it, for a program that
+//! `icloud mail watch`: one JSON object a line for each Inbox thread as mail comes into it, for a program that
 //! wants to be told (an agent's inbox) rather than ask. The loop is cloud-mail v0.9.0's `watch`
 //! (`crates/cloudmail/src/mail.rs`), which asked its own worker; here it asks iCloud Mail's Inbox listing
 //! (`thread/search` with `since`).

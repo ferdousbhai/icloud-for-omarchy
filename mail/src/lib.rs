@@ -3,7 +3,7 @@
 //!
 //! - [`service`]: iCloud Mail's web services, with the session icloud-sessiond holds.
 //! - [`types`], [`address`], [`text`], [`attach`], [`search`]: what it reads and writes.
-//! - [`open`]: the IDs `icloud-mail open` takes.
+//! - [`open`]: the IDs `icloud mail open` takes.
 //! - [`cli`]: the command line, with its commands in [`mail`], [`drafts`] and [`watch`],
 //!   their text in [`render`], and what they say to an agent's harness in [`sources`].
 

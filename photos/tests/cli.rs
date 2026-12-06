@@ -950,7 +950,7 @@ fn the_items_a_command_showed_are_said_where_ghost_sources_names_a_file() {
     assert_eq!(listed.len(), 2);
     assert_eq!(
         listed[0],
-        serde_json::json!({"app": "icloud-photos", "id": first["id"], "how": "listed", "title": first["filename"],
+        serde_json::json!({"app": "icloud", "id": format!("photos:{}", first["id"].as_str().unwrap()), "how": "listed", "title": first["filename"],
             "from": "Family", "at": first["created_unix"].as_i64().unwrap() * 1000})
     );
     // No album asked for, none said.
@@ -967,7 +967,11 @@ fn the_items_a_command_showed_are_said_where_ghost_sources_names_a_file() {
     for line in &all[3..] {
         assert_eq!(
             (&line["how"], &line["id"], &line["title"]),
-            (&serde_json::json!("read"), &first["id"], &first["filename"])
+            (
+                &serde_json::json!("read"),
+                &serde_json::json!(format!("photos:{}", first["id"].as_str().unwrap())),
+                &first["filename"]
+            )
         );
     }
     // `download --all` fills the library folder: nothing is said of it.
@@ -978,7 +982,10 @@ fn the_items_a_command_showed_are_said_where_ghost_sources_names_a_file() {
     // to the desktop's program for it (a stand-in for xdg-open here). Opening an item is no look at it: no line.
     let opened = env.root.join("opened");
     env.stub("xdg-open", &format!("echo \"$1\" >> '{}'", opened.display()));
-    let ids: std::collections::BTreeSet<&str> = all.iter().map(|line| line["id"].as_str().unwrap()).collect();
+    let ids: std::collections::BTreeSet<&str> = all
+        .iter()
+        .map(|line| line["id"].as_str().unwrap().strip_prefix("photos:").unwrap())
+        .collect();
     assert!(ids.len() >= 2, "{ids:?}");
     for id in &ids {
         assert!(!id.starts_with('-'), "{id}");
@@ -996,7 +1003,7 @@ fn the_items_a_command_showed_are_said_where_ghost_sources_names_a_file() {
     assert_eq!(
         said()[6..],
         [
-            serde_json::json!({"app": "icloud-photos", "id": found[0]["id"], "how": "listed",
+            serde_json::json!({"app": "icloud", "id": format!("photos:{}", found[0]["id"].as_str().unwrap()), "how": "listed",
             "title": found[0]["filename"], "from": "Family", "at": found[0]["created_unix"].as_i64().unwrap() * 1000,
             "text": "Dinner at the Harbour, table 25"})
         ]

@@ -8,6 +8,11 @@
 //! Only a command that shows items on its output says them: one that
 //! creates, changes, deletes, uploads, syncs, signs in or prints a status
 //! says nothing.
+//!
+//! Every line names the one command, `"app":"icloud"`, and the item as
+//! `"id":"<app>:<id>"` (`notes:Notes/Groceries.md`): the argument
+//! `icloud open` takes, so that a card runs `icloud open <id>` (the client
+//! runs `<app> open <id>` with the line's `app` and `id`).
 use std::io::Write;
 use std::path::Path;
 
@@ -59,7 +64,13 @@ fn clip(text: &str, most: usize) -> String {
     }
 }
 
+/// The app's name in `icloud <app>`: `notes` for `notes` or `icloud-notes`.
+fn short(app: &str) -> &str {
+    app.strip_prefix("icloud-").unwrap_or(app)
+}
+
 fn lines(app: &str, how: How, items: impl IntoIterator<Item = Item>) -> String {
+    let app = short(app);
     let how = match how {
         How::Read => "read",
         How::Listed => "listed",
@@ -71,7 +82,8 @@ fn lines(app: &str, how: How, items: impl IntoIterator<Item = Item>) -> String {
         .filter(|(title, item)| !item.id.is_empty() && !title.is_empty())
         .take(MOST);
     for (title, item) in said {
-        let mut line = json!({ "app": app, "id": item.id, "how": how, "title": title });
+        let id = format!("{app}:{}", item.id);
+        let mut line = json!({ "app": "icloud", "id": id, "how": how, "title": title });
         let from = item.from.trim();
         if !from.is_empty() {
             line["from"] = json!(from);
@@ -101,7 +113,7 @@ pub fn say_to(file: &Path, app: &str, how: How, items: impl IntoIterator<Item = 
     }
 }
 
-/// Say the items the command `app` (its name, `icloud-notes`) showed, where a harness asked.
+/// Say the items the app `app` (`notes`, or as it was named, `icloud-notes`) showed, where a harness asked.
 pub fn say(app: &str, how: How, items: impl IntoIterator<Item = Item>) {
     if let Some(file) = std::env::var_os("GHOST_SOURCES").filter(|file| !file.is_empty()) {
         say_to(Path::new(&file), app, how, items);
@@ -145,7 +157,7 @@ mod tests {
             How::Listed,
             [groceries.clone(), item("Plan.md", "Plan")],
         );
-        say_to(&file, "icloud-notes", How::Read, [groceries]);
+        say_to(&file, "notes", How::Read, [groceries]);
         // Nothing shown, an item with no title and one with no id: no line.
         say_to(&file, "icloud-notes", How::Listed, []);
         say_to(&file, "icloud-notes", How::Listed, [item("x", " "), item("", "No id")]);
@@ -153,17 +165,17 @@ mod tests {
         assert_eq!(said.len(), 3);
         assert_eq!(
             said[0],
-            json!({ "app": "icloud-notes", "id": "Notes/Groceries.md", "how": "listed", "title": "Groceries",
+            json!({ "app": "icloud", "id": "notes:Notes/Groceries.md", "how": "listed", "title": "Groceries",
                 "from": "Notes", "at": 1_760_000_000_000i64, "text": "bread milk" })
         );
         // What the item has not is not said.
         assert_eq!(
             said[1],
-            json!({ "app": "icloud-notes", "id": "Plan.md", "how": "listed", "title": "Plan" })
+            json!({ "app": "icloud", "id": "notes:Plan.md", "how": "listed", "title": "Plan" })
         );
         assert_eq!(
             (said[2]["how"].as_str(), said[2]["id"].as_str()),
-            (Some("read"), Some("Notes/Groceries.md"))
+            (Some("read"), Some("notes:Notes/Groceries.md"))
         );
     }
 
@@ -180,7 +192,7 @@ mod tests {
         let said = said(&file);
         assert_eq!(said.len(), MOST);
         assert_eq!(said[0]["text"].as_str().unwrap().chars().count(), TEXT);
-        assert_eq!(said[MOST - 1]["id"], (MOST - 1).to_string());
+        assert_eq!(said[MOST - 1]["id"], format!("photos:{}", MOST - 1));
     }
 
     #[test]

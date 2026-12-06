@@ -1,4 +1,4 @@
-//! What `icloud-mail open <ID>` is asked to show, told by the ID's shape alone: a thread or a draft, by the ID every
+//! What `icloud mail open <ID>` is asked to show, told by the ID's shape alone: a thread or a draft, by the ID every
 //! command prints for it (and says to a harness, `GHOST_SOURCES`). From cloud-mail v0.9.0
 //! `crates/cloudmail-api/src/open.rs`.
 //!
@@ -7,7 +7,7 @@
 /// iCloud Mail on the web.
 pub const URL: &str = "https://www.icloud.com/mail/";
 
-/// What the argument of `icloud-mail open` asks for.
+/// What the argument of `icloud mail open` asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// A thread, by its ID: `t…`.

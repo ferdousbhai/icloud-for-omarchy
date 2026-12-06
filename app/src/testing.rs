@@ -28,6 +28,23 @@ pub fn command(bin: &str, base: &str, tmp: &Path) -> Command {
     c
 }
 
+/// [`command`] for one app of the `icloud` binary `bin`: `icloud <app> --data-dir <tmp>/data`, the rest as
+/// [`command`] sets it up. Add the app's command and its arguments.
+pub fn app_command(bin: &str, app: &str, base: &str, tmp: &Path) -> Command {
+    let mut c = Command::new(bin);
+    c.arg(app)
+        .arg("--data-dir")
+        .arg(tmp.join("data"))
+        .env("ICLOUD_SESSION_MOCK", "1")
+        .env("ICLOUD_SESSION_MOCK_URL", base)
+        .env("HOME", tmp.join("home"))
+        .env("XDG_DATA_HOME", tmp.join("xdg"))
+        .env("XDG_RUNTIME_DIR", tmp.join("run"))
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+        .stdin(Stdio::null());
+    c
+}
+
 pub fn code(out: &Output) -> i32 {
     out.status.code().unwrap()
 }

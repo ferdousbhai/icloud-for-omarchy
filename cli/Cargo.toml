@@ -1,0 +1,32 @@
+[package]
+name = "icloud"
+version.workspace = true
+edition.workspace = true
+description = "iCloud on Omarchy from the command line: one command for Mail, Calendar, Contacts, Notes, Reminders, iCloud Drive, Photos, Find My and the sign-in"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# One program, `icloud <app> <verb>`, built from the apps' libraries: no GTK is linked (the windows are the apps'
+# own `*-app` binaries, which `icloud <app> open` runs). docs/CLI.md is its contract.
+[[bin]]
+name = "icloud"
+path = "src/main.rs"
+
+[dependencies]
+icloud-session = { workspace = true, features = ["clap"] }
+icloud-app.workspace = true
+icloud-mail = { path = "../mail" }
+icloud-calendar = { path = "../calendar" }
+icloud-contacts = { path = "../contacts" }
+clap.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+# The apps' CLI tests (tests/<app>.rs) and the fakes they run (in each app's tests/ or examples/).
+base64.workspace = true
+url.workspace = true
+chrono = "0.4.45"
+icloud-app = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+tiny_http.workspace = true

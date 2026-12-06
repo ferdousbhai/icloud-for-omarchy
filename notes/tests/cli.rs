@@ -177,6 +177,8 @@ fn open_with_a_note_s_id_runs_the_app_at_that_note() {
             serde_json::from_str::<serde_json::Value>(line).unwrap()["id"]
                 .as_str()
                 .unwrap()
+                .strip_prefix("notes:")
+                .unwrap()
                 .to_owned()
         })
         .collect();

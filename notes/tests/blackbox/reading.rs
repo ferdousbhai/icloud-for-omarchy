@@ -729,11 +729,15 @@ fn the_notes_a_command_showed_are_said_where_ghost_sources_names_a_file() {
     // A list, in text mode as in JSON: each note by the path `read` takes.
     let plain = w.cmd(["list", "--folder", "Notes"]).env("GHOST_SOURCES", &file).run();
     let listed = said();
-    assert_eq!(column(&json!(listed), "id"), column(&plain.ok(), "path"));
-    let alpha = listed.iter().find(|line| line["id"] == "Notes/Alpha.md").unwrap();
+    let paths: Vec<String> = column(&plain.ok(), "path")
+        .iter()
+        .map(|p| format!("notes:{p}"))
+        .collect();
+    assert_eq!(column(&json!(listed), "id"), paths);
+    let alpha = listed.iter().find(|line| line["id"] == "notes:Notes/Alpha.md").unwrap();
     assert_eq!(
         alpha,
-        &json!({"app": "icloud-notes", "id": "Notes/Alpha.md", "how": "listed", "title": "Alpha", "from": "Notes",
+        &json!({"app": "icloud", "id": "notes:Notes/Alpha.md", "how": "listed", "title": "Alpha", "from": "Notes",
             "at": ms, "text": "milk"})
     );
     w.cmd(["list", "--folder", "Notes"])
@@ -749,9 +753,9 @@ fn the_notes_a_command_showed_are_said_where_ghost_sources_names_a_file() {
     assert_eq!(
         all[2 * listed.len()..],
         [
-            json!({"app": "icloud-notes", "id": "Notes/Alpha.md", "how": "listed", "title": "Alpha", "from": "Notes",
+            json!({"app": "icloud", "id": "notes:Notes/Alpha.md", "how": "listed", "title": "Alpha", "from": "Notes",
                 "text": "eggs"}),
-            json!({"app": "icloud-notes", "id": "Notes/Alpha.md", "how": "read", "title": "Alpha", "from": "Notes",
+            json!({"app": "icloud", "id": "notes:Notes/Alpha.md", "how": "read", "title": "Alpha", "from": "Notes",
                 "at": ms, "text": "milk"}),
         ]
     );

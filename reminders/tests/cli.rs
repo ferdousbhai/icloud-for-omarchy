@@ -3457,7 +3457,7 @@ fn list_and_show_read_what_is_held_and_say_what_they_showed() {
     assert_eq!(
         lines[0],
         json!({
-            "app": "icloud-reminders", "id": "REM-MILK", "how": "listed", "title": "Milk",
+            "app": "icloud", "id": "reminders:REM-MILK", "how": "listed", "title": "Milk",
             "from": "Groceries", "at": lines[0]["at"], "text": "Oat, 2 cartons"
         })
     );
@@ -3467,16 +3467,16 @@ fn list_and_show_read_what_is_held_and_say_what_they_showed() {
     );
     assert_eq!(
         (&lines[1]["id"], &lines[1]["how"], &lines[1]["at"]),
-        (&json!("REM-TEA"), &json!("listed"), &json!(due_at))
+        (&json!("reminders:REM-TEA"), &json!("listed"), &json!(due_at))
     );
     assert_eq!(
         (&lines[2]["id"], &lines[2]["how"]),
-        (&json!("REM-MILK"), &json!("read"))
+        (&json!("reminders:REM-MILK"), &json!("read"))
     );
     // Every id a line records is one `show` takes.
     for line in &lines {
         assert_eq!(
-            env.json(&["show", line["id"].as_str().unwrap()])["title"],
+            env.json(&["show", line["id"].as_str().unwrap().strip_prefix("reminders:").unwrap()])["title"],
             line["title"]
         );
     }

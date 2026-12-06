@@ -59,7 +59,7 @@ pub fn event_parts(id: &str) -> Option<(&str, &str, Option<&str>)> {
         .map(|(p, g)| (p, g, occurrence))
 }
 
-/// Whether `id` is written as an event's ID is (not a calendar's): what `icloud-calendar open <id>` takes.
+/// Whether `id` is written as an event's ID is (not a calendar's): what `icloud calendar open <id>` takes.
 pub fn is_event_id(id: &str) -> bool {
     event_parts(id).is_some()
 }
@@ -97,7 +97,7 @@ mod tests {
         assert_eq!(occurrence_start("20261009T0900"), None);
     }
 
-    /// What `icloud-calendar open <id>` takes for an event's ID, before anything is asked of iCloud.
+    /// What `icloud calendar open <id>` takes for an event's ID, before anything is asked of iCloud.
     #[test]
     fn event_ids_are_told_from_what_is_not_one() {
         for id in [

@@ -11,14 +11,14 @@
 //! A failure prints the seed and the steps so far; `MODEL_SEED=<n>` runs
 //! that one, `MODEL_CASES=<n>` the first n (40 by default).
 
-#[path = "../examples/fake_contacts.rs"]
+#[path = "../../contacts/examples/fake_contacts.rs"]
 #[allow(dead_code)]
 mod fake;
 
 use std::net::TcpListener;
 use std::sync::{Arc, OnceLock};
 
-use icloud_app::testing::{code, command, envelope, stderr};
+use icloud_app::testing::{app_command, code, envelope, stderr};
 use icloud_contacts::api::SessionTransport;
 use icloud_contacts::model::{Contact, Field, Multi};
 use icloud_contacts::service::Service;
@@ -544,7 +544,7 @@ fn run_case(seed: u64) {
         log.push(format!("  args {args:?}"));
         let mut full = vec!["edit".to_owned(), id.clone(), "--cached".into()];
         full.extend(args);
-        let out = command(env!("CARGO_BIN_EXE_icloud-contacts"), &w.base, dir.path())
+        let out = app_command(env!("CARGO_BIN_EXE_icloud"), "contacts", &w.base, dir.path())
             .args(&full)
             .env("FAKE_CONTACTS_QUIET", "1")
             .output()

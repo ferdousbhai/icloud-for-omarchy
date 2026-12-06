@@ -7,7 +7,7 @@ use icloud_app::sources::{self, Item};
 use crate::types::{Draft, ThreadSummary};
 
 /// The command's name: what its lines say, and whose `open <id>` takes the id.
-pub const NAME: &str = "icloud-mail";
+pub const NAME: &str = "mail";
 
 /// A thread's line: its id, its subject, who it is from, when its last message came (Unix ms) and its first words.
 fn item(t: &ThreadSummary) -> Item {

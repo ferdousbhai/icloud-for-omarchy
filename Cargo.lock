@@ -1016,9 +1016,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "icloud"
+version = "0.15.5"
+dependencies = [
+ "base64",
+ "chrono",
+ "clap",
+ "icloud-app",
+ "icloud-calendar",
+ "icloud-contacts",
+ "icloud-mail",
+ "icloud-session",
+ "serde_json",
+ "tempfile",
+ "tiny_http",
+ "url",
+]
+
+[[package]]
 name = "icloud-app"
 version = "0.15.5"
 dependencies = [
+ "clap",
  "icloud-session",
  "rustix",
  "serde",

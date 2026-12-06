@@ -1,5 +1,5 @@
-//! The command line: `icloud-contacts <command>` reads and changes the
-//! iCloud contacts. Output follows the shared product contract
+//! The command line: `icloud contacts <command>` reads and changes the
+//! iCloud contacts (the one `icloud` command mounts [`Cli`] and calls [`run`]). Output follows the shared product contract
 //! ([`icloud_session::output`]): text on a terminal, the JSON envelope when
 //! piped, `--json`/`--styled`/`--quiet`/`--ids-only`/`--count` to choose.
 //!
@@ -15,11 +15,12 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
 
-use clap::{Parser, Subcommand};
+use clap::Subcommand;
 use icloud_app::cli::{confirm, no_data_dir, other, usage, warn};
+use icloud_app::page::Paging;
 use icloud_app::sources::{self, How, Item};
 use icloud_session::cli::EXIT_ERROR;
-use icloud_session::output::{self, CliError, Mode, OutputFlags, Response};
+use icloud_session::output::{self, CliError, Mode, Response};
 use serde_json::{Value, json};
 
 use crate::api::SessionTransport;
@@ -29,7 +30,7 @@ use crate::service::Service;
 use crate::store::{Cache, Store};
 use crate::vcard;
 
-const NAME: &str = "icloud-contacts";
+const NAME: &str = "contacts";
 
 /// Where `open` sends the browser: icloud.com's Contacts.
 const WEB: &str = "https://www.icloud.com/contacts/";
@@ -46,39 +47,16 @@ email home and a URL homepage.
 
 Reading commands fetch every contact from iCloud first; --cached reads what
 the last fetch left on this computer instead (no network). A change goes
-straight to iCloud, and so to every device.
+straight to iCloud, and so to every device. `icloud open contacts:<id>`
+opens a contact.";
 
-Output: human-readable text on a terminal, a JSON envelope
-{\"ok\":true,\"data\",\"summary\",\"meta\"?} when piped. --json forces the
-envelope, --styled text, --quiet prints only the data, --ids-only the
-contact ids, --count the number of results. Flags combine:
-ids-only > count > quiet > json > styled. A failure prints nothing on
-stdout: it is {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one
-line of stderr, or error:/hint: lines on stderr in text mode.
-
-Exit codes: 0 ok; 1 any failure (status: also when signed out, with the
-data). The error's code says what failed:
-  usage                 bad arguments, or a delete nobody could confirm
-  ambiguous             CONTACT matches several: the hint lists them
-  not_found             no such contact
-  cancelled             the question was answered no
-  sign_in_required      run icloud-session sign-in
-  session_rejected      iCloud keeps refusing the session although
-                        icloud-sessiond still holds it: sign in again
-  offline, keyring_unavailable (unlock the keyring holding the session),
-  bad_response (iCloud answered with something unreadable), http (a 5xx
-  says iCloud has trouble; a 4xx no hint), error";
-
-#[derive(Parser)]
+/// `icloud contacts`: iCloud Contacts.
+#[derive(clap::Args)]
 #[command(
-    name = "icloud-contacts",
-    version,
-    about = "iCloud Contacts from the command line.",
+    about = "iCloud Contacts: list, search, show, add, edit, delete and export contacts",
     after_help = AFTER_HELP
 )]
-struct Args {
-    #[command(flatten)]
-    out: OutputFlags,
+pub struct Cli {
     /// Keep the cache in DIR (default ~/.local/share/icloud-contacts).
     #[arg(long, global = true, value_name = "DIR")]
     data_dir: Option<PathBuf>,
@@ -92,23 +70,31 @@ struct Args {
 /// The fields `add` and `edit` set. An empty value removes the field.
 #[derive(clap::Args)]
 struct Fields {
+    /// First name ("" removes it).
     #[arg(long, value_name = "NAME")]
     first: Option<String>,
+    /// Middle name ("" removes it).
     #[arg(long, value_name = "NAME")]
     middle: Option<String>,
+    /// Last name ("" removes it).
     #[arg(long, value_name = "NAME")]
     last: Option<String>,
+    /// Nickname ("" removes it).
     #[arg(long, value_name = "NAME")]
     nickname: Option<String>,
+    /// Company ("" removes it).
     #[arg(long, value_name = "NAME")]
     company: Option<String>,
+    /// Job title ("" removes it).
     #[arg(long, value_name = "TEXT")]
     job_title: Option<String>,
+    /// Department ("" removes it).
     #[arg(long, value_name = "TEXT")]
     department: Option<String>,
     /// YYYY-MM-DD, or MM-DD without a year.
     #[arg(long, value_name = "DATE")]
     birthday: Option<String>,
+    /// Notes ("" removes them).
     #[arg(long, value_name = "TEXT")]
     notes: Option<String>,
     /// Add a phone number (repeatable).
@@ -124,68 +110,63 @@ struct Fields {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Whether iCloud is signed in, and what the cache holds (no request to iCloud).
+    /// Whether iCloud is signed in, and what the cache holds (no request to iCloud)
     ///
     /// Signed out, it prints the same data and exits 1.
-    ///
-    /// JSON: {signed_in, contacts}; contacts is how many the last fetch left
-    /// on this computer.
-    #[command(after_help = AFTER_HELP)]
     Status,
-    /// Every contact, or those matching QUERY, sorted by last name.
+    /// Every contact, or those matching QUERY, sorted by last name
     ///
     /// QUERY matches a name, nickname, company or email, or (digits only)
     /// a phone number.
-    ///
-    /// JSON: [contact], each {id, name, first, middle, last, nickname,
-    /// company, job_title, department, is_company, me, phones: [{label,
-    /// value}], emails, urls, addresses: [{label, street, city, state,
-    /// postal_code, country, country_code}], birthday, notes, has_photo}
-    #[command(after_help = AFTER_HELP)]
     List {
+        /// Only the contacts matching this (a name, nickname, company or email; digits match phone numbers).
         #[arg(value_name = "QUERY")]
         query: Option<String>,
+        /// How many contacts a page.
+        #[arg(long, short = 'n', default_value_t = 500)]
+        limit: usize,
+        #[command(flatten)]
+        paging: Paging,
     },
-    /// The contacts matching QUERY: `list QUERY` under the name an agent looks for.
-    ///
-    /// JSON: [contact], as in `list`.
-    #[command(after_help = AFTER_HELP)]
+    /// The contacts matching QUERY (a name, nickname, company or email; digits match phone numbers)
     Search {
+        /// What to look for: a name, nickname, company or email; digits match phone numbers.
         #[arg(value_name = "QUERY")]
         query: String,
+        /// How many contacts a page.
+        #[arg(long, short = 'n', default_value_t = 50)]
+        limit: usize,
+        #[command(flatten)]
+        paging: Paging,
     },
-    /// One contact, with everything it holds.
-    ///
-    /// JSON: the contact, as in `list`.
-    #[command(after_help = AFTER_HELP)]
+    /// One contact, with everything it holds
     Show {
+        /// The contact: its ID, `me`, a name or a unique part of one, an email, or a phone number.
         #[arg(value_name = "CONTACT")]
         contact: String,
     },
-    /// Add a contact.
+    /// Add a contact
     ///
     /// It needs a name, a company, a phone or an email.
-    ///
-    /// JSON: {action: "add", contact, warning?}
-    #[command(after_help = AFTER_HELP)]
     Add {
         #[command(flatten)]
         fields: Fields,
         /// Show it as a company (by --company, not a person's name).
         #[arg(long)]
         is_company: bool,
+        /// Say what would be added, and add nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
-    /// Change a contact's fields, add phones, emails and URLs, or remove them.
+    /// Change a contact's fields, add phones, emails and URLs, or remove them
     ///
     /// What it does not name stays as it is, including what this tool does
     /// not show (photo, social profiles, related names, dates). An empty
     /// value (--nickname "") removes a field. A contact another device
     /// changed meanwhile keeps that change wherever this edit did not name
     /// the same field.
-    ///
-    /// JSON: {action: "edit", contact, warning?}
-    #[command(after_help = AFTER_HELP)]
     Edit {
+        /// The contact: its ID, `me`, a name or a unique part of one, an email, or a phone number.
         #[arg(value_name = "CONTACT")]
         contact: String,
         #[command(flatten)]
@@ -199,52 +180,53 @@ enum Command {
         /// Remove a URL (repeatable).
         #[arg(long = "remove-url", value_name = "URL")]
         remove_urls: Vec<String>,
+        /// Say what would change, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
-    /// Delete a contact, on every device.
+    /// Delete a contact, on every device
     ///
     /// iCloud has no Recently Deleted for contacts (only icloud.com's Data
     /// Recovery brings an earlier address book back). Asks in text mode on a
     /// terminal (stdin and stdout); anywhere else --yes is required (a usage
     /// error, exit 1, otherwise).
-    ///
-    /// JSON: {action: "delete", contact: {id, name}, warning?}
-    #[command(after_help = AFTER_HELP)]
     Delete {
+        /// The contact: its ID, `me`, a name or a unique part of one, an email, or a phone number.
         #[arg(value_name = "CONTACT")]
         contact: String,
         /// Do not ask; required when nobody can be asked (not a terminal, or a machine output mode).
         #[arg(long, short)]
         yes: bool,
+        /// Say what would be deleted, and delete nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
-    /// Write contacts as vCard 3.0: every one, or those named.
+    /// Write contacts as vCard 3.0: every one, or those named
     ///
     /// To --output FILE, or to stdout: the vCards themselves in text mode
     /// (--styled when piped), inside the JSON otherwise. Photos are not
     /// included.
-    ///
-    /// JSON: {action: "export", count, file?, vcard?} (vcard when there is no --output)
-    #[command(after_help = AFTER_HELP)]
     Export {
+        /// The contacts to export (as for show); none: every one.
         #[arg(value_name = "CONTACT")]
         contacts: Vec<String>,
+        /// Write to this file instead of stdout.
         #[arg(long, short, value_name = "FILE")]
         output: Option<PathBuf>,
     },
-    /// Fetch every contact into this computer's cache.
-    ///
-    /// JSON: {contacts, changed}; --count prints changed.
-    #[command(after_help = AFTER_HELP)]
-    Refresh,
-    /// Open icloud.com's Contacts in the browser, for a contact by its ID.
+    /// Fetch every contact into this computer's cache (--count prints how many changed)
+    Sync {
+        /// Say what would be fetched, and fetch nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Open icloud.com's Contacts in the browser, for a contact by its ID
     ///
     /// There is no window here: the contact is one of those the last fetch
     /// left on this computer (no request to iCloud), and the desktop's
     /// browser opens icloud.com's Contacts (xdg-open). An ID not written as
     /// one is refused (usage) and one no contact has is not_found: neither
     /// opens anything. A name or a number is not taken.
-    ///
-    /// JSON: {id, url, opened: true}
-    #[command(after_help = AFTER_HELP)]
     Open {
         /// The contact's ID, as list --ids-only prints it.
         #[arg(value_name = "CONTACT_ID")]
@@ -293,17 +275,12 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-._:@+=~".contains(&b))
 }
 
-/// Runs the command line on the process arguments and returns the exit code.
-pub fn run() -> u8 {
-    let args = match output::parse::<Args>() {
-        Ok(args) => args,
-        Err(code) => return code,
-    };
-    let mode = args.out.mode();
+/// Runs `icloud contacts` with what `icloud` parsed, in `mode`, and returns the exit code.
+pub fn run(args: Cli, mode: Mode) -> u8 {
     let transport = SessionTransport::default();
     let result = (|| {
         let dir = args.data_dir.or_else(Store::default_dir).ok_or_else(no_data_dir)?;
-        let cli = Cli {
+        let cli = Ctx {
             mode,
             cached: args.cached,
             svc: Service::new(&transport, Store::new(dir)),
@@ -316,26 +293,27 @@ pub fn run() -> u8 {
     }
 }
 
-struct Cli<'a> {
+struct Ctx<'a> {
     mode: Mode,
     cached: bool,
     svc: Service<'a>,
 }
 
-impl Cli<'_> {
+impl Ctx<'_> {
     fn dispatch(&self, command: Command) -> Outcome {
         match command {
             Command::Status => self.status(),
-            Command::List { query } => self.list(query.as_deref()),
-            Command::Search { query } => self.list(Some(&query)),
+            Command::List { query, limit, paging } => self.list(query.as_deref(), limit, &paging),
+            Command::Search { query, limit, paging } => self.list(Some(&query), limit, &paging),
             Command::Show { contact } => self.show(&contact),
-            Command::Add { fields, is_company } => self.add(fields, is_company),
+            Command::Add { fields, is_company, .. } => self.add(fields, is_company),
             Command::Edit {
                 contact,
                 fields,
                 remove_phones,
                 remove_emails,
                 remove_urls,
+                dry_run: _,
             } => {
                 // Removals first: one matches a value whatever its label, so
                 // after the additions it would take away the value added
@@ -351,9 +329,9 @@ impl Cli<'_> {
                 changes.extend(self::changes(fields)?);
                 self.edit(&contact, changes)
             }
-            Command::Delete { contact, yes } => self.delete(&contact, yes),
+            Command::Delete { contact, yes, .. } => self.delete(&contact, yes),
             Command::Export { contacts, output } => self.export(&contacts, output),
-            Command::Refresh => self.refresh(),
+            Command::Sync { .. } => self.refresh(),
             Command::Open { id } => self.open(&id),
         }
     }
@@ -385,13 +363,15 @@ impl Cli<'_> {
         Ok(if status.signed_in { resp } else { resp.exit(EXIT_ERROR) })
     }
 
-    fn list(&self, query: Option<&str>) -> Outcome {
+    fn list(&self, query: Option<&str>, limit: usize, paging: &Paging) -> Outcome {
         let cache = self.fresh()?;
-        let rows: Vec<&Contact> = cache
+        let matching: Vec<&Contact> = cache
             .contacts
             .iter()
             .filter(|c| query.is_none_or(|q| c.matches(q)))
             .collect();
+        let page = paging.page(matching, limit)?;
+        let rows = &page.items;
         let data: Vec<Value> = rows.iter().map(|c| contact_json(c, cache.is_me(c))).collect();
         let ids: Vec<String> = rows.iter().map(|c| c.id().to_owned()).collect();
         let human = if rows.is_empty() {
@@ -400,9 +380,11 @@ impl Cli<'_> {
             rows.iter().map(|c| line(c)).collect::<String>()
         };
         sources::say(NAME, How::Listed, rows.iter().map(|c| source(c)));
-        Ok(Response::new(data, contacts(rows.len()))
-            .human(human.trim_end())
-            .ids(ids))
+        Ok(page.meta(
+            Response::new(data, contacts(rows.len()))
+                .human(human.trim_end())
+                .ids(ids),
+        ))
     }
 
     fn show(&self, query: &str) -> Outcome {
@@ -459,7 +441,7 @@ impl Cli<'_> {
         let name = c.display_name();
         confirm(
             self.mode,
-            "delete",
+            "icloud contacts delete",
             yes,
             &format!("Delete {name} from iCloud, on every device?"),
         )?;
@@ -515,7 +497,7 @@ impl Cli<'_> {
         let (report, _) = self.svc.sync().map_err(failed)?;
         Ok(Response::new(
             json!({ "contacts": report.contacts, "changed": report.changed }),
-            format!("Refreshed: {} changed", report.changed),
+            format!("Synced: {} changed", report.changed),
         )
         .human(format!("{} ({} changed)", contacts(report.contacts), report.changed))
         .count(report.changed))
@@ -525,12 +507,12 @@ impl Cli<'_> {
     fn open(&self, id: &str) -> Outcome {
         if !valid_id(id) {
             return Err(usage(format!("`open` takes a contact's ID, and {id:?} is not one"))
-                .hint("IDs are as `icloud-contacts list --ids-only` prints them"));
+                .hint("IDs are as `icloud contacts list --ids-only` prints them"));
         }
         if self.svc.cache().map_err(failed)?.get(id).is_none() {
             return Err(
                 CliError::new("not_found", EXIT_ERROR, format!("no contact has the ID {id}"))
-                    .hint("`icloud-contacts list` fetches the contacts and prints their IDs"),
+                    .hint("`icloud contacts list` fetches the contacts and prints their IDs"),
             );
         }
         browse(WEB)?;
@@ -708,7 +690,7 @@ fn resolve<'c>(cache: &'c Cache, query: &str) -> Result<&'c Contact, Failure> {
         [c] => Ok(c),
         [] => Err(
             CliError::new("not_found", EXIT_ERROR, format!("no contact matches \"{query}\""))
-                .hint("`icloud-contacts list QUERY` searches names, companies, emails and phone numbers"),
+                .hint("`icloud contacts search QUERY` searches names, companies, emails and phone numbers"),
         ),
         many => Err(CliError::new(
             "ambiguous",
@@ -846,8 +828,8 @@ mod tests {
 
     #[test]
     fn the_cli_definition_is_consistent() {
-        use clap::CommandFactory;
-        Args::command().debug_assert();
+        use clap::Args as _;
+        Cli::augment_args(clap::Command::new("contacts")).debug_assert();
     }
 
     /// The codes and hints are the shared ones, and every failure carries exit 1: the code tells them apart.

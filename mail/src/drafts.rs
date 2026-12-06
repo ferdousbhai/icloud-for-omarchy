@@ -15,16 +15,16 @@ use crate::sources::{self, How};
 use crate::text::{format_addresses, human_size, long_time, short_time};
 use crate::types::{Draft, DraftEdit, SendRequest};
 
-const LIST_HINT: &str = "list drafts with `icloud-mail draft list`";
+const LIST_HINT: &str = "list drafts with `icloud mail draft list`";
 
 pub fn draft(ctx: &Ctx, cmd: DraftCommand) -> Outcome {
     match cmd {
-        DraftCommand::Create(a) => create(ctx, &a),
-        DraftCommand::List => list(ctx),
+        DraftCommand::Add(a) => create(ctx, &a),
+        DraftCommand::List { limit, paging } => list(ctx, limit, &paging),
         DraftCommand::Show { id } => show(ctx, &id),
         DraftCommand::Edit(a) => edit(ctx, &a),
-        DraftCommand::Send { id } => send(ctx, &id),
-        DraftCommand::Delete { ids, yes } => delete(ctx, &ids, yes),
+        DraftCommand::Send { id, yes, dry_run } => send(ctx, &id, yes, dry_run),
+        DraftCommand::Delete { ids, yes, dry_run: _ } => delete(ctx, &ids, yes),
     }
 }
 
@@ -92,9 +92,10 @@ fn create(ctx: &Ctx, a: &DraftCreateArgs) -> Outcome {
         .ids(vec![saved.id.clone()]))
 }
 
-fn list(ctx: &Ctx) -> Outcome {
-    let drafts = ctx.mail.drafts().map_err(failure)?;
-    sources::say_drafts(How::Listed, &drafts);
+fn list(ctx: &Ctx, limit: usize, paging: &icloud_app::page::Paging) -> Outcome {
+    let page = paging.page(ctx.mail.drafts().map_err(failure)?, limit)?;
+    let drafts = &page.items;
+    sources::say_drafts(How::Listed, drafts);
     let rows: Vec<_> = drafts.iter().map(Draft::summary).collect();
     // A listing gives each draft's first words (iCloud Mail lists no more); `draft show` reads one whole.
     let data: Vec<serde_json::Value> = drafts
@@ -133,9 +134,11 @@ fn list(ctx: &Ctx) -> Outcome {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    Ok(Response::new(&data, plural(drafts.len(), "draft"))
-        .human(human)
-        .ids(drafts.iter().map(|d| d.id.clone()).collect()))
+    Ok(page.meta(
+        Response::new(&data, plural(drafts.len(), "draft"))
+            .human(human)
+            .ids(drafts.iter().map(|d| d.id.clone()).collect()),
+    ))
 }
 
 fn show(ctx: &Ctx, id: &str) -> Outcome {
@@ -200,7 +203,7 @@ fn edit(ctx: &Ctx, a: &DraftEditArgs) -> Outcome {
         let (text, _) = body(ctx, &a.body, "")?;
         if text.trim().is_empty() {
             return Err(
-                usage("the new text is empty; nothing changed").hint("to drop the draft, `icloud-mail draft delete`")
+                usage("the new text is empty; nothing changed").hint("to drop the draft, `icloud mail draft delete`")
             );
         }
         Some(text)
@@ -219,7 +222,7 @@ fn edit(ctx: &Ctx, a: &DraftEditArgs) -> Outcome {
             let has: Vec<&str> = now.attachments.iter().map(|f| f.filename.as_str()).collect();
             return Err(
                 usage(format!("the draft has no file named {name}")).hint(if has.is_empty() {
-                    "it has no files that `icloud-mail draft show` lists".to_string()
+                    "it has no files that `icloud mail draft show` lists".to_string()
                 } else {
                     format!("it has: {}", has.join(", "))
                 }),
@@ -266,13 +269,30 @@ fn edit(ctx: &Ctx, a: &DraftEditArgs) -> Outcome {
         .ids(vec![saved.id.clone()]))
 }
 
-fn send(ctx: &Ctx, id: &str) -> Outcome {
+fn send(ctx: &Ctx, id: &str, yes: bool, dry_run: bool) -> Outcome {
     let mail = &ctx.mail;
     let draft = mail.draft(id).map_err(missing("draft", id, LIST_HINT))?;
     if draft.recipients().next().is_none() {
         return Err(usage(format!("draft {id} has no recipient yet"))
-            .hint(format!("add one: `icloud-mail draft edit {id} --to <email>`")));
+            .hint(format!("add one: `icloud mail draft edit {id} --to <email>`")));
     }
+    if dry_run {
+        let summary = clean_line(&format!(
+            "Would send draft \"{}\" {}{} (dry run)",
+            draft.subject,
+            to_text(&draft),
+            with_files(draft.attachments.len())
+        ));
+        return Ok(Response::new(json!({ "dry_run": true, "draft": draft }), summary)
+            .human(show_human(&draft))
+            .ids(vec![id.to_string()]));
+    }
+    icloud_app::cli::confirm(
+        ctx.mode,
+        "sending",
+        yes,
+        &clean_line(&format!("Send draft \"{}\" {}?", draft.subject, to_text(&draft))),
+    )?;
     let mut resp = mail.send_draft(id).map_err(missing("draft", id, LIST_HINT))?;
     if resp.thread_id.is_none() {
         resp.thread_id = draft.thread_id.clone();
@@ -284,7 +304,7 @@ fn send(ctx: &Ctx, id: &str) -> Outcome {
 fn delete(ctx: &Ctx, ids: &[String], yes: bool) -> Outcome {
     icloud_app::cli::confirm(
         ctx.mode,
-        "draft delete",
+        "icloud mail draft delete",
         yes,
         &format!("Delete {}?", plural(ids.len(), "draft")),
     )?;

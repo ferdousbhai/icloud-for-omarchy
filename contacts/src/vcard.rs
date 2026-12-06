@@ -1,5 +1,5 @@
 //! Contacts as vCard 3.0 (RFC 2426), the format every address book
-//! imports: `icloud-contacts export`. Only what [`Contact`] reads is
+//! imports: `icloud contacts export`. Only what [`Contact`] reads is
 //! written; the photo is not. From Cloud Contacts 0.5.5's `vcard.rs`.
 
 use crate::model::{Contact, Field, Multi};

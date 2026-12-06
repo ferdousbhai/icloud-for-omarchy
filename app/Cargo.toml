@@ -19,6 +19,8 @@ testing = ["dep:tempfile"]
 [dependencies]
 # The workspace's session/ crate.
 icloud-session.workspace = true
+# `page::Paging`, the paging flags every `list` and `search` of `icloud` flattens in.
+clap.workspace = true
 # flock(2) on an app's data directory.
 rustix = { version = "1", features = ["fs"] }
 serde.workspace = true

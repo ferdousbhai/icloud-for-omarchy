@@ -7,9 +7,11 @@ use icloud_session::output::{self, CliError, Response};
 use serde_json::{Value, json};
 
 use crate::attach;
+use icloud_app::page::{Paging, next_meta};
+
 use crate::cli::{
-    AttachmentCommand, AttachmentKind, BodyArgs, ComposeArgs, Ctx, Folder, ListArgs, Outcome, RawArgs, ReplyArgs,
-    SearchArgs, ThreadCommand, WatchArgs, failure, not_found, other, usage,
+    AttachmentCommand, AttachmentKind, BodyArgs, ComposeArgs, Ctx, EditArgs, Folder, ListArgs, MoveTo, Outcome,
+    RawArgs, ReplyArgs, SearchArgs, WatchArgs, failure, not_found, other, usage,
 };
 use crate::error::Error;
 use crate::open::{self, Target};
@@ -34,26 +36,58 @@ pub(crate) fn missing<'a>(what: &'a str, id: &'a str, list_hint: &'a str) -> imp
     }
 }
 
-const THREAD_HINT: &str = "list threads with `icloud-mail inbox` or `icloud-mail search <words>`";
+const THREAD_HINT: &str = "list threads with `icloud mail list` or `icloud mail search <words>`";
 
-pub fn list(ctx: &Ctx, folder: Folder, a: &ListArgs) -> Outcome {
+/// One page of threads as iCloud gives it, from `before` on, and the token of the next page (`b<ms>`: iCloud
+/// Mail pages by time, so the next page is the threads with mail before the oldest of this one).
+fn thread_page(
+    ctx: &Ctx,
+    a: &ListArgs,
+    before: Option<i64>,
+    limit: u32,
+) -> Result<(Vec<crate::types::ThreadSummary>, Option<i64>), CliError> {
     let mut threads = ctx
         .mail
         .threads(&ThreadQuery {
-            folder: folder.as_str().into(),
+            folder: a.mailbox.as_str().into(),
             q: None,
-            before: a.before,
+            before,
             since: a.since,
-            limit: a.limit,
+            limit,
             unread: a.unread,
         })
         .map_err(failure)?;
     // The page as iCloud returned it decides whether there is more.
-    let full_page = threads.len() as u32 >= a.limit.max(1);
+    let full_page = threads.len() as u32 >= limit.max(1);
     let oldest = threads.last().map(|t| t.last_at);
     if a.unread {
         threads.retain(|t| t.unread);
     }
+    Ok((threads, if full_page { oldest } else { None }))
+}
+
+pub fn list(ctx: &Ctx, a: &ListArgs) -> Outcome {
+    let folder = a.mailbox;
+    let token_before = match a.paging.token('b')? {
+        Some(ms) => Some(ms.parse::<i64>().map_err(|_| {
+            usage(format!("--page-token b{ms} is not a page token of this command"))
+                .hint("pass the meta.next_page_token the same command printed, unchanged")
+        })?),
+        None => None,
+    };
+    let mut before = token_before.or(a.before);
+    let mut threads = Vec::new();
+    let want = a.paging.size(a.limit as usize);
+    // With --all, page after page (iCloud gives at most 200 at a time) up to the cap.
+    let next = loop {
+        let page = (want - threads.len()).min(200) as u32;
+        let (more, older) = thread_page(ctx, a, before, page)?;
+        threads.extend(more);
+        if !a.paging.all || threads.len() >= want || older.is_none() {
+            break older;
+        }
+        before = older;
+    };
     let where_ = match folder {
         Folder::All => "all folders",
         Folder::Sent => "Sent",
@@ -63,15 +97,11 @@ pub fn list(ctx: &Ctx, folder: Folder, a: &ListArgs) -> Outcome {
     let human = render::threads(&threads, folder == Folder::All);
     sources::say(How::Listed, &threads);
     let ids = threads.iter().map(|t| t.id.clone()).collect();
-    let mut r = Response::new(&threads, summary)
+    let r = Response::new(&threads, summary)
         .human(human)
         .ids(ids)
-        .meta("folder", folder.as_str());
-    if full_page && let Some(before) = oldest {
-        // The next page: the same command with `--before` this.
-        r = r.meta("next_before", before);
-    }
-    Ok(r)
+        .meta("mailbox", folder.as_str());
+    Ok(next_meta(r, next.map(|before| format!("b{before}")).as_deref()))
 }
 
 /// What `search` was asked, in iCloud Mail's terms, and in words for the summary.
@@ -94,7 +124,7 @@ fn search_query(a: &SearchArgs, now_ms: i64) -> Result<(SearchQuery, String), Cl
         before: a.before,
         folder: a.folder.map(|f| f.as_str().to_string()),
         attachment: a.attachment.map(AttachmentKind::kind),
-        ..SearchQuery::words(a.query.join(" ").trim(), a.limit)
+        ..SearchQuery::words(a.query.join(" ").trim(), a.paging.want(a.limit as usize)? as u32)
     };
     if let Some(range) = &q.date {
         (q.since, q.before) = search::date_range(range, now_ms).ok_or_else(|| {
@@ -138,7 +168,8 @@ fn search_query(a: &SearchArgs, now_ms: i64) -> Result<(SearchQuery, String), Cl
 pub fn search(ctx: &Ctx, a: &SearchArgs) -> Outcome {
     let (q, said) = search_query(a, now_ms())?;
     let found = ctx.mail.search(&q).map_err(failure)?;
-    let threads = found.threads;
+    let page = a.paging.page(found.threads, a.limit as usize)?;
+    let threads = page.items.clone();
     // What iCloud Mail could not do as asked is part of the answer, not a footnote to miss.
     let mut summary = format!("{} matching {said}", plural(threads.len(), "thread"));
     for note in &found.notes {
@@ -165,52 +196,71 @@ pub fn search(ctx: &Ctx, a: &SearchArgs) -> Outcome {
     if !found.notes.is_empty() {
         r = r.meta("notes", &found.notes);
     }
-    Ok(r)
+    Ok(page.meta(r))
 }
 
-pub fn thread(ctx: &Ctx, cmd: ThreadCommand) -> Outcome {
+/// `show`: a thread and its messages. Nothing is marked read.
+pub fn show(ctx: &Ctx, id: &str, html: bool) -> Outcome {
     let mail = &ctx.mail;
-    match cmd {
-        ThreadCommand::Read { id, html, mark_read } => {
-            let mut detail = mail.thread(&id).map_err(missing("thread", &id, THREAD_HINT))?;
-            if mark_read && detail.thread.unread {
-                mail.set_unread(&id, false).map_err(failure)?;
-                detail.thread.unread = false;
+    let detail = mail.thread(id).map_err(missing("thread", id, THREAD_HINT))?;
+    let t = &detail.thread;
+    sources::say(How::Read, [t]);
+    let from = t.sender().unwrap_or_default();
+    let summary = render::clean(&format!(
+        "{} · {} · {}",
+        t.subject,
+        from,
+        plural(detail.messages.len(), "message")
+    ));
+    let ids = detail.messages.iter().map(|m| m.id.clone()).collect();
+    let mut data = serde_json::to_value(&detail).unwrap_or_default();
+    if !html {
+        // Keep the envelope small for agents; --html includes the original markup.
+        for m in data["messages"].as_array_mut().into_iter().flatten() {
+            if m["text"].as_str().is_none_or(|t| t.trim().is_empty())
+                && let Some(h) = m["html"].as_str()
+            {
+                m["text"] = json!(html_to_text(h));
             }
-            let t = &detail.thread;
-            sources::say(How::Read, [t]);
-            let from = t.sender().unwrap_or_default();
-            let summary = render::clean(&format!(
-                "{} · {} · {}",
-                t.subject,
-                from,
-                plural(detail.messages.len(), "message")
-            ));
-            let ids = detail.messages.iter().map(|m| m.id.clone()).collect();
-            let mut data = serde_json::to_value(&detail).unwrap_or_default();
-            if !html {
-                // Keep the envelope small for agents; --html includes the original markup.
-                for m in data["messages"].as_array_mut().into_iter().flatten() {
-                    if m["text"].as_str().is_none_or(|t| t.trim().is_empty())
-                        && let Some(h) = m["html"].as_str()
-                    {
-                        m["text"] = json!(html_to_text(h));
-                    }
-                    m["has_html"] = json!(!m["html"].is_null());
-                    m.as_object_mut().map(|o| o.remove("html"));
-                }
-            }
-            Ok(Response::new(data, summary)
-                .human(render::thread(&detail, html))
-                .ids(ids))
+            m["has_html"] = json!(!m["html"].is_null());
+            m.as_object_mut().map(|o| o.remove("html"));
         }
-        ThreadCommand::Archive { ids } => each(&ids, "archived", |id| mail.move_thread(id, "archive")),
-        ThreadCommand::Unarchive { ids } => each(&ids, "moved to the Inbox", |id| mail.move_thread(id, "inbox")),
-        ThreadCommand::Unread { ids } => each(&ids, "marked unread", |id| mail.set_unread(id, true)),
-        ThreadCommand::Markread { ids } => each(&ids, "marked read", |id| mail.set_unread(id, false)),
-        // To iCloud Mail's Trash, where a thread can be restored for 30 days: nothing asks first.
-        ThreadCommand::Delete { ids, yes: _ } => each(&ids, "moved to the Trash", |id| mail.delete_thread(id)),
     }
+    Ok(Response::new(data, summary)
+        .human(render::thread(&detail, html))
+        .ids(ids))
+}
+
+/// `edit`: marks threads read or unread, and moves them between the Inbox and the Archive.
+pub fn edit_threads(ctx: &Ctx, a: &EditArgs) -> Outcome {
+    let mail = &ctx.mail;
+    if !a.read && !a.unread && a.mailbox.is_none() {
+        return Err(usage("nothing to change").hint("pass --read, --unread or --mailbox inbox|archive"));
+    }
+    let mut response = None;
+    if a.read || a.unread {
+        let verb = if a.read { "marked read" } else { "marked unread" };
+        response = Some(each(&a.ids, verb, |id| mail.set_unread(id, a.unread))?);
+    }
+    if let Some(to) = a.mailbox {
+        let (folder, verb) = match to {
+            MoveTo::Archive => ("archive", "archived"),
+            MoveTo::Inbox => ("inbox", "moved to the Inbox"),
+        };
+        response = Some(each(&a.ids, verb, |id| mail.move_thread(id, folder))?);
+    }
+    Ok(response.unwrap_or_else(|| Response::new(json!({ "done": [], "failed": [] }), "nothing changed")))
+}
+
+/// `delete`: to iCloud Mail's Trash, where a thread can be restored for 30 days. Asks first at a terminal.
+pub fn delete_threads(ctx: &Ctx, ids: &[String], yes: bool) -> Outcome {
+    icloud_app::cli::confirm(
+        ctx.mode,
+        "icloud mail delete",
+        yes,
+        &format!("Move {} to the Trash?", plural(ids.len(), "thread")),
+    )?;
+    each(ids, "moved to the Trash", |id| ctx.mail.delete_thread(id))
 }
 
 /// Applies an action to several threads, continuing past failures and reporting each: all failed is the first
@@ -350,8 +400,20 @@ pub(crate) fn with_attachments(n: usize) -> String {
     }
 }
 
-fn send_or_preview(ctx: &Ctx, req: SendRequest, dry_run: bool) -> Outcome {
+fn send_or_preview(ctx: &Ctx, req: SendRequest, dry_run: bool, yes: bool) -> Outcome {
     let to_text = req.to.join(", ");
+    if !dry_run {
+        icloud_app::cli::confirm(
+            ctx.mode,
+            "sending",
+            yes,
+            &format!(
+                "Send \"{}\" to {to_text}{}?",
+                req.subject,
+                with_attachments(req.attachments.len())
+            ),
+        )?;
+    }
     if dry_run {
         let summary = format!(
             "Would send \"{}\" to {to_text}{} (dry run)",
@@ -425,7 +487,7 @@ pub fn compose(ctx: &Ctx, a: &ComposeArgs) -> Outcome {
         reply_to_message_id: None,
         attachments: files,
     };
-    send_or_preview(ctx, req, a.dry_run)
+    send_or_preview(ctx, req, a.dry_run, a.yes)
 }
 
 /// Builds a reply: recipients, From address, subject and quoted text.
@@ -487,7 +549,7 @@ pub fn reply(ctx: &Ctx, a: &ReplyArgs) -> Outcome {
     };
     let mut req = reply_request(ctx, &wanted, &a.body, "the reply is empty; nothing sent")?;
     req.attachments = files;
-    send_or_preview(ctx, req, a.dry_run)
+    send_or_preview(ctx, req, a.dry_run, a.yes)
 }
 
 /// What a reply answers and how: `reply`'s arguments, and `draft create --reply-to`'s.
@@ -509,7 +571,9 @@ pub(crate) fn reply_request(ctx: &Ctx, a: &ReplyTo, text: &BodyArgs, empty: &str
     if let Some(f) = a.from
         && !own.contains(&bare_email(f))
     {
-        return Err(usage(format!("{f} is not one of your iCloud Mail addresses")).hint("see `icloud-mail addresses`"));
+        return Err(
+            usage(format!("{f} is not one of your iCloud Mail addresses")).hint("see `icloud mail address list`")
+        );
     }
     let default_from = identities.first().map(|d| d.email.as_str());
     let (mut req, quoted) = build_reply(&detail, &own, default_from, a.all, a.from)?;
@@ -531,19 +595,20 @@ pub(crate) fn reply_request(ctx: &Ctx, a: &ReplyTo, text: &BodyArgs, empty: &str
 }
 
 /// `addresses`: what the account sends from, its usual one first.
-pub fn own_addresses(ctx: &Ctx) -> Outcome {
-    let own = ctx.mail.identities().map_err(failure)?;
+pub fn own_addresses(ctx: &Ctx, limit: usize, paging: &Paging) -> Outcome {
+    let page = paging.page(ctx.mail.identities().map_err(failure)?, limit)?;
+    let own = &page.items;
     let human = own
         .iter()
         .map(|a| render::clean_line(&a.formatted()))
         .collect::<Vec<_>>()
         .join("\n");
     let ids = own.iter().map(|a| a.email.clone()).collect();
-    Ok(
-        Response::new(&own, plural(own.len(), "address").replace("addresss", "addresses"))
+    Ok(page.meta(
+        Response::new(own, plural(own.len(), "address").replace("addresss", "addresses"))
             .human(human)
             .ids(ids),
-    )
+    ))
 }
 
 // ---------- files ----------
@@ -551,7 +616,11 @@ pub fn own_addresses(ctx: &Ctx) -> Outcome {
 pub fn attachment(ctx: &Ctx, cmd: AttachmentCommand) -> Outcome {
     let mail = &ctx.mail;
     match cmd {
-        AttachmentCommand::List { thread_id } => {
+        AttachmentCommand::List {
+            thread_id,
+            limit,
+            paging,
+        } => {
             let detail = mail
                 .thread(&thread_id)
                 .map_err(missing("thread", &thread_id, THREAD_HINT))?;
@@ -560,6 +629,8 @@ pub fn attachment(ctx: &Ctx, cmd: AttachmentCommand) -> Outcome {
                 .iter()
                 .flat_map(|m| m.attachments.iter().filter(|a| !a.inline).map(move |a| (m, a)))
                 .collect();
+            let page = paging.page(atts, limit)?;
+            let atts = &page.items;
             let human = atts
                 .iter()
                 .map(|(_, a)| {
@@ -583,13 +654,13 @@ pub fn attachment(ctx: &Ctx, cmd: AttachmentCommand) -> Outcome {
                 .iter()
                 .map(|(m, a)| json!({ "message_id": m.id, "attachment": a }))
                 .collect();
-            Ok(Response::new(data, summary).human(human).ids(ids))
+            Ok(page.meta(Response::new(data, summary).human(human).ids(ids)))
         }
-        AttachmentCommand::Save { id, output } => {
+        AttachmentCommand::Export { id, output } => {
             let dl = mail.download_attachment(&id).map_err(missing(
                 "attachment",
                 &id,
-                "list them with `icloud-mail attachment list <thread-id>`",
+                "list them with `icloud mail attachment list <thread-id>`",
             ))?;
             let name = safe_attachment_name(dl.filename.as_deref(), &id);
             let size = dl.bytes.len();
@@ -652,7 +723,7 @@ pub fn raw(ctx: &Ctx, a: &RawArgs) -> Outcome {
     let bytes = ctx.mail.raw_message(&a.id).map_err(missing(
         "raw message",
         &a.id,
-        "message IDs (t…/m…) are in `icloud-mail thread read <id> --json`",
+        "message IDs (t…/m…) are in `icloud mail show <id> --json`",
     ))?;
     match &a.output {
         Some(p) if p.as_os_str() != "-" => {
@@ -669,7 +740,7 @@ pub fn raw(ctx: &Ctx, a: &RawArgs) -> Outcome {
             "raw mail is exactly what the sender wrote, escape sequences included, so it isn't printed to a terminal",
         )
         .hint(format!(
-            "redirect it (`icloud-mail raw {id} > message.eml`), save it with `-o message.eml`, or force it with `-o -`",
+            "redirect it (`icloud mail export {id} > message.eml`), save it with `-o message.eml`, or force it with `-o -`",
             id = a.id
         ))),
         _ => {
@@ -701,7 +772,7 @@ fn xdg_open(url: &str) -> Result<(), CliError> {
 pub fn open(id: &str) -> Outcome {
     let target = Target::parse(id).ok_or_else(|| {
         usage(format!("{id} is not a thread's or a draft's ID"))
-            .hint("IDs are what `icloud-mail inbox`, `search` and `draft list` print: t…, or draft:…")
+            .hint("IDs are what `icloud mail list`, `search` and `draft list` print: t…, or draft:…")
     })?;
     xdg_open(open::URL)?;
     let what = match target {
@@ -904,6 +975,7 @@ mod tests {
             folder: None,
             attachment: Some(AttachmentKind::Pdfs),
             limit: 25,
+            paging: Paging::default(),
         };
         let (q, said) = search_query(&args(Some(" bob "), Some("last_7_days")), 1_800_000_000_000).unwrap();
         assert_eq!(said, "\"lake photos\", from \"bob\", date last_7_days, attachment pdfs");

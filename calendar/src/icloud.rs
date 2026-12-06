@@ -75,7 +75,7 @@ fn unreadable(what: impl AsRef<str>) -> Error {
 /// Why a repeating event is not changed or deleted here.
 fn repeating(action: &str) -> Error {
     Error::ReadOnly(format!(
-        "this is a repeating event, which icloud-calendar can't {action} yet: icloud.com's way of changing a whole series isn't established; use the Calendar app or icloud.com"
+        "this is a repeating event, which `icloud calendar` can't {action} yet: icloud.com's way of changing a whole series isn't established; use the Calendar app or icloud.com"
     ))
 }
 
@@ -379,7 +379,7 @@ impl ICloud {
             .collections()?
             .into_iter()
             .find(|c| c["guid"] == json!(pguid))
-            .ok_or_else(|| Error::NotFound(format!("no calendar {pguid} (see `icloud-calendar calendars`)")))?;
+            .ok_or_else(|| Error::NotFound(format!("no calendar {pguid} (see `icloud calendar calendar list`)")))?;
         if c["readOnly"] == json!(true) {
             return Err(Error::ReadOnly(format!(
                 "the calendar {} is read-only",
@@ -578,7 +578,7 @@ impl ICloud {
         let pguid = event.calendar_id.as_str();
         if pguid.trim().is_empty() || pguid.contains('/') || pguid == "." || pguid == ".." {
             return Err(Error::usage(format!(
-                "{pguid:?} isn't a calendar's ID (see `icloud-calendar calendars`)"
+                "{pguid:?} isn't a calendar's ID (see `icloud calendar calendar list`)"
             )));
         }
         let ctag = self.ctag(pguid)?;

@@ -5,11 +5,12 @@
 use std::io::Write;
 
 use chrono::{DateTime, Utc};
-use clap::{Args as ClapArgs, Parser, Subcommand};
+use clap::{Args as ClapArgs, Subcommand, ValueEnum};
 use icloud_app::cli::{confirm, other, usage, warning};
+use icloud_app::page::Paging;
 use icloud_app::sources::{self, How, Item};
 use icloud_session::cli::EXIT_ERROR;
-use icloud_session::output::{self, CliError, Mode, OutputFlags, Response, SERVICE_TROUBLE_HINT};
+use icloud_session::output::{self, CliError, Mode, Response, SERVICE_TROUBLE_HINT};
 use serde_json::json;
 
 use crate::error::Error;
@@ -19,114 +20,96 @@ use crate::{ids, render, time, watch};
 
 const AFTER_HELP: &str = "\
 Events are read from and written to iCloud at once, through the sign-in
-icloud-session keeps for every iCloud tool: nothing is kept on this
-computer, and there is no account to link.
+`icloud auth` keeps for every app: nothing is kept on this computer, and
+there is no account to link.
 
-IDs: a calendar's is the one `calendars` prints, an event's is
-<calendar>/<event>, as the listings print it. A repeating event is listed
-as its occurrences, each with an ID of its own that ends in ~<when it
-starts>; it is only read here (event edit and event delete refuse it:
+IDs: a calendar's is the one `icloud calendar calendar list` prints, an
+event's is <calendar>/<event>, as the listings print it. A repeating event
+is listed as its occurrences, each with an ID of its own that ends in
+~<when it starts>; it is only read here (edit and delete refuse it:
 read_only). Dates are YYYY-MM-DD, today, tomorrow, yesterday, +N or -N
 (days from today); a time is a date and HH:MM (\"2026-10-09 14:00\",
 \"tomorrow 09:30\"), HH:MM alone (today) or RFC 3339. Clock times are this
 computer's (TZ, else the system's time zone); an event keeps its own zone
-in iCloud.
+in iCloud. `icloud open calendar:<id>` opens an event.";
 
-Output: human-readable text on a terminal, a JSON envelope
-{\"ok\":true,\"data\",\"summary\",\"meta\"?} when piped. --json forces the
-envelope, --styled text, --quiet prints only the data, --ids-only the ids
-(calendars: the calendars'; agenda, today, week, search, event show, add,
-edit, delete and open: the events'), --count the number of results
-(calendars or events listed; 1 for one event). Flags combine:
-ids-only > count > quiet > json > styled. watch prints JSON lines and no
-envelope, whatever the mode. A failure prints nothing on stdout: it is
-{\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
-stderr, or error:/hint: lines on stderr in text mode.
-
-Exit codes: 0 ok; 1 any failure. The error's code says what failed:
-  usage                 bad arguments: a date that is none, an end before
-                        its start, an ID not written as one, a delete
-                        without --yes where nobody can be asked
-  sign_in_required      run icloud-session sign-in
-  session_rejected      iCloud keeps refusing the session although
-                        icloud-sessiond still holds it: sign in again
-  not_found             no such event or calendar (deleted elsewhere?)
-  read_only             a repeating event, or a calendar that takes no
-                        events (Birthdays, a subscription)
-  conflict              the event changed elsewhere while it was being
-                        saved: read it again and retry
-  cancelled             event delete was not confirmed
-  offline, network, session_service (icloud-sessiond unreachable),
-  keyring_unavailable (unlock the keyring holding the session),
-  bad_response (iCloud answered with something unreadable), http (a 5xx
-  says iCloud has trouble; a 4xx no hint), error";
-
-#[derive(Parser)]
+/// `icloud calendar`: iCloud Calendar.
+#[derive(ClapArgs)]
 #[command(
-    name = "icloud-calendar",
-    version,
-    about = "iCloud Calendar from the command line: calendars, events, search, and what is coming up.",
+    about = "iCloud Calendar: events, search, and what is coming up",
+    long_about = "iCloud Calendar: events, search, and what is coming up. An event is the main thing; the calendars are a noun of their own.",
     after_help = AFTER_HELP
 )]
-struct Args {
-    #[command(flatten)]
-    out: OutputFlags,
+pub struct Cli {
     #[command(subcommand)]
     command: Command,
 }
 
+/// The ranges `list --range` names.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum Span {
+    /// Today
+    Today,
+    /// Tomorrow
+    Tomorrow,
+    /// The week (Monday to Sunday) --from falls in
+    Week,
+    /// --days days from --from (the default)
+    Days,
+}
+
 #[derive(Subcommand)]
 enum Command {
-    /// List the calendars.
+    /// Events in start order: today and the next 6 days, a day, a week, or any days
     ///
-    /// JSON: [{id, name, color?, writable}]
-    #[command(after_help = AFTER_HELP)]
-    Calendars,
-    /// Events from a day on (default: today and the next 6 days).
-    ///
-    /// JSON: [{id, calendar_id, calendar, color?, title, start, end, all_day, location?, notes?, recurring}],
-    /// in start order. start and end are RFC 3339 in this computer's time zone, or dates (YYYY-MM-DD, the end
-    /// exclusive) for an all-day event.
-    #[command(after_help = AFTER_HELP)]
-    Agenda(AgendaArgs),
-    /// Today's events.
-    ///
-    /// JSON: as agenda.
-    #[command(after_help = AFTER_HELP)]
-    Today,
-    /// The events of the week (Monday to Sunday) a day falls in.
-    ///
-    /// JSON: as agenda.
-    #[command(after_help = AFTER_HELP)]
-    Week {
-        /// Any day of the week (YYYY-MM-DD, today, tomorrow, +N); default today.
-        date: Option<String>,
-    },
-    /// Find events by the words in their title, location or notes.
+    /// Examples:
+    ///   icloud calendar list
+    ///   icloud calendar list --range today
+    ///   icloud calendar list --range week --from 2026-10-12
+    ///   icloud calendar list --from tomorrow --days 3
+    #[command(verbatim_doc_comment)]
+    List(ListArgs),
+    /// Find events by the words in their title, location or notes
     ///
     /// Every word given must be in the event's title, location or notes, whatever its case (no words: every
     /// event); a part of a word finds it too (`dent` finds "Dentist"). It looks from one year back to one year
     /// ahead unless --since or --before says otherwise, and shows what is still ahead first, the soonest first,
     /// then the past, the latest first.
     ///
-    /// JSON: as agenda, in that order.
-    #[command(
-        after_help = "EXAMPLES:\n  icloud-calendar search dentist\n  icloud-calendar search lunch sam --since 2026-01-01 --before 2026-07-01\n  icloud-calendar search --calendar Work --since today --limit 50\n  icloud-calendar search standup --ids-only"
-    )]
+    /// Examples:
+    ///   icloud calendar search dentist
+    ///   icloud calendar search lunch sam --since 2026-01-01 --before 2026-07-01
+    ///   icloud calendar search --calendar Work --since today --limit 50
+    #[command(verbatim_doc_comment)]
     Search(SearchArgs),
-    /// Show one event in full, or add, change or delete one.
-    #[command(subcommand)]
-    Event(EventCommand),
-    /// Print one JSON object a line as each event reaches its lead time, until stopped.
+    /// Show one event in full: its calendar, times, repeat rule, location, notes, attendees and their answers, alarms and link
+    ///
+    /// By the ID a listing printed for it. The ID of one occurrence of a repeating event shows that occurrence's
+    /// own times, with the series' rule.
+    Show {
+        /// The event's ID, as the listings print it.
+        id: String,
+    },
+    /// Add an event. A date alone (2026-10-09) makes it all-day; a time (2026-10-09 14:00) makes it timed
+    Add(EventAddArgs),
+    /// Change an event; only the options given change. A repeating event can't be changed here
+    Edit(EventEditArgs),
+    /// Delete an event. A repeating event can't be deleted here
+    Delete {
+        /// The event's ID, as the listings print it.
+        id: String,
+        /// Delete without asking (required where nobody can be asked).
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Say what would be deleted, and delete nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Print one JSON object a line as each event reaches its lead time, until stopped
     ///
     /// For a program that reads a pipe: stays running and prints a line for each timed event as it comes within
     /// --minutes-before minutes of its start. It only reads, shows no notification and saves nothing. All-day
     /// events are not printed, and neither is an event that has started.
-    ///
-    /// Each line (JSONL, no envelope): {source: "calendar", id, at (Unix ms, when the lead was reached), from
-    /// (the calendar), title, text, event (the event's ID), start, end (RFC 3339, UTC), location?,
-    /// minutes_before}
-    #[command(after_help = AFTER_HELP)]
     Watch {
         /// Also print leads reached since this time, in Unix milliseconds, for events that have not started (a day back at most).
         #[arg(long, value_name = "UNIX_MS")]
@@ -141,38 +124,56 @@ enum Command {
         #[arg(long, value_name = "MINUTES", value_delimiter = ',', default_values_t = [watch::DEFAULT_LEAD])]
         minutes_before: Vec<u32>,
     },
-    /// Open iCloud Calendar on the web, for an event.
+    /// Open iCloud Calendar on the web, for an event
     ///
     /// Takes an event's ID, as the listings print it (an occurrence of a repeating event included), and opens
-    /// https://www.icloud.com/calendar/ in the desktop's browser (xdg-open): this tool has no window, and
+    /// https://www.icloud.com/calendar/ in the desktop's browser (xdg-open): there is no window, and
     /// icloud.com has no address for one event. Anything that is not written as an event's ID is a usage error,
     /// and opens nothing.
-    ///
-    /// JSON: {id, url, opened: true}
-    #[command(
-        after_help = "EXAMPLES:\n  icloud-calendar open home/1F2E3D4C-0000-4000-8000-000000000000\n  icloud-calendar open \"$(icloud-calendar search dentist --limit 1 --ids-only)\""
-    )]
     Open {
-        /// The event's ID, as `search`, `agenda`, `today` and `week` print it.
+        /// The event's ID, as `list` and `search` print it.
         id: String,
+    },
+    /// The calendars themselves
+    #[command(subcommand)]
+    Calendar(CalendarCommand),
+}
+
+#[derive(Subcommand)]
+enum CalendarCommand {
+    /// List the calendars
+    List {
+        /// How many calendars a page.
+        #[arg(long, short = 'n', default_value_t = 100)]
+        limit: usize,
+        #[command(flatten)]
+        paging: Paging,
     },
 }
 
 #[derive(ClapArgs)]
-struct AgendaArgs {
-    /// First day (YYYY-MM-DD, today, tomorrow, +N, -N).
+struct ListArgs {
+    /// Which days: today, tomorrow, the week of --from, or --days days from --from
+    #[arg(long, value_enum, default_value_t = Span::Days)]
+    range: Span,
+    /// First day, or a day of the week (YYYY-MM-DD, today, tomorrow, +N, -N).
     #[arg(long, default_value = "today", allow_hyphen_values = true)]
     from: String,
-    /// How many days, 1 to 366.
+    /// How many days, 1 to 366 (with --range days).
     #[arg(long, default_value_t = 7)]
     days: u32,
+    /// How many events a page.
+    #[arg(long, short = 'n', default_value_t = 200)]
+    limit: usize,
+    #[command(flatten)]
+    paging: Paging,
 }
 
 #[derive(ClapArgs)]
 struct SearchArgs {
     /// Words that must all be in the title, the location or the notes.
     words: Vec<String>,
-    /// Only this calendar: its ID or its name (see `icloud-calendar calendars`).
+    /// Only this calendar: its ID or its name (see `icloud calendar calendar list`).
     #[arg(long)]
     calendar: Option<String>,
     /// First day looked at (YYYY-MM-DD, today, tomorrow, +N, -N); default one year back.
@@ -181,55 +182,19 @@ struct SearchArgs {
     /// The day after the last one looked at, in the same form; default one year ahead.
     #[arg(long, allow_hyphen_values = true)]
     before: Option<String>,
-    /// How many events to show at most, 1 to 500.
-    #[arg(long, default_value_t = 20)]
+    /// How many events a page, 1 to 500.
+    #[arg(long, short = 'n', default_value_t = 20)]
     limit: usize,
-}
-
-#[derive(Subcommand)]
-enum EventCommand {
-    /// Show one event in full: its calendar, times, repeat rule, location, notes, attendees and their answers, alarms and link.
-    ///
-    /// By the ID a listing printed for it. The ID of one occurrence of a repeating event shows that occurrence's
-    /// own times, with the series' rule.
-    ///
-    /// JSON: what agenda gives of it, and {repeat?, attendees: [{name?, email?, answer, organizer}],
-    /// alarms: [{minutes_before, how?}], link?}
-    #[command(
-        after_help = "EXAMPLES:\n  icloud-calendar event show home/1F2E3D4C-0000-4000-8000-000000000000\n  icloud-calendar event show \"$(icloud-calendar search dentist --limit 1 --ids-only)\" --json"
-    )]
-    Show {
-        /// The event's ID, as the listings print it.
-        id: String,
-    },
-    /// Add an event. A date alone (2026-10-09) makes it all-day; a time (2026-10-09 14:00) makes it timed.
-    ///
-    /// JSON: {id}
-    #[command(after_help = AFTER_HELP)]
-    Add(EventAddArgs),
-    /// Change an event; only the options given change. A repeating event can't be changed here.
-    ///
-    /// JSON: {id}
-    #[command(after_help = AFTER_HELP)]
-    Edit(EventEditArgs),
-    /// Delete an event. A repeating event can't be deleted here.
-    ///
-    /// JSON: {id}
-    #[command(after_help = AFTER_HELP)]
-    Delete {
-        /// The event's ID, as the listings print it.
-        id: String,
-        /// Delete without asking.
-        #[arg(long)]
-        yes: bool,
-    },
+    #[command(flatten)]
+    paging: Paging,
 }
 
 #[derive(ClapArgs)]
 struct EventAddArgs {
-    /// The calendar's ID (see `icloud-calendar calendars`).
+    /// The calendar's ID (see `icloud calendar calendar list`).
     #[arg(long)]
     calendar: String,
+    /// The event's title.
     #[arg(long)]
     title: String,
     /// Start: 2026-10-09 14:00, tomorrow 09:30, 14:00 (today), or a date for all-day.
@@ -241,21 +206,28 @@ struct EventAddArgs {
     /// Length instead of an end: 30m, 1h30m, 2d.
     #[arg(long)]
     length: Option<String>,
+    /// Where it is.
     #[arg(long)]
     location: Option<String>,
+    /// Its notes.
     #[arg(long)]
     notes: Option<String>,
+    /// Say what would be added, and add nothing.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(ClapArgs)]
 struct EventEditArgs {
     /// The event's ID, as the listings print it.
     id: String,
+    /// New title.
     #[arg(long)]
     title: Option<String>,
     /// New start (keeps the length unless --end is given).
     #[arg(long)]
     start: Option<String>,
+    /// New end, in the same form.
     #[arg(long)]
     end: Option<String>,
     /// New location ("" clears it).
@@ -264,10 +236,13 @@ struct EventEditArgs {
     /// New notes ("" clears them).
     #[arg(long)]
     notes: Option<String>,
+    /// Say what would change, and change nothing.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 /// The command's own name: what its lines of `GHOST_SOURCES` say.
-const NAME: &str = "icloud-calendar";
+const NAME: &str = "calendar";
 
 /// What `open` opens: iCloud Calendar on the web, which has no address for one event.
 const WEB: &str = "https://www.icloud.com/calendar/";
@@ -314,62 +289,33 @@ fn today() -> chrono::NaiveDate {
     chrono::Local::now().date_naive()
 }
 
-/// Runs the command line on the process arguments and returns the exit code.
-pub fn run() -> u8 {
-    let args = match output::parse::<Args>() {
-        Ok(args) => args,
-        Err(code) => return code,
-    };
-    let mode = args.out.mode();
-    let cli = Cli {
+/// Runs `icloud calendar` with what `icloud` parsed, in `mode`, and returns the exit code.
+pub fn run(cli: Cli, mode: Mode) -> u8 {
+    let ctx = Ctx {
         mode,
         icloud: ICloud::default(),
     };
-    match cli.dispatch(args.command) {
+    match ctx.dispatch(cli.command) {
         Ok(resp) => resp.print(mode),
         Err(e) => e.report(mode),
     }
 }
 
-struct Cli {
+struct Ctx {
     mode: Mode,
     icloud: ICloud,
 }
 
-impl Cli {
+impl Ctx {
     fn dispatch(&self, command: Command) -> Outcome {
         match command {
-            Command::Calendars => self.calendars(),
-            Command::Agenda(a) => {
-                if !(1..=366).contains(&a.days) {
-                    return Err(usage(format!("--days must be 1 to 366, not {}", a.days)));
-                }
-                let from = time::parse_date(&a.from, today()).map_err(failure)?;
-                let range = Range::days(from, a.days).map_err(failure)?;
-                self.agenda(range, format!("{} days from {from}", a.days))
-            }
-            Command::Today => {
-                let range = Range::days(today(), 1).map_err(failure)?;
-                self.agenda(range, format!("today, {}", today()))
-            }
-            Command::Week { date } => {
-                let day = match date {
-                    Some(d) => time::parse_date(&d, today()).map_err(failure)?,
-                    None => today(),
-                };
-                let monday = day
-                    .checked_sub_days(chrono::Days::new(u64::from(
-                        chrono::Datelike::weekday(&day).num_days_from_monday(),
-                    )))
-                    .ok_or_else(|| usage(format!("the week of {day} is out of range")))?;
-                let range = Range::days(monday, 7).map_err(failure)?;
-                self.agenda(range, format!("the week of {monday}"))
-            }
+            Command::Calendar(CalendarCommand::List { limit, paging }) => self.calendars(limit, &paging),
+            Command::List(a) => self.list(a),
             Command::Search(a) => self.search(a),
-            Command::Event(EventCommand::Show { id }) => self.show(&id),
-            Command::Event(EventCommand::Add(a)) => self.add(a),
-            Command::Event(EventCommand::Edit(a)) => self.edit(a),
-            Command::Event(EventCommand::Delete { id, yes }) => self.delete(&id, yes),
+            Command::Show { id } => self.show(&id),
+            Command::Add(a) => self.add(a),
+            Command::Edit(a) => self.edit(a),
+            Command::Delete { id, yes, dry_run: _ } => self.delete(&id, yes),
             Command::Watch {
                 since,
                 interval,
@@ -380,6 +326,42 @@ impl Cli {
         }
     }
 
+    /// `list`: the days `--range` names.
+    fn list(&self, a: ListArgs) -> Outcome {
+        let from = time::parse_date(&a.from, today()).map_err(failure)?;
+        let (range, what) = match a.range {
+            Span::Today => (Range::days(today(), 1), format!("today, {}", today())),
+            Span::Tomorrow => {
+                let tomorrow = today().succ_opt().ok_or_else(|| usage("tomorrow is out of range"))?;
+                (Range::days(tomorrow, 1), format!("tomorrow, {tomorrow}"))
+            }
+            Span::Week => {
+                let monday = from
+                    .checked_sub_days(chrono::Days::new(u64::from(
+                        chrono::Datelike::weekday(&from).num_days_from_monday(),
+                    )))
+                    .ok_or_else(|| usage(format!("the week of {from} is out of range")))?;
+                (Range::days(monday, 7), format!("the week of {monday}"))
+            }
+            Span::Days => {
+                if !(1..=366).contains(&a.days) {
+                    return Err(usage(format!("--days must be 1 to 366, not {}", a.days)));
+                }
+                (Range::days(from, a.days), format!("{} days from {from}", a.days))
+            }
+        };
+        let range = range.map_err(failure)?;
+        let events = self.icloud.events(&range).map_err(failure)?;
+        let page = a.paging.page(events, a.limit)?;
+        let events = &page.items;
+        self.say(How::Listed, events);
+        Ok(page.meta(
+            Response::new(events, format!("{} events in {what}", events.len()))
+                .human(render::agenda(events, &range).trim_end())
+                .ids(events.iter().map(|e| e.id.clone()).collect()),
+        ))
+    }
+
     /// Says the events a command showed, unless only their number is printed, which shows none of them.
     fn say(&self, how: How, events: &[Event]) {
         if self.mode != Mode::Count {
@@ -387,19 +369,14 @@ impl Cli {
         }
     }
 
-    fn calendars(&self) -> Outcome {
-        let list = self.icloud.calendars().map_err(failure)?;
-        Ok(Response::new(&list, format!("{} calendars", list.len()))
-            .human(render::calendars(&list).trim_end())
-            .ids(list.iter().map(|c| c.id.clone()).collect()))
-    }
-
-    fn agenda(&self, range: Range, what: String) -> Outcome {
-        let events = self.icloud.events(&range).map_err(failure)?;
-        self.say(How::Listed, &events);
-        Ok(Response::new(&events, format!("{} events in {what}", events.len()))
-            .human(render::agenda(&events, &range).trim_end())
-            .ids(events.iter().map(|e| e.id.clone()).collect()))
+    fn calendars(&self, limit: usize, paging: &Paging) -> Outcome {
+        let page = paging.page(self.icloud.calendars().map_err(failure)?, limit)?;
+        let list = &page.items;
+        Ok(page.meta(
+            Response::new(list, format!("{} calendars", list.len()))
+                .human(render::calendars(list).trim_end())
+                .ids(list.iter().map(|c| c.id.clone()).collect()),
+        ))
     }
 
     fn search(&self, a: SearchArgs) -> Outcome {
@@ -452,7 +429,7 @@ impl Cli {
                     .collect();
                 if ids.is_empty() {
                     return Err(failure(Error::NotFound(format!(
-                        "no calendar \"{wanted}\" (see `icloud-calendar calendars`)"
+                        "no calendar \"{wanted}\" (see `icloud calendar calendar list`)"
                     ))));
                 }
                 Some(ids)
@@ -462,7 +439,8 @@ impl Cli {
         events.retain(|e| e.has_words(&words) && calendars.as_ref().is_none_or(|ids| ids.contains(&e.calendar_id)));
         soonest_first(&mut events, Utc::now());
         let found = events.len();
-        events.truncate(a.limit);
+        let page = a.paging.page(events, a.limit)?;
+        let events = page.items.clone();
         let mut summary = if found > events.len() {
             format!("the first {} of {found} events", events.len())
         } else {
@@ -480,9 +458,11 @@ impl Cli {
         }
         self.say(How::Listed, &events);
         let human = format!("{}{summary}", render::found(&events));
-        Ok(Response::new(&events, summary)
-            .human(human)
-            .ids(events.iter().map(|e| e.id.clone()).collect()))
+        Ok(page.meta(
+            Response::new(&events, summary)
+                .human(human)
+                .ids(events.iter().map(|e| e.id.clone()).collect()),
+        ))
     }
 
     fn show(&self, id: &str) -> Outcome {
@@ -555,7 +535,12 @@ impl Cli {
     fn delete(&self, id: &str, yes: bool) -> Outcome {
         // What is no event's ID, and an occurrence of a repeating event, are refused before anyone is asked.
         self.icloud.event_ref(id, "delete").map_err(failure)?;
-        confirm(self.mode, "event delete", yes, "Delete this event from iCloud?")?;
+        confirm(
+            self.mode,
+            "icloud calendar delete",
+            yes,
+            "Delete this event from iCloud?",
+        )?;
         self.icloud.delete(id).map_err(failure)?;
         Ok(Response::new(json!({ "id": id }), format!("deleted {id}")).ids(vec![id.to_string()]))
     }
@@ -622,7 +607,7 @@ fn xdg_open(url: &str) -> Result<(), CliError> {
 fn open(id: &str, opener: impl FnOnce(&str) -> Result<(), CliError>) -> Outcome {
     if !ids::is_event_id(id) {
         return Err(usage(format!("`open` takes an event's ID, and {id:?} is not one"))
-            .hint("event IDs are <calendar>/<event>, as `icloud-calendar search --ids-only` prints them"));
+            .hint("event IDs are <calendar>/<event>, as `icloud calendar search --ids-only` prints them"));
     }
     opener(WEB)?;
     Ok(
@@ -638,8 +623,8 @@ mod tests {
 
     #[test]
     fn the_arguments_are_well_formed() {
-        use clap::CommandFactory;
-        Args::command().debug_assert();
+        use clap::Args as _;
+        Cli::augment_args(clap::Command::new("calendar")).debug_assert();
     }
 
     #[test]

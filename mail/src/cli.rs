@@ -1,99 +1,58 @@
-//! The command line: the arguments, and each command's run. From cloud-mail v0.9.0
-//! `crates/cloudmail/src/cli.rs` and `main.rs`; the commands themselves are in [`crate::mail`] and
-//! [`crate::drafts`].
+//! The command line: the arguments, and each command's run, as `icloud mail` (the one `icloud` command mounts
+//! [`Cli`] and calls [`run`]). From cloud-mail v0.9.0 `crates/cloudmail/src/cli.rs` and `main.rs`; the commands
+//! themselves are in [`crate::mail`] and [`crate::drafts`].
 //!
 //! Output follows the shared product contract ([`icloud_session::output`]): text on a terminal, the JSON
 //! envelope when piped, `--json`/`--styled`/`--quiet`/`--ids-only`/`--count` to choose. A failure in a machine
 //! mode is `{"ok":false,"error":{"code","message","hint"?}}` on one line of stderr; stdout holds only results.
-//! Exit codes are 0 and 1: the error's `code` says what failed.
+//! Exit codes are 0 and 1: the error's `code` says what failed. The grammar (verbs, paging, `--dry-run`,
+//! `--yes`) is docs/CLI.md's; each command's output shape is its record in `cli/src/records/mail.rs`.
 
 use std::path::PathBuf;
 
-use clap::{Args as ClapArgs, Parser, Subcommand, ValueEnum};
+use clap::{Args as ClapArgs, Subcommand, ValueEnum};
+use icloud_app::page::Paging;
 use icloud_session::cli::EXIT_ERROR;
-use icloud_session::output::{self, CliError, Mode, OutputFlags, Response};
+use icloud_session::output::{self, CliError, Mode, Response};
 
 use crate::error::Error;
 use crate::service::Mail;
 use crate::{drafts, mail, search};
 
 const AFTER_HELP: &str = "\
-IDs: a thread is t…, a message t…/m… (in `thread read`), an attachment a…,
-a draft draft:<number>. They are what the commands print; a changed draft
-gets a new ID, which `draft edit` prints.
+IDs: a thread is t…, a message t…/m… (in `icloud mail show`), an attachment
+a…, a draft draft:<number>. They are what the commands print; a changed
+draft gets a new ID, which `icloud mail draft edit` prints. `icloud open
+mail:<id>` opens any of them.
 
-Sending: compose, reply and draft send send mail at once, without asking.
-Write a draft (draft create) unless the person asked for it to be sent.
+Sending: send, reply and draft send ask first at a terminal and need --yes
+anywhere else, as a delete does. Write a draft (icloud mail draft add)
+unless the person asked for the message to be sent.
 
 Nothing is kept on this computer: every command asks iCloud. A file being
-attached passes through a private temporary file, removed at once.
+attached passes through a private temporary file, removed at once.";
 
-Output: human-readable text on a terminal, a JSON envelope
-{\"ok\":true,\"data\",\"summary\",\"meta\"?} when piped. --json forces the
-envelope, --styled text, --quiet prints only the data, --ids-only the ids
-(threads' for the lists and search, messages' for thread read,
-attachments' for attachment list, drafts' for the draft commands, addresses
-for addresses), --count the number of results. Flags combine:
-ids-only > count > quiet > json > styled. A failure prints nothing on
-stdout: it is {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one
-line of stderr, or error:/hint: lines on stderr in text mode. watch prints
-one JSON object a line instead, and attachment save -o - and raw the bytes.
-
-Exit codes: 0 ok; 1 any failure, or a command given several IDs that
-failed for some of them (the data says which: failed). The error's code
-says what failed:
-  usage                 bad arguments, an ID of the wrong kind, an address
-                        that is not yours, a draft iCloud Mail must change
-  sign_in_required      run icloud-session sign-in
-  session_rejected      iCloud keeps refusing the session although
-                        icloud-sessiond still holds it: sign in again
-  not_found             the thread, message, draft or attachment is gone
-  cancelled             the question was answered no
-  offline, network, session_service (icloud-sessiond unreachable),
-  keyring_unavailable (unlock the keyring holding the session),
-  bad_response (iCloud answered with something unreadable), http (iCloud
-  refused the request: a 5xx says it has trouble), io, error";
-
-#[derive(Parser)]
+/// `icloud mail`: iCloud Mail.
+#[derive(ClapArgs)]
 #[command(
-    name = "icloud-mail",
-    version,
-    about = "iCloud Mail from the command line: read, search, reply, draft and send.",
+    about = "iCloud Mail: read, search, reply, draft and send",
+    long_about = "iCloud Mail: read, search, reply, draft and send. A thread is the main thing; drafts, attachments and your addresses are nouns of their own.",
     after_help = AFTER_HELP
 )]
-struct Args {
-    #[command(flatten)]
-    out: OutputFlags,
+pub struct Cli {
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// List threads in the Inbox, newest first
-    ///
-    /// JSON: [{id, subject, folder, snippet, from: {name, email} | null, to_address: null, message_count,
-    /// unread, has_attachments, last_at (Unix ms)}]; meta: {folder, next_before?} (next_before: pass it as
-    /// --before for the next page).
+    /// List threads in a mailbox, newest first
     ///
     /// Examples:
-    ///   icloud-mail inbox
-    ///   icloud-mail inbox --unread --limit 10
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
-    Inbox(ListArgs),
-    /// List archived threads
-    ///
-    /// JSON and flags as inbox.
-    #[command(after_help = AFTER_HELP)]
-    Archive(ListArgs),
-    /// List threads of sent mail
-    ///
-    /// JSON and flags as inbox.
-    #[command(after_help = AFTER_HELP)]
-    Sent(ListArgs),
-    /// List threads in any mailbox, or in all three
-    #[command(subcommand)]
-    Threads(ThreadsCommand),
+    ///   icloud mail list
+    ///   icloud mail list --mailbox archive --unread --limit 10
+    #[command(verbatim_doc_comment)]
+    List(ListArgs),
     /// Search the Inbox, the Archive and Sent, by words and refinements
     ///
     /// iCloud Mail finds one text in one field a request, so each of the words, --from, --to, --subject and
@@ -101,72 +60,82 @@ enum Command {
     /// what its words find. --from finds whole names and addresses, not parts of one, and the words of
     /// --exact are found in any order (the summary and meta.notes say so).
     ///
-    /// JSON: threads as inbox gives them; meta: {query, refinements?: {from, to, subject, exact, any, none,
-    /// date_since, date_before, in, attachment}, notes?: [text]}.
+    /// Examples:
+    ///   icloud mail search ferry tickets
+    ///   icloud mail search --from ann@example.com --date last_30_days
+    ///   icloud mail search invoice --attachment pdfs --in archive
+    #[command(verbatim_doc_comment)]
+    Search(SearchArgs),
+    /// Show every message in a thread (nothing is marked read: `icloud mail edit ID --read` does)
+    ///
+    /// A reply written and not yet sent is a draft, not a message of the thread.
     ///
     /// Examples:
-    ///   icloud-mail search ferry tickets
-    ///   icloud-mail search --from ann@example.com --date last_30_days
-    ///   icloud-mail search invoice --attachment pdfs --in archive
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
-    Search(SearchArgs),
-    /// Read or change one or more threads
-    #[command(subcommand)]
-    Thread(ThreadCommand),
-    /// Write and send a new message, at once
+    ///   icloud mail show teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ
+    #[command(verbatim_doc_comment)]
+    Show {
+        /// Thread ID (t…)
+        id: String,
+        /// Output the original HTML bodies as well as the text
+        #[arg(long)]
+        html: bool,
+    },
+    /// Mark threads read or unread, or move them to the Archive or back to the Inbox
+    ///
+    /// A thread's ID changes with its mailbox: list the mailbox for the new one.
+    ///
+    /// Examples:
+    ///   icloud mail edit teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ --read
+    ///   icloud mail edit teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ --mailbox archive
+    #[command(verbatim_doc_comment)]
+    Edit(EditArgs),
+    /// Move threads to iCloud Mail's Trash, which empties itself after 30 days
+    Delete {
+        /// Thread IDs (t…)
+        #[arg(required = true, num_args = 1..)]
+        ids: Vec<String>,
+        /// Delete without asking (required where nobody can be asked)
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Say what would be deleted, and delete nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Write and send a new message
     ///
     /// The text comes from -m, --message-file, or stdin when it is piped; at a terminal with none of them
-    /// $VISUAL or $EDITOR opens. Sent without asking: use `draft create` unless the person asked for it to
-    /// be sent, and --dry-run to see what would go.
-    ///
-    /// JSON: {thread_id: null}; with --dry-run {dry_run: true, request: {from?, to, cc, bcc, subject, text,
-    /// attachments?: [{filename, mime_type, size}]}}.
+    /// $VISUAL or $EDITOR opens. It asks first at a terminal, and needs --yes anywhere else: use
+    /// `icloud mail draft add` unless the person asked for it to be sent, and --dry-run to see what would go.
     ///
     /// Examples:
-    ///   icloud-mail compose --to ann@example.com --subject "Ferry" -m "Two for the 9:10." --dry-run
-    ///   icloud-mail compose --to ann@example.com --subject "Plan" --message-file plan.txt --attach plan.pdf
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
-    Compose(ComposeArgs),
-    /// Reply to the latest incoming message in a thread, at once
+    ///   icloud mail send --to ann@example.com --subject "Ferry" -m "Two for the 9:10." --dry-run
+    ///   icloud mail send --to ann@example.com --subject "Plan" --message-file plan.txt --attach plan.pdf --yes
+    #[command(verbatim_doc_comment)]
+    Send(ComposeArgs),
+    /// Reply to the latest incoming message in a thread
     ///
     /// Addressed to who wrote it (its Reply-To when it has one), from the address of yours it came to, with
-    /// the message quoted below your text and the reply headers that keep it in the conversation. Sent
-    /// without asking: use `draft create --reply-to` unless the person asked for it to be sent.
-    ///
-    /// JSON: {thread_id}; with --dry-run as compose (the request also names reply_to_message_id).
+    /// the message quoted below your text and the reply headers that keep it in the conversation. It asks
+    /// first at a terminal, and needs --yes anywhere else: use `icloud mail draft add --reply-to` unless the
+    /// person asked for it to be sent.
     ///
     /// Examples:
-    ///   icloud-mail reply teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ -m "Friday it is." --dry-run
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
+    ///   icloud mail reply teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ -m "Friday it is." --dry-run
+    #[command(verbatim_doc_comment)]
     Reply(ReplyArgs),
-    /// Write a message without sending it: a draft you read, change and send, here or in iCloud Mail
-    #[command(subcommand)]
-    Draft(DraftCommand),
-    /// List or save attachments
-    #[command(subcommand)]
-    Attachment(AttachmentCommand),
     /// Download a message as it was sent (.eml)
     ///
-    /// To stdout when it is piped, or to -o FILE. JSON (with -o FILE): {id, path, size}.
+    /// To stdout when it is piped, or to -o FILE.
     ///
     /// Examples:
-    ///   icloud-mail raw <message-id> -o message.eml
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
-    Raw(RawArgs),
-    /// The addresses the account sends from, its usual one first
-    ///
-    /// JSON: [{name, email}]
-    #[command(after_help = AFTER_HELP)]
-    Addresses,
+    ///   icloud mail export <message-id> -o message.eml
+    #[command(verbatim_doc_comment)]
+    Export(RawArgs),
     /// Print one JSON object a line for each Inbox thread as mail comes into it, until stopped
     ///
     /// For a program that reads a pipe. Each look asks iCloud for the Inbox threads with mail since the last
     /// one. It only reads: nothing is marked read and nothing is saved. A look that fails is said on stderr
-    /// and tried again, more slowly; signed out, it stops (sign_in_required).
-    ///
-    /// Each line (JSONL, no envelope): {source: "mail", id (the thread's), at (Unix ms, its last message),
-    /// from (the sender's name, or address), subject, text (its first words), unread}
-    #[command(after_help = AFTER_HELP)]
+    /// and tried again, more slowly; signed out, it stops (sign_in_required). The lines are not an envelope.
     Watch(WatchArgs),
     /// Open iCloud Mail on the web in the browser, for a thread or a draft
     ///
@@ -174,25 +143,35 @@ enum Command {
     /// shape only, then https://www.icloud.com/mail/ opens in the desktop's browser (xdg-open). An ID not
     /// written as one is refused (usage) and nothing opens.
     ///
-    /// JSON: {id, url, opened: true}
-    ///
     /// Examples:
-    ///   icloud-mail open teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ
-    ///   icloud-mail open draft:77
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
+    ///   icloud mail open teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ
+    ///   icloud mail open draft:77
+    #[command(verbatim_doc_comment)]
     Open {
         /// The thread or the draft, by the ID the lists print.
         #[arg(value_name = "ID")]
         id: String,
     },
+    /// Messages written and not sent: list, show, add, edit, delete and send drafts
+    #[command(subcommand)]
+    Draft(DraftCommand),
+    /// The files attached to mail: list and export them
+    #[command(subcommand)]
+    Attachment(AttachmentCommand),
+    /// The addresses the account sends from
+    #[command(subcommand)]
+    Address(AddressCommand),
 }
 
 #[derive(ClapArgs, Debug, Clone)]
 pub struct ListArgs {
-    /// Maximum number of threads (iCloud gives at most 200 a mailbox)
+    /// Which mailbox: the Inbox, the Archive, Sent, or the three together
+    #[arg(long, short = 'f', value_enum, default_value_t = Folder::Inbox)]
+    pub mailbox: Folder,
+    /// Maximum number of threads a page (iCloud gives at most 200 a mailbox)
     #[arg(long, short = 'n', default_value_t = 25)]
     pub limit: u32,
-    /// Only threads with mail before this time (Unix ms; use meta.next_before, or a last_at, to page)
+    /// Only threads with mail before this time (Unix ms)
     #[arg(long)]
     pub before: Option<i64>,
     /// Only threads with mail after this time (Unix ms)
@@ -201,23 +180,8 @@ pub struct ListArgs {
     /// Only unread threads
     #[arg(long)]
     pub unread: bool,
-}
-
-#[derive(Subcommand)]
-pub enum ThreadsCommand {
-    /// List threads in a mailbox
-    ///
-    /// JSON and flags as inbox.
-    ///
-    /// Examples:
-    ///   icloud-mail threads list --folder all --since 1790000000000
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
-    List {
-        #[arg(long, short = 'f', value_enum, default_value_t = Folder::Inbox)]
-        folder: Folder,
-        #[command(flatten)]
-        list: ListArgs,
-    },
+    #[command(flatten)]
+    pub paging: Paging,
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +202,32 @@ impl Folder {
             Folder::All => "all",
         }
     }
+}
+
+/// Where `edit --mailbox` moves a thread.
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveTo {
+    Inbox,
+    Archive,
+}
+
+#[derive(ClapArgs, Debug)]
+pub struct EditArgs {
+    /// Thread IDs (t…)
+    #[arg(required = true, num_args = 1..)]
+    pub ids: Vec<String>,
+    /// Mark them read
+    #[arg(long, conflicts_with = "unread")]
+    pub read: bool,
+    /// Mark them unread
+    #[arg(long)]
+    pub unread: bool,
+    /// Move them to this mailbox
+    #[arg(long, value_enum)]
+    pub mailbox: Option<MoveTo>,
+    /// Say what would change, and change nothing
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(ClapArgs, Debug)]
@@ -277,9 +267,11 @@ pub struct SearchArgs {
     /// Only mail with an attached file of this kind
     #[arg(long, value_enum, value_name = "KIND")]
     pub attachment: Option<AttachmentKind>,
-    /// Maximum number of threads
+    /// Maximum number of threads a page
     #[arg(long, short = 'n', default_value_t = 25)]
     pub limit: u32,
+    #[command(flatten)]
+    pub paging: Paging,
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,78 +323,6 @@ impl AttachmentKind {
     }
 }
 
-#[derive(Subcommand)]
-pub enum ThreadCommand {
-    /// Show every message in a thread (does not mark it read unless --mark-read)
-    ///
-    /// A reply written and not yet sent is a draft, not a message of the thread.
-    ///
-    /// JSON: {thread: {id, subject, folder, snippet, from, to_address (the address of yours it came to),
-    /// message_count, unread, has_attachments, last_at}, messages: [{id, thread_id, outgoing, from: {name,
-    /// email}, to: [..], cc: [..], reply_to: [..], subject, date (Unix ms), text, has_html, message_id,
-    /// attachments: [{id, filename, mime_type, size, inline}]}]}; with --html each message has html in
-    /// place of has_html.
-    ///
-    /// Examples:
-    ///   icloud-mail thread read teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
-    Read {
-        /// Thread ID (t…)
-        id: String,
-        /// Output the original HTML bodies as well as the text
-        #[arg(long)]
-        html: bool,
-        /// Also mark the thread as read
-        #[arg(long)]
-        mark_read: bool,
-    },
-    /// Move threads to the Archive
-    ///
-    /// The thread's ID changes with its mailbox: list the Archive for the new one.
-    /// JSON: {done: [id], failed: [{id, error: {code, message}}]}
-    #[command(after_help = AFTER_HELP)]
-    Archive {
-        #[arg(required = true, num_args = 1..)]
-        ids: Vec<String>,
-    },
-    /// Move threads back to the Inbox
-    ///
-    /// JSON: {done: [id], failed: [{id, error: {code, message}}]}
-    #[command(after_help = AFTER_HELP)]
-    Unarchive {
-        #[arg(required = true, num_args = 1..)]
-        ids: Vec<String>,
-    },
-    /// Mark threads as unread
-    ///
-    /// JSON: {done: [id], failed: [{id, error: {code, message}}]}
-    #[command(after_help = AFTER_HELP)]
-    Unread {
-        #[arg(required = true, num_args = 1..)]
-        ids: Vec<String>,
-    },
-    /// Mark threads as read
-    ///
-    /// JSON: {done: [id], failed: [{id, error: {code, message}}]}
-    #[command(after_help = AFTER_HELP)]
-    Markread {
-        #[arg(required = true, num_args = 1..)]
-        ids: Vec<String>,
-    },
-    /// Move threads to iCloud Mail's Trash, which empties itself after 30 days
-    ///
-    /// Nothing asks first: the Trash is the way back.
-    /// JSON: {done: [id], failed: [{id, error: {code, message}}]}
-    #[command(after_help = AFTER_HELP)]
-    Delete {
-        #[arg(required = true, num_args = 1..)]
-        ids: Vec<String>,
-        /// Accepted and not needed: nothing asks
-        #[arg(long, short = 'y')]
-        yes: bool,
-    },
-}
-
 #[derive(ClapArgs, Debug, Clone, Default)]
 pub struct BodyArgs {
     /// Message body (plain text); use - to read it from stdin
@@ -418,13 +338,16 @@ pub struct ComposeArgs {
     /// Recipient(s); repeat or comma-separate. "Name <a@example.org>" works
     #[arg(long, required = true, num_args = 1..)]
     pub to: Vec<String>,
+    /// Cc recipient(s); repeat or comma-separate
     #[arg(long, num_args = 1..)]
     pub cc: Vec<String>,
+    /// Bcc recipient(s); repeat or comma-separate
     #[arg(long, num_args = 1..)]
     pub bcc: Vec<String>,
-    /// One of your addresses (see `icloud-mail addresses`); defaults to the first
+    /// One of your addresses (see `icloud mail address list`); defaults to the first
     #[arg(long)]
     pub from: Option<String>,
+    /// The subject line
     #[arg(long, short = 's', required = true)]
     pub subject: String,
     #[command(flatten)]
@@ -435,6 +358,9 @@ pub struct ComposeArgs {
     /// Show the request that would be sent, without sending
     #[arg(long)]
     pub dry_run: bool,
+    /// Send without asking (required where nobody can be asked)
+    #[arg(long, short = 'y')]
+    pub yes: bool,
 }
 
 #[derive(ClapArgs, Debug)]
@@ -458,67 +384,70 @@ pub struct ReplyArgs {
     /// Show the request that would be sent, without sending
     #[arg(long)]
     pub dry_run: bool,
+    /// Send without asking (required where nobody can be asked)
+    #[arg(long, short = 'y')]
+    pub yes: bool,
 }
 
 #[derive(Subcommand)]
 pub enum DraftCommand {
-    /// Save a new message, or a reply (--reply-to), as a draft; nothing is sent
-    ///
-    /// JSON: the draft: {id, from, to: [{name, email}], cc, bcc, subject, text, thread_id (the thread a
-    /// reply answers) | null, attachments: [{id, filename, mime_type, size, inline}], updated_at (Unix ms)}.
-    /// A file just attached has an empty id here: `draft show` gives the one to save it by.
-    ///
-    /// Examples:
-    ///   icloud-mail draft create --to ann@example.com --subject "Ferry" -m "Two for the 9:10."
-    ///   icloud-mail draft create --reply-to teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ -m "Friday it is."
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
-    Create(DraftCreateArgs),
     /// List the drafts in iCloud Mail's Drafts mailbox, newest first (the newest 50)
-    ///
-    /// JSON: [the draft as create gives it, with snippet (its first words, where iCloud lists them) in
-    /// place of text]
-    #[command(after_help = AFTER_HELP)]
-    List,
+    List {
+        /// Maximum number of drafts a page
+        #[arg(long, short = 'n', default_value_t = 50)]
+        limit: usize,
+        #[command(flatten)]
+        paging: Paging,
+    },
     /// Show a draft whole: who it is to, its text and its files
-    ///
-    /// JSON: the draft, as create gives it.
-    #[command(after_help = AFTER_HELP)]
     Show {
-        /// Draft ID (draft:…, see `icloud-mail draft list`)
+        /// Draft ID (draft:…, see `icloud mail draft list`)
         id: String,
     },
+    /// Save a new message, or a reply (--reply-to), as a draft; nothing is sent
+    ///
+    /// A file just attached has an empty id in what this prints: `icloud mail draft show` gives the one to
+    /// export it by.
+    ///
+    /// Examples:
+    ///   icloud mail draft add --to ann@example.com --subject "Ferry" -m "Two for the 9:10."
+    ///   icloud mail draft add --reply-to teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ -m "Friday it is."
+    #[command(verbatim_doc_comment)]
+    Add(DraftCreateArgs),
     /// Change a draft: only what you name changes
     ///
     /// iCloud saves a changed draft as a new message in the old one's place, so its ID changes: the new one
     /// is printed (and the summary names the old). A draft with a picture shown in its text is refused
     /// (usage): change it in iCloud Mail.
-    ///
-    /// JSON: the draft as it now stands, as create gives it.
-    #[command(after_help = AFTER_HELP)]
     Edit(DraftEditArgs),
-    /// Send a draft as it stands, at once; it is then no longer a draft
-    ///
-    /// Only when the person asked for it to be sent. A draft with no recipient is refused (usage).
-    ///
-    /// JSON: {thread_id: the thread a reply went into | null}
-    #[command(after_help = AFTER_HELP)]
-    Send {
-        /// Draft ID (see `icloud-mail draft list`)
-        id: String,
-    },
     /// Delete drafts: to iCloud Mail's Trash
     ///
     /// Asks first at a terminal; elsewhere --yes is needed. iCloud moves a conversation's drafts together,
     /// so one of two drafts answering the same thread is refused (usage) rather than take the other along.
-    ///
-    /// JSON: {done: [id], failed: [{id, error: {code, message}}]}
-    #[command(after_help = AFTER_HELP)]
     Delete {
+        /// Draft IDs (draft:…)
         #[arg(required = true, num_args = 1..)]
         ids: Vec<String>,
-        /// Delete without asking (required when nobody can be asked)
+        /// Delete without asking (required where nobody can be asked)
         #[arg(long, short = 'y')]
         yes: bool,
+        /// Say what would be deleted, and delete nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Send a draft as it stands; it is then no longer a draft
+    ///
+    /// Only when the person asked for it to be sent: it asks first at a terminal and needs --yes anywhere
+    /// else. A draft with no recipient is refused (usage). --dry-run shows the draft that would go.
+    Send {
+        /// Draft ID (see `icloud mail draft list`)
+        id: String,
+        /// Send without asking (required where nobody can be asked)
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Show the draft that would be sent, without sending
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -527,13 +456,16 @@ pub struct DraftCreateArgs {
     /// Recipient(s); repeat or comma-separate. A draft needs none until it is sent
     #[arg(long, num_args = 1..)]
     pub to: Vec<String>,
+    /// Cc recipient(s); repeat or comma-separate
     #[arg(long, num_args = 1..)]
     pub cc: Vec<String>,
+    /// Bcc recipient(s); repeat or comma-separate
     #[arg(long, num_args = 1..)]
     pub bcc: Vec<String>,
-    /// One of your addresses (see `icloud-mail addresses`); defaults to the first
+    /// One of your addresses (see `icloud mail address list`); defaults to the first
     #[arg(long)]
     pub from: Option<String>,
+    /// The subject line
     #[arg(long, short = 's')]
     pub subject: Option<String>,
     #[command(flatten)]
@@ -550,11 +482,14 @@ pub struct DraftCreateArgs {
     /// With --reply-to: don't quote the original message
     #[arg(long, requires = "reply_to")]
     pub no_quote: bool,
+    /// Say what would be saved, and save nothing
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(ClapArgs, Debug)]
 pub struct DraftEditArgs {
-    /// Draft ID (see `icloud-mail draft list`)
+    /// Draft ID (see `icloud mail draft list`)
     pub id: String,
     /// Replace the recipients; --to "" clears them
     #[arg(long, num_args = 1..)]
@@ -568,6 +503,7 @@ pub struct DraftEditArgs {
     /// Send it from another of your addresses
     #[arg(long)]
     pub from: Option<String>,
+    /// The subject line
     #[arg(long, short = 's')]
     pub subject: Option<String>,
     /// Replace the text (the whole of it, a reply's quote included)
@@ -579,28 +515,33 @@ pub struct DraftEditArgs {
     /// Remove a file by its name; repeat for more
     #[arg(long, value_name = "NAME")]
     pub detach: Vec<String>,
+    /// Say what would change, and change nothing
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Subcommand)]
 pub enum AttachmentCommand {
     /// List the attachments in a thread
-    ///
-    /// JSON: [{message_id, attachment: {id, filename, mime_type, size, inline}}]
-    #[command(after_help = AFTER_HELP)]
     List {
         /// Thread ID (t…)
         thread_id: String,
+        /// Maximum number of attachments a page
+        #[arg(long, short = 'n', default_value_t = 100)]
+        limit: usize,
+        #[command(flatten)]
+        paging: Paging,
     },
-    /// Download an attachment (a message's, or a draft's)
+    /// Download an attachment (a message's, or a draft's) to a file
     ///
     /// A name the sender chose never replaces a file already there (it becomes "name (1).pdf"); a path
-    /// given with -o does. JSON: {id, path, size, content_type}; with -o - the bytes alone, on stdout.
+    /// given with -o does. With -o - the bytes alone go to stdout.
     ///
     /// Examples:
-    ///   icloud-mail attachment save <attachment-id> -o ~/Downloads/
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
-    Save {
-        /// Attachment ID (a…, from `thread read`, `attachment list` or `draft show`)
+    ///   icloud mail attachment export <attachment-id> -o ~/Downloads/
+    #[command(verbatim_doc_comment)]
+    Export {
+        /// Attachment ID (a…, from `icloud mail show`, `attachment list` or `draft show`)
         id: String,
         /// Output file or directory (- for stdout); defaults to the attachment's name in the current directory
         #[arg(long, short = 'o')]
@@ -608,9 +549,21 @@ pub enum AttachmentCommand {
     },
 }
 
+#[derive(Subcommand)]
+pub enum AddressCommand {
+    /// The addresses the account sends from, its usual one first
+    List {
+        /// Maximum number of addresses a page
+        #[arg(long, short = 'n', default_value_t = 100)]
+        limit: usize,
+        #[command(flatten)]
+        paging: Paging,
+    },
+}
+
 #[derive(ClapArgs, Debug)]
 pub struct RawArgs {
-    /// Message ID (t…/m…, from `thread read`)
+    /// Message ID (t…/m…, from `icloud mail show`)
     pub id: String,
     /// Write to a file instead of stdout
     #[arg(long, short = 'o')]
@@ -664,18 +617,13 @@ pub(crate) fn failure(e: Error) -> CliError {
     }
 }
 
-/// Runs the command line on the process arguments and returns the exit code.
-pub fn run() -> u8 {
-    let args = match output::parse::<Args>() {
-        Ok(args) => args,
-        Err(code) => return code,
-    };
-    let mode = args.out.mode();
+/// Runs `icloud mail` with what `icloud` parsed, in `mode`, and returns the exit code.
+pub fn run(cli: Cli, mode: Mode) -> u8 {
     let ctx = Ctx {
         mode,
         mail: Mail::new(),
     };
-    match dispatch(&ctx, args.command) {
+    match dispatch(&ctx, cli.command) {
         Ok(resp) => resp.print(mode),
         Err(e) => e.report(mode),
     }
@@ -683,20 +631,19 @@ pub fn run() -> u8 {
 
 fn dispatch(ctx: &Ctx, command: Command) -> Outcome {
     match command {
-        Command::Inbox(a) => mail::list(ctx, Folder::Inbox, &a),
-        Command::Archive(a) => mail::list(ctx, Folder::Archive, &a),
-        Command::Sent(a) => mail::list(ctx, Folder::Sent, &a),
-        Command::Threads(ThreadsCommand::List { folder, list }) => mail::list(ctx, folder, &list),
+        Command::List(a) => mail::list(ctx, &a),
         Command::Search(a) => mail::search(ctx, &a),
-        Command::Thread(t) => mail::thread(ctx, t),
-        Command::Compose(a) => mail::compose(ctx, &a),
+        Command::Show { id, html } => mail::show(ctx, &id, html),
+        Command::Edit(a) => mail::edit_threads(ctx, &a),
+        Command::Delete { ids, yes, dry_run: _ } => mail::delete_threads(ctx, &ids, yes),
+        Command::Send(a) => mail::compose(ctx, &a),
         Command::Reply(a) => mail::reply(ctx, &a),
-        Command::Draft(d) => drafts::draft(ctx, d),
-        Command::Attachment(a) => mail::attachment(ctx, a),
-        Command::Raw(a) => mail::raw(ctx, &a),
-        Command::Addresses => mail::own_addresses(ctx),
+        Command::Export(a) => mail::raw(ctx, &a),
         Command::Watch(a) => mail::watch(ctx, &a),
         Command::Open { id } => mail::open(&id),
+        Command::Draft(d) => drafts::draft(ctx, d),
+        Command::Attachment(a) => mail::attachment(ctx, a),
+        Command::Address(AddressCommand::List { limit, paging }) => mail::own_addresses(ctx, limit, &paging),
     }
 }
 
@@ -706,8 +653,8 @@ mod tests {
 
     #[test]
     fn the_arguments_are_consistent() {
-        use clap::CommandFactory;
-        Args::command().debug_assert();
+        use clap::Args as _;
+        Cli::augment_args(clap::Command::new("mail")).debug_assert();
     }
 
     #[test]

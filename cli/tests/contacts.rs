@@ -1,16 +1,16 @@
-//! The built binary's command line against the fake iCloud Contacts server
-//! (examples/fake_contacts.rs) through `icloud-session`'s mock mode: no
+//! The built `icloud contacts` against the fake iCloud Contacts server
+//! (contacts/examples/fake_contacts.rs) through `icloud-session`'s mock mode: no
 //! D-Bus, no Apple account, a temporary data directory. From Cloud Contacts
 //! 0.5.5's `tests/cli.rs`.
 
-#[path = "../examples/fake_contacts.rs"]
+#[path = "../../contacts/examples/fake_contacts.rs"]
 mod fake;
 
 use std::net::TcpListener;
 use std::process::Output;
 use std::sync::Arc;
 
-use icloud_app::testing::{assert_cli_links_no_gtk, code, command, envelope, stderr, stdout, write_script};
+use icloud_app::testing::{app_command, assert_cli_links_no_gtk, code, envelope, stderr, stdout, write_script};
 use serde_json::{Value, json};
 
 struct Env {
@@ -37,7 +37,7 @@ impl Env {
     /// Stdin not a terminal, `--data-dir <tmp>/data`, a home and XDG
     /// directories in the temp dir, and no session bus.
     fn run(&self, args: &[&str]) -> Output {
-        command(env!("CARGO_BIN_EXE_icloud-contacts"), &self.base, self.dir.path())
+        app_command(env!("CARGO_BIN_EXE_icloud"), "contacts", &self.base, self.dir.path())
             .args(args)
             .env("FAKE_CONTACTS_QUIET", "1")
             // An agent's harness running the tests asks for what its commands show: these are not its commands.
@@ -49,7 +49,7 @@ impl Env {
     /// A run that is asked what it showed (`GHOST_SOURCES`): its standard output, and the file's lines after it.
     fn said(&self, args: &[&str]) -> (String, Vec<Value>) {
         let file = self.dir.path().join("sources.jsonl");
-        let out = command(env!("CARGO_BIN_EXE_icloud-contacts"), &self.base, self.dir.path())
+        let out = app_command(env!("CARGO_BIN_EXE_icloud"), "contacts", &self.base, self.dir.path())
             .args(args)
             .env("FAKE_CONTACTS_QUIET", "1")
             .env("GHOST_SOURCES", &file)
@@ -152,8 +152,8 @@ fn a_command_says_the_contacts_it_showed_where_it_is_asked() {
     assert_eq!(
         said,
         [
-            json!({ "app": "icloud-contacts", "id": "ACME-CO", "how": "listed", "title": "Acme Hardware", "text": "+1 555 010 0000" }),
-            json!({ "app": "icloud-contacts", "id": "ANN-LEE", "how": "listed", "title": "Ann Lee", "from": "Acme", "text": "+1 (555) 010-0100, +1 555 010 0199, ann@acme.example" }),
+            json!({ "app": "icloud", "id": "contacts:ACME-CO", "how": "listed", "title": "Acme Hardware", "text": "+1 555 010 0000" }),
+            json!({ "app": "icloud", "id": "contacts:ANN-LEE", "how": "listed", "title": "Ann Lee", "from": "Acme", "text": "+1 (555) 010-0100, +1 555 010 0199, ann@acme.example" }),
         ]
     );
     // Added to, in every output mode; a command that shows no contact adds nothing.
@@ -161,7 +161,7 @@ fn a_command_says_the_contacts_it_showed_where_it_is_asked() {
     assert_eq!(said.len(), 3);
     assert_eq!(
         (said[2]["how"].as_str(), said[2]["id"].as_str()),
-        (Some("read"), Some("ANN-LEE"))
+        (Some("read"), Some("contacts:ANN-LEE"))
     );
     let (_, said) = env.said(&["export", "bob", "--cached"]);
     assert_eq!(
@@ -171,7 +171,7 @@ fn a_command_says_the_contacts_it_showed_where_it_is_asked() {
     for quiet in [
         &["status"][..],
         &["export", "--cached"],
-        &["refresh"],
+        &["sync"],
         &["show", "nobody at all", "--cached"],
         &["edit", "bob", "--nickname", "Bobby"],
     ] {
@@ -243,7 +243,7 @@ fn not_found_and_ambiguous() {
     let env = start();
     let (exit, e) = env.fails(&["show", "zed"]);
     assert_eq!((exit, e["code"].as_str()), (1, Some("not_found")));
-    assert!(e["hint"].as_str().unwrap().contains("icloud-contacts list"), "{e}");
+    assert!(e["hint"].as_str().unwrap().contains("icloud contacts search"), "{e}");
     // "a" is in several names: the hint lists them with their IDs.
     let (exit, e) = env.fails(&["show", "a", "--cached"]);
     assert_eq!((exit, e["code"].as_str()), (1, Some("ambiguous")));
@@ -274,16 +274,14 @@ fn errors_go_to_stderr_as_text_or_json_and_exit_1() {
         assert_eq!(v["error"]["code"], "not_found", "{flag}");
         assert_eq!(stdout(&out), "", "{flag}");
     }
-    // --help and --version are no failures, and need no display.
-    for flag in ["--help", "--version"] {
-        let out = env.run(&[flag]);
-        assert_eq!(code(&out), 0, "{flag}: {}", stderr(&out));
-        assert!(stdout(&out).contains("icloud-contacts"), "{flag}");
-    }
-    // A usage error clap finds reads the same way.
+    // --help is no failure, and needs no display.
+    let out = env.run(&["--help"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(stdout(&out).contains("icloud contacts"));
+    // A usage error clap finds reads the same way, and its hint is the command's help.
     let (exit, e) = env.fails(&["list", "--no-such-flag"]);
     assert_eq!((exit, e["code"].as_str()), (1, Some("usage")));
-    assert_eq!(e["hint"], "run `icloud-contacts --help`");
+    assert_eq!(e["hint"], "run `icloud contacts list --help`");
 }
 
 #[test]
@@ -338,7 +336,7 @@ fn the_envelope_ids_and_counts() {
 #[test]
 fn add_finds_its_card_by_id_in_a_changeset_of_others() {
     let env = start();
-    env.ok(&["refresh"]);
+    env.ok(&["sync"]);
     // Another device changes Bob after this computer's tokens were issued:
     // the add's answer then lists Bob first.
     env.state
@@ -439,7 +437,7 @@ fn edit_changes_only_what_it_names() {
 #[test]
 fn an_edit_over_a_change_from_another_device_keeps_both() {
     let env = start();
-    env.ok(&["refresh"]);
+    env.ok(&["sync"]);
     let mut theirs = env.state.card("ANN-LEE").unwrap();
     theirs["jobTitle"] = json!("Director");
     env.state.put(theirs);
@@ -481,7 +479,7 @@ fn removing_and_adding_a_number_in_one_edit_relabels_it() {
 #[test]
 fn rewriting_a_number_over_a_change_from_another_device_keeps_it() {
     let env = start();
-    env.ok(&["refresh"]);
+    env.ok(&["sync"]);
     let mut theirs = env.state.card("ANN-LEE").unwrap();
     theirs["jobTitle"] = json!("Director");
     env.state.put(theirs);
@@ -507,7 +505,7 @@ fn rewriting_a_number_over_a_change_from_another_device_keeps_it() {
 #[test]
 fn expired_tokens_are_renewed_once() {
     let env = start();
-    env.ok(&["refresh"]);
+    env.ok(&["sync"]);
     env.state.expire_tokens();
     let out = env.json(&["edit", "bob", "--cached", "--company", "Fjord AS"]);
     assert_eq!(out["contact"]["company"], "Fjord AS");
@@ -526,11 +524,14 @@ fn delete_asks_or_needs_yes() {
     // Piped: nobody can be asked, in a machine mode or as text.
     let (exit, e) = env.fails(&["delete", "bob"]);
     assert_eq!((exit, e["code"].as_str()), (1, Some("usage")));
-    assert_eq!(e["hint"], "pass --yes to delete without asking");
+    assert_eq!(
+        e["hint"],
+        "pass --yes to icloud contacts delete when the person asked for it"
+    );
     let out = env.run(&["delete", "bob", "--styled"]);
     assert_eq!(code(&out), 1);
     assert!(
-        stderr(&out).starts_with("error: delete asks before it acts"),
+        stderr(&out).starts_with("error: icloud contacts delete asks before it deletes"),
         "{}",
         stderr(&out)
     );
@@ -603,7 +604,7 @@ fn an_export_replaces_its_file_in_one_step() {
     assert_eq!(left, ["contacts.vcf", "link.vcf"]);
 
     // A new file in the directory the command is run in, named without one.
-    let out = command(env!("CARGO_BIN_EXE_icloud-contacts"), &env.base, env.dir.path())
+    let out = app_command(env!("CARGO_BIN_EXE_icloud"), "contacts", &env.base, env.dir.path())
         .env("FAKE_CONTACTS_QUIET", "1")
         .current_dir(&dir)
         .args(["export", "ann", "--cached", "-o", "ann.vcf"])
@@ -645,9 +646,9 @@ fn an_export_that_cannot_be_written_leaves_the_file_as_it_was() {
 #[test]
 fn signed_out_fails_with_its_sign_in_hint() {
     let env = start();
-    env.ok(&["refresh"]);
+    env.ok(&["sync"]);
     *env.state.signed_out.lock().unwrap() = true;
-    for args in [&["list"][..], &["show", "ann"], &["export"], &["refresh"]] {
+    for args in [&["list"][..], &["show", "ann"], &["export"], &["sync"]] {
         let (exit, e) = env.fails(args);
         assert_eq!((exit, e["code"].as_str()), (1, Some("sign_in_required")), "{args:?}");
         let hint = e["hint"].as_str().unwrap();
@@ -667,14 +668,14 @@ fn signed_out_fails_with_its_sign_in_hint() {
 #[test]
 fn refresh_counts_changes() {
     let env = start();
-    assert_eq!(env.json(&["refresh"]), json!({ "contacts": 4, "changed": 4 }));
-    assert_eq!(env.json(&["refresh"]), json!({ "contacts": 4, "changed": 0 }));
+    assert_eq!(env.json(&["sync"]), json!({ "contacts": 4, "changed": 4 }));
+    assert_eq!(env.json(&["sync"]), json!({ "contacts": 4, "changed": 0 }));
     env.state.put(json!({ "contactId": "NEW", "firstName": "Dee" }));
-    assert_eq!(env.json(&["refresh"]), json!({ "contacts": 5, "changed": 1 }));
-    assert_eq!(env.styled(&["refresh"]), "5 contacts (0 changed)\n");
+    assert_eq!(env.json(&["sync"]), json!({ "contacts": 5, "changed": 1 }));
+    assert_eq!(env.styled(&["sync"]), "5 contacts (0 changed)\n");
     // `--count` is how many changed.
     env.state.put(json!({ "contactId": "NEWER", "firstName": "Eve" }));
-    assert_eq!(env.ok(&["refresh", "--count"]), "1\n");
+    assert_eq!(env.ok(&["sync", "--count"]), "1\n");
 }
 
 /// `search QUERY` is `list QUERY`.
@@ -704,7 +705,7 @@ fn open_takes_a_listed_id_and_opens_nothing_for_any_other() {
     );
     let open = |args: &[&str]| {
         let file = env.dir.path().join("sources.jsonl");
-        command(env!("CARGO_BIN_EXE_icloud-contacts"), &env.base, env.dir.path())
+        app_command(env!("CARGO_BIN_EXE_icloud"), "contacts", &env.base, env.dir.path())
             .env("PATH", &bin)
             .env("GHOST_SOURCES", &file)
             .args(args)
@@ -717,7 +718,8 @@ fn open_takes_a_listed_id_and_opens_nothing_for_any_other() {
     env.ok(&["list"]);
     let sent = env.state.request_count();
     let (_, said) = env.said(&["list", "ann", "--cached"]);
-    let id = said[0]["id"].as_str().unwrap();
+    let said_id = said[0]["id"].as_str().unwrap();
+    let id = said_id.strip_prefix("contacts:").unwrap();
     let out = open(&["open", id]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(
@@ -761,33 +763,28 @@ fn open_takes_a_listed_id_and_opens_nothing_for_any_other() {
 fn status_counts_what_the_cache_holds() {
     let env = start();
     assert_eq!(env.json(&["status"]), json!({ "signed_in": true, "contacts": 0 }));
-    env.ok(&["refresh"]);
+    env.ok(&["sync"]);
     assert_eq!(env.ok(&["status", "--count"]), "4\n");
     assert_eq!(env.styled(&["status"]), "signed in; 4 contacts on this computer\n");
 }
 
-/// `icloud-contacts` links no toolkit: there is no window.
+/// `icloud` links no toolkit: an app's window is a binary of its own.
 #[test]
 fn the_command_line_binary_does_not_link_gtk() {
-    assert_cli_links_no_gtk(
-        env!("CARGO_BIN_EXE_icloud-contacts"),
-        None,
-        &["libgtk-4.", "libsqlite3."],
-        &["libadwaita-1."],
-    );
+    assert_cli_links_no_gtk(env!("CARGO_BIN_EXE_icloud"), None, &["libgtk-4."], &["libadwaita-1."]);
 }
 
 /// Every command the help lists has its own help, and the README names each.
 #[test]
 fn every_command_has_help_and_is_in_the_readme() {
     let env = start();
-    let readme = include_str!("../README.md");
+    let readme = include_str!("../../contacts/README.md");
     for command in [
-        "status", "list", "search", "show", "add", "edit", "delete", "export", "refresh", "open",
+        "status", "list", "search", "show", "add", "edit", "delete", "export", "sync", "open",
     ] {
         let help = env.ok(&[command, "--help"]);
-        assert!(help.contains("Usage: icloud-contacts"), "{command}: {help}");
+        assert!(help.contains("Usage: icloud contacts"), "{command}: {help}");
         assert!(env.ok(&["--help"]).contains(&format!("\n  {command} ")), "{command}");
-        assert!(readme.contains(&format!("icloud-contacts {command}")), "{command}");
+        assert!(readme.contains(&format!("icloud contacts {command}")), "{command}");
     }
 }

@@ -7,13 +7,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+# The library alone: its command line is `icloud contacts`, mounted by the `icloud` command (cli/).
 [lib]
 name = "icloud_contacts"
-
-# The command line; there is no window.
-[[bin]]
-name = "icloud-contacts"
-path = "src/main.rs"
 
 [dependencies]
 # The workspace's session/ crate: the shared Apple sign-in.

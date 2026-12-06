@@ -1,4 +1,4 @@
-//! `icloud-calendar watch`: one JSON object a line for each timed event as it reaches a lead time (ten minutes
+//! `icloud calendar watch`: one JSON object a line for each timed event as it reaches a lead time (ten minutes
 //! before it starts, unless told otherwise), for a program that wants to know what is coming up as it comes up (an
 //! agent's inbox) rather than ask. It needs no timer: it stays running.
 //!
