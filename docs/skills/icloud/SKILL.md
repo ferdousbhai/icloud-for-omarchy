@@ -416,15 +416,15 @@ phone number (by digits), or a part of a name only one contact has;
 - Change, straight in iCloud and so on every device: `add --first N --last
   N [--company C] [--phone work=+1…] [--email E] [--url U] [--birthday
   YYYY-MM-DD] [--notes T]`, `edit CONTACT` with the same flags (an empty
-  value removes a field; `--remove-phone|--remove-email|--remove-url`),
+  value removes a field; `--remove-phone|--remove-email|--remove-url`; `--address
+  [LABEL=]STREET;CITY;STATE;POSTAL;COUNTRY`, repeatable, replaces the addresses, `--no-address` drops them),
   `delete CONTACT --yes`. Only what the user asked for; show them the card
   first when the match was by a part of a name.
 - `export [CONTACT...] [-o FILE]` writes vCards. `open CONTACT_ID` opens
   icloud.com's Contacts in the browser: only when the user asks to see it.
 
 Limits:
-- Missing: photos, groups and lists, setting or changing a postal address
-  (shown only), social profiles and related names (kept, not shown),
+- Missing: photos, groups and lists, social profiles and related names (kept, not shown),
   importing a vCard, merging duplicates, choosing the "me" card.
 - A deleted contact cannot be brought back from here: iCloud has no
   Recently Deleted for contacts. Never delete on a guess.

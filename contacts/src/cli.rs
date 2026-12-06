@@ -106,6 +106,10 @@ struct Fields {
     /// Add a URL (repeatable).
     #[arg(long = "url", value_name = "URL")]
     urls: Vec<String>,
+    /// A street address, `[LABEL=]STREET;CITY;STATE;POSTAL CODE;COUNTRY` (parts may be left empty; repeatable).
+    /// On edit the addresses given replace the card's.
+    #[arg(long = "address", value_name = "ADDRESS")]
+    addresses: Vec<String>,
 }
 
 #[derive(Subcommand)]
@@ -180,6 +184,9 @@ enum Command {
         /// Remove a URL (repeatable).
         #[arg(long = "remove-url", value_name = "URL")]
         remove_urls: Vec<String>,
+        /// Remove every street address.
+        #[arg(long, conflicts_with = "addresses")]
+        no_address: bool,
         /// Say what would change, and change nothing.
         #[arg(long)]
         dry_run: bool,
@@ -313,6 +320,7 @@ impl Ctx<'_> {
                 remove_phones,
                 remove_emails,
                 remove_urls,
+                no_address,
                 dry_run: _,
             } => {
                 // Removals first: one matches a value whatever its label, so
@@ -325,6 +333,9 @@ impl Ctx<'_> {
                     (Multi::Url, remove_urls),
                 ] {
                     changes.extend(values.into_iter().map(|v| Change::Remove(m, v)));
+                }
+                if no_address {
+                    changes.push(Change::Addresses(Vec::new()));
                 }
                 changes.extend(self::changes(fields)?);
                 self.edit(&contact, changes)
@@ -651,7 +662,37 @@ fn changes(f: Fields) -> Result<Vec<Change>, Failure> {
             out.push(Change::Add(m, l));
         }
     }
+    if !f.addresses.is_empty() {
+        let list = f.addresses.iter().map(|a| parse_address(a)).collect::<Result<_, _>>()?;
+        out.push(Change::Addresses(list));
+    }
     Ok(out)
+}
+
+/// `[LABEL=]STREET;CITY;STATE;POSTAL CODE;COUNTRY`, the label HOME unless given.
+fn parse_address(s: &str) -> Result<model::Address, Failure> {
+    let l = model::parse_labeled(s, "HOME");
+    let parts: Vec<&str> = l.value.split(';').map(str::trim).collect();
+    if parts.len() > 5 {
+        return Err(usage(format!(
+            "\"{s}\" has more than five parts: STREET;CITY;STATE;POSTAL CODE;COUNTRY"
+        )));
+    }
+    if parts.iter().all(|p| p.is_empty()) {
+        return Err(usage(format!(
+            "\"{s}\" is no address: STREET;CITY;STATE;POSTAL CODE;COUNTRY"
+        )));
+    }
+    let part = |i: usize| parts.get(i).map(|p| p.to_string()).unwrap_or_default();
+    Ok(model::Address {
+        label: l.label,
+        street: part(0),
+        city: part(1),
+        state: part(2),
+        postal_code: part(3),
+        country: part(4),
+        country_code: String::new(),
+    })
 }
 
 /// Finds a contact by ID or `me`, else by name (ignoring case), email or

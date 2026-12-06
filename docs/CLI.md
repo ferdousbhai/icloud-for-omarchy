@@ -389,12 +389,13 @@ each tool goes:
 | Contacts: the list, and the search field | `icloud contacts list [QUERY]`, `icloud contacts search QUERY` (a name, nickname, company or email; digits match phone numbers) |
 | Contacts: one card | `icloud contacts show CONTACT` (an id, `me`, a name or a unique part of one, an email, a phone number) |
 | Contacts: New Contact | `icloud contacts add [--first N] [--last N] [--company N] [--phone [LABEL=]P] [--email [LABEL=]E] [--url [LABEL=]U] [--birthday D] [--notes T] [--is-company]` (also `--middle`, `--nickname`, `--job-title`, `--department`) |
-| Contacts: Edit | `icloud contacts edit CONTACT` with the same fields (an empty value removes one) and `--remove-phone`, `--remove-email`, `--remove-url` |
+| Contacts: Edit | `icloud contacts edit CONTACT` with the same fields (an empty value removes one) and `--remove-phone`, `--remove-email`, `--remove-url`; `--address [LABEL=]STREET;CITY;STATE;POSTAL;COUNTRY` (repeatable, on `add` too) sets the street addresses, `--no-address` removes them |
+
 | Contacts: Delete | `icloud contacts delete CONTACT --yes` (asks on a terminal) |
 | Contacts: Export vCard | `icloud contacts export [CONTACT...] [-o FILE]` |
 | (the cache) | `icloud contacts sync` fetches every contact; `--cached` on a reading command reads the last fetch instead; `icloud contacts status` |
 | (a card of a contact, in Ghost) | `icloud contacts open CONTACT_ID` opens icloud.com's Contacts in the browser |
-| Contacts: photos, groups, addresses, My Card, import | not here (see the README's Limits) |
+| Contacts: photos, groups, My Card, import | not here (see the README's Limits) |
 
 ### Sign-in (`sessiond`)
 
@@ -2439,6 +2440,7 @@ effect: write; needs the sign-in; --dry-run: echo.
 | `--phone` | string, repeatable |  | Add a phone number (repeatable) |
 | `--email` | string, repeatable |  | Add an email address (repeatable) |
 | `--url` | string, repeatable |  | Add a URL (repeatable) |
+| `--address` | string, repeatable |  | A street address, `[LABEL=]STREET;CITY;STATE;POSTAL CODE;COUNTRY` (parts may be left empty; repeatable). On edit the addresses given replace the card's |
 | `--is-company` | boolean |  | Show it as a company (by --company, not a person's name) |
 | `--dry-run` | boolean |  | Say what would be added, and add nothing |
 | `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-contacts) |
@@ -2468,9 +2470,11 @@ effect: write; needs the sign-in; --dry-run: echo.
 | `--phone` | string, repeatable |  | Add a phone number (repeatable) |
 | `--email` | string, repeatable |  | Add an email address (repeatable) |
 | `--url` | string, repeatable |  | Add a URL (repeatable) |
+| `--address` | string, repeatable |  | A street address, `[LABEL=]STREET;CITY;STATE;POSTAL CODE;COUNTRY` (parts may be left empty; repeatable). On edit the addresses given replace the card's |
 | `--remove-phone` | string, repeatable |  | Remove a phone number, matched by its digits (repeatable) |
 | `--remove-email` | string, repeatable |  | Remove an email address (repeatable) |
 | `--remove-url` | string, repeatable |  | Remove a URL (repeatable) |
+| `--no-address` | boolean |  | Remove every street address |
 | `--dry-run` | boolean |  | Say what would change, and change nothing |
 | `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-contacts) |
 | `--cached` | boolean |  | Read the cache without fetching first |

@@ -12,6 +12,7 @@ icloud contacts search acme                # the same, paged as every search is
 icloud contacts show "Ann Lee"             # one contact in full: by ID, exact name, part of a name, email, phone, or `me`
 icloud contacts add --first Dee --last Park --phone work=+15550100 --email dee@example.com
 icloud contacts edit "Dee Park" --company Acme --remove-phone +15550100 --phone +15550111
+icloud contacts edit "Dee Park" --address "work=1 Main St;Springfield;IL;62701;USA"   # replaces the addresses
 icloud contacts delete "Dee Park" --yes    # on every device; asks on a terminal, needs --yes anywhere else
 icloud contacts export -o contacts.vcf     # vCard 3.0: every contact, or those named
 icloud contacts sync                       # fetch every contact into this computer's cache
@@ -65,7 +66,7 @@ password, cookie or session is in it; the sign-in is `icloud auth`'s.
 ## Limits
 
 - Missing: photos (a card's photo is kept when the card is edited, but not shown, set or exported), groups and
-  lists, addresses (shown, not set or changed from here), social profiles, related names and dates other than the
+  lists, social profiles, related names and dates other than the
   birthday (kept, not shown), importing a vCard, merging duplicates, and choosing the "me" card (set My Card on an
   Apple device).
 - Deleting cannot be undone from here: iCloud has no Recently Deleted for contacts, only icloud.com's Data Recovery.

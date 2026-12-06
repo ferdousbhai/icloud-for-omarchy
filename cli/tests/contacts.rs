@@ -435,6 +435,47 @@ fn edit_changes_only_what_it_names() {
 }
 
 #[test]
+fn addresses_are_set_kept_by_their_parts_and_removed() {
+    let env = start();
+    let out = env.json(&[
+        "edit",
+        "ann",
+        "--address",
+        "work=1 Main St;Springfield;IL;62701;USA",
+        "--address",
+        ";Lisbon;;;Portugal",
+    ]);
+    let a = &out["contact"]["addresses"];
+    assert_eq!(a.as_array().unwrap().len(), 2, "{a}");
+    assert_eq!(a[0]["street"], "1 Main St");
+    assert_eq!(a[0]["postal_code"], "62701");
+    assert_eq!(a[1]["city"], "Lisbon");
+    assert_eq!(
+        (a[0]["label"].as_str(), a[1]["label"].as_str()),
+        (Some("work"), Some("home"))
+    );
+    let card = env.state.card("ANN-LEE").unwrap();
+    assert_eq!(card["streetAddresses"][1]["label"], "HOME");
+    assert_eq!(card["streetAddresses"][0]["field"]["state"], "IL");
+    assert!(card["streetAddresses"][1]["field"].get("street").is_none(), "{card}");
+
+    for bad in [";;;;", "a;b;c;d;e;f"] {
+        assert_eq!(
+            env.error(&["edit", "ann", "--cached", "--address", bad]),
+            (1, "usage".into()),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        env.error(&["edit", "ann", "--cached", "--no-address", "--address", "x;y"]),
+        (1, "usage".into())
+    );
+    let out = env.json(&["edit", "ann", "--no-address"]);
+    assert_eq!(out["contact"]["addresses"], json!([]));
+    assert!(env.state.card("ANN-LEE").unwrap().get("streetAddresses").is_none());
+}
+
+#[test]
 fn an_edit_over_a_change_from_another_device_keeps_both() {
     let env = start();
     env.ok(&["sync"]);
