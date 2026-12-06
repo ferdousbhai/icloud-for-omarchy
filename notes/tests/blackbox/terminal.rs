@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use crate::world::World;
 
-/// Runs `icloud-notes <args>` on a terminal, typing `typed`. Gives the exit
+/// Runs `icloud notes <args>` on a terminal, typing `typed`. Gives the exit
 /// code and what the terminal showed (stdout and stderr together, its line
 /// ends as plain newlines).
 fn on_a_terminal(w: &World, args: &[&str], typed: &str) -> (i32, String) {

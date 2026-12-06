@@ -768,7 +768,7 @@ fn links_that_cannot_be_attachments_are_still_refused() {
         assert_nothing_made(&server, &vault);
         reason
     };
-    let restore = " Run \"icloud-notes restore Notes/Test Note.md\" to discard your local edit.";
+    let restore = " Run \"icloud notes revert Notes/Test Note.md\" to discard your local edit.";
 
     assert_eq!(
         refused("[gone.txt](attachments/gone.txt)"),
@@ -1247,7 +1247,7 @@ fn attached(server: &Arc<Server>, vault: &Path, files: &[(&str, &[u8])]) -> Vec<
         .collect()
 }
 
-/// The link pull writes for `name` (as `icloud-notes attach` writes it).
+/// The link pull writes for `name` (as `icloud notes attachment add` writes it).
 fn link_of(name: &str) -> String {
     let image = [".png", ".gif", ".jpeg"].iter().any(|e| name.ends_with(e));
     format!("{}[{name}](attachments/{name})", if image { "!" } else { "" })
@@ -1629,7 +1629,7 @@ fn a_shared_note_loses_no_attachment_from_here() {
     assert!(
         reason.starts_with(
             "attachments can't be removed from a shared note from here - remove them in Notes itself. Run \
-             \"icloud-notes restore Notes/Test Note.md\""
+             \"icloud notes revert Notes/Test Note.md\""
         ),
         "{reason}"
     );

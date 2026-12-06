@@ -1,4 +1,4 @@
-//! The reminders as `icloud-reminders list` and `show` give them, read from
+//! The reminders as `icloud reminders list` and `show` give them, read from
 //! what this computer already holds and nothing else: the cache the timer
 //! keeps in step with iCloud, or the folder's files once the reminders left
 //! iCloud. Nothing here syncs, and nothing is changed.

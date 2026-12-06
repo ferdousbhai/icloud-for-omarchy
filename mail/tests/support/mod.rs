@@ -173,7 +173,7 @@ fn mailbox_id(folder: &str) -> &'static str {
     MAILBOX_IDS.iter().find(|(f, _)| *f == folder).map_or("", |(_, id)| id)
 }
 
-/// Whether a message meets a query-service condition (`message/list`), as far as icloud-mail asks: `None` for one
+/// Whether a message meets a query-service condition (`message/list`), as far as icloud mail asks: `None` for one
 /// this fake does not know, which the real service would answer otherwise.
 fn holds(p: &Value, m: &FMessage) -> Option<bool> {
     let e = &p["expression"];

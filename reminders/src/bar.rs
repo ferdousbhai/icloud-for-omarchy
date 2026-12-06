@@ -2,7 +2,7 @@
 //! (`icloud_app::bar`, `$XDG_RUNTIME_DIR/icloud/reminders.json`): how many
 //! open reminders are due by the end of today, the overdue ones among them
 //! as in Reminders' own Today list, the first few of them by title, each
-//! with the id `icloud-reminders open`, `done` and `undone` take, and how
+//! with the id `icloud reminders open` and `edit --done|--undone` take, and how
 //! many reminders are open at all. Of a reminder only its id and its title,
 //! cut to one short line: never a note, a list or a time. `done` and
 //! `undone` leave the same line at once, so the card does not wait a minute

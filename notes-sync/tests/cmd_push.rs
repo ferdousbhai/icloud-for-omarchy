@@ -285,7 +285,7 @@ fn refuses_locally_deleted_shared_note_without_network() {
     assert_eq!(entries[0].kind, PlanEntryKind::Delete);
     assert_eq!(entries[0].resolution, PlanResolution::Refused);
     assert!(reason(&entries[0]).contains("deleting notes shared by someone else isn't supported"));
-    assert!(reason(&entries[0]).contains("restore"));
+    assert!(reason(&entries[0]).contains("icloud notes revert"));
 }
 
 /// Emptying a file asks for the note's deletion, as deleting the file does:

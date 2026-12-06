@@ -15,7 +15,7 @@ const FILE: &str = "Notes/Pie.md";
 /// (the refusal, its resolution, its reason verbatim).
 fn sites() -> Vec<(Refusal, PlanResolution, String)> {
     use PlanResolution::{Conflict, Refused};
-    let restore = format!("Run \"icloud-notes restore {FILE}\" to discard your local edit.");
+    let restore = format!("Run \"icloud notes revert {FILE}\" to discard your local edit.");
     let text = |r: TextUpdateRefusal| Refusal::UpdatePrepare(PrepareRefusal::TextUpdate(r));
     let retitle = |r: RetitleRefusal| Refusal::MoveRetitle {
         refusal: r,
@@ -48,7 +48,7 @@ fn sites() -> Vec<(Refusal, PlanResolution, String)> {
             Refusal::UpdateUnknownContent { file: FILE.into() },
             Refused,
             format!(
-                "this file still has the \"Unparsed content\" banner an older version of this tool wrote for a note it couldn't read - run \"icloud-notes restore {FILE}\" to discard your local edit, and \"pull\" then writes the note as Markdown that can be edited."
+                "this file still has the \"Unparsed content\" banner an older version of this tool wrote for a note it couldn't read - run \"icloud notes revert {FILE}\" to discard your local edit, and \"pull\" then writes the note as Markdown that can be edited."
             ),
         ),
         (
@@ -79,7 +79,7 @@ fn sites() -> Vec<(Refusal, PlanResolution, String)> {
             Refusal::DeleteSharedNote { file: FILE.into() },
             Refused,
             format!(
-                "deleting notes shared by someone else isn't supported - run \"icloud-notes restore {FILE}\" to bring the file back"
+                "deleting notes shared by someone else isn't supported - run \"icloud notes revert {FILE}\" to bring the file back"
             ),
         ),
         (

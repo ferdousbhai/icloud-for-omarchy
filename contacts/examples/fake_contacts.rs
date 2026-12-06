@@ -2,7 +2,7 @@
 //! Apple account. From Cloud Contacts 0.5.5's `examples/fake_contacts.rs`.
 //!
 //!     cargo run -p icloud-contacts --example fake_contacts   # 127.0.0.1:8765
-//!     ICLOUD_SESSION_MOCK=1 cargo run -p icloud-contacts -- list
+//!     ICLOUD_SESSION_MOCK=1 cargo run -p icloud --bin icloud -- contacts list
 //!
 //! It holds an address book in memory, seeded with a few contacts, and
 //! answers the calls the command line makes as iCloud does (see `src/api.rs`):
@@ -315,7 +315,7 @@ fn main() -> std::io::Result<()> {
     let base = format!("http://{}", listener.local_addr()?);
     eprintln!("Fake iCloud Contacts on {base}");
     eprintln!(
-        "Run a command with: ICLOUD_SESSION_MOCK=1 ICLOUD_SESSION_MOCK_URL={base} cargo run -p icloud-contacts -- list"
+        "Run a command with: ICLOUD_SESSION_MOCK=1 ICLOUD_SESSION_MOCK_URL={base} cargo run -p icloud --bin icloud -- contacts list"
     );
     serve_with(listener, Arc::new(State::seeded()))
 }

@@ -115,7 +115,7 @@ fn the_error_object_is_the_shared_one() {
     let dir = tmp.path().display();
     let expected = format!(
         "{{\"ok\":false,\"error\":{{\"code\":\"not_cloned_directory\",\"message\":\"{dir} doesn't look like a cloned \
-         notes directory (no .icloud-notes/state.json).\",\"hint\":\"Run \\\"icloud-notes clone\\\" first.\"}}}}\n"
+         notes directory (no .icloud-notes/state.json).\",\"hint\":\"Run \\\"icloud notes clone\\\" first.\"}}}}\n"
     );
     for flag in ["--json", "--quiet", "--count", "--ids-only"] {
         let o = std::process::Command::new(env!("CARGO_BIN_EXE_icloud-notes-sync"))
@@ -140,7 +140,7 @@ fn the_error_object_is_the_shared_one() {
         String::from_utf8_lossy(&human.stderr),
         format!(
             "error: {dir} doesn't look like a cloned notes directory (no .icloud-notes/state.json).\n\
-             hint: Run \"icloud-notes clone\" first.\n"
+             hint: Run \"icloud notes clone\" first.\n"
         )
     );
 }

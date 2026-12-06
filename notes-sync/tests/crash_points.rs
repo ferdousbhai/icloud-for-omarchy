@@ -999,7 +999,7 @@ enum Then {
     Again,
     /// A sync straight away, then another: what the Notes app does next.
     Sync,
-    /// A pull by itself, then a sync: `icloud-notes pull` run before the
+    /// A pull by itself, then a sync: `icloud notes sync --only pull` run before the
     /// app's next sync, so a pull meets what a push cut short left.
     Pull,
 }

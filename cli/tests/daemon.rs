@@ -917,7 +917,7 @@ fn the_bar_widgets_status_file_follows_the_sign_in() {
     });
 }
 
-/// After `icloud-session sign-out` nobody is to be asked back: the file says
+/// After `icloud auth sign-out` nobody is to be asked back: the file says
 /// signed out by choice, as before anyone ever signed in.
 #[test]
 fn the_bar_widgets_status_file_after_a_sign_out_asks_for_nothing() {
@@ -3969,7 +3969,7 @@ fn forget_password_while_signed_in_stops_automatic_sign_in() {
 
 #[test]
 fn the_call_that_starts_the_daemon_already_sees_the_stored_password() {
-    // `icloud-session status` starts the daemon and reads its properties at
+    // `icloud auth status` starts the daemon and reads its properties at
     // once: the keyring look must be done by then, not announced later.
     let (_accepted, server) = accepting("auto1");
     let env = Env::start(Opts {

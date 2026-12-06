@@ -18,7 +18,7 @@ set -Eeuo pipefail
 #   shortcuts  F1: the overlay of every shortcut
 #   banner     signed out: the cached reminders under the sign-in banner
 #   empty      signed out with nothing cached: the banner over an empty list
-#   left       after `icloud-reminders leave`: where the reminders are now
+#   left       after `icloud reminders leave`: where the reminders are now
 #   save       the first reminder renamed in its dialog, and saved with Alt+S
 #   complete   the first reminder ticked
 # The last two change the fake's reminders for the scenes after them; each theme starts on a fresh fake.
@@ -39,9 +39,9 @@ themes=("$@")
 
 here=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 target=$(realpath -m -- "$here/../../target/debug")
-for binary in icloud-reminders icloud-reminders-app examples/fake_reminders; do
+for binary in icloud icloud-reminders-app examples/fake_reminders; do
   [[ -x $target/$binary ]] ||
-    { echo "preview: build first (cargo build -p icloud-reminders --bins --example fake_reminders)" >&2; exit 1; }
+    { echo "preview: build first (cargo build -p icloud -p icloud-reminders --bins --example fake_reminders)" >&2; exit 1; }
 done
 for command_name in Hyprland hyprctl grim jq dbus-daemon setsid wtype curl; do
   command -v "$command_name" >/dev/null || { echo "preview: $command_name is required" >&2; exit 1; }
@@ -143,7 +143,7 @@ start_fake() {
   done
   [[ -n $fake ]] || { echo "preview: the fake iCloud did not start" >&2; cat "$root/fake.log" >&2; exit 1; }
   export ICLOUD_SESSION_MOCK=1 ICLOUD_SESSION_MOCK_URL=$fake
-  "$target/icloud-reminders" sync --full --quiet > /dev/null
+  "$target/icloud" reminders sync --full --quiet > /dev/null
 }
 
 # A session bus with no service directories: nothing can be dbus-activated on it.
@@ -258,7 +258,7 @@ shoot() {
     banner) curl -fsS -X POST "$fake/mock/reauthenticate" > /dev/null ;;
     empty)
       curl -fsS -X POST "$fake/mock/reauthenticate" > /dev/null
-      "$target/icloud-reminders" sync --full --quiet > /dev/null
+      "$target/icloud" reminders sync --full --quiet > /dev/null
       ;;
     left) rm -f -- "$data/left-icloud.json" ;;
   esac

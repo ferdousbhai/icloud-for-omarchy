@@ -1,4 +1,4 @@
-//! `icloud-reminders watch`: one JSON object a line for each open reminder
+//! `icloud reminders watch`: one JSON object a line for each open reminder
 //! as it falls due, for a program that wants to be told (an agent's inbox)
 //! rather than ask. It is the moment the timer shows a notification, said
 //! to a pipe instead of the desktop.

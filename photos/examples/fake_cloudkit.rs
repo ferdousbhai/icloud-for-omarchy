@@ -1,4 +1,4 @@
-//! Run icloud-photos without an Apple account:
+//! Run the Photos window, and `icloud photos`, without an Apple account:
 //!
 //!   cargo run --example fake_cloudkit -- [--port 8765] [--count 120] [--signed-out] [--hold-uploads <seconds>]
 //!     [--hold-deletes <milliseconds>]

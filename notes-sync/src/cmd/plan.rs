@@ -110,7 +110,7 @@ impl FolderRefusal {
 
 /// `restore <file>` advice suffix shared by several refusals.
 fn restore_advice(file: &str) -> String {
-    format!("Run \"icloud-notes restore {file}\" to discard your local edit.")
+    format!("Run \"icloud notes revert {file}\" to discard your local edit.")
 }
 
 /// Refusals while preparing a note's text update. `file` is the
@@ -434,7 +434,7 @@ impl Refusal {
             }
             UpdateUnknownContent { file } => format!(
                 "this file still has the \"Unparsed content\" banner an older version of this tool wrote for a note \
-                 it couldn't read - run \"icloud-notes restore {file}\" to discard your local edit, and \"pull\" \
+                 it couldn't read - run \"icloud notes revert {file}\" to discard your local edit, and \"pull\" \
                  then writes the note as Markdown that can be edited."
             ),
             AmbiguousNoteId { other_count, others, tracked_file } => format!(
@@ -445,7 +445,7 @@ impl Refusal {
                 tracked_file.as_deref().unwrap_or("unknown")
             ),
             DeleteSharedNote { file } => format!(
-                "deleting notes shared by someone else isn't supported - run \"icloud-notes restore {file}\" to bring the file back"
+                "deleting notes shared by someone else isn't supported - run \"icloud notes revert {file}\" to bring the file back"
             ),
             DeleteLookupFailed { server_error_code } => format!(
                 "iCloud couldn't look this note up ({server_error_code}), so it wasn't deleted - push again later"
@@ -592,7 +592,7 @@ pub fn render_plan(
     if unchanged.is_some() {
         lines.push("Changes not yet pushed to iCloud:".into());
         lines.push("  (use \"icloud notes sync --only push\" to send them)".into());
-        lines.push("  (use \"icloud-notes restore <file>\" to discard a local edit)".into());
+        lines.push("  (use \"icloud notes revert <file>\" to discard a local edit)".into());
         lines.push(String::new());
     } else {
         lines.push(String::new());

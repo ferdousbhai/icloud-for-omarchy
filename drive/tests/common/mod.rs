@@ -680,7 +680,7 @@ impl Bed {
         };
         engine.sync(dry_run, allow_deletes)
     }
-    /// Brings the one file at `path`, as `icloud-drive open` does.
+    /// Brings the one file at `path`, as `icloud drive open` does.
     pub fn fetch_one(&self, path: &str) -> Result<Fetched, Error> {
         let mut engine = Engine {
             remote: &self.cloud,

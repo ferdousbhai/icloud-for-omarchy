@@ -118,7 +118,7 @@ fn a_run_waits_for_another_holder_as_long_as_wait_says() {
     let vault = tmp.path().join("vault");
     std::fs::create_dir(&vault).unwrap();
     let path = lock_path(tmp.path(), &vault);
-    let background = hold(&path, "a background sync (icloud-notes --sync, pid 7)");
+    let background = hold(&path, "a background sync (icloud notes background, pid 7)");
 
     let started = Instant::now();
     let o = restore(tmp.path(), &vault, &["--wait", "1"]);
@@ -127,7 +127,7 @@ fn a_run_waits_for_another_holder_as_long_as_wait_says() {
     assert_eq!(error["code"], "vault_busy");
     assert_eq!(
         error["message"],
-        "a background sync (icloud-notes --sync, pid 7) holds the notes vault."
+        "a background sync (icloud notes background, pid 7) holds the notes vault."
     );
 
     // Released while it waits: the run goes ahead.

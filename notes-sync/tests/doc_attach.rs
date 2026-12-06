@@ -107,7 +107,7 @@ fn the_type_agrees_with_the_extension_pull_gives_it() {
         ("shot (1).png", "![shot (1).png](attachments/shot%20(1).png)"),
         ("odd).pdf", "[odd).pdf](attachments/odd%29.pdf)"),
         ("odd)(.pdf", "[odd)(.pdf](attachments/odd%29%28.pdf)"),
-        // The links `icloud-notes attach` writes (notes/tests/cli_test.cpp).
+        // The links `icloud notes attachment add` writes (notes/tests/cli_test.cpp).
         ("photo 2.PNG", "![photo 2.PNG](attachments/photo%202.PNG)"),
         (
             "plan [v1] (a).pdf",

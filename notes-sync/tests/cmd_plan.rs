@@ -105,7 +105,7 @@ fn preview_mode_adds_heading_hints_and_unchanged_remark() {
         vec![
             "Changes not yet pushed to iCloud:",
             "  (use \"icloud notes sync --only push\" to send them)",
-            "  (use \"icloud-notes restore <file>\" to discard a local edit)",
+            "  (use \"icloud notes revert <file>\" to discard a local edit)",
             "",
             "        modified: Edited.md",
             "        modified: Refused.md",
@@ -163,11 +163,11 @@ fn format_path_applies_inside_reason_lines() {
         K::Update,
         "Recipes/Pie.md",
         R::Refused,
-        "this note has an attachment - run \"icloud-notes restore Recipes/Pie.md\" to discard your local edit",
+        "this note has an attachment - run \"icloud notes revert Recipes/Pie.md\" to discard your local edit",
     )];
     let lines = render_plan(&entries, &|f| format!("../{f}"), None);
     assert!(lines[1].contains("modified: ../Recipes/Pie.md"), "{lines:?}");
-    assert!(lines[2].contains("restore ../Recipes/Pie.md"), "{lines:?}");
+    assert!(lines[2].contains("revert ../Recipes/Pie.md"), "{lines:?}");
 }
 
 #[test]

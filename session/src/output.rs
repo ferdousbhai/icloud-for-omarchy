@@ -765,13 +765,13 @@ mod tests {
     #[test]
     fn clap_messages_flatten_to_one_line() {
         let rendered = "error: the following required arguments were not provided:\n  <NAME|ID>\n\n\
-                        Usage: icloud-findmy locate <NAME|ID>\n\nFor more information, try '--help'.\n";
+                        Usage: icloud findmy locate <NAME|ID>\n\nFor more information, try '--help'.\n";
         assert_eq!(
             flatten_clap_message(rendered),
             "the following required arguments were not provided: <NAME|ID>"
         );
         assert_eq!(flatten_clap_message("no prefix here"), "no prefix here");
-        assert_eq!(usage_hint("icloud-findmy"), "run `icloud-findmy --help`");
+        assert_eq!(usage_hint("icloud findmy"), "run `icloud findmy --help`");
     }
 
     #[cfg(feature = "clap")]

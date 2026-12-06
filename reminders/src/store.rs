@@ -10,7 +10,7 @@
 //!   file as last written, and the lines being added. `folder.lock` is held over a folder run, which
 //!   takes `lock` itself for each write.
 //! - `left-icloud.json`: there once the reminders left iCloud on this
-//!   computer (`icloud-reminders leave`); `files-waiting.json` then holds
+//!   computer (`icloud reminders leave`); `files-waiting.json` then holds
 //!   what the files-only timer saw waiting to fall due ([`crate::files`]).
 //! - `lock`: `flock`ed around every read-modify-write of those, so the
 //!   window, the command line and the background timer never interleave.
@@ -174,7 +174,7 @@ impl Store {
     }
 
     /// Whether the reminders left iCloud on this computer
-    /// (`icloud-reminders leave`): `left-icloud.json`, as
+    /// (`icloud reminders leave`): `left-icloud.json`, as
     /// `icloud_app::leave::left` reads it for the default directory.
     pub fn left(&self) -> io::Result<Option<Left>> {
         store::read_json(&self.dir.join(LEFT_FILE))

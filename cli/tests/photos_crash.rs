@@ -96,7 +96,7 @@ impl Env {
         self.root.join("home")
     }
 
-    /// `icloud-photos --json <args>` with a sandboxed HOME and XDG, crashing
+    /// `icloud photos --json <args>` with a sandboxed HOME and XDG, crashing
     /// at `crash` if given. `data_dir` adds `--data-dir <root>/data-dir`.
     fn exec(&self, data_dir: bool, args: &[&str], crash: Option<&str>) -> Run {
         let home = self.home();

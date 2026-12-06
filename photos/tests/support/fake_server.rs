@@ -1,5 +1,5 @@
 //! A fake iCloud Photos backend for development and end-to-end tests: the
-//! CloudKit endpoints icloud-photos calls, answering in the fixture shapes,
+//! CloudKit endpoints Photos calls, answering in the fixture shapes,
 //! with generated JPEGs as thumbnails, medium renditions and originals.
 //!
 //! Point the app at it with `ICLOUD_SESSION_MOCK=1 ICLOUD_SESSION_MOCK_URL=<url>`.

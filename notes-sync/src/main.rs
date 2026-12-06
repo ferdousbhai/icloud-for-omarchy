@@ -179,7 +179,7 @@ enum Command {
     /// Diff two snapshots, or one snapshot against the current remote copy
     #[command(
         after_help = "<ref> is a snapshot id (diffed against the current remote copy) or <from>..<to> (two \
-                            snapshot ids) - ids come from \"icloud-notes history <file>\"."
+                            snapshot ids) - ids come from \"icloud notes history <file>\"."
     )]
     Diff {
         file: String,
@@ -787,7 +787,7 @@ fn run(command: Command, mode: Mode, wait: Option<std::time::Duration>) -> Resul
                         exit,
                         format!("the last sync with iCloud failed ({summary}); nothing changed"),
                     )
-                    .hint("run `icloud-notes sync` to see why, then leave again"));
+                    .hint("run `icloud notes sync` to see why, then leave again"));
                 }
                 let r = leave::finish(&vault, None)?;
                 return Ok(leave_response(&r));
