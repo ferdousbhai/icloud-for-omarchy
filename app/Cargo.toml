@@ -26,6 +26,14 @@ rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+# iCloud's push channel (`push`): a WebSocket over the TLS ureq already brings (rustls on ring, Mozilla's roots),
+# the connection's P-256 key on ring, the registry's request over icloud-session.
+base64.workspace = true
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
+ureq.workspace = true
+webpki-roots = "0.26"
 tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]

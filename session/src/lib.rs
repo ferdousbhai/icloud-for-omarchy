@@ -692,6 +692,8 @@ struct Request<'a> {
     body: Body<'a>,
     client_params: bool,
     accept: &'a str,
+    /// More headers, after the ones every request carries.
+    headers: &'a [(&'a str, &'a str)],
 }
 
 enum Body<'a> {
@@ -911,6 +913,7 @@ impl Session {
             body: Body::None,
             client_params: true,
             accept: "application/json",
+            headers: &[],
         })
     }
 
@@ -924,6 +927,7 @@ impl Session {
             body: Body::Bytes(&bytes),
             client_params: true,
             accept: "application/json",
+            headers: &[],
         })
     }
 
@@ -939,6 +943,7 @@ impl Session {
             body: Body::File(path),
             client_params: true,
             accept: "application/json",
+            headers: &[],
         })
     }
 
@@ -953,6 +958,22 @@ impl Session {
             body: Body::Bytes(bytes),
             client_params: false,
             accept: "application/json",
+            headers: &[],
+        })
+    }
+
+    /// POST bytes of any content type with more headers, same behaviour as [`Session::post_json`] (cookies,
+    /// client params, the 421/401 handling). For a service that does not speak JSON: iCloud's push registry
+    /// takes protobuf.
+    pub fn post_bytes(&self, url: &str, content_type: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<Response> {
+        self.request(Request {
+            method: "POST",
+            url,
+            content_type: Some(content_type),
+            body: Body::Bytes(body),
+            client_params: true,
+            accept: "*/*",
+            headers,
         })
     }
 
@@ -997,6 +1018,7 @@ impl Session {
             body: Body::None,
             client_params: false,
             accept: "*/*",
+            headers: &[],
         })
     }
 
@@ -1134,6 +1156,9 @@ impl Session {
         }
         if let Some(content_type) = request.content_type {
             req = req.set("Content-Type", content_type);
+        }
+        for (name, value) in request.headers {
+            req = req.set(name, value);
         }
         let result = match request.body {
             Body::None => req.call(),
