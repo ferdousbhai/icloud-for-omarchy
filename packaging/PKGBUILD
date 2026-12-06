@@ -145,9 +145,11 @@ package_icloud() {
   pkgdesc='iCloud on Omarchy from the command line (icloud <app> <verb>: Mail, Calendar, Contacts, Notes, Reminders, Drive, Photos, Find My), and the one iCloud sign-in every app shares'
   # It is icloud-session's successor: the same D-Bus service and sign-in window, whose CLI is now `icloud auth`. It
   # provides the old name, so what names icloud-session (Cloud Calendar's and Cloud Contacts' optdepends) still finds it.
+  # It also takes over from icloud-contacts, the Contacts window of releases up to 0.11: contacts are `icloud contacts`.
+  # Cloud Contacts' package replaces that name too and provides nothing of it, so the two never conflict.
   provides=("icloud-session=$pkgver")
-  replaces=('icloud-session')
-  conflicts=('icloud-session')
+  replaces=('icloud-session' 'icloud-contacts')
+  conflicts=('icloud-session' 'icloud-contacts')
   # The sign-in window is a Chromium-family browser the system has, run by icloud-session-signin (a program,
   # not a library either binary links). Omarchy leaves the browser to its owner and the family's packages
   # provide no name in common, so none is required: requiring chromium would install it again for an owner

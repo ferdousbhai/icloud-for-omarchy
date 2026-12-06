@@ -30,7 +30,7 @@ one Apple sign-in, published as one signed pacman repository.
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install.sh &&
-  echo "aeb96e0c170139dff406273e57617683d95b68a64e8d6e698a486031abb7027f  $f" | sha256sum -c && bash "$f"'
+  echo "da113ddb50fededcd85ea0acb418c41631f19ef679268852e963c3ac987e5004  $f" | sha256sum -c && bash "$f"'
 ```
 
 | Directory | Package | What it is |
@@ -215,7 +215,7 @@ opens in a window from `icloud auth sign-in`.
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install.sh &&
-  echo "aeb96e0c170139dff406273e57617683d95b68a64e8d6e698a486031abb7027f  $f" | sha256sum -c && bash "$f"'
+  echo "da113ddb50fededcd85ea0acb418c41631f19ef679268852e963c3ac987e5004  $f" | sha256sum -c && bash "$f"'
 ```
 
 Root downloads the installer to a file of its own, checks it is the file this
@@ -223,15 +223,15 @@ page was written for (its SHA-256), and runs that same file, so nothing
 unchecked runs as root, and nothing can change it in between. It
 installs Notes, Photos, Find My, Reminders and iCloud Drive (icloud-notes, icloud-photos, icloud-findmy, icloud-reminders, icloud-drive) and the command line, `icloud`, with Mail, Calendar and Contacts (the icloud package, which every app pulls in). iCloud Drive syncs nothing until you run `icloud drive start`. To install only some, name them after `bash "$f"`, as in `bash "$f" icloud-photos icloud-findmy'`, or `bash "$f" icloud'` for the command line alone.
 
-Coming from a Mac? One more script installs these together with [Cloudmail](https://github.com/ferdousbhai/cloud-mail), [Cloud Calendar](https://github.com/ferdousbhai/cloud-calendar) and [Cloud Contacts](https://github.com/ferdousbhai/cloud-contacts) (windows that show iCloud beside other accounts), then signs you in to iCloud once for all of them:
+Coming from a Mac? One more script installs these, offers [Recall](https://github.com/ferdousbhai/recall-for-omarchy), then signs you in to iCloud once for all of them:
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.17.0/install-everything.sh &&
-  echo "e0b21986010a3d6b9ccde39a5d4ffaf2f1d3c3909523f39b54965b84cb907e7c  $f" | sha256sum -c && bash "$f"'
+  echo "c24dca29387eb48c5302926c5782c61138fc478b61d8a4eb4c40b8f8a0ccde37  $f" | sha256sum -c && bash "$f"'
 ```
 
-[install-everything.sh](install-everything.sh) runs each app's own installer: one release's `install.sh`, downloaded and run only if it has the SHA-256 written in the script. A file that differs is not run, and that app is reported as not installed. To install only some, name them after `bash "$f"`, from `icloud` (the apps above), `cloudmail`, `cloud-calendar`, `cloud-contacts` and `recall`: `bash "$f" icloud cloud-calendar'`. At a terminal it asks one question: whether to add [Recall](https://github.com/ferdousbhai/recall-for-omarchy), which searches these apps and your files by meaning. Without a terminal it asks nothing, and prints the sign in commands to run as yourself. The apps' page is <https://ferdousbhai.com/icloud>.
+[install-everything.sh](install-everything.sh) runs each product's own installer: one release's `install.sh`, downloaded and run only if it has the SHA-256 written in the script. A file that differs is not run, and that product is reported as not installed. To install only one, name it after `bash "$f"`: `icloud` (the apps above) or `recall`, as in `bash "$f" icloud'`. At a terminal it asks one question: whether to add Recall, which searches these apps and your files by meaning. Without a terminal it asks nothing, leaves Recall out, and prints the sign in command to run as yourself. The apps' page is <https://ferdousbhai.com/icloud>.
 
 The script ([install.sh](install.sh)) trusts the package-signing key (after
 checking it against the fingerprint pinned in the script), adds the signed
@@ -288,7 +288,7 @@ Machines set up from earlier Notes releases, which had a repository of
 their own (`[icloud-notes]`), are migrated: once `[icloud-for-omarchy]` is
 added, the script removes `/etc/pacman.d/icloud-notes.conf`, its `Include`
 line and its Omarchy hook.
-The icloud package `replaces` icloud-session, so the next update swaps the sign-in's package for it.
+The icloud package `replaces` icloud-session and icloud-contacts (the Contacts window of releases up to 0.11; contacts are `icloud contacts` now), so the next `omarchy update` swaps them for it; the script removes them itself before it installs, since pacman, asked nothing, would refuse the swap.
 The icloud-notes-sync package of earlier releases needs nothing from the
 script: icloud-notes now carries the engine and `replaces` it, so the next
 `omarchy update` swaps it out.

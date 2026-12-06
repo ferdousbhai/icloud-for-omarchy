@@ -103,7 +103,7 @@ if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
   declare -A from pinned
   product() { listed+=("$1"); from[$1]=$5 pinned[$1]=$6; }
   eval "$(products install-everything.sh)"
-  check "install-everything.sh lists the five products" [ "${listed[*]}" = "cloudmail cloud-calendar cloud-contacts icloud recall" ]
+  check "install-everything.sh lists the two products" [ "${listed[*]}" = "icloud recall" ]
   for id in "${listed[@]}"; do
     check "install-everything.sh takes $id's installer from one release, never the latest" \
       grep -qxE 'https://github\.com/ferdousbhai/[a-z0-9-]+/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/install\.sh' <<<"${from[$id]}"
@@ -143,11 +143,11 @@ STUB
   chmod 755 "$e/bin/"* "$e/command"
   serve() { # the stand-in installers, as first published
     local id
-    for id in cloudmail cloud-calendar cloud-contacts icloud recall; do
+    for id in icloud recall; do
       cat >"$served/$id.sh" <<STUB
 #!/bin/bash
 [ -t 0 ] && input=terminal || input=none
-echo "ran $id CLOUDMAIL_NO_INIT=\${CLOUDMAIL_NO_INIT:-} input=\$input" >>"\$EVERYTHING_LOG"
+echo "ran $id input=\$input" >>"\$EVERYTHING_LOG"
 [[ \${STAND_IN_LEAVES_NOTHING:-} == $id ]] || cp "$e/command" "\$EVERYTHING_CLI/$([[ $id == icloud ]] && echo icloud || echo "stand-in-$id")"
 STUB
     done
@@ -158,12 +158,10 @@ STUB
     serve
     {
       sed '/^# --- products ---$/q' install-everything.sh
-      for id in cloudmail cloud-calendar cloud-contacts icloud recall; do
-        printf 'product %s %q %q %s %s %q %q %q %q\n' "$id" "Stand-in $id" "what $id is for" \
+      for id in icloud recall; do
+        printf 'product %s %q %q %s %s %q %q\n' "$id" "Stand-in $id" "what $id is for" \
           "$([[ $id == icloud ]] && echo icloud || echo "stand-in-$id")" "https://stand-in.invalid/$id/install.sh" \
           "$([[ $id == "${UNPINNED:-}" ]] || sha256sum <"$served/$id.sh" | cut -d' ' -f1)" \
-          "$([[ $id == icloud || $id == recall ]] || echo "stand-in-$id account add icloud")" \
-          "$([[ $id != cloudmail ]] || echo 'More mail: stand-in-cloudmail init')" \
           "$([[ $id != recall ]] || echo 'Add the stand-in extra?')"
       done
       sed -n '/^# --- end products ---$/,$p' install-everything.sh
@@ -180,53 +178,51 @@ STUB
 
   stand_in_copy
   everything
-  check "everything: without a terminal it installs every app, and no optional extra" [ "$(ran)" = "cloudmail cloud-calendar cloud-contacts icloud" ]
+  check "everything: without a terminal it installs every app, and no optional extra" [ "$(ran)" = "icloud" ]
   check "everything: it succeeds" [ "$status" = 0 ]
   check "everything: without a terminal nothing is asked" not grep -q 'Add the stand-in extra' "$e/out"
   check "everything: without a terminal nobody is signed in" not grep -q '^icloud auth sign-in' "$EVERYTHING_LOG"
-  check "everything: without a terminal no app is linked" not grep -q 'account add icloud' "$EVERYTHING_LOG"
   check "everything: the sign in is left as a command" grep -qx '  icloud auth sign-in' "$e/out"
-  check "everything: each app's link is left as a command" [ "$(grep -c '^  stand-in-.* account add icloud$' "$e/out")" = 3 ]
-  check "everything: an installer gets no input and holds back its first setup" [ "$(grep -c '^ran .* CLOUDMAIL_NO_INIT=1 input=none$' "$EVERYTHING_LOG")" = 4 ]
-  check "everything: an installed app's hint is said" grep -qx '  More mail: stand-in-cloudmail init' "$e/out"
+  check "everything: an installer gets no input" [ "$(grep -c '^ran .* input=none$' "$EVERYTHING_LOG")" = 1 ]
   check "everything: every download is one pinned address" [ "$(grep -c '^curl https://stand-in.invalid/[a-z-]*/install.sh$' "$EVERYTHING_LOG")" = "$(grep -c '^curl' "$EVERYTHING_LOG")" ]
 
   # Another file at a pinned address is not run: that app stops there, and says so; the rest go on.
   stand_in_copy
-  echo 'echo "changed since it was pinned"' >>"$served/cloud-calendar.sh"
-  everything
-  check "a wrong hash: that installer is not run" [ "$(ran)" = "cloudmail cloud-contacts icloud" ]
-  check "a wrong hash: it says which file and why" grep -qxF 'https://stand-in.invalid/cloud-calendar/install.sh is not the file expected (its SHA-256 differs); not running it.' "$e/out"
-  check "a wrong hash: it names the app that did not install" grep -qx 'Did not install: Stand-in cloud-calendar' "$e/out"
-  check "a wrong hash: the app is not counted as installed" not grep -q '^Installed: .*cloud-calendar' "$e/out"
-  check "a wrong hash: its link is not offered" not grep -q 'stand-in-cloud-calendar account add icloud' "$e/out"
+  echo 'echo "changed since it was pinned"' >>"$served/icloud.sh"
+  everything --all
+  check "a wrong hash: that installer is not run" [ "$(ran)" = "recall" ]
+  check "a wrong hash: it says which file and why" grep -qxF 'https://stand-in.invalid/icloud/install.sh is not the file expected (its SHA-256 differs); not running it.' "$e/out"
+  check "a wrong hash: it names the app that did not install" grep -qx 'Did not install: Stand-in icloud' "$e/out"
+  check "a wrong hash: the app is not counted as installed" not grep -q '^Installed: .*icloud' "$e/out"
+  check "a wrong hash: no sign in is offered" not grep -q 'icloud auth sign-in' "$e/out"
   check "a wrong hash: the run fails" [ "$status" = 1 ]
   check "a wrong hash: the download is not left behind" [ -z "$(ls -A "$e/tmp")" ]
 
   # Fail closed: a product with no SHA-256 is not even downloaded.
-  UNPINNED=cloudmail stand_in_copy
-  everything
-  check "no pin: nothing is downloaded for that app" not grep -q '^curl https://stand-in.invalid/cloudmail/' "$EVERYTHING_LOG"
-  check "no pin: that installer is not run" [ "$(ran)" = "cloud-calendar cloud-contacts icloud" ]
+  UNPINNED=recall stand_in_copy
+  everything --all
+  check "no pin: nothing is downloaded for that app" not grep -q '^curl https://stand-in.invalid/recall/' "$EVERYTHING_LOG"
+  check "no pin: that installer is not run" [ "$(ran)" = "icloud" ]
   check "no pin: the run fails" [ "$status" = 1 ]
 
   stand_in_copy
-  rm "$served/cloud-contacts.sh"
-  everything
-  check "a failed download: that app did not install, the rest did" [ "$status $(ran)" = "1 cloudmail cloud-calendar icloud" ]
-  check "a failed download: it says so" grep -qxF 'Could not download https://stand-in.invalid/cloud-contacts/install.sh' "$e/out"
+  rm "$served/recall.sh"
+  everything --all
+  check "a failed download: that app did not install, the rest did" [ "$status $(ran)" = "1 icloud" ]
+  check "a failed download: it says so" grep -qxF 'Could not download https://stand-in.invalid/recall/install.sh' "$e/out"
 
   # Omarchy's package helper passes over a package it cannot find: an installer that ran is not enough.
   stand_in_copy
-  STAND_IN_LEAVES_NOTHING=cloudmail everything
-  check "an installer that leaves no command: the app did not install" grep -qx 'Did not install: Stand-in cloudmail' "$e/out"
+  STAND_IN_LEAVES_NOTHING=recall everything --all
+  check "an installer that leaves no command: the app did not install" grep -qx 'Did not install: Stand-in recall' "$e/out"
 
   stand_in_copy
-  everything recall cloudmail
-  check "everything: named apps alone are installed" [ "$status $(ran)" = "0 recall cloudmail" ]
+  everything recall
+  check "everything: named apps alone are installed" [ "$status $(ran)" = "0 recall" ]
+  check "everything: without iCloud for Omarchy no sign in is asked for" not grep -q 'icloud auth sign-in' "$e/out"
   stand_in_copy
   everything --all
-  check "everything: --all adds the optional extras" [ "$status $(ran)" = "0 cloudmail cloud-calendar cloud-contacts icloud recall" ]
+  check "everything: --all adds the optional extras" [ "$status $(ran)" = "0 icloud recall" ]
   stand_in_copy
   everything icloud nope
   check "everything: an unknown app exits 1 and installs nothing" [ "$status $(ran)" = "1 " ]
@@ -241,7 +237,7 @@ STUB
   check "a truncated install-everything.sh runs nothing" [ ! -e "$EVERYTHING_LOG" ]
 
   # At a terminal (a pseudo-terminal of `script`), as the desktop user: the extra is asked about, then
-  # one sign in, and each app is linked to it. Not as root, where the commands would be the desktop
+  # one sign in. Not as root, where the commands would be the desktop
   # user's own and not the stand-ins. gum would ask in its own way, so PATH holds only what is needed.
   if (( EUID != 0 )) && script=$(command -v script); then
     stand_in_copy
@@ -251,14 +247,13 @@ STUB
     done
     echo y | PATH="$e/cli:$e/bin:$e/tools" "$script" -qec "bash $e/install-everything.sh" /dev/null >"$e/out" 2>&1 || true
     check "at a terminal: the optional extra is asked about" grep -q 'Add the stand-in extra? \[y/N\]' "$e/out"
-    check "at a terminal: a yes installs it" [ "$(ran)" = "cloudmail cloud-calendar cloud-contacts icloud recall" ]
+    check "at a terminal: a yes installs it" [ "$(ran)" = "icloud recall" ]
     check "at a terminal: one sign in" [ "$(grep -c '^icloud auth sign-in$' "$EVERYTHING_LOG")" = 1 ]
-    check "at a terminal: each app is linked to it" [ "$(grep -c '^stand-in-.* account add icloud$' "$EVERYTHING_LOG")" = 3 ]
-    check "at a terminal: it says the apps show the account" grep -q 'Stand-in cloud-calendar now shows your iCloud account.' "$e/out"
+    check "at a terminal: it says it is signed in" grep -q '^Signed in to iCloud\.' "$e/out"
     check "at a terminal: nothing is left to do" not grep -q 'Left to do' "$e/out"
     stand_in_copy
     echo n | PATH="$e/cli:$e/bin:$e/tools" "$script" -qec "bash $e/install-everything.sh --yes" /dev/null >"$e/out" 2>&1 || true
-    check "at a terminal: --yes asks nothing and leaves the extra out" [ "$(ran) $(grep -c 'Add the stand-in extra' "$e/out")" = "cloudmail cloud-calendar cloud-contacts icloud 0" ]
+    check "at a terminal: --yes asks nothing and leaves the extra out" [ "$(ran) $(grep -c 'Add the stand-in extra' "$e/out")" = "icloud 0" ]
   else
     echo "note install_test: no pseudo-terminal to run install-everything.sh at (script), or running as root" >&2
   fi
@@ -300,7 +295,11 @@ cat >"$work/bin/pacman" <<'STUB'
 echo "pacman $*" >>"$PACMAN_LOG"
 # An installed package, when a case sets one.
 case "$1" in
-  -Q) [ -n "$PACMAN_HAVE" ] && echo "$2 $PACMAN_HAVE" || exit 1 ;;
+  -Q) if [ -n "$PACMAN_INSTALLED" ]; then
+        case " $PACMAN_INSTALLED " in *" $2 "*) echo "$2 0.11.1-1" ;; *) exit 1 ;; esac
+      else
+        [ -n "$PACMAN_HAVE" ] && echo "$2 $PACMAN_HAVE" || exit 1
+      fi ;;
 esac
 exit 0
 STUB
@@ -382,6 +381,20 @@ check "and it says so, with the way to take it out" grep -qx 'Coding agents have
 check "nothing it prints pipes a download into a shell" not pipes_into_a_shell "$work/out"
 check "the one command line is said, with its help" [ "$(grep -c 'from a terminal: icloud --help$' "$work/out")" = 1 ]
 check "nothing sends anyone to Cloud Contacts: iCloud Contacts is this suite's again" not grep -q 'ferdousbhai/cloud-contacts' "$work/out"
+check "where nothing icloud replaces is installed, nothing is removed" not grep -q '^pacman -R' "$PACMAN_LOG"
+check "nor is the Contacts app said to be gone" not grep -q 'Contacts app' "$work/out"
+# A machine of earlier releases: icloud-session, and the Contacts window of releases up to 0.11. pacman would answer
+# its own "Remove icloud-session?" with no, so both go first, before anything is installed.
+setup
+PACMAN_INSTALLED='icloud-session icloud-contacts icloud-notes' bash install.sh >"$work/out" 2>&1
+check "what icloud replaces is removed first, in one step" [ "$(grep -m1 -E '^(pacman -R|pacman -S |omarchy-pkg-add)' "$PACMAN_LOG")" = "pacman -Rdd --noconfirm icloud-session icloud-contacts" ]
+check "and said" grep -qx 'Removing what icloud replaces: icloud-session icloud-contacts' "$work/out"
+check "then the apps install" [ "$(installed)" = "icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders" ]
+check "the old Contacts app is said to be icloud contacts now" grep -qx 'The Contacts app is gone: contacts are icloud contacts, part of icloud (icloud contacts --help)' "$work/out"
+setup
+PACMAN_INSTALLED='icloud-session icloud-notes' bash install.sh icloud-notes >"$work/out" 2>&1
+check "icloud-session alone is removed alone" grep -qx 'pacman -Rdd --noconfirm icloud-session' "$PACMAN_LOG"
+check "and the Contacts app is not mentioned" not grep -q 'Contacts app' "$work/out"
 PACMAN_HAVE=0.11.1-1 bash install.sh icloud-notes >"$work/out" 2>&1
 check "named apps alone are brought up to date" [ "$(grep '^pacman -S ' "$PACMAN_LOG" | tail -1)" = "pacman -S --needed --noconfirm icloud-notes" ]
 # A skill of that name icloud did not write is refused by it: said, and nothing stops.

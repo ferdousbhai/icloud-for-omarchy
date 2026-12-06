@@ -149,16 +149,18 @@ Cargo workspace (`Cargo.toml`):
     lines), `render.rs`, `cli.rs`. It keeps nothing on disk. `send`, `reply`, `forward` and `draft send` send (a terminal asks, `--yes` elsewhere): the
     skill tells an agent to draft by default, and that wording must stay. `tests/support/mod.rs` is the fake.
 - `packaging/PKGBUILD` — one split recipe for all six packages (`icloud`: the command, the daemon, the sign-in
-  window, Mail's, Calendar's and Contacts' docs, providing and replacing icloud-session; `icloud-notes`,
+  window, Mail's, Calendar's and Contacts' docs, providing and replacing icloud-session, and replacing icloud-contacts,
+  the Contacts window of releases up to 0.11, which `install.sh` removes first with icloud-session; `icloud-notes`,
   `icloud-photos`, `icloud-findmy`, `icloud-reminders`: each a window, its desktop entry and units, depending on
   `icloud`; `icloud-drive`: the service), built and tested together. Each package ends with
   `_check_links`, which refuses a binary linking a library the package does not name there, or needing a glibc above
   `_glibc_ceiling`: one build is installed on every Omarchy ring, where the libraries are older than the builder's, so
   a new library is named only if its soname is the same on all of them (never OpenSSL, Qt or libadwaita) and the
   package's `depends` bring it. `install.sh` — the signed-repo installer. `install-everything.sh` — iCloud on
-  Omarchy in one run, a release file like `install.sh`: it runs the pinned installers of Cloudmail, Cloud Calendar,
-  Cloud Contacts, this suite and (when asked for) Recall, then one iCloud sign-in and each app's link to it. No
-  repository or signing logic of its own.
+  Omarchy in one run, a release file like `install.sh`: it runs the pinned installers of this suite and (when asked
+  for) Recall, then the one iCloud sign-in. No repository or signing logic of its own. Cloudmail, Cloud Calendar and
+  Cloud Contacts are not part of it: Cloudmail has no iCloud Mail any more, and `icloud calendar` and `icloud
+  contacts` replace the other two.
 - `bin/` — `build`, `check` (with `check-changed`, its `.rules` and `.cases`, and `test-check-changed`: what `--changed` runs), `qa` (the windows' QA scripts, headless), `check-shared-support` (vendored copies shared with sibling repos; this repo holds the canonical checker and its test, `tests/test_shared_support.py`; see `SHARED_SUPPORT.md`), `build-packages <arch>` (native Arch build), `arch-run` (disposable CI/verification chroot), `collect-packages`,
   `make-installers`, `release`, `verify-release`, `dev-install`/`dev-uninstall` (puts a release
   sessiond in `~/.local/bin` with a user D-Bus activation file).
@@ -273,9 +275,8 @@ sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds th
 - `install-everything.sh` runs other projects' installers as root, so each line of its table names one release's
   `install.sh` (never `latest`) and the SHA-256 that file must have; a file that differs is not run. Its `icloud`
   line is this tree's `install.sh` at the release the pages name (the test holds it): a change to `install.sh` moves
-  that line too, and so the README's pin of `install-everything.sh`. A release of Cloudmail, Cloud Calendar, Cloud
-  Contacts or Recall obliges nothing here: the pinned installer of their earlier release still installs their newest
-  packages (it adds the repository at `latest`). Move a line only to take up a changed `install.sh` of theirs (its
+  that line too, and so the README's pin of `install-everything.sh`. A release of Recall obliges nothing here: the pinned installer of its earlier release still installs its newest
+  packages (it adds the repository at `latest`). Move its line only to take up a changed `install.sh` of Recall's (its
   version and SHA-256 are in that project's README, checked there against its own tree; download the release file
   and hash it rather than copy), or when the pinned release is withdrawn. Moving one changes this file, so the
   README's command for it moves to the next version and the new SHA-256, and takes effect with that release.

@@ -220,6 +220,22 @@ main() {
   echo "Adding the [$REPO] repository"
   add_signed_repo "$REPO" "$RELEASES" "$SIGNING_KEY_FINGERPRINT"
 
+  # icloud takes over from icloud-session (the sign-in, whose commands are now `icloud auth`) and from the
+  # Contacts app of releases up to 0.11, icloud-contacts (contacts are `icloud contacts` now). It replaces
+  # both, which `omarchy update` carries out, but an install answers pacman's own "Remove icloud-session?"
+  # with no when nobody is asked, and fails. So they go first. -dd: the apps that need icloud-session get
+  # icloud, which provides it, in the install that follows. What they kept on this computer stays.
+  local old superseded=()
+  for old in icloud-session icloud-contacts; do
+    if pacman -Q "$old" >/dev/null 2>&1; then
+      superseded+=("$old")
+    fi
+  done
+  if (( ${#superseded[@]} )); then
+    echo "Removing what icloud replaces: ${superseded[*]}"
+    $sudo pacman -Rdd --noconfirm "${superseded[@]}"
+  fi
+
   echo "Installing ${wanted[*]}"
   if command -v omarchy-pkg-add >/dev/null; then
     # Omarchy's pacman hook aborts a direct `pacman -Syu` (system upgrades go
@@ -271,6 +287,9 @@ main() {
     esac
   done
   echo 'Every app, and iCloud Mail, Calendar and Contacts, from a terminal: icloud --help'
+  if [[ " ${superseded[*]} " == *" icloud-contacts "* ]]; then
+    echo 'The Contacts app is gone: contacts are icloud contacts, part of icloud (icloud contacts --help)'
+  fi
   if [[ -n $skill ]]; then
     echo 'Coding agents have the icloud skill (take it out with: icloud skill remove)'
   else

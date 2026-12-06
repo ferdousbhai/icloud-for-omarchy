@@ -124,11 +124,16 @@ class Packaging(unittest.TestCase):
             depends = next(line for line in body.splitlines() if line.strip().startswith("depends="))
             self.assertIn('"icloud>=$pkgver"', depends, package)
         # icloud takes icloud-session's place, under its name for what still names it, and no other package's.
+        # It takes away icloud-contacts, the Contacts window of releases up to 0.11, without providing that name:
+        # Cloud Contacts' package replaces it too, and a provided name would make icloud conflict with that.
         body = recipe.split("package_icloud() {", 1)[1].split("\n}", 1)[0]
         self.assertIn('provides=("icloud-session=$pkgver")', body)
-        self.assertIn("replaces=('icloud-session')", body)
-        self.assertIn("conflicts=('icloud-session')", body)
-        self.assertNotRegex(recipe, r"icloud-(mail|calendar|contacts)\b")
+        self.assertIn("replaces=('icloud-session' 'icloud-contacts')", body)
+        self.assertIn("conflicts=('icloud-session' 'icloud-contacts')", body)
+        code = "\n".join(line for line in recipe.splitlines() if not line.strip().startswith("#"))
+        self.assertNotRegex(code, r"icloud-(mail|calendar)\b")
+        self.assertEqual(re.findall(r".*icloud-contacts.*", code), [
+            "  replaces=('icloud-session' 'icloud-contacts')", "  conflicts=('icloud-session' 'icloud-contacts')"])
 
     def check_links(self, pkgdir, *libraries, ceiling=None):
         script = 'source packaging/PKGBUILD; pkgname=icloud-test; _glibc_ceiling=${CEILING:-$_glibc_ceiling}; _check_links "$@"'
