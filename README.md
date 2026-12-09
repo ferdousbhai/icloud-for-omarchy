@@ -427,19 +427,17 @@ above plus `base-devel`, `cargo` and `git`, then run
 `bin/build-packages "$(uname -m)"` as a regular user. It builds committed
 HEAD in scratch space and writes packages to `dist/<arch>/`.
 Cargo uses available cores by default; `CARGO_BUILD_JOBS` overrides this.
-CI caches downloads in `dist/cargo-<arch>/` by architecture and `Cargo.lock`;
-compiled artifacts are reused within a run only. Scratch package builds omit
+CI caches downloads in `dist/cargo-<arch>/` and compiled crates in
+`dist/target-<arch>/` across runs, by architecture and `Cargo.lock`. Scratch package builds omit
 test debug symbols and incremental state; the chroot discards package downloads
 after installing build dependencies.
 
 The installer retains its pinned `add_signed_repo` hash as a regression
 check; iCloud installer changes are tested here. Ghost no longer carries
-this function, but the installers of recall-for-omarchy, cloud-mail,
-cloud-calendar, keep-going, wacli, omacloud
-and omacloud-bucket still carry the copy from before the primary-key pin
-and the hook written as the user, and run their steps at top level rather
-than from `main`. Each needs this version ported, with its own pinned hash
-updated.
+this function. The installers of recall-for-omarchy, lastbook-for-omarchy,
+omacloud, cloud-mail, keep-going and messages-for-omarchy carry this same
+version (the same pinned hash); all but messages-for-omarchy still run
+their steps at top level rather than from `main`.
 
 ### The signing key
 
