@@ -80,6 +80,16 @@ fn all_day(cal: &str, guid: &str, title: &str, first: NaiveDate, days: u64, extr
 fn seed(today: NaiveDate) -> BTreeMap<String, Value> {
     let day = |n: i64| today + Duration::days(n);
     let fixed = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+    // The first of `days` days from n days from today, moved past the fixed day when they would cover it: an event
+    // that moves with today never lands among the fixed day's own, whose number dev/qa/week-start.jsonl counts.
+    let off = |n: i64, days: i64| {
+        let d = day(n);
+        if d <= fixed && fixed < d + Duration::days(days) {
+            fixed + Duration::days(1)
+        } else {
+            d
+        }
+    };
     let mut events = vec![
         timed(
             "home",
@@ -105,32 +115,39 @@ fn seed(today: NaiveDate) -> BTreeMap<String, Value> {
             90,
             json!({"location": "Room 4", "description": "Agenda in the shared folder.", "url": "https://example.com/agenda"}),
         ),
-        timed("home", "yoga", "Yoga", at(day(1), 7, 30), 60, json!({})),
+        timed("home", "yoga", "Yoga", at(off(1, 1), 7, 30), 60, json!({})),
         timed(
             "work",
             "planning",
             "Quarterly planning",
-            at(day(2), 13, 0),
+            at(off(2, 1), 13, 0),
             120,
             json!({"location": "Room 2"}),
         ),
-        timed("family", "dinner", "Dinner at Sam's", at(day(3), 19, 0), 150, json!({})),
-        timed("home", "haircut", "Haircut", at(day(-2), 17, 0), 45, json!({})),
+        timed(
+            "family",
+            "dinner",
+            "Dinner at Sam's",
+            at(off(3, 1), 19, 0),
+            150,
+            json!({}),
+        ),
+        timed("home", "haircut", "Haircut", at(off(-2, 1), 17, 0), 45, json!({})),
         timed(
             "work",
             "launch",
             "Launch party",
-            at(day(9), 18, 0),
+            at(off(9, 1), 18, 0),
             180,
             json!({"location": "Rooftop"}),
         ),
-        timed("home", "plumber", "Plumber", at(day(12), 8, 0), 60, json!({})),
-        timed("work", "offsite", "Team offsite", at(day(-8), 9, 0), 480, json!({})),
+        timed("home", "plumber", "Plumber", at(off(12, 1), 8, 0), 60, json!({})),
+        timed("work", "offsite", "Team offsite", at(off(-8, 1), 9, 0), 480, json!({})),
         all_day(
             "family",
             "trip",
             "Trip to the coast",
-            day(4),
+            off(4, 3),
             3,
             json!({"location": "Seaside"}),
         ),
@@ -138,11 +155,11 @@ fn seed(today: NaiveDate) -> BTreeMap<String, Value> {
             "birthdays",
             "ada",
             "Ada's birthday",
-            day(6),
+            off(6, 1),
             1,
             json!({"readOnly": true}),
         ),
-        all_day("home", "holiday", "Bank holiday", day(-5), 1, json!({})),
+        all_day("home", "holiday", "Bank holiday", off(-5, 1), 1, json!({})),
         // On a day that does not move with today, a Monday: dev/qa/week-start.jsonl opens it and reads its week, and
         // its five events (the standup's among them) are more than a month's day shows.
         timed("family", "fair", "Winter fair", at(fixed, 11, 0), 120, json!({})),
@@ -151,8 +168,12 @@ fn seed(today: NaiveDate) -> BTreeMap<String, Value> {
         timed("family", "carols", "Carol singing", at(fixed, 19, 0), 90, json!({})),
     ];
     // The weekday standup, a repeating event: listed as its occurrences, each with a guid of its own.
-    for n in -21..=42 {
-        let d = day(n);
+    // The fixed day's too, whatever today is: it is one of that day's five.
+    let mut days: Vec<NaiveDate> = (-21..=42).map(day).collect();
+    if !days.contains(&fixed) {
+        days.push(fixed);
+    }
+    for d in days {
         if matches!(d.weekday(), Weekday::Sat | Weekday::Sun) {
             continue;
         }
