@@ -32,6 +32,10 @@
 //! an hour before the registration ends, and made again after a drop. While there is none, [`Waiter`] says so
 //! once on stderr and the watch looks every `--interval` as before.
 //!
+//! What a watch has not taken yet is held to [`QUEUE`] events: a push that finds them that many is not kept, as a
+//! look that comes after it is already among them (see [`tell`]), and a wake takes no more than that many, so a
+//! channel that never stops saying something cannot hold a watch in its wait.
+//!
 //! Mock mode: with `ICLOUD_SESSION_MOCK` on, the channel is the one at `ICLOUD_PUSH_MOCK_URL` (`http://host:port`:
 //! the WebSocket and the registry both there, the registry without cookies), and none without it.
 
@@ -40,10 +44,13 @@ pub mod wire;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use tungstenite::Message;
+
+/// The most events that wait for a watch to take them.
+const QUEUE: usize = 64;
 
 /// How often a watch looks while push is up, in case a push was lost.
 pub const RECHECK: Duration = Duration::from_secs(15 * 60);
@@ -141,7 +148,7 @@ impl Endpoint {
 /// without a mock channel. The thread ends once the receiver is dropped and it next has something to say.
 pub fn start(topics: &[Topic]) -> Option<Receiver<Event>> {
     let endpoint = Endpoint::find()?;
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(QUEUE);
     let topics = topics.to_vec();
     std::thread::Builder::new()
         .name("icloud-push".into())
@@ -158,7 +165,7 @@ enum Ended {
     Gone,
 }
 
-fn run(endpoint: &Endpoint, topics: &[Topic], tx: &Sender<Event>) {
+fn run(endpoint: &Endpoint, topics: &[Topic], tx: &SyncSender<Event>) {
     let mut failures = 0u32;
     loop {
         let mut was_up = false;
@@ -192,7 +199,12 @@ fn now_ms() -> u64 {
 }
 
 /// One connection: made, registered, then read until it ends.
-fn connection(endpoint: &Endpoint, topics: &[Topic], tx: &Sender<Event>, was_up: &mut bool) -> Result<Ended, String> {
+fn connection(
+    endpoint: &Endpoint,
+    topics: &[Topic],
+    tx: &SyncSender<Event>,
+    was_up: &mut bool,
+) -> Result<Ended, String> {
     let key = wire::Key::new()?;
     let (mut ws, token) = open(endpoint, &key)?;
     let names: Vec<&str> = topics.iter().map(|t| t.name()).collect();
@@ -233,7 +245,7 @@ fn connection(endpoint: &Endpoint, topics: &[Topic], tx: &Sender<Event>, was_up:
                         send(&mut ws, wire::ack(&topic, id))?;
                     }
                     if let Some(t) = Topic::of(&topic, topics)
-                        && tx.send(Event::Changed(t)).is_err()
+                        && !tell(tx, t)
                     {
                         return Ok(Ended::Gone);
                     }
@@ -255,6 +267,17 @@ fn connection(endpoint: &Endpoint, topics: &[Topic], tx: &Sender<Event>, was_up:
             }
             Err(e) => return Err(lost(e)),
         }
+    }
+}
+
+/// Tells the watch of a push for `t`; false once nobody listens. Unlike `Up` and `Down`, which wait for room, a push
+/// that finds [`QUEUE`] events waiting is not kept: a connection's `Up` is sent before its pushes and its `Down` only
+/// once it has ended, so what waits is this connection's `Up` or its pushes since the watch last took one, each of
+/// which calls for a look after this push.
+fn tell(tx: &SyncSender<Event>, t: Topic) -> bool {
+    match tx.try_send(Event::Changed(t)) {
+        Ok(()) | Err(TrySendError::Full(_)) => true,
+        Err(TrySendError::Disconnected(_)) => false,
     }
 }
 
@@ -551,8 +574,11 @@ impl Waiter {
             }
         }
         let wake = self.sleep(until);
-        // What else push said meanwhile is the same look.
-        while let Some(event) = self.push.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        // What else push said meanwhile is the same look; what it says while this takes it waits for the next wake.
+        for _ in 0..QUEUE {
+            let Some(event) = self.push.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+                break;
+            };
             self.take(&event);
         }
         self.last = Instant::now();
@@ -653,7 +679,7 @@ mod tests {
 
     #[test]
     fn push_events_wake_a_waiter_and_a_down_channel_falls_back_to_the_interval() {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(QUEUE);
         let mut w = Waiter::new(&[Topic::Mail], Duration::from_millis(50));
         (w.started, w.push) = (true, Some(rx));
         tx.send(Event::Up).unwrap();
@@ -671,6 +697,32 @@ mod tests {
         assert!(
             t.elapsed() < Duration::from_secs(5),
             "the interval, not fifteen minutes"
+        );
+    }
+
+    #[test]
+    fn pushes_beyond_the_queue_are_not_kept_and_a_wake_takes_no_more_than_it() {
+        let (tx, rx) = mpsc::sync_channel(QUEUE);
+        tx.send(Event::Up).unwrap();
+        // However many pushes come while the watch is busy, none waits for room and the queue stays as it was made.
+        for _ in 0..100_000 {
+            assert!(tell(&tx, Topic::Mail));
+        }
+        assert_eq!(rx.try_iter().count(), QUEUE);
+        // However many are waiting (a channel that says more while they are taken), a wake takes the one that woke
+        // it and no more than the queue after it.
+        let (tx, rx) = mpsc::sync_channel(10 * QUEUE);
+        for _ in 0..10 * QUEUE {
+            assert!(tell(&tx, Topic::Mail));
+        }
+        let mut w = Waiter::new(&[Topic::Mail], Duration::from_secs(60));
+        (w.started, w.push) = (true, Some(rx));
+        assert_eq!(w.wait(None), Wake::Changed);
+        assert_eq!(w.push.as_ref().unwrap().try_iter().count(), 10 * QUEUE - 1 - QUEUE);
+        drop(w);
+        assert!(
+            !tell(&tx, Topic::Mail),
+            "a push for a watch that is gone ends the channel"
         );
     }
 }
