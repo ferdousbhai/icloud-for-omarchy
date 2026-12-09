@@ -1,6 +1,7 @@
 //! Text for a terminal. (From Cloud Calendar v0.5.0 `crates/cloud-calendar/src/render.rs`.)
 
-use chrono::{Datelike, Local};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, civil};
 
 use crate::types::{Calendar, Event, EventDetail, Range, Time};
 
@@ -22,24 +23,23 @@ pub fn calendars(list: &[Calendar]) -> String {
 
 fn clock(t: &Time) -> String {
     match t {
-        Time::At(t) => t.with_timezone(&Local).format("%H:%M").to_string(),
+        Time::At(t) => t.to_zoned(TimeZone::system()).strftime("%H:%M").to_string(),
         Time::Date(_) => String::new(),
     }
 }
 
 /// Events grouped by local day; an event spanning days shows on each.
 pub fn agenda(events: &[Event], range: &Range) -> String {
-    let first = range.start.with_timezone(&Local).date_naive();
-    let last = (range.end - chrono::Duration::seconds(1))
-        .with_timezone(&Local)
-        .date_naive();
+    let local = TimeZone::system();
+    let first = range.start.to_zoned(local.clone()).date();
+    let last = (range.end - SignedDuration::from_secs(1)).to_zoned(local).date();
     let mut out = String::new();
     let mut day = first;
     while day <= last {
         let day_range = Range::day(day);
         let todays: Vec<&Event> = events.iter().filter(|e| day_range.overlaps(&e.start, &e.end)).collect();
         if !todays.is_empty() {
-            out.push_str(&format!("{} {} {}\n", day.weekday(), day.day(), day.format("%b")));
+            out.push_str(&format!("{}\n", day.strftime("%a %-d %b")));
             for e in todays {
                 let when = if e.all_day {
                     "all day".to_string()
@@ -57,15 +57,15 @@ pub fn agenda(events: &[Event], range: &Range) -> String {
                 out.push_str(&format!("{line}\n    {}\n", e.id));
             }
         }
-        let Some(next) = day.succ_opt() else { break };
+        let Ok(next) = day.tomorrow() else { break };
         day = next;
     }
     if out.is_empty() { "No events.".into() } else { out }
 }
 
 /// A day with its year, as a search's results and one event's times name it: `Wed 14 Oct 2026`.
-fn date(day: chrono::NaiveDate) -> String {
-    format!("{} {} {}", day.weekday(), day.day(), day.format("%b %Y"))
+fn date(day: civil::Date) -> String {
+    day.strftime("%a %-d %b %Y").to_string()
 }
 
 /// When an event is, whole: its day or days, and its clock times unless it is all-day. An all-day event's last day
@@ -73,7 +73,7 @@ fn date(day: chrono::NaiveDate) -> String {
 fn when(e: &Event) -> String {
     let first = e.start.local_date();
     if e.all_day {
-        let last = e.end.local_date().pred_opt().unwrap_or(first).max(first);
+        let last = e.end.local_date().yesterday().unwrap_or(first).max(first);
         return if last > first {
             format!("{} – {}, all day", date(first), date(last))
         } else {

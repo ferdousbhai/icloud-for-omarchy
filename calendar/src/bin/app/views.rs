@@ -7,10 +7,11 @@
 
 use std::rc::Rc;
 
-use chrono::{Datelike, Local, NaiveDate, Weekday};
 use gtk::glib;
 use gtk::prelude::*;
 use icloud_calendar::{Event, Range, Time};
+use jiff::civil::{Date, Weekday};
+use jiff::{ToSpan, Zoned};
 use omui::{i18n, tr};
 
 /// The views, as the switcher and the settings name them.
@@ -48,9 +49,9 @@ const MONTH_CHIPS: usize = 3;
 /// What a view asks of the window.
 pub enum Act {
     /// Show the event in full.
-    Open(Event),
+    Open(Box<Event>),
     /// Show this day alone.
-    Day(NaiveDate),
+    Day(Date),
 }
 
 /// The window's handler of what a view asks.
@@ -79,32 +80,32 @@ fn locale_week_start() -> Weekday {
     // `week-1stday` is a Sunday (19971130) or a Monday (19971201); `first_weekday` counts from it, 1 being it.
     let origin = if origin == 19971201 { 1 } else { 0 };
     let sunday_based = (origin + u32::from(first.clamp(1, 7)) - 1) % 7;
-    (0..sunday_based).fold(Weekday::Sun, |day, _| day.succ())
+    (0..sunday_based).fold(Weekday::Sunday, |day, _| day.next())
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 fn locale_week_start() -> Weekday {
-    Weekday::Mon
+    Weekday::Monday
 }
 
 /// The first day of the week `d` falls in, weeks starting on `start`.
-pub fn first_of_week(d: NaiveDate, start: Weekday) -> NaiveDate {
-    let back = (d.weekday().num_days_from_sunday() + 7 - start.num_days_from_sunday()) % 7;
-    d - chrono::Days::new(u64::from(back))
+pub fn first_of_week(d: Date, start: Weekday) -> Date {
+    let back = (d.weekday().to_sunday_zero_offset() + 7 - start.to_sunday_zero_offset()) % 7;
+    d - i64::from(back).days()
 }
 
 /// The first day of the week `d` falls in, as weeks start here.
-pub fn week_first(d: NaiveDate) -> NaiveDate {
+pub fn week_first(d: Date) -> Date {
     first_of_week(d, week_start())
 }
 
 /// The first day of the six weeks the month of `d` is shown in.
-pub fn month_grid_start(d: NaiveDate) -> NaiveDate {
-    week_first(d.with_day(1).unwrap_or(d))
+pub fn month_grid_start(d: Date) -> Date {
+    week_first(d.first_of_month())
 }
 
 /// The first day and the number of days `view` shows around `anchor`.
-pub fn span(view: View, anchor: NaiveDate) -> (NaiveDate, u32) {
+pub fn span(view: View, anchor: Date) -> (Date, u32) {
     match view {
         View::Day => (anchor, 1),
         View::Week => (week_first(anchor), 7),
@@ -114,26 +115,18 @@ pub fn span(view: View, anchor: NaiveDate) -> (NaiveDate, u32) {
 }
 
 /// The days moved by one step back or ahead in `view`.
-pub fn step(view: View, anchor: NaiveDate, by: i32) -> Option<NaiveDate> {
+pub fn step(view: View, anchor: Date, by: i32) -> Option<Date> {
     match view {
-        View::Day => anchor.checked_add_signed(chrono::Duration::days(i64::from(by))),
-        View::Week => anchor.checked_add_signed(chrono::Duration::days(7 * i64::from(by))),
-        View::Agenda => anchor.checked_add_signed(chrono::Duration::days(i64::from(AGENDA_DAYS) * i64::from(by))),
-        View::Month => {
-            let first = anchor.with_day(1)?;
-            let months = chrono::Months::new(by.unsigned_abs());
-            if by < 0 {
-                first.checked_sub_months(months)
-            } else {
-                first.checked_add_months(months)
-            }
-        }
+        View::Day => anchor.checked_add(i64::from(by).days()).ok(),
+        View::Week => anchor.checked_add((7 * i64::from(by)).days()).ok(),
+        View::Agenda => anchor.checked_add((i64::from(AGENDA_DAYS) * i64::from(by)).days()).ok(),
+        View::Month => anchor.first_of_month().checked_add(i64::from(by).months()).ok(),
     }
 }
 
 /// A day as the language writes it, by a `strftime` format: `%A` and `%B` are its names of the day and the month.
-pub fn day_text(day: NaiveDate, format: &str) -> String {
-    glib::DateTime::from_local(day.year(), day.month() as i32, day.day() as i32, 12, 0, 0.0)
+pub fn day_text(day: Date, format: &str) -> String {
+    glib::DateTime::from_local(day.year().into(), day.month().into(), day.day().into(), 12, 0, 0.0)
         .map(|when| i18n::format_datetime(&when, format))
         .unwrap_or_else(|_| day.to_string())
 }
@@ -142,7 +135,7 @@ pub fn day_text(day: NaiveDate, format: &str) -> String {
 /// it runs to 24.
 pub fn short_clock(t: &Time) -> String {
     let Time::At(t) = t else { return String::new() };
-    let Ok(when) = glib::DateTime::from_unix_local(t.timestamp()) else {
+    let Ok(when) = glib::DateTime::from_unix_local(t.as_second()) else {
         return String::new();
     };
     let (hour, minute) = (when.hour(), when.minute());
@@ -170,7 +163,7 @@ fn twelve_hours() -> bool {
 /// A time of day as the language writes it on a clock; nothing for a date.
 pub fn clock(t: &Time) -> String {
     match t {
-        Time::At(t) => glib::DateTime::from_unix_local(t.timestamp())
+        Time::At(t) => glib::DateTime::from_unix_local(t.as_second())
             .map(|when| i18n::format_time_short(&when))
             .unwrap_or_default(),
         Time::Date(_) => String::new(),
@@ -180,7 +173,7 @@ pub fn clock(t: &Time) -> String {
 /// When an event is, as its button and its details say it: "10:00 – 11:00", "All day", "All day, until Wed 9".
 pub fn when(e: &Event) -> String {
     if e.all_day {
-        let last = e.end.local_date() - chrono::Days::new(1);
+        let last = e.end.local_date() - 1.day();
         if last > e.start.local_date() {
             tr!("All day, until {}", day_text(last, "%a %-d %b"))
         } else {
@@ -200,7 +193,7 @@ pub fn when(e: &Event) -> String {
 }
 
 /// The period a view shows, as its title says it: shorter in a narrow window.
-pub fn period(view: View, anchor: NaiveDate, compact: bool) -> String {
+pub fn period(view: View, anchor: Date, compact: bool) -> String {
     match (view, compact) {
         (View::Day, false) => day_text(anchor, "%A %-d %B %Y"),
         (View::Day, true) => day_text(anchor, "%a %-d %b"),
@@ -208,7 +201,7 @@ pub fn period(view: View, anchor: NaiveDate, compact: bool) -> String {
         (View::Month, true) => day_text(anchor, "%b %Y"),
         (View::Week | View::Agenda, _) => {
             let (first, days) = span(view, anchor);
-            let last = first + chrono::Days::new(u64::from(days - 1));
+            let last = first + i64::from(days - 1).days();
             let end = if compact { "%-d %b" } else { "%-d %b %Y" };
             format!("{} – {}", day_text(first, "%-d %b"), day_text(last, end))
         }
@@ -216,7 +209,7 @@ pub fn period(view: View, anchor: NaiveDate, compact: bool) -> String {
 }
 
 /// The events that fall on `day`, in their order (all-day first).
-fn on_day(events: &[Event], day: NaiveDate) -> Vec<&Event> {
+fn on_day(events: &[Event], day: Date) -> Vec<&Event> {
     let range = Range::day(day);
     let mut out: Vec<&Event> = events.iter().filter(|e| range.overlaps(&e.start, &e.end)).collect();
     out.sort_by_key(|e| (!e.all_day, e.start.instant(), e.title.to_lowercase()));
@@ -303,12 +296,12 @@ impl Painter {
             gtk::accessible::Property::Description(&about),
         ]);
         let (event, on_act) = (e.clone(), self.on_act.clone());
-        button.connect_clicked(move |_| on_act(Act::Open(event.clone())));
+        button.connect_clicked(move |_| on_act(Act::Open(Box::new(event.clone()))));
         button
     }
 
     /// A button that goes to one day: a day's number in the month, a day's head in the week.
-    fn day_button(&self, day: NaiveDate, text: &str, class: &str) -> gtk::Button {
+    fn day_button(&self, day: Date, text: &str, class: &str) -> gtk::Button {
         // Its text gives way to an ellipsis, so that a narrow window still has room for a month.
         let button = gtk::Button::builder().child(&line(text, "")).build();
         button.add_css_class("flat");
@@ -322,7 +315,7 @@ impl Painter {
 
     /// The month `anchor` is in: six weeks from the start of the week of its first day, a day's first events in each,
     /// and "+N more" for the rest, which goes to that day.
-    pub fn month(&self, events: &[Event], anchor: NaiveDate, today: NaiveDate) -> gtk::Widget {
+    pub fn month(&self, events: &[Event], anchor: Date, today: Date) -> gtk::Widget {
         let grid = gtk::Grid::builder()
             .column_homogeneous(true)
             .row_homogeneous(false)
@@ -331,12 +324,12 @@ impl Painter {
             .css_classes(["month-grid"])
             .build();
         let start = month_grid_start(anchor);
-        for i in 0..7u64 {
-            let head = line(&day_text(start + chrono::Days::new(i), "%a"), "weekday-head");
+        for i in 0..7i64 {
+            let head = line(&day_text(start + i.days(), "%a"), "weekday-head");
             grid.attach(&head, i as i32, 0, 1, 1);
         }
-        for i in 0..42u64 {
-            let day = start + chrono::Days::new(i);
+        for i in 0..42i64 {
+            let day = start + i.days();
             let cell = gtk::Box::new(gtk::Orientation::Vertical, 0);
             cell.add_css_class("month-day");
             cell.set_vexpand(true);
@@ -367,13 +360,13 @@ impl Painter {
     }
 
     /// The week `anchor` is in, from the day weeks start on: a column a day, its all-day events first.
-    pub fn week(&self, events: &[Event], anchor: NaiveDate, today: NaiveDate) -> gtk::Widget {
+    pub fn week(&self, events: &[Event], anchor: Date, today: Date) -> gtk::Widget {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         row.set_homogeneous(true);
         row.add_css_class("week");
         let start = week_first(anchor);
-        for i in 0..7u64 {
-            let day = start + chrono::Days::new(i);
+        for i in 0..7i64 {
+            let day = start + i.days();
             let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
             column.add_css_class("week-day");
             omui::set_class(&column, "today", day == today);
@@ -387,7 +380,7 @@ impl Painter {
     }
 
     /// One day: its events in full, or that it has none.
-    pub fn day(&self, events: &[Event], day: NaiveDate) -> gtk::Widget {
+    pub fn day(&self, events: &[Event], day: Date) -> gtk::Widget {
         let todays = on_day(events, day);
         if todays.is_empty() {
             let empty = omui::EmptyState::new(Some(omui::icons::name::CALENDAR), &tr("No Events"), None).compact();
@@ -402,8 +395,8 @@ impl Painter {
     }
 
     /// The agenda: the days from `anchor` on that have events, each under its name.
-    pub fn agenda(&self, events: &[Event], anchor: NaiveDate) -> gtk::Widget {
-        let days = (0..u64::from(AGENDA_DAYS)).filter_map(|i| anchor.checked_add_days(chrono::Days::new(i)));
+    pub fn agenda(&self, events: &[Event], anchor: Date) -> gtk::Widget {
+        let days = (0..i64::from(AGENDA_DAYS)).filter_map(|i| anchor.checked_add(i.days()).ok());
         self.listed(
             days.map(|d| (d, on_day(events, d))).collect(),
             &tr("No events in these two weeks."),
@@ -412,7 +405,7 @@ impl Painter {
 
     /// What a search found, under the days they start on, in the order given.
     pub fn found(&self, events: &[Event]) -> gtk::Widget {
-        let mut days: Vec<(NaiveDate, Vec<&Event>)> = Vec::new();
+        let mut days: Vec<(Date, Vec<&Event>)> = Vec::new();
         for e in events {
             let day = e.start.local_date();
             match days.last_mut() {
@@ -423,10 +416,10 @@ impl Painter {
         self.listed(days, &tr("Nothing found."))
     }
 
-    fn listed(&self, days: Vec<(NaiveDate, Vec<&Event>)>, none: &str) -> gtk::Widget {
+    fn listed(&self, days: Vec<(Date, Vec<&Event>)>, none: &str) -> gtk::Widget {
         let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
         list.add_css_class("agenda");
-        let this_year = Local::now().year();
+        let this_year = Zoned::now().year();
         let mut any = false;
         for (day, todays) in days {
             if todays.is_empty() {
@@ -453,7 +446,7 @@ impl Painter {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Size {
     /// In a month's day.
-    Line(NaiveDate),
+    Line(Date),
     Card,
     Full,
 }
@@ -462,8 +455,8 @@ enum Size {
 mod tests {
     use super::*;
 
-    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    fn d(y: i16, m: i8, day: i8) -> Date {
+        jiff::civil::date(y, m, day)
     }
 
     #[test]
@@ -486,13 +479,13 @@ mod tests {
     #[test]
     fn a_week_starts_on_the_day_the_locale_says() {
         let (sunday, wednesday) = (d(2026, 12, 6), d(2026, 12, 9));
-        assert_eq!(first_of_week(wednesday, Weekday::Mon), d(2026, 12, 7));
-        assert_eq!(first_of_week(wednesday, Weekday::Sun), sunday);
-        assert_eq!(first_of_week(wednesday, Weekday::Sat), d(2026, 12, 5));
-        assert_eq!(first_of_week(sunday, Weekday::Mon), d(2026, 11, 30));
-        assert_eq!(first_of_week(sunday, Weekday::Sun), sunday);
+        assert_eq!(first_of_week(wednesday, Weekday::Monday), d(2026, 12, 7));
+        assert_eq!(first_of_week(wednesday, Weekday::Sunday), sunday);
+        assert_eq!(first_of_week(wednesday, Weekday::Saturday), d(2026, 12, 5));
+        assert_eq!(first_of_week(sunday, Weekday::Monday), d(2026, 11, 30));
+        assert_eq!(first_of_week(sunday, Weekday::Sunday), sunday);
         // The C locale, which a test runs in (nothing set the locale): weeks start on Sunday, as GtkCalendar's do.
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        assert_eq!(week_start(), Weekday::Sun);
+        assert_eq!(week_start(), Weekday::Sunday);
     }
 }

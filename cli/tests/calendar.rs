@@ -11,7 +11,21 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::Ordering;
 
 use icloud_app::testing::{code, failure, stderr, stdout};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp, ToSpan, civil};
 use serde_json::{Value, json};
+
+/// `hour` o'clock on `day`, in UTC.
+fn utc_at(day: civil::Date, hour: i8) -> Timestamp {
+    day.at(hour, 0, 0, 0).to_zoned(TimeZone::UTC).unwrap().timestamp()
+}
+
+/// The date in UTC (the zone the commands run in here) `days` from now.
+fn utc_day(days: i64) -> civil::Date {
+    (Timestamp::now() + SignedDuration::from_hours(24 * days))
+        .to_zoned(TimeZone::UTC)
+        .date()
+}
 
 struct Env {
     tmp: tempfile::TempDir,
@@ -113,24 +127,24 @@ impl Env {
     }
 
     /// Puts an event in the "home" calendar, from `start` (UTC, to the minute) for an hour.
-    fn add(&self, guid: &str, title: &str, start: chrono::DateTime<chrono::Utc>, extra: Value) {
-        use chrono::{Datelike, Timelike};
-        let date = |t: chrono::DateTime<chrono::Utc>| {
+    fn add(&self, guid: &str, title: &str, start: Timestamp, extra: Value) {
+        let date = |t: Timestamp| {
+            let t = t.to_zoned(TimeZone::UTC);
             json!([
-                t.format("%Y%m%d").to_string().parse::<u32>().unwrap(),
+                t.strftime("%Y%m%d").to_string().parse::<u32>().unwrap(),
                 t.year(),
                 t.month(),
                 t.day(),
                 t.hour(),
                 t.minute(),
-                t.hour() * 60 + t.minute()
+                i32::from(t.hour()) * 60 + i32::from(t.minute())
             ])
         };
         let mut e = fake::event(
             guid,
             title,
             date(start),
-            date(start + chrono::Duration::hours(1)),
+            date(start + SignedDuration::from_hours(1)),
             extra,
         );
         e["tz"] = json!("UTC");
@@ -212,7 +226,7 @@ fn calendars_and_the_events_of_a_range_are_read_from_the_web_calendar() {
     );
 
     // Today, and this week: an event at noon today (UTC, as the command is run).
-    let noon = chrono::Utc::now().date_naive().and_hms_opt(12, 0, 0).unwrap().and_utc();
+    let noon = utc_at(utc_day(0), 12);
     env.add("now", "Now", noon, json!({}));
     assert_eq!(ids(&env.json(&["list", "--range", "today"])), ["home/now"]);
     assert_eq!(ids(&env.json(&["list", "--range", "week"])), ["home/now"]);
@@ -679,11 +693,9 @@ fn search_finds_events_by_their_words() {
     assert_eq!(env.fails(&nope)["code"], "not_found");
 
     // With no window given: a year back to a year ahead, what is ahead first and the soonest first.
-    let soon = (chrono::Utc::now() + chrono::Duration::days(3)).date_naive();
-    let later = (chrono::Utc::now() + chrono::Duration::days(30)).date_naive();
-    let past = (chrono::Utc::now() - chrono::Duration::days(30)).date_naive();
+    let (soon, later, past) = (utc_day(3), utc_day(30), utc_day(-30));
     for (guid, day) in [("later", later), ("past", past), ("soon", soon)] {
-        env.add(guid, "Checkup", day.and_hms_opt(9, 0, 0).unwrap().and_utc(), json!({}));
+        env.add(guid, "Checkup", utc_at(day, 9), json!({}));
     }
     let v = env.json(&["search", "checkup"]);
     assert_eq!(ids(&v), ["home/soon", "home/later", "home/past"]);
@@ -762,7 +774,7 @@ fn event_show_reads_one_event_in_full() {
         (&json!("2026-10-16"), &json!("2026-10-18"), &json!(true))
     );
     // An event's guid is one segment of the path that reads it, whatever it holds; and its link is its URL field.
-    let at = chrono::Utc::now().date_naive().and_hms_opt(8, 0, 0).unwrap().and_utc();
+    let at = utc_at(utc_day(0), 8);
     env.add("a?b/c", "Odd", at, json!({"url": "https://example.com/agenda"}));
     let odd = show("home/a?b/c");
     assert_eq!(
@@ -788,15 +800,23 @@ fn watch_prints_a_line_as_an_event_reaches_its_lead() {
     let env = start();
     // The event starts in five to six minutes, so its ten-minute lead was reached four to five minutes ago: a
     // reader that starts now is told nothing, one that was away for an hour is told of it.
-    let start = chrono::Utc::now() + chrono::Duration::minutes(6);
+    let start = Timestamp::now() + SignedDuration::from_mins(6);
     env.add("soon", "Soon", start, json!({"location": "Room 2"}));
     let all_day = fake::event(
         "fair",
         "Fair",
-        json!([0, start.format("%Y").to_string().parse::<i32>().unwrap(), 1, 1, 0, 0, 0]),
         json!([
             0,
-            start.format("%Y").to_string().parse::<i32>().unwrap() + 1,
+            start.strftime("%Y").to_string().parse::<i32>().unwrap(),
+            1,
+            1,
+            0,
+            0,
+            0
+        ]),
+        json!([
+            0,
+            start.strftime("%Y").to_string().parse::<i32>().unwrap() + 1,
             12,
             31,
             0,
@@ -808,8 +828,8 @@ fn watch_prints_a_line_as_an_event_reaches_its_lead() {
     env.fake.events.lock().unwrap().insert("fair".into(), all_day);
     let now = env.run(&["watch", "--max-polls", "1"]);
     assert!(now.status.success() && now.stdout.is_empty(), "{now:?}");
-    let hour_ago = (chrono::Utc::now() - chrono::Duration::hours(1))
-        .timestamp_millis()
+    let hour_ago = (Timestamp::now() - SignedDuration::from_hours(1))
+        .as_millisecond()
         .to_string();
     let out = env.run(&["watch", "--since", &hour_ago, "--max-polls", "1"]);
     assert!(out.status.success(), "{out:?}");
@@ -817,7 +837,7 @@ fn watch_prints_a_line_as_an_event_reaches_its_lead() {
     // One JSON object a line, and nothing else: no envelope, and no all-day event.
     assert_eq!(printed.lines().count(), 1, "{printed}");
     let line: Value = serde_json::from_str(printed.trim_end()).unwrap();
-    let begins = start.timestamp() / 60 * 60;
+    let begins = start.as_second() / 60 * 60;
     assert_eq!(
         line,
         json!({
@@ -828,8 +848,8 @@ fn watch_prints_a_line_as_an_event_reaches_its_lead() {
             "title": "Soon",
             "text": line["text"],
             "event": "home/soon",
-            "start": chrono::DateTime::from_timestamp(begins, 0).unwrap().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-            "end": chrono::DateTime::from_timestamp(begins + 3600, 0).unwrap().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "start": Timestamp::from_second(begins).unwrap().strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            "end": Timestamp::from_second(begins + 3600).unwrap().strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
             "location": "Room 2",
             "minutes_before": 10,
         })
@@ -975,13 +995,7 @@ fn open_takes_the_id_of_every_event_a_command_shows_and_nothing_else() {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     };
-    let at = |day: u32, hour: u32| {
-        chrono::NaiveDate::from_ymd_opt(2026, 10, day)
-            .and_then(|d| d.and_hms_opt(hour, 0, 0))
-            .unwrap()
-            .and_utc()
-            .timestamp_millis()
-    };
+    let at = |day: i8, hour: i8| utc_at(civil::date(2026, 10, day), hour).as_millisecond();
     // Every kind of event there is, listed, found and read in full.
     let v = env.json_with(&["list", "--from", "2026-10-12", "--days", "7"], &vars);
     assert_eq!(ids(&v).len(), 3);
@@ -1142,17 +1156,16 @@ fn open_starts_the_window_at_the_event_where_it_is_installed() {
 #[test]
 fn background_notifies_once_of_an_event_about_to_start() {
     let env = start();
-    let now = chrono::Utc::now();
-    let minute =
-        |t: chrono::DateTime<chrono::Utc>| t - chrono::Duration::seconds(i64::from(chrono::Timelike::second(&t)));
+    let now = Timestamp::now();
+    let minute = |t: Timestamp| t - SignedDuration::from_secs(i64::from(t.to_zoned(TimeZone::UTC).second()));
     env.add(
         "soon",
         "-Standup",
-        minute(now) + chrono::Duration::minutes(6),
+        minute(now) + SignedDuration::from_mins(6),
         json!({"location": "Room 2"}),
     );
-    env.add("later", "Lunch", minute(now) + chrono::Duration::minutes(90), json!({}));
-    env.add("started", "Gym", minute(now) - chrono::Duration::minutes(5), json!({}));
+    env.add("later", "Lunch", minute(now) + SignedDuration::from_mins(90), json!({}));
+    env.add("started", "Gym", minute(now) - SignedDuration::from_mins(5), json!({}));
     let notified = || -> Vec<Vec<String>> {
         std::fs::read_to_string(env.path("notified.log"))
             .unwrap_or_default()
@@ -1185,7 +1198,7 @@ fn background_notifies_once_of_an_event_about_to_start() {
     assert_eq!(notified().len(), 1);
     assert!(env.path("data/icloud-calendar/notify.json").is_file());
     // A notifier that fails is said and tried again next minute.
-    env.add("soon2", "Call", minute(now) + chrono::Duration::minutes(8), json!({}));
+    env.add("soon2", "Call", minute(now) + SignedDuration::from_mins(8), json!({}));
     let out = env
         .command(&["--json", "background", "--refresh"])
         .env("FAKE_NOTIFY_EXIT", "1")
@@ -1209,38 +1222,36 @@ fn background_notifies_once_of_an_event_about_to_start() {
 #[test]
 fn background_follows_each_events_own_alerts() {
     let env = start();
-    let now = chrono::Utc::now();
-    let minute =
-        |t: chrono::DateTime<chrono::Utc>| t - chrono::Duration::seconds(i64::from(chrono::Timelike::second(&t)));
+    let now = Timestamp::now();
+    let minute = |t: Timestamp| t - SignedDuration::from_secs(i64::from(t.to_zoned(TimeZone::UTC).second()));
     let before =
         |minutes: i64| json!({"before": true, "weeks": 0, "days": 0, "hours": 0, "minutes": minutes, "seconds": 0});
     // No alert: ten minutes before.
     env.add(
         "plain",
         "Plain",
-        minute(now) + chrono::Duration::minutes(6),
+        minute(now) + SignedDuration::from_mins(6),
         json!({"_alarms": []}),
     );
     // An hour before, reached ten minutes ago.
     env.add(
         "hour",
         "Hour ahead",
-        minute(now) + chrono::Duration::minutes(50),
+        minute(now) + SignedDuration::from_mins(50),
         json!({"_alarms": [before(60)]}),
     );
     // Five minutes before, three minutes away: not yet, and not at ten minutes either.
     env.add(
         "five",
         "Five ahead",
-        minute(now) + chrono::Duration::minutes(8),
+        minute(now) + SignedDuration::from_mins(8),
         json!({"_alarms": [before(5)]}),
     );
     // All day tomorrow (UTC here): one with an alert reached a minute ago, one with none.
-    let tomorrow = now.date_naive() + chrono::Days::new(1);
-    let day = |d: chrono::NaiveDate| {
-        use chrono::Datelike;
+    let tomorrow = now.to_zoned(TimeZone::UTC).date() + 1.day();
+    let day = |d: civil::Date| {
         json!([
-            d.format("%Y%m%d").to_string().parse::<u32>().unwrap(),
+            d.strftime("%Y%m%d").to_string().parse::<u32>().unwrap(),
             d.year(),
             d.month(),
             d.day(),
@@ -1249,8 +1260,8 @@ fn background_follows_each_events_own_alerts() {
             0
         ])
     };
-    let midnight = tomorrow.and_hms_opt(0, 0, 0).unwrap().and_utc();
-    let until = (midnight - now).num_minutes() + 1;
+    let midnight = utc_at(tomorrow, 0);
+    let until = midnight.duration_since(now).as_mins() + 1;
     for (guid, title, alarms) in [
         ("fair", "Fair", json!([before(until)])),
         ("holiday", "Holiday", json!([])),
@@ -1259,7 +1270,7 @@ fn background_follows_each_events_own_alerts() {
             guid,
             title,
             day(tomorrow),
-            day(tomorrow + chrono::Days::new(1)),
+            day(tomorrow + 1.day()),
             json!({"allDay": true, "tz": null, "_alarms": alarms}),
         );
         env.fake.events.lock().unwrap().insert(guid.into(), e);
@@ -1370,16 +1381,16 @@ fn watch_reads_again_on_a_push_and_says_a_lead_on_the_second() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     // The next whole minute at least five seconds away.
-    let now = chrono::Utc::now();
-    let begins = (now.timestamp() + 5).div_euclid(60) * 60 + 60;
-    let starts = chrono::DateTime::from_timestamp(begins, 0).unwrap();
+    let now = Timestamp::now();
+    let begins = (now.as_second() + 5).div_euclid(60) * 60 + 60;
+    let starts = Timestamp::from_second(begins).unwrap();
     env.add("pushed", "Pushed", starts, json!({}));
     assert_eq!(push.push("com.me.cal"), 1);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
     while child.try_wait().unwrap().is_none() && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let ended = chrono::Utc::now();
+    let ended = Timestamp::now();
     let _ = child.kill();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", stderr(&out));
@@ -1389,9 +1400,9 @@ fn watch_reads_again_on_a_push_and_says_a_lead_on_the_second() {
         (Some("Pushed"), Some(begins * 1000))
     );
     assert!(line["text"].as_str().unwrap().contains("starting now"), "{line}");
-    let late = ended - starts;
+    let late = ended.duration_since(starts);
     assert!(
-        late >= chrono::Duration::zero() && late < chrono::Duration::seconds(5),
+        late >= SignedDuration::ZERO && late < SignedDuration::from_secs(5),
         "said {late} after the event started"
     );
 }

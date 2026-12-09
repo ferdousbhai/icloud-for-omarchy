@@ -49,7 +49,6 @@ zbus.workspace = true
 # The apps' CLI tests (tests/<app>.rs) and the fakes they run (in each app's tests/ or examples/).
 base64.workspace = true
 url.workspace = true
-chrono = "0.4.45"
 icloud-app = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tiny_http.workspace = true

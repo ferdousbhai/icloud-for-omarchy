@@ -15,9 +15,10 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use chrono::{Datelike, Local, NaiveDate, Utc};
 use gtk::prelude::*;
 use gtk::{gio, glib};
+use jiff::civil::Date;
+use jiff::{Timestamp, ToSpan, Zoned};
 use serde::{Deserialize, Serialize};
 
 use icloud_app_ui::{SignInBanner, sign_in_ask};
@@ -72,7 +73,7 @@ pub struct Window {
     colours: gtk::CssProvider,
     icloud: Arc<ICloud>,
     view: Cell<View>,
-    anchor: Cell<NaiveDate>,
+    anchor: Cell<Date>,
     calendars: RefCell<Vec<Calendar>>,
     hidden: RefCell<BTreeSet<String>>,
     /// The events of `loaded`, as last read.
@@ -204,7 +205,7 @@ impl Window {
         });
         action("previous", |this| this.shift(-1));
         action("next", |this| this.shift(1));
-        action("today", |this| this.go_to(Local::now().date_naive()));
+        action("today", |this| this.go_to(Zoned::now().date()));
 
         for (view, button) in &self.switcher {
             let (weak, view) = (Rc::downgrade(self), *view);
@@ -225,9 +226,15 @@ impl Window {
                 return;
             }
             let picked = month.date();
-            if let Some(day) =
-                NaiveDate::from_ymd_opt(picked.year(), picked.month() as u32, picked.day_of_month() as u32)
-            {
+            let day = || {
+                Date::new(
+                    i16::try_from(picked.year()).ok()?,
+                    i8::try_from(picked.month()).ok()?,
+                    i8::try_from(picked.day_of_month()).ok()?,
+                )
+                .ok()
+            };
+            if let Some(day) = day() {
                 this.go_to(day);
             }
         });
@@ -261,7 +268,7 @@ impl Window {
         // The arrows point the way the days read, which is to the left right to left.
         on("Left", |this| this.shift(if i18n::is_rtl() { 1 } else { -1 }));
         on("Right", |this| this.shift(if i18n::is_rtl() { -1 } else { 1 }));
-        on("t", |this| this.go_to(Local::now().date_naive()));
+        on("t", |this| this.go_to(Zoned::now().date()));
         on("d", |this| this.set_view(View::Day));
         on("w", |this| this.set_view(View::Week));
         on("m", |this| this.set_view(View::Month));
@@ -325,7 +332,7 @@ impl Window {
         }
     }
 
-    fn go_to(self: &Rc<Self>, day: NaiveDate) {
+    fn go_to(self: &Rc<Self>, day: Date) {
         self.anchor.set(day);
         self.reload(false);
     }
@@ -335,9 +342,9 @@ impl Window {
         if self.shell.dialog_open() {
             return;
         }
-        let today = Local::now().date_naive();
+        let today = Zoned::now().date();
         let (first, days) = views::span(self.view.get(), self.anchor.get());
-        let day = if today >= first && today < first + chrono::Days::new(u64::from(days)) {
+        let day = if today >= first && today < first + i64::from(days).days() {
             today
         } else {
             self.anchor.get()
@@ -364,7 +371,7 @@ impl Window {
     }
 
     /// After a write: the toast that says it, the window on the event's day, and the period read again.
-    pub fn written(self: &Rc<Self>, message: &str, day: Option<NaiveDate>) {
+    pub fn written(self: &Rc<Self>, message: &str, day: Option<Date>) {
         self.shell.toast(message);
         if let Some(day) = day {
             self.anchor.set(day);
@@ -394,8 +401,8 @@ impl Window {
         let (first, days) = views::span(self.view.get(), anchor);
         let month = views::month_grid_start(anchor);
         let start = first.min(month);
-        let end = (first + chrono::Days::new(u64::from(days))).max(month + chrono::Days::new(42));
-        Range::days(start, (end - start).num_days() as u32).ok()
+        let end = (first + i64::from(days).days()).max(month + 42.days());
+        Range::days(start, u32::try_from((end - start).get_days()).ok()?).ok()
     }
 
     /// Shows the period at once from what was read, and reads it from iCloud when it was not read yet, or always
@@ -535,7 +542,7 @@ impl Window {
     /// results.
     fn render(self: &Rc<Self>) {
         let (view, anchor) = (self.view.get(), self.anchor.get());
-        let today = Local::now().date_naive();
+        let today = Zoned::now().date();
         let calendars = self.calendars.borrow().clone();
         let weak = Rc::downgrade(self);
         let painter = Painter {
@@ -544,7 +551,7 @@ impl Window {
             on_act: Rc::new(move |act| {
                 let Some(this) = weak.upgrade() else { return };
                 match act {
-                    Act::Open(event) => this.details(event, None),
+                    Act::Open(event) => this.details(*event, None),
                     Act::Day(day) => {
                         this.anchor.set(day);
                         this.set_view(View::Day);
@@ -553,9 +560,14 @@ impl Window {
             }),
         };
         self.picking.set(true);
-        if let Ok(day) =
-            glib::DateTime::from_local(anchor.year(), anchor.month() as i32, anchor.day() as i32, 12, 0, 0.0)
-        {
+        if let Ok(day) = glib::DateTime::from_local(
+            anchor.year().into(),
+            anchor.month().into(),
+            anchor.day().into(),
+            12,
+            0,
+            0.0,
+        ) {
             // `set_date`, its successor, is GTK 4.20's, newer than some Omarchy rings have.
             #[allow(deprecated)]
             self.month.select_day(&day);
@@ -612,9 +624,10 @@ impl Window {
         }
         let generation = self.search_generation.get() + 1;
         self.search_generation.set(generation);
-        let today = Local::now().date_naive();
+        let today = Zoned::now().date();
         let Some(range) = today
-            .checked_sub_months(chrono::Months::new(12))
+            .checked_sub(12.months())
+            .ok()
             .and_then(|from| Range::days(from, 731).ok())
         else {
             return;
@@ -625,7 +638,7 @@ impl Window {
             move || {
                 let mut events = icloud.events(&range)?;
                 events.retain(|e| e.has_words(&words));
-                soonest_first(&mut events, Utc::now());
+                soonest_first(&mut events, Timestamp::now());
                 Ok::<_, Error>(events)
             },
             move |found| {
@@ -1122,7 +1135,7 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
         colours,
         icloud: Arc::default(),
         view: Cell::new(View::Month),
-        anchor: Cell::new(Local::now().date_naive()),
+        anchor: Cell::new(Zoned::now().date()),
         calendars: RefCell::default(),
         hidden: RefCell::default(),
         events: RefCell::default(),

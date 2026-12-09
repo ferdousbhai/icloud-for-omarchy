@@ -43,8 +43,8 @@
 //!
 //! IDs: a calendar is `<pGuid>`, an event `<pGuid>/<guid>` (`ids.rs`).
 
-use chrono::{Datelike, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
-use chrono_tz::Tz;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp, civil};
 use serde_json::{Value, json};
 
 use icloud_app::SessionTransport;
@@ -88,12 +88,14 @@ pub struct ICloud {
 /// The local time zone's IANA name and zone: `TZ` when set (as for every other program),
 /// else the system's, which is UTC with no /etc/localtime (localtime(5); Omarchy leaves it out
 /// until a zone is picked).
-pub fn zone() -> Result<(String, Tz)> {
+pub fn zone() -> Result<(String, TimeZone)> {
     let system = || {
         if std::fs::symlink_metadata("/etc/localtime").is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
             return Ok("UTC".to_string());
         }
-        iana_time_zone::get_timezone().map_err(|e| Error::Other(format!("this computer's time zone is unknown ({e})")))
+        tz_name("/etc/localtime").ok_or_else(|| {
+            Error::Other("this computer's time zone is unknown (/etc/localtime names no zone of zoneinfo)".into())
+        })
     };
     let name = match std::env::var("TZ").ok().as_deref().and_then(tz_name) {
         Some(name) => name,
@@ -101,7 +103,7 @@ pub fn zone() -> Result<(String, Tz)> {
         // system's own zone, as the C library falls back to.
         None => system()?,
     };
-    let tz: Tz = name.parse().map_err(|_| {
+    let tz = TimeZone::get(&name).map_err(|_| {
         Error::Other(format!(
             "\"{name}\" isn't a known time zone (an IANA name such as Europe/London)"
         ))
@@ -121,18 +123,18 @@ pub fn tz_name(value: &str) -> Option<String> {
         let named = |p: &str| {
             p.split_once("zoneinfo/")
                 .map(|(_, name)| name.to_string())
-                .filter(|n| n.parse::<Tz>().is_ok())
+                .filter(|n| TimeZone::get(n).is_ok())
         };
         return named(v).or_else(|| named(&std::fs::canonicalize(v).ok()?.to_string_lossy()));
     }
-    v.parse::<Tz>().is_ok().then(|| v.to_string())
+    TimeZone::get(v).is_ok().then(|| v.to_string())
 }
 
 /// Apple's date array for a wall-clock time.
-pub fn apple_date(t: NaiveDateTime) -> Value {
-    let minutes = t.hour() * 60 + t.minute();
+pub fn apple_date(t: civil::DateTime) -> Value {
+    let minutes = i32::from(t.hour()) * 60 + i32::from(t.minute());
     json!([
-        t.format("%Y%m%d").to_string().parse::<u32>().unwrap_or(0),
+        t.strftime("%Y%m%d").to_string().parse::<u32>().unwrap_or(0),
         t.year(),
         t.month(),
         t.day(),
@@ -143,54 +145,57 @@ pub fn apple_date(t: NaiveDateTime) -> Value {
 }
 
 /// The wall-clock time in an Apple date array (its first six fields).
-pub fn read_apple_date(v: &Value) -> Option<NaiveDateTime> {
+pub fn read_apple_date(v: &Value) -> Option<civil::DateTime> {
     let a = v.as_array()?;
     let n = |i: usize| a.get(i)?.as_i64();
-    NaiveDate::from_ymd_opt(n(1)? as i32, n(2)? as u32, n(3)? as u32)?.and_hms_opt(n(4)? as u32, n(5)? as u32, 0)
+    let small = |i: usize| i8::try_from(n(i)?).ok();
+    civil::DateTime::new(
+        i16::try_from(n(1)?).ok()?,
+        small(2)?,
+        small(3)?,
+        small(4)?,
+        small(5)?,
+        0,
+        0,
+    )
+    .ok()
 }
 
 /// An event's start and end from its date arrays, `allDay` and `tz`.
-pub fn event_span(e: &Value, local: &Tz) -> Result<(Time, Time)> {
+pub fn event_span(e: &Value, local: &TimeZone) -> Result<(Time, Time)> {
     let bad = |what: &str| unreadable(format!("an event's {what} wasn't understood"));
     let start = read_apple_date(&e["startDate"]).ok_or_else(|| bad("start"))?;
     let end = read_apple_date(&e["endDate"]).ok_or_else(|| bad("end"))?;
     if e["allDay"] == json!(true) {
         let (s, x) = (start.date(), end.date());
-        let next = s
-            .checked_add_days(chrono::Days::new(1))
-            .ok_or_else(|| bad("start date"))?;
+        let next = s.tomorrow().map_err(|_| bad("start date"))?;
         return Ok((Time::Date(s), Time::Date(x.max(next))));
     }
-    let zone: Tz = match e["tz"].as_str().filter(|z| !z.is_empty()) {
-        Some(z) => z.parse().map_err(|_| bad(&format!("time zone ({z})")))?,
+    let zone = match e["tz"].as_str().filter(|z| !z.is_empty()) {
+        Some(z) => TimeZone::get(z).map_err(|_| bad(&format!("time zone ({z})")))?,
         // No zone: a floating time, read in your own.
-        None => *local,
+        None => local.clone(),
     };
-    let at = |t: NaiveDateTime| {
-        zone.from_local_datetime(&t)
-            .earliest()
-            .map(|x| Time::At(x.with_timezone(&Utc)))
-            .ok_or_else(|| bad("time"))
-    };
+    let at = |t: civil::DateTime| crate::time::earliest(&zone, t).map(Time::At).ok_or_else(|| bad("time"));
     let (s, x) = (at(start)?, at(end)?);
     Ok((s, x.max(s)))
 }
 
 /// The date arrays, `duration`, `allDay` and `tz` for a span, written in `local`.
-fn span_fields(start: &Time, end: &Time, local: &(String, Tz)) -> serde_json::Map<String, Value> {
+fn span_fields(start: &Time, end: &Time, local: &(String, TimeZone)) -> serde_json::Map<String, Value> {
     let mut m = serde_json::Map::new();
     let (s, e, all_day, duration) = match (start, end) {
         (Time::Date(s), Time::Date(e)) => {
-            let midnight = |d: &NaiveDate| d.and_hms_opt(0, 0, 0).unwrap_or_default();
-            (midnight(s), midnight(e), true, (*e - *s).num_days() * 1440)
+            let midnight = |d: &civil::Date| d.to_datetime(civil::Time::midnight());
+            (midnight(s), midnight(e), true, i64::from((*e - *s).get_days()) * 1440)
         }
         _ => {
-            let wall = |t: &Time| t.instant().with_timezone(&local.1).naive_local();
+            let wall = |t: &Time| local.1.to_datetime(t.instant());
             (
                 wall(start),
                 wall(end),
                 false,
-                (end.instant() - start.instant()).num_minutes(),
+                end.instant().duration_since(start.instant()).as_mins(),
             )
         }
     };
@@ -248,7 +253,7 @@ fn rule_text(rule: &Value) -> Option<String> {
         parts.push(format!("COUNT={n}"));
     }
     if let Some(until) = read_apple_date(&rule["until"]) {
-        parts.push(format!("UNTIL={}", until.format("%Y%m%d")));
+        parts.push(format!("UNTIL={}", until.strftime("%Y%m%d")));
     }
     Some(parts.join(";"))
 }
@@ -302,8 +307,8 @@ fn query(params: &[(&str, String)]) -> String {
         .join("&")
 }
 
-fn day(d: NaiveDate) -> String {
-    d.format("%Y-%m-%d").to_string()
+fn day(d: civil::Date) -> String {
+    d.strftime("%Y-%m-%d").to_string()
 }
 
 impl ICloud {
@@ -332,7 +337,7 @@ impl ICloud {
         Ok(serde_json::from_slice(&r.body).unwrap_or(Value::Null))
     }
 
-    fn common(&self, zone: &str, from: NaiveDate, to: NaiveDate) -> Vec<(&'static str, String)> {
+    fn common(&self, zone: &str, from: civil::Date, to: civil::Date) -> Vec<(&'static str, String)> {
         vec![
             ("lang", "en-us".into()),
             ("usertz", zone.into()),
@@ -343,7 +348,7 @@ impl ICloud {
 
     fn collections(&self) -> Result<Vec<Value>> {
         let (zone, tz) = zone()?;
-        let today = Utc::now().with_timezone(&tz).date_naive();
+        let today = tz.to_datetime(Timestamp::now()).date();
         let data = self.get("allcollections", &self.common(&zone, today, today))?;
         data["Collection"]
             .as_array()
@@ -438,10 +443,10 @@ impl ICloud {
     pub fn events(&self, range: &Range) -> Result<Vec<Event>> {
         let (zone, tz) = zone()?;
         let calendars = self.calendars()?;
-        let from = range.start.with_timezone(&tz).date_naive();
-        let to = (range.end - chrono::Duration::seconds(1))
-            .with_timezone(&tz)
-            .date_naive()
+        let from = tz.to_datetime(range.start).date();
+        let to = tz
+            .to_datetime(range.end - SignedDuration::from_secs(1))
+            .date()
             .max(from);
         let data = self.get("events", &self.common(&zone, from, to))?;
         let list = data["Event"].as_array().cloned().unwrap_or_default();
@@ -584,7 +589,7 @@ impl ICloud {
         let ctag = self.ctag(pguid)?;
         let guid =
             upper_uuid().map_err(|e| Error::Other(format!("can't read /dev/urandom for a new event ID: {e}")))?;
-        let now = apple_date(Utc::now().with_timezone(&local.1).naive_local());
+        let now = apple_date(local.1.to_datetime(Timestamp::now()));
         let mut ev = json!({
             "title": event.title, "icon": 0, "pGuid": pguid, "guid": guid,
             "createdDate": now, "lastModifiedDate": now,
@@ -599,8 +604,8 @@ impl ICloud {
             .extend(span_fields(&event.start, &event.end, &local));
         let body = json!({ "Event": ev, "Invitee": [], "Alarm": [], "ClientState": { "Collection": [{ "guid": pguid, "ctag": ctag }], "fullState": false } });
         let (from, to) = (
-            event.start.instant().with_timezone(&local.1).date_naive(),
-            event.end.instant().with_timezone(&local.1).date_naive(),
+            local.1.to_datetime(event.start.instant()).date(),
+            local.1.to_datetime(event.end.instant()).date(),
         );
         self.post(
             &event_path("events", pguid, &guid),
@@ -641,7 +646,7 @@ impl ICloud {
         }
         o.insert(
             "lastModifiedDate".into(),
-            apple_date(Utc::now().with_timezone(&local.1).naive_local()),
+            apple_date(local.1.to_datetime(Timestamp::now())),
         );
         // The event's own alarms and invitees go back as they came.
         let mine = |k: &str| {
@@ -657,8 +662,8 @@ impl ICloud {
         };
         let body = json!({ "Event": ev, "Invitee": mine("Invitee"), "Alarm": mine("Alarm"), "ClientState": { "Collection": [{ "guid": pguid, "ctag": self.ctag(pguid)? }], "fullState": false } });
         let (from, to) = (
-            s.instant().min(start.instant()).with_timezone(&local.1).date_naive(),
-            e.instant().max(end.instant()).with_timezone(&local.1).date_naive(),
+            local.1.to_datetime(s.instant().min(start.instant())).date(),
+            local.1.to_datetime(e.instant().max(end.instant())).date(),
         );
         let mut params = self.common(&local.0, from, to);
         params.extend([("methodOverride", "PUT".to_string()), ("ifMatch", etag)]);
@@ -675,8 +680,8 @@ impl ICloud {
         let body = json!({ "Event": {}, "Invitee": [], "Alarm": [], "ClientState": { "Collection": [{ "guid": pguid, "ctag": self.ctag(pguid)? }], "fullState": false } });
         let mut params = self.common(
             &local.0,
-            start.instant().with_timezone(&local.1).date_naive(),
-            end.instant().with_timezone(&local.1).date_naive(),
+            local.1.to_datetime(start.instant()).date(),
+            local.1.to_datetime(end.instant()).date(),
         );
         params.extend([("methodOverride", "DELETE".to_string()), ("ifMatch", etag)]);
         self.post(&event_path("events", pguid, guid), &params, &body)
@@ -701,6 +706,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::time::utc;
 
     /// An event's guid is whatever its invitation said: it stays one segment of the path that reads it.
     #[test]
@@ -777,29 +783,26 @@ mod tests {
 
     #[test]
     fn reads_apple_dates_in_the_event_zone() {
-        let local: Tz = "UTC".parse().unwrap();
+        let local = TimeZone::UTC;
         // 09:00 in London on 12 October (BST) is 08:00 UTC; the seventh field is ignored.
         let e = json!({"startDate": [20261012, 2026, 10, 12, 9, 0, 540], "endDate": [20261012, 2026, 10, 12, 9, 30, 870], "tz": "Europe/London"});
         let (s, x) = event_span(&e, &local).unwrap();
-        assert_eq!(s, Time::At(Utc.with_ymd_and_hms(2026, 10, 12, 8, 0, 0).unwrap()));
-        assert_eq!(x, Time::At(Utc.with_ymd_and_hms(2026, 10, 12, 8, 30, 0).unwrap()));
+        assert_eq!(s, Time::At(utc(2026, 10, 12, 8, 0)));
+        assert_eq!(x, Time::At(utc(2026, 10, 12, 8, 30)));
         // All-day: tz null, end exclusive.
-        let d = |n| NaiveDate::from_ymd_opt(2027, 7, n).unwrap();
+        let d = |n| civil::date(2027, 7, n);
         let e = json!({"allDay": true, "tz": null, "startDate": [20270731, 2027, 7, 31, 0, 0, 0], "endDate": [20270801, 2027, 8, 1, 0, 0, 1440]});
         assert_eq!(
             event_span(&e, &local).unwrap(),
-            (
-                Time::Date(d(31)),
-                Time::Date(NaiveDate::from_ymd_opt(2027, 8, 1).unwrap())
-            )
+            (Time::Date(d(31)), Time::Date(civil::date(2027, 8, 1)))
         );
     }
 
     #[test]
     fn writes_spans_as_apple_does() {
-        let local = ("Europe/Berlin".to_string(), "Europe/Berlin".parse::<Tz>().unwrap());
-        let start = Time::At(Utc.with_ymd_and_hms(2026, 5, 30, 18, 0, 0).unwrap());
-        let end = Time::At(Utc.with_ymd_and_hms(2026, 5, 30, 19, 0, 0).unwrap());
+        let local = ("Europe/Berlin".to_string(), TimeZone::get("Europe/Berlin").unwrap());
+        let start = Time::At(utc(2026, 5, 30, 18, 0));
+        let end = Time::At(utc(2026, 5, 30, 19, 0));
         let f = span_fields(&start, &end, &local);
         assert_eq!(f["startDate"], json!([20260530, 2026, 5, 30, 20, 0, 1200]));
         assert_eq!(f["endDate"], json!([20260530, 2026, 5, 30, 21, 0, 1260]));
@@ -807,7 +810,7 @@ mod tests {
             (f["duration"].clone(), f["tz"].clone(), f["allDay"].clone()),
             (json!(60), json!("Europe/Berlin"), json!(false))
         );
-        let d = |y, m, n| Time::Date(NaiveDate::from_ymd_opt(y, m, n).unwrap());
+        let d = |y, m, n| Time::Date(civil::date(y, m, n));
         let f = span_fields(&d(2027, 7, 31), &d(2027, 8, 9), &local);
         assert_eq!((f["duration"].clone(), f["tz"].clone()), (json!(12960), Value::Null));
         assert_eq!(f["endDate"], json!([20270809, 2027, 8, 9, 0, 0, 0]));

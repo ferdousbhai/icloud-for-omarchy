@@ -25,18 +25,19 @@ pub fn split_occurrence(id: &str) -> (&str, Option<&str>) {
 /// When the occurrence named by a `~<start>` suffix starts: what `occurrence_suffix` wrote, read back.
 pub fn occurrence_start(day: &str) -> Option<Time> {
     if day.len() == 8 {
-        return chrono::NaiveDate::parse_from_str(day, "%Y%m%d").ok().map(Time::Date);
+        return jiff::civil::Date::strptime("%Y%m%d", day).ok().map(Time::Date);
     }
-    chrono::NaiveDateTime::parse_from_str(day, "%Y%m%dT%H%M%SZ")
+    jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ", day)
         .ok()
-        .map(|t| Time::At(t.and_utc()))
+        .and_then(|t| jiff::tz::TimeZone::UTC.to_timestamp(t).ok())
+        .map(Time::At)
 }
 
 /// The `~<start>` suffix for an occurrence starting at `start`.
 pub fn occurrence_suffix(start: &Time) -> String {
     match start {
-        Time::At(t) => format!("~{}", t.format("%Y%m%dT%H%M%SZ")),
-        Time::Date(d) => format!("~{}", d.format("%Y%m%d")),
+        Time::At(t) => format!("~{}", t.strftime("%Y%m%dT%H%M%SZ")),
+        Time::Date(d) => format!("~{}", d.strftime("%Y%m%d")),
     }
 }
 
@@ -67,7 +68,8 @@ pub fn is_event_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{NaiveDate, TimeZone, Utc};
+    use crate::time::utc;
+    use jiff::civil;
 
     #[test]
     fn occurrence_ids() {
@@ -78,18 +80,15 @@ mod tests {
         );
         assert_eq!(split_occurrence("home/ev1"), ("home/ev1", None));
         assert_eq!(split_occurrence("home/~user/a.ics"), ("home/~user/a.ics", None));
-        let t = Time::At(Utc.with_ymd_and_hms(2026, 10, 9, 9, 0, 0).unwrap());
+        let t = Time::At(utc(2026, 10, 9, 9, 0));
         assert_eq!(occurrence_suffix(&t), "~20261009T090000Z");
-        assert_eq!(
-            occurrence_suffix(&Time::Date(NaiveDate::from_ymd_opt(2026, 10, 9).unwrap())),
-            "~20261009"
-        );
+        assert_eq!(occurrence_suffix(&Time::Date(civil::date(2026, 10, 9))), "~20261009");
     }
 
     #[test]
     fn an_occurrence_suffix_reads_back_as_its_start() {
-        let at = Time::At(Utc.with_ymd_and_hms(2026, 10, 9, 9, 0, 0).unwrap());
-        let day = Time::Date(NaiveDate::from_ymd_opt(2026, 10, 9).unwrap());
+        let at = Time::At(utc(2026, 10, 9, 9, 0));
+        let day = Time::Date(civil::date(2026, 10, 9));
         for start in [at, day] {
             assert_eq!(occurrence_start(&occurrence_suffix(&start)[1..]), Some(start));
         }

@@ -20,7 +20,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use chrono::{DateTime, Local, Utc};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp, civil};
 use serde::{Deserialize, Serialize};
 
 use crate::types::{Event, Range, Time};
@@ -30,17 +31,17 @@ pub const APP: &str = "icloud-calendar";
 /// How long before a timed event with no alert it notifies, in minutes.
 pub const LEAD: i64 = 10;
 /// How long the events kept are trusted.
-pub const REFRESH: chrono::Duration = chrono::Duration::minutes(10);
+pub const REFRESH: SignedDuration = SignedDuration::from_mins(10);
 /// How long an event's alerts, once read, are trusted.
-pub const ALERTS_REFRESH: chrono::Duration = chrono::Duration::hours(1);
+pub const ALERTS_REFRESH: SignedDuration = SignedDuration::from_hours(1);
 /// How far ahead events are read: the earliest alert that is notified.
-pub const LOOKAHEAD: chrono::Duration = chrono::Duration::days(7);
+pub const LOOKAHEAD: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// How long an alert at or after an event's start may still be shown, for a computer that was asleep.
-pub const LATE: chrono::Duration = chrono::Duration::minutes(5);
+pub const LATE: SignedDuration = SignedDuration::from_mins(5);
 /// How long a sent notification is remembered after it was due.
-const FORGET: chrono::Duration = chrono::Duration::hours(24);
+const FORGET: SignedDuration = SignedDuration::from_hours(24);
 /// How far back events are read: the latest alert after a start that is notified.
-const BEHIND: chrono::Duration = chrono::Duration::hours(24);
+const BEHIND: SignedDuration = SignedDuration::from_hours(24);
 const GLYPH: &str = "󰃭";
 const APP_NAME: &str = "Calendar";
 
@@ -50,8 +51,10 @@ pub struct Kept {
     pub id: String,
     pub title: String,
     /// The start: an all-day event's local midnight.
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    #[serde(with = "crate::time::stamp")]
+    pub start: Timestamp,
+    #[serde(with = "crate::time::stamp")]
+    pub end: Timestamp,
     #[serde(default)]
     pub all_day: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,8 +64,12 @@ pub struct Kept {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alerts: Option<Vec<i64>>,
     /// When the alerts were read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub alerts_read: Option<DateTime<Utc>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::time::stamp::option"
+    )]
+    pub alerts_read: Option<Timestamp>,
 }
 
 impl Kept {
@@ -91,12 +98,13 @@ impl Kept {
     }
 
     /// Whether its alerts are to be read (again) at `now`.
-    pub fn alerts_stale(&self, now: DateTime<Utc>) -> bool {
-        self.alerts_read.is_none_or(|t| now - t >= ALERTS_REFRESH || t > now)
+    pub fn alerts_stale(&self, now: Timestamp) -> bool {
+        self.alerts_read
+            .is_none_or(|t| now.duration_since(t) >= ALERTS_REFRESH || t > now)
     }
 
     /// The last moment one of its notifications may still be shown.
-    fn last_moment(&self) -> DateTime<Utc> {
+    fn last_moment(&self) -> Timestamp {
         self.leads()
             .iter()
             .map(|lead| window(self, *lead).1)
@@ -106,8 +114,8 @@ impl Kept {
 }
 
 /// When an alert `lead` minutes before `e` starts is due, and until when it may be shown.
-fn window(e: &Kept, lead: i64) -> (DateTime<Utc>, DateTime<Utc>) {
-    let at = e.start - chrono::Duration::minutes(lead);
+fn window(e: &Kept, lead: i64) -> (Timestamp, Timestamp) {
+    let at = e.start - SignedDuration::from_mins(lead);
     (at, if at < e.start { e.start } else { at + LATE })
 }
 
@@ -115,13 +123,13 @@ fn window(e: &Kept, lead: i64) -> (DateTime<Utc>, DateTime<Utc>) {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct State {
     /// When the events were last read from iCloud.
-    #[serde(default)]
-    pub fetched_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "crate::time::stamp::option")]
+    pub fetched_at: Option<Timestamp>,
     #[serde(default)]
     pub upcoming: Vec<Kept>,
     /// Sent notifications by [`key`], with when they were due.
-    #[serde(default)]
-    pub sent: BTreeMap<String, DateTime<Utc>>,
+    #[serde(default, with = "crate::time::stamp::map")]
+    pub sent: BTreeMap<String, Timestamp>,
 }
 
 /// One notification: an event and the alert it is for, under its key.
@@ -130,22 +138,24 @@ pub struct Due {
     pub event: Kept,
     /// Minutes before the start.
     pub lead: i64,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub key: String,
 }
 
 /// The key a notification is remembered by: the event, its start and the alert, so a moved event notifies again.
 pub fn key(e: &Kept, lead: i64) -> String {
-    format!("{}|{}|{lead}", e.id, e.start.timestamp())
+    format!("{}|{}|{lead}", e.id, e.start.as_second())
 }
 
 /// Whether the kept events are too old to trust at `now`.
-pub fn stale(state: &State, now: DateTime<Utc>) -> bool {
-    state.fetched_at.is_none_or(|t| now - t >= REFRESH || t > now)
+pub fn stale(state: &State, now: Timestamp) -> bool {
+    state
+        .fetched_at
+        .is_none_or(|t| now.duration_since(t) >= REFRESH || t > now)
 }
 
 /// The span read from iCloud at `now`: what started up to a day ago (an alert after a start), to a week ahead.
-pub fn span(now: DateTime<Utc>) -> Range {
+pub fn span(now: Timestamp) -> Range {
     Range {
         start: now - BEHIND,
         end: now + LOOKAHEAD,
@@ -154,8 +164,8 @@ pub fn span(now: DateTime<Utc>) -> Range {
 
 /// Takes a fresh read of `events` into `state` at `now`: the events whose notifications are not all over, each with
 /// the alerts it had when they were last read, where it had them at the same start.
-pub fn refreshed(state: &mut State, events: &[Event], now: DateTime<Utc>) {
-    let before: BTreeMap<(String, DateTime<Utc>), Kept> =
+pub fn refreshed(state: &mut State, events: &[Event], now: Timestamp) {
+    let before: BTreeMap<(String, Timestamp), Kept> =
         state.upcoming.drain(..).map(|k| ((k.id.clone(), k.start), k)).collect();
     state.upcoming = events
         .iter()
@@ -173,7 +183,7 @@ pub fn refreshed(state: &mut State, events: &[Event], now: DateTime<Utc>) {
 }
 
 /// The events whose alerts are to be read at `now`, by their place in `state.upcoming`.
-pub fn alerts_to_read(state: &State, now: DateTime<Utc>) -> Vec<usize> {
+pub fn alerts_to_read(state: &State, now: Timestamp) -> Vec<usize> {
     state
         .upcoming
         .iter()
@@ -185,7 +195,7 @@ pub fn alerts_to_read(state: &State, now: DateTime<Utc>) -> Vec<usize> {
 
 /// What is due at `now`, the earliest first: each alert whose moment has come and that may still be shown, and that
 /// was not sent for this event at this start before.
-pub fn due(state: &State, now: DateTime<Utc>) -> Vec<Due> {
+pub fn due(state: &State, now: Timestamp) -> Vec<Due> {
     let mut out: Vec<Due> = Vec::new();
     for e in &state.upcoming {
         let mut leads = e.leads();
@@ -210,28 +220,29 @@ pub fn due(state: &State, now: DateTime<Utc>) -> Vec<Due> {
 
 /// Forgets what is over: events none of whose notifications may still be shown, and sent keys a day after they were
 /// due.
-pub fn tidy(state: &mut State, now: DateTime<Utc>) {
+pub fn tidy(state: &mut State, now: Timestamp) {
     state.upcoming.retain(|e| e.last_moment() > now);
     state.sent.retain(|_, at| *at + FORGET > now);
 }
 
 /// What a notification says under the title: when the event is, against `now` ("in 10 min · 14:00–15:00", "tomorrow
 /// · all day"), then its place and its calendar. Clock times are local.
-pub fn body(e: &Kept, now: DateTime<Utc>) -> String {
-    let (start, end) = (e.start.with_timezone(&Local), e.end.with_timezone(&Local));
-    let today = now.with_timezone(&Local).date_naive();
-    let day = |d: chrono::NaiveDate| match (d - today).num_days() {
+pub fn body(e: &Kept, now: Timestamp) -> String {
+    let local = TimeZone::system();
+    let (start, end) = (e.start.to_zoned(local.clone()), e.end.to_zoned(local.clone()));
+    let today = now.to_zoned(local).date();
+    let day = |d: civil::Date| match (d - today).get_days() {
         0 => "today".to_string(),
         1 => "tomorrow".to_string(),
         -1 => "yesterday".to_string(),
-        _ => d.format("%a %-d %b").to_string(),
+        _ => d.strftime("%a %-d %b").to_string(),
     };
     let mut parts = Vec::new();
     if e.all_day {
-        parts.push(day(start.date_naive()));
+        parts.push(day(start.date()));
         parts.push("all day".to_string());
     } else {
-        let secs = (e.start - now).num_seconds();
+        let secs = e.start.duration_since(now).as_secs();
         if secs <= 60 && secs > -60 {
             parts.push("starting now".to_string());
         } else if secs < 0 {
@@ -239,9 +250,9 @@ pub fn body(e: &Kept, now: DateTime<Utc>) -> String {
         } else if secs <= 3600 {
             parts.push(format!("in {} min", (secs + 59) / 60));
         } else {
-            parts.push(day(start.date_naive()));
+            parts.push(day(start.date()));
         }
-        parts.push(format!("{}–{}", start.format("%H:%M"), end.format("%H:%M")));
+        parts.push(format!("{}–{}", start.strftime("%H:%M"), end.strftime("%H:%M")));
     }
     if let Some(l) = &e.location {
         parts.push(l.clone());
@@ -274,7 +285,7 @@ pub fn save(dir: &Path, state: &State) -> std::io::Result<()> {
 /// Shows one notification with Omarchy's `omarchy-notification-send`, found on `PATH` (the omarchy package installs
 /// it in /usr/bin, and the systemd user manager that runs the timer has Omarchy's `PATH`); clicking it runs
 /// `icloud calendar open <id>`, which shows the event in the window. The ID is one argument, never read by a shell.
-pub fn send(e: &Kept, now: DateTime<Utc>) -> Result<(), String> {
+pub fn send(e: &Kept, now: Timestamp) -> Result<(), String> {
     let body = body(e, now);
     let status = Command::new("omarchy-notification-send")
         .args(["--app-name", APP_NAME, "-g", GLYPH, "-u", "normal"])
@@ -304,18 +315,18 @@ fn positional(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::time::utc;
 
-    fn at(h: u32, m: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 10, 9, h, m, 0).unwrap()
+    fn at(h: i8, m: i8) -> Timestamp {
+        utc(2026, 10, 9, h, m)
     }
 
-    fn kept(id: &str, h: u32, m: u32, alerts: Option<Vec<i64>>) -> Kept {
+    fn kept(id: &str, h: i8, m: i8, alerts: Option<Vec<i64>>) -> Kept {
         Kept {
             id: id.into(),
             title: id.into(),
             start: at(h, m),
-            end: at(h, m) + chrono::Duration::hours(1),
+            end: at(h, m) + SignedDuration::from_hours(1),
             all_day: false,
             location: None,
             calendar: "Home".into(),
@@ -327,8 +338,8 @@ mod tests {
     fn all_day(id: &str, alerts: Option<Vec<i64>>) -> Kept {
         // The day after `at`'s: its start at midnight.
         Kept {
-            start: Utc.with_ymd_and_hms(2026, 10, 10, 0, 0, 0).unwrap(),
-            end: Utc.with_ymd_and_hms(2026, 10, 11, 0, 0, 0).unwrap(),
+            start: utc(2026, 10, 10, 0, 0),
+            end: utc(2026, 10, 11, 0, 0),
             all_day: true,
             ..kept(id, 0, 0, alerts)
         }
@@ -342,7 +353,7 @@ mod tests {
         }
     }
 
-    fn sent(state: &mut State, now: DateTime<Utc>) -> Vec<(String, i64)> {
+    fn sent(state: &mut State, now: Timestamp) -> Vec<(String, i64)> {
         let due = due(state, now);
         for d in &due {
             state.sent.insert(d.key.clone(), d.at);
@@ -412,14 +423,14 @@ mod tests {
 
     #[test]
     fn a_fresh_read_keeps_the_alerts_read_and_drops_what_is_over() {
-        let ev = |id: &str, h: u32| Event {
+        let ev = |id: &str, h: i8| Event {
             id: id.into(),
             calendar_id: "home".into(),
             calendar: "Home".into(),
             color: None,
             title: id.into(),
             start: Time::At(at(h, 0)),
-            end: Time::At(at(h, 0) + chrono::Duration::hours(1)),
+            end: Time::At(at(h, 0) + SignedDuration::from_hours(1)),
             all_day: false,
             location: None,
             notes: None,

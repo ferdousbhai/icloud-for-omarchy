@@ -4,13 +4,13 @@
 
 use std::io::Write;
 
-use chrono::{DateTime, Utc};
 use clap::{Args as ClapArgs, Subcommand, ValueEnum};
 use icloud_app::cli::{confirm, other, usage, warning};
 use icloud_app::page::Paging;
 use icloud_app::sources::{self, How, Item};
 use icloud_session::cli::EXIT_ERROR;
 use icloud_session::output::{self, CliError, Mode, Response, SERVICE_TROUBLE_HINT};
+use jiff::{SignedDuration, Timestamp, ToSpan};
 use serde_json::json;
 
 use crate::error::Error;
@@ -312,13 +312,13 @@ fn source(e: &Event) -> Item {
         id: e.id.clone(),
         title: e.title.clone(),
         from: e.calendar.clone(),
-        at: Some(e.start.instant().timestamp_millis()),
+        at: Some(e.start.instant().as_millisecond()),
         text,
     }
 }
 
-fn today() -> chrono::NaiveDate {
-    chrono::Local::now().date_naive()
+fn today() -> jiff::civil::Date {
+    jiff::Zoned::now().date()
 }
 
 /// Runs `icloud calendar` with what `icloud` parsed, in `mode`, and returns the exit code.
@@ -365,15 +365,13 @@ impl Ctx {
         let (range, what) = match a.range {
             Span::Today => (Range::days(today(), 1), format!("today, {}", today())),
             Span::Tomorrow => {
-                let tomorrow = today().succ_opt().ok_or_else(|| usage("tomorrow is out of range"))?;
+                let tomorrow = today().tomorrow().map_err(|_| usage("tomorrow is out of range"))?;
                 (Range::days(tomorrow, 1), format!("tomorrow, {tomorrow}"))
             }
             Span::Week => {
                 let monday = from
-                    .checked_sub_days(chrono::Days::new(u64::from(
-                        chrono::Datelike::weekday(&from).num_days_from_monday(),
-                    )))
-                    .ok_or_else(|| usage(format!("the week of {from} is out of range")))?;
+                    .checked_sub(from.weekday().to_monday_zero_offset().days())
+                    .map_err(|_| usage(format!("the week of {from} is out of range")))?;
                 (Range::days(monday, 7), format!("the week of {monday}"))
             }
             Span::Days => {
@@ -426,17 +424,13 @@ impl Ctx {
         let out_of_range = || usage("a year from today is out of range");
         let since = match &a.since {
             Some(day) => time::parse_date(day, today).map_err(failure)?,
-            None => today
-                .checked_sub_months(chrono::Months::new(12))
-                .ok_or_else(out_of_range)?,
+            None => today.checked_sub(12.months()).map_err(|_| out_of_range())?,
         };
         let before = match &a.before {
             Some(day) => time::parse_date(day, today).map_err(failure)?,
-            None => today
-                .checked_add_months(chrono::Months::new(12))
-                .ok_or_else(out_of_range)?,
+            None => today.checked_add(12.months()).map_err(|_| out_of_range())?,
         };
-        let days = (before - since).num_days();
+        let days = i64::from((before - since).get_days());
         if days < 1 {
             return Err(usage(format!(
                 "--since ({since}) must be before --before ({before}); give both to look outside the year back and the year ahead"
@@ -470,7 +464,7 @@ impl Ctx {
         };
         let mut events = self.icloud.events(&range).map_err(failure)?;
         events.retain(|e| e.has_words(&words) && calendars.as_ref().is_none_or(|ids| ids.contains(&e.calendar_id)));
-        soonest_first(&mut events, Utc::now());
+        soonest_first(&mut events, Timestamp::now());
         let found = events.len();
         let page = a.paging.page(events, a.limit)?;
         let events = page.items.clone();
@@ -516,7 +510,7 @@ impl Ctx {
         let end = match (&a.end, &a.length) {
             (Some(e), _) => time::parse_time(e, start.local_date()),
             (None, Some(l)) => time::parse_length(l).and_then(|l| time::add_length(&start, l)),
-            (None, None) => time::add_length(&start, chrono::Duration::hours(if start.is_date() { 24 } else { 1 })),
+            (None, None) => time::add_length(&start, SignedDuration::from_hours(if start.is_date() { 24 } else { 1 })),
         }
         .map_err(failure)?;
         check_span(&start, &end).map_err(failure)?;
@@ -588,7 +582,7 @@ impl Ctx {
         let file = |e: std::io::Error| other(e.to_string());
         let _lock = icloud_app::store::lock(&dir, ".lock").map_err(file)?;
         let mut state = notify::load(&dir).map_err(file)?;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut refreshed = false;
         let mut refresh_error = None;
         if refresh || notify::stale(&state, now) {
@@ -645,7 +639,10 @@ impl Ctx {
         let out = json!({
             "refreshed": refreshed,
             "refresh_error": refresh_error,
-            "notified": notified.iter().map(|e| json!({ "id": e.id, "title": e.title, "start": e.start })).collect::<Vec<_>>(),
+            "notified": notified
+                .iter()
+                .map(|e| json!({ "id": e.id, "title": e.title, "start": time::stamp::text(&e.start) }))
+                .collect::<Vec<_>>(),
         });
         Ok(Response::new(out, format!("notified about {count} event(s)"))
             .ids(notified.iter().map(|e| e.id.clone()).collect()))
@@ -666,8 +663,8 @@ impl Ctx {
         leads.dedup();
         let since = since
             .map(|ms| {
-                DateTime::<Utc>::from_timestamp_millis(ms)
-                    .ok_or_else(|| usage(format!("--since must be a time in Unix milliseconds, not {ms}")))
+                Timestamp::from_millisecond(ms)
+                    .map_err(|_| usage(format!("--since must be a time in Unix milliseconds, not {ms}")))
             })
             .transpose()?;
         // Woken by iCloud's push for Calendar, at each lead, and every --interval while there is no push.
@@ -679,11 +676,13 @@ impl Ctx {
             max_polls,
             |next| {
                 let until = next.map(|t| {
-                    std::time::Instant::now() + (t - Utc::now()).to_std().unwrap_or(std::time::Duration::ZERO)
+                    std::time::Instant::now()
+                        + std::time::Duration::try_from(t.duration_since(Timestamp::now()))
+                            .unwrap_or(std::time::Duration::ZERO)
                 });
                 waiter.wait(until)
             },
-            Utc::now,
+            Timestamp::now,
             |line| {
                 let mut stdout = std::io::stdout().lock();
                 let said = serde_json::to_string(line).unwrap_or_default();
@@ -798,8 +797,8 @@ mod tests {
             calendar: "Home".into(),
             color: None,
             title: "Dentist".into(),
-            start: Time::At(DateTime::from_timestamp_millis(1_760_000_000_000).unwrap()),
-            end: Time::At(DateTime::from_timestamp_millis(1_760_003_600_000).unwrap()),
+            start: Time::At(Timestamp::from_millisecond(1_760_000_000_000).unwrap()),
+            end: Time::At(Timestamp::from_millisecond(1_760_003_600_000).unwrap()),
             all_day: false,
             location: Some("12 Harbour St".into()),
             notes: Some("Bring the card".into()),

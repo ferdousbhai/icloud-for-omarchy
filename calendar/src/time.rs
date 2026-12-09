@@ -2,7 +2,8 @@
 //! `2026-10-09 14:00`, `14:00`, `+3` (days from today), or full RFC 3339. Clock times are local.
 //! (From Cloud Calendar v0.5.0 `crates/cloud-calendar-api/src/time.rs`.)
 
-use chrono::{DateTime, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{SignedDuration, Span, Timestamp, ToSpan, civil};
 
 use crate::error::{Error, Result};
 use crate::types::Time;
@@ -10,23 +11,39 @@ use crate::types::Time;
 /// The longest length an event can be given (`--length`).
 pub const MAX_LENGTH_DAYS: i64 = 366;
 
+/// A wall-clock time in `zone` as an instant: the earlier one when a change of offset repeats it, none in the gap
+/// one skips.
+pub fn earliest(zone: &TimeZone, t: civil::DateTime) -> Option<Timestamp> {
+    let ambiguous = zone.to_ambiguous_timestamp(t);
+    if matches!(ambiguous.offset(), AmbiguousOffset::Gap { .. }) {
+        return None;
+    }
+    ambiguous.earlier().ok()
+}
+
 /// A date in years 1 to 9999, the span a calendar can write, or an error naming `what`.
-pub fn bounded(d: NaiveDate, what: &str) -> Result<NaiveDate> {
-    if (1..=9999).contains(&chrono::Datelike::year(&d)) {
+pub fn bounded(d: civil::Date, what: &str) -> Result<civil::Date> {
+    if (1..=9999).contains(&d.year()) {
         Ok(d)
     } else {
         Err(Error::usage(format!("{what} is out of range (years 1 to 9999)")))
     }
 }
 
+/// A `YYYY-MM-DD` date.
+pub fn parse_ymd(s: &str) -> Option<civil::Date> {
+    civil::Date::strptime("%Y-%m-%d", s).ok()
+}
+
 /// A day: `today`, `tomorrow`, `yesterday`, `+N` / `-N` days, or `YYYY-MM-DD`, in years 1 to 9999.
-pub fn parse_date(s: &str, today: NaiveDate) -> Result<NaiveDate> {
+pub fn parse_date(s: &str, today: civil::Date) -> Result<civil::Date> {
     let s = s.trim().to_ascii_lowercase();
     let out_of_range = || Error::usage(format!("{s} is out of range (years 1 to 9999)"));
     let shifted = |n: i64| {
-        chrono::Duration::try_days(n)
-            .and_then(|d| today.checked_add_signed(d))
-            .ok_or_else(out_of_range)
+        Span::new()
+            .try_days(n)
+            .and_then(|span| today.checked_add(span))
+            .map_err(|_| out_of_range())
     };
     let date = match s.as_str() {
         "today" => Ok(today),
@@ -38,42 +55,37 @@ pub fn parse_date(s: &str, today: NaiveDate) -> Result<NaiveDate> {
         {
             shifted(s.parse().map_err(|_| out_of_range())?)
         }
-        _ => NaiveDate::parse_from_str(&s, "%Y-%m-%d")
-            .map_err(|_| Error::usage(format!("\"{s}\" isn't a date (YYYY-MM-DD, today, tomorrow or +N)"))),
+        _ => parse_ymd(&s)
+            .ok_or_else(|| Error::usage(format!("\"{s}\" isn't a date (YYYY-MM-DD, today, tomorrow or +N)"))),
     }?;
     bounded(date, &s)
 }
 
-fn parse_clock(s: &str) -> Option<NaiveTime> {
-    NaiveTime::parse_from_str(s, "%H:%M")
-        .or_else(|_| NaiveTime::parse_from_str(s, "%H:%M:%S"))
+fn parse_clock(s: &str) -> Option<civil::Time> {
+    civil::Time::strptime("%H:%M", s)
+        .or_else(|_| civil::Time::strptime("%H:%M:%S", s))
         .ok()
 }
 
 /// A local wall-clock time as an instant (the earlier one when a DST change repeats it).
-pub fn local_instant(d: NaiveDate, t: NaiveTime) -> Result<DateTime<Utc>> {
-    Local
-        .from_local_datetime(&d.and_time(t))
-        .earliest()
-        .map(|x| x.with_timezone(&Utc))
+pub fn local_instant(d: civil::Date, t: civil::Time) -> Result<Timestamp> {
+    earliest(&TimeZone::system(), d.to_datetime(t))
         .ok_or_else(|| Error::usage(format!("{d} {t} doesn't exist here (a daylight-saving gap)")))
 }
 
 /// A start or end: a date alone means all-day; a date and a clock time, or a clock time today.
-pub fn parse_time(s: &str, today: NaiveDate) -> Result<Time> {
+pub fn parse_time(s: &str, today: civil::Date) -> Result<Time> {
     let s = s.trim();
-    if let Ok(t) = DateTime::parse_from_rfc3339(s) {
-        bounded(t.with_timezone(&Utc).date_naive(), s)?;
-        return Ok(Time::At(t.with_timezone(&Utc)));
+    if let Ok(t) = s.parse::<Timestamp>() {
+        bounded(t.to_zoned(TimeZone::UTC).date(), s)?;
+        return Ok(Time::At(t));
     }
     if let Some(t) = parse_clock(s) {
         return local_instant(today, t).map(Time::At);
     }
     // `T` separates only after a YYYY-MM-DD date (`2026-10-10T14:00`); a space anywhere
     // (`Tomorrow 14:00`), so a word with a T in it is never split.
-    let iso_t = s.len() > 10
-        && s.as_bytes()[10].eq_ignore_ascii_case(&b'T')
-        && NaiveDate::parse_from_str(&s[..10], "%Y-%m-%d").is_ok();
+    let iso_t = s.len() > 10 && s.as_bytes()[10].eq_ignore_ascii_case(&b'T') && parse_ymd(&s[..10]).is_some();
     let (day, clock) = if iso_t {
         (&s[..10], Some(s[11..].trim()))
     } else {
@@ -93,7 +105,7 @@ pub fn parse_time(s: &str, today: NaiveDate) -> Result<Time> {
 }
 
 /// A length: `90m`, `1h`, `1h30m`, `2d`, at most `MAX_LENGTH_DAYS` days.
-pub fn parse_length(s: &str) -> Result<chrono::Duration> {
+pub fn parse_length(s: &str) -> Result<SignedDuration> {
     let bad = || Error::usage(format!("\"{s}\" isn't a length (e.g. 30m, 1h, 1h30m, 2d)"));
     let too_long = || Error::usage(format!("\"{s}\" is longer than {MAX_LENGTH_DAYS} days"));
     let max = MAX_LENGTH_DAYS * 86_400;
@@ -123,29 +135,106 @@ pub fn parse_length(s: &str) -> Result<chrono::Duration> {
     if !num.is_empty() || total <= 0 {
         return Err(bad());
     }
-    Ok(chrono::Duration::seconds(total))
+    Ok(SignedDuration::from_secs(total))
 }
 
 /// The end for a start and a length: whole days for an all-day start; years 1 to 9999.
-pub fn add_length(start: &Time, len: chrono::Duration) -> Result<Time> {
+pub fn add_length(start: &Time, len: SignedDuration) -> Result<Time> {
     let out = || Error::usage("the end is out of range (years 1 to 9999)");
     let end = match start {
-        Time::At(t) => Time::At(t.checked_add_signed(len).ok_or_else(out)?),
-        Time::Date(d) => Time::Date(
-            d.checked_add_days(chrono::Days::new(len.num_days().max(1) as u64))
-                .ok_or_else(out)?,
-        ),
+        Time::At(t) => Time::At(t.checked_add(len).map_err(|_| out())?),
+        Time::Date(d) => Time::Date(d.checked_add((len.as_hours() / 24).max(1).days()).map_err(|_| out())?),
     };
     bounded(end.local_date(), "the end")?;
     Ok(end)
+}
+
+/// Instants as notify.json and a watch's lines have always held them: RFC 3339 in UTC with `Z`, and a fraction of a
+/// second only when there is one, in threes of digits (`.120`, `.123456`). Any RFC 3339 instant reads.
+pub mod stamp {
+    use jiff::Timestamp;
+    use jiff::fmt::temporal::DateTimePrinter;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn text(t: &Timestamp) -> String {
+        let ns = t.subsec_nanosecond().unsigned_abs();
+        let digits = match ns {
+            0 => 0,
+            _ if ns.is_multiple_of(1_000_000) => 3,
+            _ if ns.is_multiple_of(1_000) => 6,
+            _ => 9,
+        };
+        DateTimePrinter::new().precision(Some(digits)).timestamp_to_string(t)
+    }
+
+    fn read<E: serde::de::Error>(s: &str) -> Result<Timestamp, E> {
+        s.parse().map_err(E::custom)
+    }
+
+    pub fn serialize<S: Serializer>(t: &Timestamp, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&text(t))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Timestamp, D::Error> {
+        read(&String::deserialize(d)?)
+    }
+
+    /// The same for an instant that may be missing (`null`).
+    pub mod option {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(t: &Option<Timestamp>, s: S) -> Result<S::Ok, S::Error> {
+            match t {
+                Some(t) => s.serialize_some(&text(t)),
+                None => s.serialize_none(),
+            }
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Timestamp>, D::Error> {
+            Option::<String>::deserialize(d)?.map(|s| read(&s)).transpose()
+        }
+    }
+
+    /// The same for the instants of a map.
+    pub mod map {
+        use std::collections::BTreeMap;
+
+        use super::*;
+        use serde::ser::SerializeMap;
+
+        pub fn serialize<S: Serializer>(m: &BTreeMap<String, Timestamp>, s: S) -> Result<S::Ok, S::Error> {
+            let mut out = s.serialize_map(Some(m.len()))?;
+            for (k, t) in m {
+                out.serialize_entry(k, &text(t))?;
+            }
+            out.end()
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Timestamp>, D::Error> {
+            BTreeMap::<String, String>::deserialize(d)?
+                .into_iter()
+                .map(|(k, s)| Ok((k, read(&s)?)))
+                .collect()
+        }
+    }
+}
+
+/// The instant at a time of a day in UTC, for tests.
+#[cfg(test)]
+pub fn utc(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> Timestamp {
+    civil::date(year, month, day)
+        .at(hour, minute, 0, 0)
+        .to_zoned(TimeZone::UTC)
+        .unwrap()
+        .timestamp()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn day(d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 10, d).unwrap()
+    fn day(d: i8) -> civil::Date {
+        civil::date(2026, 10, d)
     }
 
     #[test]
@@ -160,7 +249,7 @@ mod tests {
         assert!(parse_date("+99999999999999999999", day(9)).is_err());
         assert!(parse_length("100000000d").is_err());
         assert!(parse_length("1000000000000000m").is_err());
-        assert_eq!(parse_length("366d").unwrap(), chrono::Duration::days(366));
+        assert_eq!(parse_length("366d").unwrap(), SignedDuration::from_hours(366 * 24));
     }
 
     #[test]
@@ -172,7 +261,7 @@ mod tests {
         assert_eq!(parse_time("2026-10-10 14:00", day(9)).unwrap(), at);
         assert_eq!(
             parse_time("2026-10-10T12:00:00Z", day(9)).unwrap(),
-            Time::At(Utc.with_ymd_and_hms(2026, 10, 10, 12, 0, 0).unwrap())
+            Time::At(utc(2026, 10, 10, 12, 0))
         );
         assert_eq!(parse_time("09:30", day(9)).unwrap().local_date(), day(9));
         assert!(parse_time("2026-10-10 25:00", day(9)).is_err());

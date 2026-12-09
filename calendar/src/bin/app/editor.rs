@@ -7,9 +7,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use chrono::{Duration, Local, NaiveDate, NaiveTime, Timelike};
 use gtk::prelude::*;
 use icloud_calendar::{Event, EventChange, NewEvent, Time, check_span, time};
+use jiff::civil::{Date, Time as Clock};
+use jiff::tz::TimeZone;
+use jiff::{ToSpan, Zoned};
 use omui::{background, i18n, tr};
 
 use crate::window::Window;
@@ -29,22 +31,26 @@ pub struct Draft {
     pub notes: String,
 }
 
-fn day(d: NaiveDate) -> String {
-    d.format("%Y-%m-%d").to_string()
+fn day(d: Date) -> String {
+    d.strftime("%Y-%m-%d").to_string()
 }
 
-fn clock(t: NaiveTime) -> String {
-    t.format("%H:%M").to_string()
+fn clock(t: Clock) -> String {
+    t.strftime("%H:%M").to_string()
+}
+
+fn read_clock(s: &str) -> Option<Clock> {
+    Clock::strptime("%H:%M", s.trim()).ok()
 }
 
 impl Draft {
     /// A new event of an hour on `on`: from the next whole hour when `on` is today, else from nine.
-    pub fn new(on: NaiveDate, calendar_id: &str) -> Draft {
-        let now = Local::now();
-        let start = if on == now.date_naive() && now.hour() < 23 {
-            NaiveTime::from_hms_opt(now.hour() + 1, 0, 0)
+    pub fn new(on: Date, calendar_id: &str) -> Draft {
+        let now = Zoned::now();
+        let start = if on == now.date() && now.hour() < 23 {
+            Clock::new(now.hour() + 1, 0, 0, 0)
         } else {
-            NaiveTime::from_hms_opt(9, 0, 0)
+            Clock::new(9, 0, 0, 0)
         }
         .unwrap_or_default();
         Draft {
@@ -54,7 +60,7 @@ impl Draft {
             start_day: day(on),
             start_clock: clock(start),
             end_day: day(on),
-            end_clock: clock(start + Duration::hours(1)),
+            end_clock: clock(start.wrapping_add(1.hour())),
             location: String::new(),
             notes: String::new(),
         }
@@ -63,13 +69,13 @@ impl Draft {
     /// An event as it is, to change.
     pub fn of(e: &Event) -> Draft {
         let local = |t: &Time| match t {
-            Time::At(t) => t.with_timezone(&Local).time(),
-            Time::Date(_) => NaiveTime::from_hms_opt(9, 0, 0).unwrap_or_default(),
+            Time::At(t) => t.to_zoned(TimeZone::system()).time(),
+            Time::Date(_) => Clock::constant(9, 0, 0, 0),
         };
         let last = if e.all_day {
             e.end
                 .local_date()
-                .pred_opt()
+                .yesterday()
                 .unwrap_or(e.end.local_date())
                 .max(e.start.local_date())
         } else {
@@ -90,14 +96,14 @@ impl Draft {
 
     /// The start and the end as iCloud takes them, or what is wrong, to show.
     pub fn span(&self) -> Result<(Time, Time), String> {
-        let today = Local::now().date_naive();
+        let today = Zoned::now().date();
         let date = |s: &str| {
             time::parse_date(s, today)
                 .map_err(|_| tr!("Cannot read \"{}\" as a day: write one like 2026-12-24", s.trim()))
         };
         let (first, last) = (date(&self.start_day)?, date(&self.end_day)?);
         let (start, end) = if self.all_day {
-            let after = last.succ_opt().ok_or_else(|| {
+            let after = last.tomorrow().map_err(|_| {
                 tr!(
                     "Cannot read \"{}\" as a day: write one like 2026-12-24",
                     self.end_day.trim()
@@ -105,9 +111,9 @@ impl Draft {
             })?;
             (Time::Date(first), Time::Date(after))
         } else {
-            let at = |d: NaiveDate, s: &str| {
-                let t = NaiveTime::parse_from_str(s.trim(), "%H:%M")
-                    .map_err(|_| tr!("Cannot read \"{}\" as a time: write one like 14:30", s.trim()))?;
+            let at = |d: Date, s: &str| {
+                let t =
+                    read_clock(s).ok_or_else(|| tr!("Cannot read \"{}\" as a time: write one like 14:30", s.trim()))?;
                 time::local_instant(d, t).map(Time::At).map_err(|e| e.to_string())
             };
             (at(first, &self.start_clock)?, at(last, &self.end_clock)?)
@@ -190,15 +196,9 @@ fn day_field(text: &str) -> (gtk::Box, gtk::Entry) {
             let (Some(e), Some(m)) = (e.upgrade(), m.upgrade()) else {
                 return;
             };
-            if let Ok(d) = NaiveDate::parse_from_str(e.text().trim(), "%Y-%m-%d")
-                && let Ok(when) = gtk::glib::DateTime::from_local(
-                    chrono::Datelike::year(&d),
-                    chrono::Datelike::month(&d) as i32,
-                    chrono::Datelike::day(&d) as i32,
-                    12,
-                    0,
-                    0.0,
-                )
+            if let Ok(d) = Date::strptime("%Y-%m-%d", e.text().trim())
+                && let Ok(when) =
+                    gtk::glib::DateTime::from_local(d.year().into(), d.month().into(), d.day().into(), 12, 0, 0.0)
             {
                 #[allow(deprecated)] // `set_date` is GTK 4.20's, newer than some Omarchy rings have.
                 m.select_day(&when);
@@ -356,15 +356,15 @@ pub fn open(window: &Rc<Window>, draft: Draft, event: Option<Event>) {
                 start_clock: sc.text().into(),
                 end_day: sd.text().into(),
                 end_clock: sc.text().into(),
-                ..Draft::new(Local::now().date_naive(), "")
+                ..Draft::new(Zoned::now().date(), "")
             };
-            let today = Local::now().date_naive();
+            let today = Zoned::now().date();
             let Ok(start) = time::parse_date(&probe.start_day, today).and_then(|d| {
                 if probe.all_day {
                     Ok(Time::Date(d))
                 } else {
-                    NaiveTime::parse_from_str(probe.start_clock.trim(), "%H:%M")
-                        .map_err(|_| icloud_calendar::Error::usage("time"))
+                    read_clock(&probe.start_clock)
+                        .ok_or_else(|| icloud_calendar::Error::usage("time"))
                         .and_then(|t| time::local_instant(d, t).map(Time::At))
                 }
             }) else {
@@ -376,11 +376,11 @@ pub fn open(window: &Rc<Window>, draft: Draft, event: Option<Event>) {
             }
             match end {
                 Time::At(t) => {
-                    let local = t.with_timezone(&Local);
-                    ed.set_text(&day(local.date_naive()));
+                    let local = t.to_zoned(TimeZone::system());
+                    ed.set_text(&day(local.date()));
                     ec.set_text(&clock(local.time()));
                 }
-                Time::Date(d) => ed.set_text(&day(d.pred_opt().unwrap_or(d).max(start.local_date()))),
+                Time::Date(d) => ed.set_text(&day(d.yesterday().unwrap_or(d).max(start.local_date()))),
             }
             *length.borrow_mut() = Some((start, end));
         });
@@ -507,7 +507,7 @@ fn save(
     dialog.set_can_close(false);
     dialog.set_response_enabled("save", false);
     dialog.set_response_enabled("cancel", false);
-    let day = time::parse_date(&now.start_day, Local::now().date_naive()).ok();
+    let day = time::parse_date(&now.start_day, Zoned::now().date()).ok();
     let (title, added) = (now.title.trim().to_owned(), event.is_none());
     let (weak, dialog) = (Rc::downgrade(window), dialog.clone());
     background(write, move |done| {
@@ -594,8 +594,8 @@ mod tests {
         assert_eq!(
             (s, e),
             (
-                Time::Date(NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()),
-                Time::Date(NaiveDate::from_ymd_opt(2026, 12, 10).unwrap())
+                Time::Date(jiff::civil::date(2026, 12, 7)),
+                Time::Date(jiff::civil::date(2026, 12, 10))
             )
         );
         assert!(

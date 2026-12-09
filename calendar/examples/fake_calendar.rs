@@ -16,7 +16,8 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
+use jiff::civil::{Date, DateTime, Weekday};
+use jiff::{ToSpan, Zoned};
 use serde_json::{Value, json};
 
 /// The calendars, as `allcollections` hands them out.
@@ -29,36 +30,38 @@ fn collections() -> Value {
     ])
 }
 
-fn apple(t: NaiveDateTime) -> Value {
+fn apple(t: DateTime) -> Value {
     json!([
-        t.format("%Y%m%d").to_string().parse::<u32>().unwrap_or(0),
+        t.strftime("%Y%m%d").to_string().parse::<u32>().unwrap_or(0),
         t.year(),
         t.month(),
         t.day(),
-        chrono::Timelike::hour(&t),
-        chrono::Timelike::minute(&t),
-        chrono::Timelike::hour(&t) * 60 + chrono::Timelike::minute(&t)
+        t.hour(),
+        t.minute(),
+        i32::from(t.hour()) * 60 + i32::from(t.minute())
     ])
 }
 
-fn read_apple(v: &Value) -> Option<NaiveDate> {
+fn read_apple(v: &Value) -> Option<Date> {
     let a = v.as_array()?;
-    NaiveDate::from_ymd_opt(
-        a.get(1)?.as_i64()? as i32,
-        a.get(2)?.as_i64()? as u32,
-        a.get(3)?.as_i64()? as u32,
+    let n = |i: usize| a.get(i)?.as_i64();
+    Date::new(
+        i16::try_from(n(1)?).ok()?,
+        i8::try_from(n(2)?).ok()?,
+        i8::try_from(n(3)?).ok()?,
     )
+    .ok()
 }
 
-fn at(day: NaiveDate, h: u32, m: u32) -> NaiveDateTime {
-    day.and_time(NaiveTime::from_hms_opt(h, m, 0).unwrap())
+fn at(day: Date, h: i8, m: i8) -> DateTime {
+    day.at(h, m, 0, 0)
 }
 
 /// A timed event, its wall-clock times in this computer's zone (`tz` null: floating, read in the reader's zone).
-fn timed(cal: &str, guid: &str, title: &str, start: NaiveDateTime, minutes: i64, extra: Value) -> Value {
+fn timed(cal: &str, guid: &str, title: &str, start: DateTime, minutes: i64, extra: Value) -> Value {
     let mut e = json!({
         "guid": guid, "pGuid": cal, "title": title, "startDate": apple(start),
-        "endDate": apple(start + Duration::minutes(minutes)), "etag": format!("C={guid}@U=1"), "allDay": false,
+        "endDate": apple(start + minutes.minutes()), "etag": format!("C={guid}@U=1"), "allDay": false,
         "tz": null, "duration": minutes,
     });
     e.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
@@ -66,8 +69,8 @@ fn timed(cal: &str, guid: &str, title: &str, start: NaiveDateTime, minutes: i64,
 }
 
 /// An all-day event over `days` days from `first`: its end is the day after the last.
-fn all_day(cal: &str, guid: &str, title: &str, first: NaiveDate, days: u64, extra: Value) -> Value {
-    let end = first + chrono::Days::new(days);
+fn all_day(cal: &str, guid: &str, title: &str, first: Date, days: i64, extra: Value) -> Value {
+    let end = first + days.days();
     let mut e = json!({
         "guid": guid, "pGuid": cal, "title": title, "startDate": apple(at(first, 0, 0)), "endDate": apple(at(end, 0, 0)),
         "etag": format!("C={guid}@U=1"), "allDay": true, "tz": null, "duration": days * 1440,
@@ -77,15 +80,15 @@ fn all_day(cal: &str, guid: &str, title: &str, first: NaiveDate, days: u64, extr
 }
 
 /// The seeded events by guid, around `today`.
-fn seed(today: NaiveDate) -> BTreeMap<String, Value> {
-    let day = |n: i64| today + Duration::days(n);
-    let fixed = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+fn seed(today: Date) -> BTreeMap<String, Value> {
+    let day = |n: i64| today + n.days();
+    let fixed = jiff::civil::date(2026, 12, 21);
     // The first of `days` days from n days from today, moved past the fixed day when they would cover it: an event
     // that moves with today never lands among the fixed day's own, whose number dev/qa/week-start.jsonl counts.
     let off = |n: i64, days: i64| {
         let d = day(n);
-        if d <= fixed && fixed < d + Duration::days(days) {
-            fixed + Duration::days(1)
+        if d <= fixed && fixed < d + days.days() {
+            fixed + 1.day()
         } else {
             d
         }
@@ -169,15 +172,15 @@ fn seed(today: NaiveDate) -> BTreeMap<String, Value> {
     ];
     // The weekday standup, a repeating event: listed as its occurrences, each with a guid of its own.
     // The fixed day's too, whatever today is: it is one of that day's five.
-    let mut days: Vec<NaiveDate> = (-21..=42).map(day).collect();
+    let mut days: Vec<Date> = (-21..=42).map(day).collect();
     if !days.contains(&fixed) {
         days.push(fixed);
     }
     for d in days {
-        if matches!(d.weekday(), Weekday::Sat | Weekday::Sun) {
+        if matches!(d.weekday(), Weekday::Saturday | Weekday::Sunday) {
             continue;
         }
-        let guid = format!("standup__{}", d.format("%Y%m%d"));
+        let guid = format!("standup__{}", d.strftime("%Y%m%d"));
         events.push(timed(
             "work",
             &guid,
@@ -255,7 +258,7 @@ impl Fake {
         match (method, parts.as_slice()) {
             ("GET", ["allcollections"]) => (200, json!({"Collection": collections()})),
             ("GET", ["events"]) => {
-                let day = |k: &str| query.get(k).and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+                let day = |k: &str| query.get(k).and_then(|d| Date::strptime("%Y-%m-%d", d).ok());
                 let (from, to) = (day("startDate"), day("endDate"));
                 let list: Vec<Value> = events
                     .values()
@@ -345,7 +348,7 @@ fn main() -> std::io::Result<()> {
             .ok_or_else(|| std::io::Error::other("no address"))?
     );
     let fake = Fake {
-        events: Mutex::new(seed(Local::now().date_naive())),
+        events: Mutex::new(seed(Zoned::now().date())),
         signed_out: Mutex::new(false),
         requests: Mutex::default(),
     };

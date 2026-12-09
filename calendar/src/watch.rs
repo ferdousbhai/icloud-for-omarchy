@@ -9,7 +9,8 @@
 //! (From Cloud Calendar v0.5.0 `crates/cloud-calendar-api/src/watch.rs`, with the `Upcoming`, `upcoming` and `body`
 //! it used of `notify.rs`.)
 
-use chrono::{DateTime, Local, Utc};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use serde::Serialize;
 
 use crate::error::{Error, Result};
@@ -17,9 +18,9 @@ use crate::types::{Event, Range, Time};
 pub use icloud_app::push::Wake;
 
 /// How far ahead events are read, at least: a day.
-const LOOKAHEAD: chrono::Duration = chrono::Duration::hours(24);
+const LOOKAHEAD: SignedDuration = SignedDuration::from_hours(24);
 /// As far back as `--since` reaches: nothing older is still coming up.
-const REACH: chrono::Duration = chrono::Duration::hours(24);
+const REACH: SignedDuration = SignedDuration::from_hours(24);
 /// The longest lead, in minutes: a week.
 pub const LONGEST_LEAD: u32 = 10_080;
 /// The lead when none is given, in minutes.
@@ -30,8 +31,8 @@ pub const DEFAULT_LEAD: u32 = 10;
 pub struct Upcoming {
     pub id: String,
     pub title: String,
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    pub start: Timestamp,
+    pub end: Timestamp,
     pub location: Option<String>,
     pub calendar: String,
 }
@@ -55,15 +56,17 @@ pub fn upcoming(events: &[Event]) -> Vec<Upcoming> {
 }
 
 /// What is said of an event after its title: "in 10 min · 14:00–15:00 · Room 2 · Work", its clock times local.
-pub fn body(e: &Upcoming, now: DateTime<Utc>) -> String {
-    let mins = (e.start - now).num_seconds().max(0).div_euclid(60) + i64::from((e.start - now).num_seconds() % 60 > 0);
+pub fn body(e: &Upcoming, now: Timestamp) -> String {
+    let secs = e.start.duration_since(now).as_secs();
+    let mins = secs.max(0).div_euclid(60) + i64::from(secs % 60 > 0);
     let when = if mins <= 1 {
         "starting now".to_string()
     } else {
         format!("in {mins} min")
     };
-    let (s, t) = (e.start.with_timezone(&Local), e.end.with_timezone(&Local));
-    let mut parts = vec![when, format!("{}–{}", s.format("%H:%M"), t.format("%H:%M"))];
+    let local = TimeZone::system();
+    let (s, t) = (e.start.to_zoned(local.clone()), e.end.to_zoned(local));
+    let mut parts = vec![when, format!("{}–{}", s.strftime("%H:%M"), t.strftime("%H:%M"))];
     if let Some(l) = &e.location {
         parts.push(l.clone());
     }
@@ -90,8 +93,10 @@ pub struct Line {
     pub text: String,
     /// The event's ID, as `event show` and `open` take it.
     pub event: String,
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    #[serde(with = "crate::time::stamp")]
+    pub start: Timestamp,
+    #[serde(with = "crate::time::stamp")]
+    pub end: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub location: Option<String>,
     pub minutes_before: u32,
@@ -101,23 +106,17 @@ pub struct Line {
 /// it sleeps until the next lead ([`next_lead`]), so each is said as it is reached. An event that has started at
 /// `now` is not said, however late the reader is: it is no longer coming up; but a lead of 0, reached as the event
 /// starts, is said in the minute that follows ("starting now").
-pub fn lines(
-    upcoming: &[Upcoming],
-    leads: &[u32],
-    after: DateTime<Utc>,
-    now: DateTime<Utc>,
-    until: DateTime<Utc>,
-) -> Vec<Line> {
+pub fn lines(upcoming: &[Upcoming], leads: &[u32], after: Timestamp, now: Timestamp, until: Timestamp) -> Vec<Line> {
     let mut out = Vec::new();
-    for e in upcoming.iter().filter(|e| e.start + chrono::Duration::minutes(1) > now) {
+    for e in upcoming.iter().filter(|e| e.start + SignedDuration::from_mins(1) > now) {
         for minutes in leads {
-            let reached = e.start - chrono::Duration::minutes(i64::from(*minutes));
+            let reached = e.start - SignedDuration::from_mins(i64::from(*minutes));
             let coming = e.start > now || *minutes == 0;
             if coming && reached > after && reached <= until {
                 out.push(Line {
                     source: "calendar",
-                    id: format!("{}|{}|{minutes}", e.id, e.start.timestamp()),
-                    at: reached.timestamp_millis(),
+                    id: format!("{}|{}|{minutes}", e.id, e.start.as_second()),
+                    at: reached.as_millisecond(),
                     from: e.calendar.clone(),
                     title: e.title.clone(),
                     text: format!("{} · {}", e.title, body(e, now)),
@@ -135,14 +134,14 @@ pub fn lines(
 }
 
 /// The next time a lead is reached after `now`, among the events that have not started.
-pub fn next_lead(upcoming: &[Upcoming], leads: &[u32], now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+pub fn next_lead(upcoming: &[Upcoming], leads: &[u32], now: Timestamp) -> Option<Timestamp> {
     upcoming
         .iter()
         .filter(|e| e.start > now)
         .flat_map(|e| {
             leads
                 .iter()
-                .map(move |m| e.start - chrono::Duration::minutes(i64::from(*m)))
+                .map(move |m| e.start - SignedDuration::from_mins(i64::from(*m)))
         })
         .filter(|reached| *reached > now)
         .min()
@@ -150,9 +149,9 @@ pub fn next_lead(upcoming: &[Upcoming], leads: &[u32], now: DateTime<Utc>) -> Op
 
 /// How far ahead `read` is asked for events: a day, or past the longest lead by more than the longest wait between
 /// two reads.
-fn lookahead(leads: &[u32]) -> chrono::Duration {
+fn lookahead(leads: &[u32]) -> SignedDuration {
     let longest = leads.iter().copied().max().unwrap_or(0).min(LONGEST_LEAD);
-    LOOKAHEAD.max(chrono::Duration::minutes(i64::from(longest)) + chrono::Duration::hours(2))
+    LOOKAHEAD.max(SignedDuration::from_mins(i64::from(longest)) + SignedDuration::from_hours(2))
 }
 
 /// Follow the calendar until `say` returns false (its reader is gone) or `max_polls` wakes have been taken: say each
@@ -167,10 +166,10 @@ fn lookahead(leads: &[u32]) -> chrono::Duration {
 pub fn follow(
     mut read: impl FnMut(&Range) -> Result<Vec<Event>>,
     leads: &[u32],
-    since: Option<DateTime<Utc>>,
+    since: Option<Timestamp>,
     max_polls: Option<u64>,
-    mut wait: impl FnMut(Option<DateTime<Utc>>) -> Wake,
-    mut now: impl FnMut() -> DateTime<Utc>,
+    mut wait: impl FnMut(Option<Timestamp>) -> Wake,
+    mut now: impl FnMut() -> Timestamp,
     mut say: impl FnMut(&Line) -> bool,
     mut trouble: impl FnMut(&Error),
 ) -> Result<()> {
@@ -183,7 +182,7 @@ pub fn follow(
         let t = now();
         if stale || failing {
             let soon = Range {
-                start: t - chrono::Duration::minutes(1),
+                start: t - SignedDuration::from_mins(1),
                 end: t + lookahead(leads),
             };
             match read(&soon) {
@@ -207,7 +206,7 @@ pub fn follow(
             }
         }
         after = t;
-        cached.retain(|u| u.start + chrono::Duration::minutes(1) > t);
+        cached.retain(|u| u.start + SignedDuration::from_mins(1) > t);
         polls += 1;
         if max_polls.is_some_and(|max| polls >= max) {
             return Ok(());
@@ -219,22 +218,22 @@ pub fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use crate::time::utc;
 
-    fn ev(id: &str, h: u32, m: u32) -> Upcoming {
-        let start = Utc.with_ymd_and_hms(2026, 10, 9, h, m, 0).unwrap();
+    fn ev(id: &str, h: i8, m: i8) -> Upcoming {
+        let start = utc(2026, 10, 9, h, m);
         Upcoming {
             id: id.into(),
             title: "Dentist".into(),
             start,
-            end: start + chrono::Duration::hours(1),
+            end: start + SignedDuration::from_hours(1),
             location: Some("Main St".into()),
             calendar: "Work".into(),
         }
     }
 
-    fn at(h: u32, m: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 10, 9, h, m, 0).unwrap()
+    fn at(h: i8, m: i8) -> Timestamp {
+        utc(2026, 10, 9, h, m)
     }
 
     #[test]
@@ -255,8 +254,8 @@ mod tests {
             ),
             (
                 "calendar",
-                format!("work/a|{}|10", at(14, 0).timestamp()).as_str(),
-                at(13, 50).timestamp_millis(),
+                format!("work/a|{}|10", at(14, 0).as_second()).as_str(),
+                at(13, 50).as_millisecond(),
                 "Work",
                 10
             )
@@ -340,7 +339,7 @@ mod tests {
         let said = said.into_inner();
         // Each line said at the moment its lead was reached, and its `at` that moment.
         for (_, _, at_ms, when) in &said {
-            assert_eq!(*at_ms, when.timestamp_millis());
+            assert_eq!(*at_ms, when.as_millisecond());
         }
         let which: Vec<(&str, u32)> = said.iter().map(|(t, m, _, _)| (t.as_str(), *m)).collect();
         assert_eq!(which, [("Standup", 30), ("Review", 30), ("Standup", 10)]);
@@ -372,7 +371,7 @@ mod tests {
         assert!(!serde_json::to_string(line).unwrap().contains('\n'));
     }
 
-    fn event(title: &str, start: DateTime<Utc>) -> Event {
+    fn event(title: &str, start: Timestamp) -> Event {
         Event {
             id: format!("work/{title}"),
             calendar_id: "work".into(),
@@ -380,7 +379,7 @@ mod tests {
             color: None,
             title: title.into(),
             start: Time::At(start),
-            end: Time::At(start + chrono::Duration::hours(1)),
+            end: Time::At(start + SignedDuration::from_hours(1)),
             all_day: false,
             location: None,
             notes: None,
@@ -396,7 +395,7 @@ mod tests {
             None,
             Some(3),
             |_| Wake::Look,
-            Utc::now,
+            Timestamp::now,
             |_| true,
             |_| panic!("the first failure is the watch's own"),
         );
@@ -404,27 +403,25 @@ mod tests {
 
         // Starting in five minutes, its ten-minute lead was reached five minutes ago: said to a reader that was
         // away for an hour, and not to one that starts now.
-        let soon = Utc::now() + chrono::Duration::minutes(5);
+        let soon = Timestamp::now() + SignedDuration::from_mins(5);
+        let soon_day = soon.to_zoned(TimeZone::UTC).date();
         let mut all_day = event("All day", soon);
-        (all_day.start, all_day.end, all_day.all_day) = (
-            Time::Date(soon.date_naive()),
-            Time::Date(soon.date_naive() + chrono::Days::new(1)),
-            true,
-        );
-        let hour_ago = Utc::now() - chrono::Duration::hours(1);
+        (all_day.start, all_day.end, all_day.all_day) =
+            (Time::Date(soon_day), Time::Date(soon_day.tomorrow().unwrap()), true);
+        let hour_ago = Timestamp::now() - SignedDuration::from_hours(1);
         for (since, expected) in [(Some(hour_ago), vec!["work/Soon".to_string()]), (None, vec![])] {
             let (mut reads, mut said) = (0, Vec::new());
             follow(
                 |range| {
                     reads += 1;
-                    assert!(range.end - range.start >= LOOKAHEAD);
+                    assert!(range.end.duration_since(range.start) >= LOOKAHEAD);
                     Ok(vec![event("Soon", soon), all_day.clone()])
                 },
                 &[10],
                 since,
                 Some(2),
                 |_| Wake::Due,
-                Utc::now,
+                Timestamp::now,
                 |line| {
                     said.push(line.event.clone());
                     true
@@ -436,6 +433,6 @@ mod tests {
             assert_eq!(said, expected, "said once, however many looks");
         }
         // A lead longer than a day is read far enough ahead for.
-        assert!(lookahead(&[10]) == LOOKAHEAD && lookahead(&[2880]) > chrono::Duration::hours(49));
+        assert!(lookahead(&[10]) == LOOKAHEAD && lookahead(&[2880]) > SignedDuration::from_hours(49));
     }
 }

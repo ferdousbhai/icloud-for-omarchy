@@ -6,18 +6,19 @@
 //! an all-day event spans dates (`Time::Date`) with an exclusive end, as iCalendar has it: a
 //! one-day event on the 9th runs from the 9th to the 10th.
 
-use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
+use jiff::tz::TimeZone;
+use jiff::{Span, Timestamp, ToSpan, civil};
 use serde::{Serialize, Serializer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Time {
-    At(DateTime<Utc>),
-    Date(NaiveDate),
+    At(Timestamp),
+    Date(civil::Date),
 }
 
 impl Time {
     /// The instant it stands for: a date is its local midnight.
-    pub fn instant(&self) -> DateTime<Utc> {
+    pub fn instant(&self) -> Timestamp {
         match self {
             Time::At(t) => *t,
             Time::Date(d) => local_midnight(*d),
@@ -25,9 +26,9 @@ impl Time {
     }
 
     /// The local calendar date it falls on.
-    pub fn local_date(&self) -> NaiveDate {
+    pub fn local_date(&self) -> civil::Date {
         match self {
-            Time::At(t) => t.with_timezone(&Local).date_naive(),
+            Time::At(t) => t.to_zoned(TimeZone::system()).date(),
             Time::Date(d) => *d,
         }
     }
@@ -37,24 +38,19 @@ impl Time {
     }
 }
 
-/// A date's first instant in the local time zone (the earliest one, across a DST change).
-pub fn local_midnight(d: NaiveDate) -> DateTime<Utc> {
-    let naive = d.and_hms_opt(0, 0, 0).unwrap_or_default();
-    Local
-        .from_local_datetime(&naive)
-        .earliest()
-        .map(|t| t.with_timezone(&Utc))
-        .unwrap_or_else(|| naive.and_utc())
+/// A date's first instant in the local time zone (the earliest one, across a DST change; midnight UTC in a gap). The
+/// last instant there is for one past it (the last day of the year 9999).
+pub fn local_midnight(d: civil::Date) -> Timestamp {
+    let midnight = d.to_datetime(civil::Time::midnight());
+    crate::time::earliest(&TimeZone::system(), midnight)
+        .unwrap_or_else(|| TimeZone::UTC.to_timestamp(midnight).unwrap_or(Timestamp::MAX))
 }
 
 impl std::fmt::Display for Time {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Time::At(t) => f.write_str(
-                &t.with_timezone(&Local)
-                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
-            ),
-            Time::Date(d) => write!(f, "{}", d.format("%Y-%m-%d")),
+            Time::At(t) => write!(f, "{}", t.to_zoned(TimeZone::system()).strftime("%Y-%m-%dT%H:%M:%S%:z")),
+            Time::Date(d) => write!(f, "{}", d.strftime("%Y-%m-%d")),
         }
     }
 }
@@ -68,16 +64,17 @@ impl Serialize for Time {
 /// A window of time to read events in, `[start, end)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Range {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    pub start: Timestamp,
+    pub end: Timestamp,
 }
 
 impl Range {
     /// Local days `from` through `from + days - 1`, or an error past the dates a calendar holds.
-    pub fn days(from: NaiveDate, days: u32) -> crate::Result<Self> {
-        let to = from
-            .checked_add_days(chrono::Days::new(u64::from(days.max(1))))
-            .ok_or_else(|| crate::Error::usage(format!("{days} days from {from} is out of range")))?;
+    pub fn days(from: civil::Date, days: u32) -> crate::Result<Self> {
+        let to = Span::new()
+            .try_days(days.max(1))
+            .and_then(|span| from.checked_add(span))
+            .map_err(|_| crate::Error::usage(format!("{days} days from {from} is out of range")))?;
         Ok(Self {
             start: local_midnight(from),
             end: local_midnight(to),
@@ -85,9 +82,9 @@ impl Range {
     }
 
     /// One local day, for sorting events into the days of a window already read. It can't fail:
-    /// at the last date chrono holds, the day ends there.
-    pub fn day(d: NaiveDate) -> Self {
-        let next = d.checked_add_days(chrono::Days::new(1)).unwrap_or(NaiveDate::MAX);
+    /// on the last date there is, the day ends where it starts.
+    pub fn day(d: civil::Date) -> Self {
+        let next = d.tomorrow().unwrap_or(civil::Date::MAX);
         Self {
             start: local_midnight(d),
             end: local_midnight(next),
@@ -134,7 +131,7 @@ pub struct Event {
 
 impl Event {
     /// Start order, all-day events first on their day.
-    pub fn sort_key(&self) -> (chrono::DateTime<Utc>, bool, String) {
+    pub fn sort_key(&self) -> (Timestamp, bool, String) {
         (self.start.instant(), !self.all_day, self.title.to_lowercase())
     }
 
@@ -253,13 +250,13 @@ pub fn check_span(start: &Time, end: &Time) -> crate::Result<()> {
 /// of the other kind (a date for a timed event) moves nothing.
 pub fn moved_span(span: (Time, Time), start: Time) -> (Time, Time) {
     match (span.0, span.1, start) {
-        (Time::At(a), Time::At(b), Time::At(n)) => match n.checked_add_signed(b - a) {
-            Some(end) => (Time::At(n), Time::At(end)),
-            None => span,
+        (Time::At(a), Time::At(b), Time::At(n)) => match n.checked_add(b.duration_since(a)) {
+            Ok(end) => (Time::At(n), Time::At(end)),
+            Err(_) => span,
         },
-        (Time::Date(a), Time::Date(b), Time::Date(n)) => match n.checked_add_signed(b - a) {
-            Some(end) => (Time::Date(n), Time::Date(end)),
-            None => span,
+        (Time::Date(a), Time::Date(b), Time::Date(n)) => match n.checked_add((b - a).get_days().days()) {
+            Ok(end) => (Time::Date(n), Time::Date(end)),
+            Err(_) => span,
         },
         _ => span,
     }
@@ -272,8 +269,10 @@ pub fn changed_span(change: &EventChange, start: Time, end: Time) -> crate::Resu
     let e = if change.start.is_some() && change.end.is_none() && s.is_date() == start.is_date() {
         let out = || crate::Error::usage("the new end is out of range");
         match (start, end, s) {
-            (Time::At(a), Time::At(b), Time::At(n)) => Time::At(n.checked_add_signed(b - a).ok_or_else(out)?),
-            (Time::Date(a), Time::Date(b), Time::Date(n)) => Time::Date(n.checked_add_signed(b - a).ok_or_else(out)?),
+            (Time::At(a), Time::At(b), Time::At(n)) => Time::At(n.checked_add(b.duration_since(a)).map_err(|_| out())?),
+            (Time::Date(a), Time::Date(b), Time::Date(n)) => {
+                Time::Date(n.checked_add((b - a).get_days().days()).map_err(|_| out())?)
+            }
             _ => e,
         }
     } else {
@@ -284,11 +283,11 @@ pub fn changed_span(change: &EventChange, start: Time, end: Time) -> crate::Resu
 }
 
 /// What is not over at `now` in start order, then what is, the latest first: the order of a search's results.
-pub fn soonest_first(events: &mut [Event], now: DateTime<Utc>) {
+pub fn soonest_first(events: &mut [Event], now: Timestamp) {
     events.sort_by_cached_key(|e| {
         let ahead = e.end.instant() > now;
         let (start, timed, title) = e.sort_key();
-        let at = start.timestamp_millis();
+        let at = start.as_millisecond();
         (!ahead, if ahead { at } else { -at }, timed, title)
     });
 }
@@ -298,7 +297,7 @@ mod tests {
     use super::*;
 
     fn event(title: &str, day: u32, location: Option<&str>, notes: Option<&str>) -> Event {
-        let at = |h| Time::At(Utc.with_ymd_and_hms(2026, 10, day, h, 0, 0).unwrap());
+        let at = |h| Time::At(crate::time::utc(2026, 10, day as i8, h, 0));
         Event {
             id: format!("home/{title}"),
             calendar_id: "home".into(),
@@ -323,7 +322,7 @@ mod tests {
             event("under way", 14, None, None),
             event("tomorrow", 15, None, None),
         ];
-        soonest_first(&mut events, Utc.with_ymd_and_hms(2026, 10, 14, 9, 30, 0).unwrap());
+        soonest_first(&mut events, crate::time::utc(2026, 10, 14, 9, 30));
         let order: Vec<&str> = events.iter().map(|e| e.title.as_str()).collect();
         assert_eq!(order, ["under way", "tomorrow", "next week", "yesterday", "long ago"]);
     }
@@ -342,7 +341,7 @@ mod tests {
 
     #[test]
     fn a_new_start_keeps_the_length_and_an_occurrence_keeps_its_series_length() {
-        let at = |h| Time::At(Utc.with_ymd_and_hms(2026, 10, 9, h, 0, 0).unwrap());
+        let at = |h| Time::At(crate::time::utc(2026, 10, 9, h, 0));
         let change = EventChange {
             start: Some(at(14)),
             ..Default::default()
@@ -354,8 +353,8 @@ mod tests {
         };
         assert!(changed_span(&bad, at(9), at(10)).is_err());
         // A series' span, moved to the occurrence: the length stays, and a start of the other kind moves nothing.
-        let hour = |h| Time::At(Utc.with_ymd_and_hms(2026, 10, 2, h, 0, 0).unwrap());
-        let day = Time::Date(NaiveDate::from_ymd_opt(2026, 10, 9).unwrap());
+        let hour = |h| Time::At(crate::time::utc(2026, 10, 2, h, 0));
+        let day = Time::Date(civil::date(2026, 10, 9));
         assert_eq!(moved_span((hour(9), hour(10)), at(9)), (at(9), at(10)));
         assert_eq!(moved_span((hour(9), hour(10)), day), (hour(9), hour(10)));
     }

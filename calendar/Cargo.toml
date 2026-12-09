@@ -30,10 +30,8 @@ qa = ["ui", "omui/qa", "icloud-app-ui/qa"]
 icloud-session = { workspace = true, features = ["clap"] }
 # What the iCloud tools' command lines share (app/).
 icloud-app.workspace = true
-# Dates, an event's own time zone, and this computer's.
-chrono = { version = "0.4.45", features = ["serde"] }
-chrono-tz = "0.10"
-iana-time-zone = "0.1"
+# Dates, an event's own time zone, and this computer's (the system's zoneinfo, which glibc's tzdata brings).
+jiff.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
