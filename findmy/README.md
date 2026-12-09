@@ -194,6 +194,9 @@ since another `initClient` would only answer 450 too). The banner watches
 the service's status on its own thread. Network and database calls run
 on worker threads, never on the GTK main loop.
 
+Play Sound was verified on a real iPhone 15 Pro on 2026-09-30; the Lost
+Mode request (`lostDevice`) has not been checked against a real device.
+
 ## Releasing
 
 Released with the other packages from the repository root; see the root
