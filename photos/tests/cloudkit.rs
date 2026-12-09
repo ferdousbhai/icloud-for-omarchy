@@ -1,6 +1,6 @@
 mod support;
 
-use icloud_photos::cloudkit::{CloudKit, Details, Kind, LIST_ALL, Record, SUBTYPE_SCREENSHOT, pair_assets};
+use icloud_photos::cloudkit::{CloudKit, Details, Indexing, Kind, LIST_ALL, Record, SUBTYPE_SCREENSHOT, pair_assets};
 use icloud_photos::transport::Error;
 use serde_json::{Value, json};
 use support::{CK_ROOT, FixtureTransport, fixture, library};
@@ -477,4 +477,41 @@ fn an_asset_says_its_favourite_subtype_caption_keywords_and_place() {
             "{key} is not asked for"
         );
     }
+}
+
+#[test]
+fn indexing_reads_the_state_its_progress_and_apples_error() {
+    let missing = "CKCloudDBException:No index with requested name: CPLContainerRelationNotHiddenOrDeletedByAddedDate";
+    for (file, want) in [
+        ("check_indexing_state.json", Indexing::Finished),
+        ("check_indexing_state_running.json", Indexing::Running(Some(0))),
+        (
+            "check_indexing_state_failed.json",
+            Indexing::Failed([missing; 3].join(", ")),
+        ),
+    ] {
+        let t = FixtureTransport::new(move |_| Ok(fixture(file)));
+        assert_eq!(CloudKit::connect(&t).unwrap().indexing().unwrap(), want, "{file}");
+    }
+    let t = FixtureTransport::new(|_| Ok(json!({ "records": [] })));
+    assert_eq!(CloudKit::connect(&t).unwrap().indexing().unwrap(), Indexing::Finished);
+}
+
+#[test]
+fn a_library_lists_once_indexed_or_when_indexing_failed_only_on_indexes_never_queried() {
+    let missing = |name: &str| format!("CKCloudDBException:No index with requested name: {name}");
+    let failed = |error: String| Indexing::Failed(error).lists();
+    let wedged = missing("CPLContainerRelationNotHiddenOrDeletedByAddedDate");
+    assert!(Indexing::Finished.lists());
+    assert!(!Indexing::Running(Some(0)).lists());
+    assert!(!Indexing::Running(None).lists());
+    assert!(failed(wedged.clone()));
+    assert!(failed([wedged.as_str(); 3].join(", ")));
+    // The index album members are listed by, the asset listing's, a bare
+    // family name, another failure beside it, and no reason at all.
+    assert!(!failed(missing("CPLContainerRelationLiveByAssetDate")));
+    assert!(!failed(missing(LIST_ALL)));
+    assert!(!failed(missing("CPLContainerRelation")));
+    assert!(!failed(format!("{wedged}, CKCloudDBException:Internal error")));
+    assert!(!failed(String::new()));
 }

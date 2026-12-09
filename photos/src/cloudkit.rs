@@ -440,6 +440,47 @@ pub fn pair_assets(records: &[Record]) -> Paired {
     out
 }
 
+/// What `CheckIndexingState` answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Indexing {
+    /// FINISHED, or no state at all.
+    Finished,
+    /// RUNNING (or a state not seen yet), with Apple's percentage when it gave one.
+    Running(Option<i64>),
+    /// FAILED, with Apple's `error` text, empty when it gave none.
+    Failed(String),
+}
+
+const MISSING_INDEX: &str = "CKCloudDBException:No index with requested name: ";
+
+impl Indexing {
+    /// Whether the library can be listed in full: indexing finished, or it
+    /// failed only for want of `CPLContainerRelation…` indexes this app does
+    /// not query. Since October 2026 some accounts answer FAILED with
+    /// `…No index with requested name: CPLContainerRelationNotHiddenOrDeletedByAddedDate`
+    /// (the text repeated, joined with ", "), RUNNING between, and never
+    /// FINISHED, while icloud.com shows the whole library; the listing of
+    /// icloudpd, which goes by the same indexes as this one, matched
+    /// icloud.com's count of the library on such an account
+    /// (icloud_photos_downloader#1495, rclone/rclone#10429,
+    /// icloud-for-omarchy#30).
+    pub fn lists(&self) -> bool {
+        let unused = |part: &str| {
+            part.strip_prefix(MISSING_INDEX).is_some_and(|name| {
+                name != LIST_ALBUM_MEMBERS
+                    && name
+                        .strip_prefix("CPLContainerRelation")
+                        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric()))
+            })
+        };
+        match self {
+            Indexing::Finished => true,
+            Indexing::Running(_) => false,
+            Indexing::Failed(error) => !error.is_empty() && error.split(", ").all(unused),
+        }
+    }
+}
+
 /// One page of a records/query.
 #[derive(Debug, Default)]
 pub struct QueryPage {
@@ -520,14 +561,20 @@ impl<'t> CloudKit<'t> {
         })
     }
 
-    /// Apple indexes a library before the web can list it.
-    pub fn indexing_finished(&self) -> Result<bool> {
+    /// Apple indexes a library before the web can list it: what it says of
+    /// this one now. The record's `state`, `progress` and `error` are as
+    /// pyicloud reads them, `error` as captured in rclone/rclone#10429.
+    pub fn indexing(&self) -> Result<Indexing> {
         let v = self.post(
             "records/query",
             &json!({ "query": { "recordType": "CheckIndexingState" }, "zoneID": Self::zone() }),
         )?;
-        let state = v.pointer("/records/0/fields/state/value").and_then(Value::as_str);
-        Ok(state.is_none_or(|s| s == "FINISHED"))
+        let field = |name: &str| v.pointer(&format!("/records/0/fields/{name}/value"));
+        Ok(match field("state").and_then(Value::as_str) {
+            None | Some("FINISHED") => Indexing::Finished,
+            Some("FAILED") => Indexing::Failed(field("error").and_then(Value::as_str).unwrap_or("").to_owned()),
+            Some(_) => Indexing::Running(field("progress").and_then(Value::as_i64)),
+        })
     }
 
     /// User albums, folders flattened (folders themselves are dropped).

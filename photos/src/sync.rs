@@ -6,9 +6,12 @@
 //! `records/query` and store a fresh token from `zones/list`.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use crate::catalog::{Catalog, LAST_SYNC_KEY, SYNC_TOKEN_KEY};
-use crate::cloudkit::{Album, AssetPart, CloudKit, LIST_ALL, MasterInfo, Paired, Record, Relation, pair_assets};
+use crate::cloudkit::{
+    Album, AssetPart, CloudKit, Indexing, LIST_ALL, MasterInfo, Paired, Record, Relation, pair_assets,
+};
 use crate::config::Dirs;
 use crate::thumbs;
 use crate::transport::{Error, Result, Transport};
@@ -97,11 +100,7 @@ pub fn full(ck: &CloudKit, cat: &mut Catalog, progress: &dyn Fn(Progress)) -> Re
         Err(e) if e.is_sign_in() => return Err(e),
         Err(_) => None,
     };
-    if !ck.indexing_finished()? {
-        return Err(Error::Other(
-            "iCloud Photos is still indexing this library; try again in a few minutes".into(),
-        ));
-    }
+    wait_for_index(ck, INDEX_CHECKS, INDEX_PAUSE)?;
 
     progress(Progress::Albums);
     let albums = ck.albums()?;
@@ -164,6 +163,42 @@ pub fn full(ck: &CloudKit, cat: &mut Catalog, progress: &dyn Fn(Progress)) -> Re
             fell_back: None,
         })
     })
+}
+
+/// How many times a full listing asks whether the library is indexed, and how
+/// far apart, before it gives up. Apple's answer changes from call to call:
+/// on the accounts [`Indexing::lists`] tells of, RUNNING for up to about 20
+/// seconds at a time between FAILED answers (icloud_photos_downloader#1361).
+pub const INDEX_CHECKS: usize = 10;
+pub const INDEX_PAUSE: Duration = Duration::from_secs(4);
+
+/// Ask up to `checks` times, `pause` apart, until Apple's answer lets the
+/// library be listed in full; else fail with what it said last, and nothing
+/// is listed: a listing taken while the library is still indexing may miss
+/// items, which the sync token kept after it would never bring back.
+pub fn wait_for_index(ck: &CloudKit, checks: usize, pause: Duration) -> Result<()> {
+    let mut answer = ck.indexing()?;
+    for _ in 1..checks {
+        if answer.lists() {
+            return Ok(());
+        }
+        std::thread::sleep(pause);
+        answer = ck.indexing()?;
+    }
+    let why = match answer {
+        _ if answer.lists() => return Ok(()),
+        Indexing::Failed(error) if error.is_empty() => {
+            "iCloud Photos could not index this library; try again later".into()
+        }
+        Indexing::Failed(error) => format!("iCloud Photos could not index this library ({error}); try again later"),
+        Indexing::Running(Some(done)) if done > 0 => {
+            format!("iCloud Photos is still indexing this library ({done}% done); try again in a few minutes")
+        }
+        Indexing::Running(_) | Indexing::Finished => {
+            "iCloud Photos is still indexing this library; try again in a few minutes".into()
+        }
+    };
+    Err(Error::Other(why))
 }
 
 fn lookup<'a>(ck: &CloudKit, ids: impl Iterator<Item = &'a str>) -> Result<HashMap<String, MasterInfo>> {

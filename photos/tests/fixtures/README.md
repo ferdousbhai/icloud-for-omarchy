@@ -8,6 +8,11 @@ hand-built in the shapes pyicloud documents, with placeholder ids and URLs:
   `com.apple.photos.cloud`, zone `PrimarySync`, shaped after
   picklepete/pyicloud `services/photos.py` and timlaing/pyicloud
   `tests/fixtures/photos_*`. `filenameEnc` / `albumNameEnc` are base64 UTF-8.
+- `check_indexing_state_failed.json` and `_running.json`: what accounts whose
+  indexing never finishes have answered since October 2026, in the shape
+  captured in rclone/rclone#10429 (FAILED at progress 100 for want of a
+  `CPLContainerRelation…` index, the text three times over as
+  icloud_photos_downloader#1495 saw it; RUNNING at 0 between), ids made up.
 - `write/delete_*`: the records/modify request and response for moving an
   asset to Recently Deleted, adapted from timlaing/pyicloud
   `photos_browser_mutations/photo_delete_*` (sanitised browser captures).

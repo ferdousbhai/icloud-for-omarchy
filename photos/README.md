@@ -222,6 +222,13 @@ item says it was verified live, it has not been run against a real account:
 - **Reading** (`records/query` on `com.apple.photos.cloud`, zone
   `PrimarySync`: albums, the asset list, album members, master lookups):
   pyicloud's long-standing shapes. The most likely to work as is.
+- **The indexing check** (`CheckIndexingState`, asked before a full
+  listing): a full listing waits until it says FINISHED, asking again for
+  about half a minute before giving up, as a listing of a library still being
+  indexed may miss items. One answer counts as FINISHED: FAILED for want of a
+  `CPLContainerRelation…` index this app does not query, which some accounts
+  have given since October 2026 instead of ever finishing, while icloud.com
+  and icloudpd's listing (by the same indexes) showed the whole library.
 - **Incremental sync** (`changes/zone` with a sync token kept in the
   catalog's `meta` table): unverified for PrimarySync from the web. When it
   errors in any way other than a lapsed sign-in, the app falls back to a

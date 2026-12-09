@@ -2,9 +2,11 @@ mod support;
 
 use icloud_photos::catalog::{Catalog, SYNC_TOKEN_KEY};
 use icloud_photos::cloudkit::CloudKit;
-use icloud_photos::sync::{Mode, sync};
+use icloud_photos::sync::{Mode, sync, wait_for_index};
 use icloud_photos::transport::{Error, Result};
 use serde_json::Value;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use support::{Call, FixtureTransport, fixture, library};
 
 fn with_changes(call: &Call) -> Result<Value> {
@@ -266,4 +268,74 @@ fn stalled_change_token_rejects_partial_changes_and_falls_back_to_full_sync() {
     assert_eq!(report.mode, Mode::Full);
     assert!(report.fell_back.unwrap().contains("without advancing"));
     assert_eq!(ids(&cat, None), before);
+}
+
+/// The small library, whose `CheckIndexingState` answers `answers` in turn,
+/// and the last of them from then on.
+fn indexing(answers: Vec<&'static str>) -> impl Fn(&Call) -> Result<Value> {
+    let asked = AtomicUsize::new(0);
+    move |call| match call.record_type() {
+        Some("CheckIndexingState") => {
+            let n = asked.fetch_add(1, Ordering::SeqCst).min(answers.len() - 1);
+            Ok(fixture(answers[n]))
+        }
+        _ => library(call),
+    }
+}
+
+fn index_checks(t: &FixtureTransport) -> usize {
+    t.calls()
+        .iter()
+        .filter(|c| c.record_type() == Some("CheckIndexingState"))
+        .count()
+}
+
+const FINISHED: &str = "check_indexing_state.json";
+const RUNNING: &str = "check_indexing_state_running.json";
+const FAILED_ON_AN_UNUSED_INDEX: &str = "check_indexing_state_failed.json";
+
+#[test]
+fn a_library_whose_indexing_failed_on_an_index_never_queried_is_listed() {
+    // #30: FAILED for want of a CPLContainerRelation index, never FINISHED.
+    let t = FixtureTransport::new(indexing(vec![FAILED_ON_AN_UNUSED_INDEX]));
+    let ck = CloudKit::connect(&t).unwrap();
+    let mut cat = Catalog::open_in_memory().unwrap();
+    let report = sync(&ck, &mut cat, false, &|_| {}).unwrap();
+    assert_eq!((report.mode, report.assets, report.albums), (Mode::Full, 4, 2));
+    assert_eq!(cat.meta(SYNC_TOKEN_KEY).unwrap().as_deref(), Some("TOKEN-FULL"));
+    assert_eq!(index_checks(&t), 1);
+}
+
+#[test]
+fn indexing_is_asked_again_until_an_answer_lets_the_library_be_listed() {
+    for last in [FAILED_ON_AN_UNUSED_INDEX, FINISHED] {
+        let t = FixtureTransport::new(indexing(vec![RUNNING, RUNNING, last]));
+        wait_for_index(&CloudKit::connect(&t).unwrap(), 10, Duration::ZERO).unwrap();
+        assert_eq!(index_checks(&t), 3, "{last}");
+    }
+}
+
+#[test]
+fn a_library_still_indexing_is_not_listed_and_says_what_apple_said() {
+    let t = FixtureTransport::new(indexing(vec![RUNNING]));
+    let e = wait_for_index(&CloudKit::connect(&t).unwrap(), 3, Duration::ZERO).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "iCloud Photos is still indexing this library; try again in a few minutes"
+    );
+    assert_eq!(index_checks(&t), 3);
+    assert_eq!(t.ops(), vec!["records/query"; 3], "nothing listed");
+
+    let t = FixtureTransport::new(|call| {
+        let mut v = indexing(vec![FAILED_ON_AN_UNUSED_INDEX])(call)?;
+        if call.record_type() == Some("CheckIndexingState") {
+            v["records"][0]["fields"]["error"]["value"] = "CKCloudDBException:Internal error".into();
+        }
+        Ok(v)
+    });
+    let e = wait_for_index(&CloudKit::connect(&t).unwrap(), 2, Duration::ZERO).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "iCloud Photos could not index this library (CKCloudDBException:Internal error); try again later"
+    );
 }
