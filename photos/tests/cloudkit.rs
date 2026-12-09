@@ -463,6 +463,10 @@ fn an_asset_says_its_favourite_subtype_caption_keywords_and_place() {
         let d = asset(json!({ "isFavorite": { "value": 1 }, "locationEnc": enc(location) }));
         assert_eq!((d.place, d.favorite), (None, true), "{location}");
     }
+    // A list too long to read (here 96 KiB of base64) is no keywords, and nothing else lost.
+    let long = format!("YnBsaXN0MDC{}", "A".repeat(96 << 10));
+    let d = asset(json!({ "isFavorite": { "value": 1 }, "keywordsEnc": enc(&long) }));
+    assert_eq!((d.keywords.len(), d.favorite), (0, true));
     for key in [
         "isFavorite",
         "assetSubtypeV2",

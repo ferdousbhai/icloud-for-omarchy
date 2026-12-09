@@ -8,7 +8,9 @@
 //! the number of objects, the top one and where the table starts. Everything
 //! read from the file is checked against its length; a list that refers to
 //! itself is refused by depth, and one that names an object over and over by
-//! the number of objects read.
+//! the number of objects read. A list over [`INPUT_MAX`] is not read, and one
+//! whose strings come to more than [`DECODED_MAX`] (counted each time one is
+//! named) is refused: the item is then without what it said.
 
 /// A value of a property list. A date is its seconds since 2001, as a real;
 /// what this module's callers do not read (data, UIDs, sets) is `Other`.
@@ -47,6 +49,10 @@ impl Plist {
 const DEPTH: usize = 16;
 /// Objects in one list, at most (a photo's place has ten, its keywords a few).
 const OBJECTS: usize = 4096;
+/// The longest list read, and the most its strings may come to in all: a
+/// photo's place is some 200 bytes, its keywords as many as were typed.
+pub const INPUT_MAX: usize = 64 << 10;
+const DECODED_MAX: usize = 64 << 10;
 
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -56,11 +62,13 @@ struct Reader<'a> {
     table: usize,
     /// Objects still to be read: a list made to name one object many times over ends here.
     left: std::cell::Cell<usize>,
+    /// Bytes of strings still to be made, for the same list.
+    text_left: std::cell::Cell<usize>,
 }
 
 /// The top value of a binary property list, or `None` when `bytes` is not one.
 pub fn parse(bytes: &[u8]) -> Option<Plist> {
-    if !bytes.starts_with(b"bplist0") || bytes.len() < 8 + 32 {
+    if !bytes.starts_with(b"bplist0") || bytes.len() < 8 + 32 || bytes.len() > INPUT_MAX {
         return None;
     }
     let trailer = &bytes[bytes.len() - 32..];
@@ -72,6 +80,7 @@ pub fn parse(bytes: &[u8]) -> Option<Plist> {
         objects: be(&trailer[8..16]),
         table: be(&trailer[24..32]),
         left: std::cell::Cell::new(OBJECTS),
+        text_left: std::cell::Cell::new(DECODED_MAX),
     };
     let sizes = |n: usize| (1..=8).contains(&n);
     if !sizes(reader.offset_size) || !sizes(reader.ref_size) || reader.objects > OBJECTS {
@@ -100,6 +109,12 @@ impl Reader<'_> {
             return None;
         }
         Some((self.uint(at + 2, size)?, at + 2 + size))
+    }
+
+    /// `text`, if the list's strings may still come to that much.
+    fn spend(&self, text: String) -> Option<Plist> {
+        self.text_left.set(self.text_left.get().checked_sub(text.len())?);
+        Some(Plist::String(text))
     }
 
     fn reference(&self, at: usize, i: usize, depth: usize) -> Option<Plist> {
@@ -148,13 +163,13 @@ impl Reader<'_> {
             0x5 => {
                 let (n, start) = self.length(at, low)?;
                 let b = self.bytes.get(start..start.checked_add(n)?)?;
-                Plist::String(b.iter().map(|&c| c as char).collect())
+                self.spend(b.iter().map(|&c| c as char).collect())?
             }
             0x6 => {
                 let (n, start) = self.length(at, low)?;
                 let b = self.bytes.get(start..start.checked_add(n.checked_mul(2)?)?)?;
                 let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
-                Plist::String(String::from_utf16_lossy(&units))
+                self.spend(String::from_utf16_lossy(&units))?
             }
             0xA => {
                 let (n, start) = self.length(at, low)?;
@@ -292,6 +307,46 @@ mod tests {
             Some(&Plist::Array((0..20).map(Plist::Int).collect()))
         );
         assert_eq!(mixed.get("d").and_then(|d| d.get("lat")), Some(&Plist::Int(1)));
+    }
+
+    /// `[s, s, …]`: one ASCII string of `len` bytes, named `times` times.
+    fn one_string_named(len: usize, times: usize) -> Vec<u8> {
+        let mut b = b"bplist00".to_vec();
+        // Offsets and references take two bytes, to reach past 255.
+        let mut array = vec![0xAF, 0x11];
+        array.extend_from_slice(&(times as u16).to_be_bytes());
+        for _ in 0..times {
+            array.extend_from_slice(&1u16.to_be_bytes());
+        }
+        let mut string = vec![0x5F, 0x12];
+        string.extend_from_slice(&(len as u32).to_be_bytes());
+        string.extend(std::iter::repeat_n(b'k', len));
+        let offsets = [8u16, 8 + array.len() as u16];
+        b.extend_from_slice(&array);
+        b.extend_from_slice(&string);
+        let table = b.len();
+        for o in offsets {
+            b.extend_from_slice(&o.to_be_bytes());
+        }
+        b.extend_from_slice(&[0; 6]);
+        b.extend_from_slice(&[2, 2]);
+        b.extend_from_slice(&2u64.to_be_bytes());
+        b.extend_from_slice(&0u64.to_be_bytes());
+        b.extend_from_slice(&(table as u64).to_be_bytes());
+        b
+    }
+
+    #[test]
+    fn what_a_list_takes_and_makes_is_bounded() {
+        // Strings of 64 KiB in all are read, named however often.
+        let ok = parse(&one_string_named(1024, 64)).unwrap();
+        assert!(matches!(&ok, Plist::Array(words) if words.len() == 64));
+        // One more and the list is refused, though it is 1 KiB and some.
+        let list = one_string_named(1024, 65);
+        assert!(list.len() < 2048);
+        assert_eq!(parse(&list), None);
+        // A list itself over 64 KiB is not read.
+        assert_eq!(parse(&one_string_named(INPUT_MAX, 1)), None);
     }
 
     #[test]

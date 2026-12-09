@@ -127,8 +127,13 @@ impl Record {
     }
 
     /// A field that carries a binary property list, base64 (`locationEnc`, `keywordsEnc`).
+    /// One longer than [`bplist::INPUT_MAX`] is not decoded, and the item is without it.
     fn plist(&self, key: &str) -> Option<Plist> {
-        let bytes = base64::engine::general_purpose::STANDARD.decode(self.str(key)?).ok()?;
+        let text = self.str(key)?;
+        if text.len() > bplist::INPUT_MAX.div_ceil(3) * 4 {
+            return None;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(text).ok()?;
         bplist::parse(&bytes)
     }
 
