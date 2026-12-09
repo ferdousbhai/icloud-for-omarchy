@@ -8,18 +8,6 @@ use icloud_session::cli::EXIT_ERROR;
 use icloud_session::output::{self, CliError, Mode, SIGN_IN_HINT};
 use serde_json::Value;
 
-/// `main` of an app's command-line binary `name` (`icloud-reminders`): with
-/// a command it runs `cli`; with none it opens the app, as `name open` does
-/// ([`open_app`]).
-pub fn main(name: &str, cli: fn() -> u8) -> ! {
-    if std::env::args_os().len() > 1 {
-        std::process::exit(cli().into());
-    }
-    let err = open_app(name);
-    eprintln!("{name}: {}; run `{name} help` for the command line", err.message);
-    std::process::exit(EXIT_ERROR.into());
-}
-
 /// The window's binary of the app `name`, `<name>-app`. A package installs
 /// it as `/usr/lib/<name>/<name>-app`, beside nothing else, so that `name`
 /// is the one command on `PATH` (Omarchy's one name for the command, the

@@ -246,8 +246,7 @@ sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds th
   (ids-only > count > quiet > json > styled). Failures are `{"ok":false,"error":{"code","message",
   "hint"?}}` on one line of stderr in machine modes, `error:`/`hint:` on stderr in text mode, so stdout
   only ever holds a result; remediation goes in `hint`. Exit codes are Omarchy's: 0 on success, 1 on any
-  failure (`icloud_session::cli::EXIT_ERROR`; the old `EXIT_USAGE`/`EXIT_SIGN_IN`/`EXIT_NOT_FOUND`/
-  `EXIT_UNAVAILABLE` are deprecated aliases of 1, kept for the crates pinned by `rev`): the stable JSON
+  failure (`icloud_session::cli::EXIT_ERROR`): the stable JSON
   `code` is what tells failures apart, so nothing in the repository branches on an exit number. A program
   that runs one of the tools reads the error with `icloud_session::output::error_line(stderr)`. Data plus
   exit 1 (`Response::exit`) for partial failures and signed-out `status`.

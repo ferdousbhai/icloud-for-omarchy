@@ -136,7 +136,7 @@ icloud_session::watch_forever(|status| { /* ... */ true }); // the same, reconne
 | `status()` | `Status { signed_in, apple_id, full_name, dsid, expires_at, signing_in, find_my_authorized, find_my_password_stored, sign_out_reason }`, one `GetAll`. `expires_at` is unix seconds or `None`; `find_my_authorized` is false from a daemon without the property. Mock mode reports it true. |
 | `watch()` | Blocking iterator yielding the new `Status` after each `PropertiesChanged`, and after the daemon dies or restarts (re-read from the new instance). |
 | `watch_forever(f)` | What a sign-in banner wants: calls `f` with the current `Status` on every (re)connect and after each change, until `f` returns false. When the watch ends (the daemon idle-exited or restarted) or cannot start, it reconnects after 2 s, doubling up to 60 s; an outage is reported once on stderr. Returns at once in mock mode. |
-| `status.sign_in_prompt(p)`, `sign_in_required_message()` | A banner's prompt `p` after `sign_out_reason` ("{reason}. {p}"); and, for a command line reporting `SignInRequired` (which carries no reason), "sign in to iCloud required: {reason}" read from the daemon. |
+| `sign_in_required_message()` | For a command line reporting `SignInRequired` (which carries no reason): "sign in to iCloud required: {reason}" read from the daemon. |
 | `Session::connect_on(&conn)`, `status_on`, `watch_on`, `sign_in_on`, `authorize_find_my_on`, `sign_out_on` | The same on a given `zbus::blocking::Connection` (tests, tools). |
 | `Session::mock(base_url)` | What mock mode gives `Session::connect()`. |
 
@@ -182,11 +182,9 @@ Two modules the suite's command lines share (the `clap` feature adds
 parsing):
 
 - `cli`: the exit codes, Omarchy's 0 on success and 1 on any failure
-  (`EXIT_OK`, `EXIT_ERROR`; the kind of failure is the JSON `code`; the
-  old `EXIT_USAGE`, `EXIT_SIGN_IN`, `EXIT_NOT_FOUND`, `EXIT_UNAVAILABLE`
-  are deprecated and 1, and `exit_status` turns any old number into 1), `confirm`
-  (a `[y/N]` question), and the deprecated `report`/`parse` for tools not
-  yet on `output` (one-line JSON error on stderr with `--json`).
+  (`EXIT_OK`, `EXIT_ERROR`; the kind of failure is the JSON `code`, and
+  `exit_status` turns any old number into 1), and `confirm` (a `[y/N]`
+  question).
 - `output`: the product output contract. `OutputFlags` (`--json`,
   `--styled`, `--quiet`, `--ids-only`, `--count`; combinable, resolved
   ids-only > count > quiet > json > styled > terminal ? text : JSON),

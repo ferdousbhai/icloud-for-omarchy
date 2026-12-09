@@ -1,7 +1,7 @@
 //! What the apps' command-line tests share (`<app>/tests/cli.rs`): running
 //! the built binary against the app's fake server through icloud-session's
 //! mock mode, reading what it printed, and the checks every app repeats
-//! (the command line links no GTK; with no command it becomes the app).
+//! (the command line links no GTK).
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -140,43 +140,4 @@ pub fn assert_cli_links_no_gtk(cli: &str, app: Option<&str>, toolkit: &[&str], n
         assert_eq!(among(&libs, toolkit), toolkit.len(), "{libs:?}");
         assert_eq!(among(&libs, never), 0, "{libs:?}");
     }
-}
-
-/// With no command, the command-line binary `cli` (named `name`) becomes
-/// `<name>-app` from its own directory (the same process: its exit code is
-/// the app's), and says so when there is none.
-pub fn assert_no_command_runs_the_app(cli: &str, name: &str) {
-    let tmp = tempfile::tempdir().unwrap();
-    let copy = tmp.path().join(name);
-    std::fs::copy(cli, &copy).unwrap();
-    let app = tmp.path().join(format!("{name}-app"));
-    let marker = tmp.path().join("ran");
-    write_script(
-        &app,
-        &format!("#!/bin/sh\necho \"$#\" > '{}'\nexit 7\n", marker.display()),
-    );
-    // A test thread forking while the copy was open for writing holds its
-    // fd until that child execs: "Text file busy" (ETXTBSY) for a moment.
-    let mut tries = 0;
-    let out = loop {
-        match Command::new(&copy).stdin(Stdio::null()).output() {
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            r => break r.unwrap(),
-        }
-    };
-    assert_eq!(code(&out), 7, "{}", stderr(&out));
-    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "0");
-
-    // Without it (and none on PATH) it says so.
-    std::fs::remove_file(&app).unwrap();
-    let out = Command::new(&copy)
-        .env("PATH", tmp.path().join("nowhere"))
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert_eq!(code(&out), 1);
-    assert!(stderr(&out).contains("cannot open the app"), "{}", stderr(&out));
 }

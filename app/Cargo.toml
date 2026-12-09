@@ -14,7 +14,7 @@ name = "icloud_app"
 # windows share is icloud-app-ui (ui/). `testing` is what their CLI tests
 # share (a dev-dependency only).
 [features]
-testing = ["dep:tempfile"]
+testing = []
 
 [dependencies]
 # The workspace's session/ crate.
@@ -34,7 +34,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
 ureq.workspace = true
 webpki-roots = "0.26"
-tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -295,17 +295,6 @@ pub struct Status {
     pub sign_out_reason: Option<String>,
 }
 
-impl Status {
-    /// `prompt` with why the account was signed out before it, when the
-    /// daemon says: "{reason}. {prompt}".
-    pub fn sign_in_prompt(&self, prompt: &str) -> String {
-        match &self.sign_out_reason {
-            Some(reason) => format!("{reason}. {prompt}"),
-            None => prompt.to_string(),
-        }
-    }
-}
-
 /// "sign in to iCloud required", with why when the daemon says (one
 /// D-Bus round trip): "sign in to iCloud required: {reason}". For a
 /// command line reporting [`Error::SignInRequired`], which carries no

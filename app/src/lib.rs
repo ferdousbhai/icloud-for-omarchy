@@ -6,8 +6,8 @@
 //!   bar widget.
 //! - [`cli`]: the command lines' small helpers on top of
 //!   `icloud_session::output` (confirm, the app's sign-in hint, warnings,
-//!   name folding) and the launcher that turns `icloud-<app>` with no
-//!   command into `icloud-<app>-app`.
+//!   name folding) and the launcher that turns `icloud <app> open` into
+//!   `icloud-<app>-app`.
 //! - [`leave`]: leaving iCloud for Omacloud, app by app: Omacloud's
 //!   readiness, the left record, the folder's marker.
 //! - [`page`]: `--limit`, `--page-token` and `--all`, the same on every
