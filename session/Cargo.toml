@@ -27,6 +27,6 @@ url.workspace = true
 zbus.workspace = true
 
 [dev-dependencies]
-flate2 = "1"
+flate2.workspace = true
 tempfile.workspace = true
 tiny_http.workspace = true

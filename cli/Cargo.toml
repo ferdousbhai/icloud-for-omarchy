@@ -53,5 +53,5 @@ chrono = "0.4.45"
 icloud-app = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tiny_http.workspace = true
-jiff = "0.2"
-jpeg-encoder = "0.7"
+jiff.workspace = true
+jpeg-encoder.workspace = true

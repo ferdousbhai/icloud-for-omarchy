@@ -19,15 +19,15 @@ path = "src/main.rs"
 [dependencies]
 base64.workspace = true
 clap.workspace = true
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+flate2.workspace = true
 icloud-session = { workspace = true, features = ["clap"] }
 # Leaving iCloud for Omacloud (`leave`), shared with the other apps.
 icloud-app.workspace = true
-icu_collator = "2"
-icu_properties = "2.3"
+icu_collator.workspace = true
+icu_properties.workspace = true
 indexmap = { version = "2", features = ["serde"] }
 markdown = "1.0.0"
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 thiserror.workspace = true

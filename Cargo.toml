@@ -37,10 +37,17 @@ omui = { git = "https://github.com/ferdousbhai/omui", rev = "54aaf9cde3ef1d77dc2
 async-channel = "2"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 futures-lite = "2"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_22"] }
+icu_collator = "2"
+icu_properties = "2.3"
+jiff = "0.2"
+jpeg-encoder = "0.7"
+libc = "0.2"
 # The system SQLite (the sqlite package), linked through pkg-config.
 rusqlite = "0.40"
+rustix = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

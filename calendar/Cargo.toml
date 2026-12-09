@@ -44,7 +44,7 @@ omui = { workspace = true, optional = true }
 # What the apps' windows share (app/ui/): only `icloud-calendar-app` uses it.
 icloud-app-ui = { workspace = true, optional = true }
 # The locale's first day of the week (glibc's nl_langinfo), as GtkCalendar reads it: only the window uses it.
-libc = { version = "0.2", optional = true }
+libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 icloud-app = { workspace = true, features = ["testing"] }

@@ -44,14 +44,14 @@ icloud-app.workspace = true
 # `icloud notes`'s grammar (command.rs).
 clap.workspace = true
 # Folder names sort as Apple Notes sorts them (numeric, ignoring case).
-icu_collator = "2"
+icu_collator.workspace = true
 icu_locale_core = "2"
 # Which characters are digits, as a list marker's number.
-icu_properties = "2.3"
+icu_properties.workspace = true
 # The local time in a conflict backup's name and a trashed file's record.
-jiff = "0.2"
+jiff.workspace = true
 # renameat2, and the lock's descriptor handed to the engine.
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 serde_json.workspace = true
 # ReportSignInRequired, which icloud-session's API keeps to itself.
 zbus.workspace = true
