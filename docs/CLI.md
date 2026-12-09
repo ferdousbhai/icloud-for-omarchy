@@ -1207,9 +1207,12 @@ what it did.
   and other task tools read as cancelled) deletes its reminder too, and is
   the sure way to: asked for, where a line gone may have been lost, so it
   works for any number of lines and in a list someone shared with you. The
-  line leaves the file with the next write. A marked line that is no
-  reminder's (new, or unlike any) adds nothing; a note that reads as one
-  is written with a backslash before it.
+  line leaves the file with the next write. It deletes only the one
+  reminder whose title it has exactly, when no other line or reminder of
+  the file has that title: a marked line that was also retitled, or one
+  of two with a title, deletes nothing, is written back, and a warning says
+  so. A marked line that is no reminder's (new, or unlike any) adds
+  nothing; a note that reads as one is written with a backslash before it.
 - Open reminders come in the list's order, then those completed in the last
   7 days; a reorder made in the file is not kept.
 - The files are the lists, as in Apple's app, and the file name is the

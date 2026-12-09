@@ -830,9 +830,9 @@ fn a_line_marked_for_deletion_deletes_its_reminder() {
     let path = dir.join("Groceries.md");
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("- [ ] Eggs"), "{text}");
-    // Marked, and retitled a little on the way: deleted all the same, and
-    // not retitled first.
-    std::fs::write(&path, text.replace("- [ ] Eggs", "- [-] Eggs!")).unwrap();
+    // Marked: deleted. (Retitled on the way, it would be only like its
+    // reminder, and delete nothing: a_marked_line_only_like_a_reminder_deletes_nothing.)
+    std::fs::write(&path, text.replace("- [ ] Eggs", "- [-] Eggs")).unwrap();
     let out = env.background_at(0);
     assert_eq!(out["folder"]["warnings"], json!([]), "{out}");
     assert_eq!(
@@ -1146,6 +1146,33 @@ fn a_marked_line_deletes_a_reminder_of_a_shared_list() {
     assert_eq!(bread["fields"]["Deleted"]["value"], 1, "{bread}");
     assert_eq!(modifies(&env), 0, "in the owner's zone, not the account's own");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Family (shared with you)\n");
+}
+
+#[test]
+fn a_marked_line_only_like_a_reminder_deletes_nothing() {
+    let env = start();
+    share_family(&env);
+    let dir = folder(&env);
+    let path = dir.join("Family.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    // "Bread" is the one reminder; the marked line is only like it.
+    std::fs::write(&path, text.replace("- [ ] Bread", "- [-] Bread rolls")).unwrap();
+    let out = env.background_at(0);
+    assert_eq!(out["folder"]["deleted"], 0, "{out}");
+    assert!(
+        out["folder"]["warnings"]
+            .to_string()
+            .contains(r#"1 line was marked `- [-]` but nothing was deleted"#),
+        "{out}"
+    );
+    let bread = env.state.shared_record("_OWNER", "Reminder/REM-BREAD").unwrap();
+    assert!(
+        bread["fields"].get("Deleted").is_none_or(|d| d["value"] != 1),
+        "{bread}"
+    );
+    assert_eq!(shared_writes(&env), Vec::<Value>::new(), "nothing written to iCloud");
+    // The line is back as iCloud has it.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
 }
 
 #[test]

@@ -42,7 +42,10 @@
 //! text will do), a removed line deletes one (to Apple's Recently Deleted),
 //! as does a line whose box is changed to `[-]` (the mark task tools read
 //! as cancelled: deletion asked for, which none of the guards below hold
-//! back, where a line gone may have been lost),
+//! back, where a line gone may have been lost; but only of the one reminder
+//! whose title the line has exactly, which no other line or reminder of the
+//! file has: a marked line that is less sure than that deletes nothing, and
+//! says so, see [`diff_marked`]),
 //! and the text after 📅 is anything [`due::parse_when`] reads. Open
 //! reminders come in the list's own order, then the ones completed in the
 //! last week; a reorder made in the file is not kept.
@@ -658,6 +661,10 @@ pub struct Delta {
     /// The reminders whose lines are marked for deletion (`- [-]`): asked
     /// for, where a line gone may have been lost.
     pub marked: Vec<String>,
+    /// The titles of marked lines that would have deleted a reminder they
+    /// cannot be told to be: see [`diff_marked`]. That reminder is left as
+    /// it is.
+    pub unclear: Vec<String>,
 }
 
 /// The reminder a new line is indented under.
@@ -908,6 +915,23 @@ pub fn render(list: &List, cache: &Cache, now: &Zoned) -> (String, Vec<String>) 
     (text, ids)
 }
 
+/// The warning for marked lines that deleted nothing, as no one reminder
+/// is theirs beyond doubt; at most three titles are named.
+fn unclear_marks(file: &str, titles: &[String]) -> String {
+    let mut named: Vec<String> = titles.iter().take(3).map(|t| format!("\"{t}\"")).collect();
+    if titles.len() > 3 {
+        named.push(format!("{} more", titles.len() - 3));
+    }
+    format!(
+        "{file}: {} marked `- [-]` but nothing was deleted, as no one reminder is that line's beyond doubt (its title is not exactly one reminder's, or another line or reminder has it too): {}; the file was written back as iCloud has it (to delete one, give it a title of its own first, or use the app)",
+        match titles.len() {
+            1 => "1 line was".to_owned(),
+            n => format!("{n} lines were"),
+        },
+        named.join(", ")
+    )
+}
+
 /// The items of a file this program wrote, each with its reminder.
 fn known(text: &str, ids: Vec<String>, now: &Zoned) -> std::result::Result<Vec<Known>, String> {
     let items = parse(text, now);
@@ -1012,7 +1036,11 @@ pub fn diff(base: &[Known], local: &[Item], now: &Zoned) -> Delta {
 /// [`diff`] of a file's items as [`parse_marked`] reads them: a marked
 /// line's reminder is [`Delta::marked`], whatever else the line changed,
 /// and a marked line that is no reminder's (new, or unlike any) asks for
-/// nothing. A new indented checkbox is added as a subtask of the line at
+/// nothing. A deletion is made only on a match there is no doubt about: the
+/// line's title is exactly its reminder's, no other reminder of the file has
+/// that title, and no other line does. A marked line paired otherwise (by a
+/// title like its own, or among reminders of one title) is
+/// [`Delta::unclear`], and its reminder is neither deleted nor changed. A new indented checkbox is added as a subtask of the line at
 /// the margin above it ([`Delta::parents`]); one that is a reminder
 /// already stays where iCloud has it, whatever its indent.
 pub fn diff_marked(base: &[Known], local: &[Line], now: &Zoned) -> Delta {
@@ -1038,7 +1066,15 @@ pub fn diff_marked(base: &[Known], local: &[Line], now: &Zoned) -> Delta {
             top = (!cut).then(|| Parent::Known(base[b].id.clone()));
         }
         if *cut {
-            delta.marked.push(base[b].id.clone());
+            let title = &it.title;
+            let one = base[b].item.title == *title
+                && base.iter().filter(|k| k.item.title == *title).count() == 1
+                && local.iter().filter(|l| l.item.title == *title).count() == 1;
+            if one {
+                delta.marked.push(base[b].id.clone());
+            } else {
+                delta.unclear.push(title.clone());
+            }
             continue;
         }
         let was = &base[b].item;
@@ -1631,6 +1667,7 @@ fn one(run: Run, dir: &Path, ls: &mut ListState, report: &mut Report, save: Save
             // does a mark delete it.
             delta.deletes.clear();
             delta.marked.clear();
+            delta.unclear.clear();
             delta.updates.clear();
         }
         // A conflict copy's, which the file has yet to be written with: not
@@ -1667,8 +1704,13 @@ fn one(run: Run, dir: &Path, ls: &mut ListState, report: &mut Report, save: Save
             ));
             delta.deletes.clear();
         }
+        if !delta.unclear.is_empty() {
+            report
+                .warnings
+                .push(unclear_marks(&ls.file, &std::mem::take(&mut delta.unclear)));
+        }
         // Marked lines are asked for: deleted whatever their number, and in
-        // someone else's list too.
+        // someone else's list too, each the one reminder of its title.
         delta.deletes.append(&mut delta.marked);
         match apply(run, delta, Source::File, ls, report, save) {
             // Shared view-only: nothing of the file is taken, and it is
@@ -2409,6 +2451,56 @@ mod tests {
             .parse::<jiff::Timestamp>()
             .unwrap()
             .to_zoned(TimeZone::UTC)
+    }
+
+    #[test]
+    fn a_marked_line_deletes_only_the_one_reminder_whose_title_it_has_exactly() {
+        let known = |titles: &[&str]| -> Vec<Known> {
+            titles
+                .iter()
+                .enumerate()
+                .map(|(i, t)| Known {
+                    id: format!("Reminder/{i}"),
+                    item: Item {
+                        title: (*t).to_owned(),
+                        ..Item::default()
+                    },
+                })
+                .collect()
+        };
+        let delta = |base: &[Known], lines: &[&str]| {
+            let text = format!("# L\n\n{}\n", lines.join("\n"));
+            diff_marked(base, &parse_marked(&text, &now()), &now())
+        };
+        let marked = |d: &Delta| (d.marked.clone(), d.unclear.clone());
+
+        let base = known(&["Milk", "Eggs"]);
+        let d = delta(&base, &["- [-] Milk", "- [ ] Eggs"]);
+        assert_eq!(marked(&d), (vec!["Reminder/0".to_owned()], vec![]));
+        // Like "Milk" only: retitled and marked at once, or another reminder.
+        let d = delta(&base, &["- [-] Milk and honey", "- [ ] Eggs"]);
+        assert_eq!(marked(&d), (vec![], vec!["Milk and honey".to_owned()]));
+        assert!(d.deletes.is_empty() && d.updates.is_empty(), "{d:?}");
+        // Another line of the title.
+        let d = delta(&base, &["- [-] Milk", "- [ ] Milk", "- [ ] Eggs"]);
+        assert_eq!(marked(&d), (vec![], vec!["Milk".to_owned()]));
+        assert!(d.deletes.is_empty(), "{d:?}");
+        // Two reminders of the title, one line marked.
+        let base = known(&["Milk", "Milk", "Eggs"]);
+        let d = delta(&base, &["- [-] Milk", "- [ ] Milk", "- [ ] Eggs"]);
+        assert_eq!(marked(&d), (vec![], vec!["Milk".to_owned()]));
+        assert!(d.deletes.is_empty() && d.updates.is_empty(), "{d:?}");
+    }
+
+    #[test]
+    fn unclear_marks_are_named_three_at_most() {
+        let titles: Vec<String> = ["A", "B", "C", "D", "E"].iter().map(|t| t.to_string()).collect();
+        let one = unclear_marks("L.md", &titles[..1]);
+        assert!(
+            one.starts_with("L.md: 1 line was marked `- [-]` but nothing was deleted"),
+            "{one}"
+        );
+        assert!(unclear_marks("L.md", &titles).contains(r#""A", "B", "C", 2 more;"#));
     }
 
     #[test]

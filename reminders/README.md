@@ -145,7 +145,11 @@ says what it did, and any file it refused or could not read.
 - A removed line deletes the reminder, to Recently Deleted on Apple devices.
   So does a line whose box you change to `[-]` (`- [-] Milk`, the mark
   Obsidian reads as cancelled): the sure way to delete, which works for any
-  number of lines and in a list someone shared with you.
+  number of lines and in a list someone shared with you. Leave the title
+  as it is: a marked line deletes only the one reminder whose title it has
+  exactly, when no other line or reminder in the file has that title too.
+  Otherwise nothing is deleted, the line is written back, and a warning
+  says so.
 - The text after 📅 is the due date: `2026-10-10`, `2026-10-10 17:30`,
   `today` or `tomorrow` with an optional time (`📅 tomorrow 9:00`), `17:30`,
   or `+30m`/`+2h`/`+3d`; it is rewritten as a date and time.

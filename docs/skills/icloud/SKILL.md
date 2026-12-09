@@ -271,8 +271,12 @@ after it (`Groceries.md`):
   `2026-10-10 17:30`, `today`/`tomorrow` (optionally with a time), `17:30`,
   `+30m`, `+2h`, `+3d`; it is rewritten as a date and time. Delete the 📅
   part to remove it. Text after a 📅 that is no date stays in the title.
-- To delete a reminder, change its box to `[-]` (`- [-] Milk`): it goes
-  to Recently Deleted on Apple devices and the line leaves the file.
+- To delete a reminder, change its box to `[-]` (`- [-] Milk`) and
+  nothing else on the line: it goes to Recently Deleted on Apple devices
+  and the line leaves the file. A marked line deletes only the one
+  reminder whose title it has exactly, when no other line or reminder in
+  the file has that title; otherwise nothing is deleted and a warning says
+  so (use `icloud reminders delete ID` then).
   Prefer this to removing the line. A removed line deletes too, but only
   in the user's own lists, and removing more than 3 lines that are also
   most of a list is refused: nothing is deleted and the lines are written
