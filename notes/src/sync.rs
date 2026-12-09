@@ -459,14 +459,7 @@ impl Backend {
                 (
                     Mode::Plain,
                     "Clone",
-                    vec![
-                        "--json".into(),
-                        "clone".into(),
-                        "--account".into(),
-                        dsid,
-                        "--non-interactive".into(),
-                        vault,
-                    ],
+                    vec!["--json".into(), "clone".into(), "--account".into(), dsid, vault],
                 )
             }
         };

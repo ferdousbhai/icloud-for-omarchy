@@ -50,10 +50,10 @@ guard() { "${GUARD[@]}" "$@" | tee -a "$SUMMARY"; return "${PIPESTATUS[0]}"; }
 clone_with() {
   local label=$1 dir=$2
   shift 2
-  run "$label" "$WORK" "$@" --quiet clone --account "$ACCOUNT" --non-interactive "$dir"
+  run "$label" "$WORK" "$@" --quiet clone --account "$ACCOUNT" "$dir"
   if [[ $RC == 5 ]]; then
     mv "$WORK/$dir" "$WORK/$dir.failed-$n" 2>/dev/null
-    run "$label-retry" "$WORK" "$@" --quiet clone --account "$ACCOUNT" --non-interactive "$dir"
+    run "$label-retry" "$WORK" "$@" --quiet clone --account "$ACCOUNT" "$dir"
   fi
   want_rc 0
 }

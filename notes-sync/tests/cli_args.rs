@@ -71,7 +71,6 @@ fn vault_shape_flags_live_on_the_commands_that_own_them() {
     let clone = stdout(&run_here(&["clone", "--help"]));
     assert!(clone.contains("--filename-as-title"));
     assert!(clone.contains("--account"));
-    assert!(clone.contains("--non-interactive"));
 
     let pull = stdout(&run_here(&["pull", "--help"]));
     assert!(!pull.contains("--defer-renames"), "removed: a pull renames at once");

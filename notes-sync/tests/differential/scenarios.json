@@ -4,33 +4,33 @@
     {
       "name": "tiny-clone",
       "cassette": "tiny-clone.json",
-      "args": ["--quiet", "clone", "--account", "10000000001", "--non-interactive", "@VAULT@"]
+      "args": ["--quiet", "clone", "--account", "10000000001", "@VAULT@"]
     },
     {
       "name": "tiny-clone-filename",
       "cassette": "tiny-clone.json",
-      "args": ["--quiet", "clone", "--filename-as-title", "--account", "harness@example.com", "--non-interactive", "@VAULT@"]
+      "args": ["--quiet", "clone", "--filename-as-title", "--account", "harness@example.com", "@VAULT@"]
     },
     {
       "name": "tiny-clone-wrong-account",
       "cassette": "tiny-clone.json",
-      "args": ["--quiet", "clone", "--account", "10000000002", "--non-interactive", "@VAULT@"],
+      "args": ["--quiet", "clone", "--account", "10000000002", "@VAULT@"],
       "compare": ["exit"]
     },
     {
       "name": "dup-clone",
       "cassette": "dup-clone.json",
-      "args": ["--quiet", "clone", "--account", "10000000001", "--non-interactive", "@VAULT@"]
+      "args": ["--quiet", "clone", "--account", "10000000001", "@VAULT@"]
     },
     {
       "name": "bodyless-clone",
       "cassette": "bodyless-clone.json",
-      "args": ["--quiet", "clone", "--account", "10000000001", "--non-interactive", "@VAULT@"]
+      "args": ["--quiet", "clone", "--account", "10000000001", "@VAULT@"]
     },
     {
       "name": "bodyless-clone-unfilled",
       "cassette": "bodyless-clone-unfilled.json",
-      "args": ["--quiet", "clone", "--account", "10000000001", "--non-interactive", "@VAULT@"]
+      "args": ["--quiet", "clone", "--account", "10000000001", "@VAULT@"]
     },
     {
       "name": "tiny-status-clean",
@@ -198,12 +198,12 @@
     {
       "name": "asset-clone",
       "cassette": "asset-clone.json",
-      "args": ["--quiet", "clone", "--account", "10000000001", "--non-interactive", "@VAULT@"]
+      "args": ["--quiet", "clone", "--account", "10000000001", "@VAULT@"]
     },
     {
       "name": "asset-clone-download-failed",
       "cassette": "asset-clone-download-failed.json",
-      "args": ["--quiet", "clone", "--account", "10000000001", "--non-interactive", "@VAULT@"]
+      "args": ["--quiet", "clone", "--account", "10000000001", "@VAULT@"]
     },
     {
       "name": "asset-status",
@@ -283,7 +283,7 @@
     {
       "name": "attach-clone",
       "cassette": "attach-clone.json",
-      "args": ["--quiet", "clone", "--account", "10000000001", "--non-interactive", "@VAULT@"]
+      "args": ["--quiet", "clone", "--account", "10000000001", "@VAULT@"]
     },
     {
       "name": "attach-pull",

@@ -91,9 +91,6 @@ enum Command {
         /// Clone as this account (an Apple ID, or its dsid); must be the account icloud-session is signed in as
         #[arg(long, value_name = "appleId")]
         account: Option<String>,
-        /// Accepted for compatibility; never opens a sign-in window anyway
-        #[arg(long)]
-        non_interactive: bool,
     },
     /// Fetch changes since the last clone/pull (defaults to the current directory)
     Pull { directory: Option<PathBuf> },
@@ -553,7 +550,6 @@ fn run(command: Command, mode: Mode, wait: Option<std::time::Duration>) -> Resul
             directory,
             filename_as_title,
             account,
-            non_interactive: _,
         } => {
             let options = clone::CloneOptions {
                 filename_as_title,

@@ -646,7 +646,7 @@ fn clone_fills_a_new_vault_as_the_signed_in_account() {
         .env("ICLOUD_NOTES_SYNC_BIN", &engine)
         .env("ICLOUD_NOTES_SYNC_STUB_CLONE", "1")
         .run();
-    let command = format!("--json clone --account {DSID} --non-interactive {vault}");
+    let command = format!("--json clone --account {DSID} {vault}");
     assert_eq!(
         cloned.ok(),
         json!({

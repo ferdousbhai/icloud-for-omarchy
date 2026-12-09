@@ -27,9 +27,7 @@ fn cloned() -> Option<World> {
     );
     let log = data["log"].as_str().unwrap();
     assert!(
-        log.starts_with(&format!(
-            "$ icloud-notes-sync --json clone --account {CASSETTE_DSID} --non-interactive "
-        )),
+        log.starts_with(&format!("$ icloud-notes-sync --json clone --account {CASSETTE_DSID} ")),
         "{log}"
     );
     assert!(log.contains("Cloned 1 notes") && !log.contains(":progress:"), "{log}");
