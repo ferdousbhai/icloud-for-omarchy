@@ -216,16 +216,56 @@ struct WindowOutput {
     failure: thread::JoinHandle<Option<String>>,
 }
 
+/// The most a sign-in window may print on stdout (what it captured: a jar of
+/// cookies and a few parameters, some kilobytes), and the most of one line of
+/// its stderr that is kept; a window that prints more is closed.
+const WINDOW_OUTPUT_MAX: u64 = 1 << 20;
+
+/// Reads `r` to its end, or fails once it has given more than `max` bytes.
+fn read_at_most(r: impl Read, max: u64) -> std::io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    r.take(max + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > max {
+        return Err(std::io::Error::other(format!("it printed more than {max} bytes")));
+    }
+    Ok(out)
+}
+
 /// Passes the window's stderr on to the daemon's (the journal keeps both),
 /// line by line as it comes, and gives the `code` of the last error object
-/// among those lines.
+/// among those lines. A line longer than [`WINDOW_OUTPUT_MAX`] is cut there.
 fn window_failure(stderr: impl Read) -> Option<String> {
     use std::io::BufRead;
+    let mut reader = std::io::BufReader::new(stderr);
     let mut code = None;
-    for line in std::io::BufReader::new(stderr).lines() {
-        let Ok(line) = line else { break };
-        eprintln!("{line}");
-        if let Some(error) = icloud_session::output::error_line(line.as_bytes()) {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match (&mut reader).take(WINDOW_OUTPUT_MAX).read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if line.last() != Some(&b'\n') {
+            // Cut: what is left of the line goes unread, a buffer at a time.
+            loop {
+                let buf = match reader.fill_buf() {
+                    Ok([]) | Err(_) => break,
+                    Ok(buf) => buf,
+                };
+                let (used, end) = match buf.iter().position(|&b| b == b'\n') {
+                    Some(i) => (i + 1, true),
+                    None => (buf.len(), false),
+                };
+                reader.consume(used);
+                if end {
+                    break;
+                }
+            }
+        }
+        let text = String::from_utf8_lossy(&line);
+        let text = text.trim_end_matches(['\n', '\r']);
+        eprintln!("{text}");
+        if let Some(error) = icloud_session::output::error_line(text.as_bytes()) {
             code = error["error"]["code"].as_str().map(str::to_owned);
         }
     }
@@ -2007,15 +2047,18 @@ impl Daemon {
         output: WindowOutput,
         window: Window<'_>,
     ) -> Result<(ExitStatus, Vec<u8>, Option<String>), WindowError> {
-        let WindowOutput { mut stdout, failure } = output;
-        let mut out = Vec::new();
-        let read = stdout.read_to_end(&mut out);
+        let WindowOutput { stdout, failure } = output;
+        let read = read_at_most(stdout, WINDOW_OUTPUT_MAX);
         let mut child = take_window(slot, key)?;
+        if read.is_err() {
+            // Still running, and printing: no more of it is read.
+            let _ = child.kill();
+        }
         let status = child
             .wait()
             .map_err(|e| WindowError::Failed(format!("waiting for {}: {e}", self.cfg.signin_bin.display())))?;
         drop(window);
-        read.map_err(|e| WindowError::Failed(format!("reading the sign-in window's output: {e}")))?;
+        let out = read.map_err(|e| WindowError::Failed(format!("reading the sign-in window's output: {e}")))?;
         // The window has exited, so its stderr is closed and the reader ends.
         let failure = failure.join().unwrap_or_default();
         Ok((status, out, failure.filter(|_| !status.success())))
@@ -2583,16 +2626,52 @@ const DISPLAY_VARS: [&str; 5] = [
 /// so a window opened with that environment had no display and closed at
 /// once. Nothing is read when there is no manager to ask; what the manager
 /// does not have, the daemon's own environment gives.
+/// The manager is asked once per window, before the window can be cancelled,
+/// so it gets [`LOOKUP_DEADLINE`] to answer, in at most
+/// [`ENVIRONMENT_MAX`] bytes; else the daemon's own environment it is.
 fn session_display() -> Vec<(String, String)> {
-    let out = Command::new("systemctl")
-        .args(["--user", "show-environment"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    match out {
-        Ok(out) if out.status.success() => display_vars(&String::from_utf8_lossy(&out.stdout)),
-        _ => Vec::new(),
+    let mut systemctl = Command::new("systemctl");
+    systemctl.args(["--user", "show-environment"]);
+    match bounded_output(&mut systemctl, ENVIRONMENT_MAX, LOOKUP_DEADLINE) {
+        Some(out) => display_vars(&String::from_utf8_lossy(&out)),
+        None => Vec::new(),
     }
+}
+
+/// How long the user's systemd manager has to say where the desktop is, and
+/// the most it may print: an environment block is a few kilobytes.
+const LOOKUP_DEADLINE: Duration = Duration::from_secs(5);
+const ENVIRONMENT_MAX: u64 = 256 << 10;
+
+/// What `command` printed, if it exited successfully within `deadline`
+/// having printed at most `max` bytes. Otherwise it is killed, and nothing
+/// is given: the caller goes on without it.
+fn bounded_output(command: &mut Command, max: u64, deadline: Duration) -> Option<Vec<u8>> {
+    let start = Instant::now();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Ends at the end of what it prints, at `max`, or when it is killed.
+    thread::spawn(move || {
+        let _ = tx.send(read_at_most(stdout, max));
+    });
+    let out = rx.recv_timeout(deadline).ok().and_then(Result::ok);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if out.is_some() && start.elapsed() < deadline => thread::sleep(Duration::from_millis(5)),
+            _ => {
+                kill(child);
+                break None;
+            }
+        }
+    };
+    out.filter(|_| status.is_some_and(|s| s.success()))
 }
 
 /// The [`DISPLAY_VARS`] in `systemctl show-environment`'s lines. A value it
@@ -2898,7 +2977,53 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    use super::display_vars;
+    use super::{bounded_output, display_vars, read_at_most, window_failure};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    fn sh(script: &str) -> Command {
+        let mut sh = Command::new("sh");
+        sh.args(["-c", script]);
+        sh
+    }
+
+    #[test]
+    fn a_lookup_gives_what_it_printed_only_within_its_time_and_bytes() {
+        let second = Duration::from_secs(1);
+        assert_eq!(
+            bounded_output(&mut sh("echo A=1"), 64, second).as_deref(),
+            Some(&b"A=1\n"[..])
+        );
+        // Too much, a failure, and a lookup that never ends are all nothing.
+        assert_eq!(bounded_output(&mut sh("head -c 65 /dev/zero"), 64, second), None);
+        assert_eq!(bounded_output(&mut sh("echo A=1; exit 1"), 64, second), None);
+        let start = Instant::now();
+        assert_eq!(
+            bounded_output(&mut sh("echo A=1; exec sleep 30"), 64, Duration::from_millis(200)),
+            None
+        );
+        assert_eq!(
+            bounded_output(&mut sh("exec sleep 30"), 64, Duration::from_millis(200)),
+            None
+        );
+        assert!(start.elapsed() < Duration::from_secs(5), "killed at the deadline");
+    }
+
+    #[test]
+    fn a_window_that_prints_too_much_is_read_no_further() {
+        assert_eq!(read_at_most(&b"12345"[..], 5).unwrap(), b"12345");
+        let e = read_at_most(std::io::repeat(b'x'), 5).unwrap_err();
+        assert_eq!(e.to_string(), "it printed more than 5 bytes");
+    }
+
+    #[test]
+    fn a_window_error_is_found_after_a_line_too_long_to_keep() {
+        let long = "x".repeat(super::WINDOW_OUTPUT_MAX as usize * 2);
+        let stderr =
+            format!("{long}\n{{\"ok\":false,\"error\":{{\"code\":\"password_rejected\",\"message\":\"no\"}}}}\n");
+        assert_eq!(window_failure(stderr.as_bytes()).as_deref(), Some("password_rejected"));
+        assert_eq!(window_failure(long.as_bytes()), None);
+    }
 
     #[test]
     fn a_window_takes_the_display_the_manager_has_and_nothing_else() {
