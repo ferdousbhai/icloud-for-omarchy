@@ -27,8 +27,7 @@ Cargo workspace (`Cargo.toml`):
   against each app's fake (`#[path]` to the app's fakes and support files); `tests/links.rs` holds it to no GTK,
   libadwaita or web engine. Nothing in it but mounting: an app's commands live in its own crate.
 - `session/` — `icloud-session` client crate (`lib.rs`, `cli.rs`): talks to the daemon over
-  D-Bus. Published separately to crates.io when needed and consumed by sibling repos
-  (cloud-calendar pins it by git `rev`), so keep its API stable.
+  D-Bus. Published separately to crates.io when needed; the crates in this workspace use it.
 - `sessiond/` — `icloud-sessiond`, a library: the daemon (`daemon.rs`), Apple auth (`apple.rs`), keyring
   (`secrets.rs`), cookies, `icloud auth` and `icloud skill` (`cli.rs`, `agent_skill.rs`), `icloud leave`
   (`leave.rs`), the sign-in window (built as `cli/`'s `icloud-session-signin`, over
@@ -59,7 +58,7 @@ Cargo workspace (`Cargo.toml`):
   reaches (the merge of unsaved edits, the sidebar tree) as calls and the answers the Qt app's C++
   gave (`tests/syncmodel.rs`); `tests/backend.rs` holds the window's save path and search,
   `cli/tests/notes.rs` what `icloud notes` hands to the app.
-- `app/` — `icloud-app`, what the apps share (Notes, Photos, Find My, Reminders, Mail, Calendar, Contacts, Drive, and Cloud Contacts by git), with no GTK in it: the command lines'
+- `app/` — `icloud-app`, what the apps share (Notes, Photos, Find My, Reminders, Mail, Calendar, Contacts and Drive), with no GTK in it: the command lines'
   helpers on top of `icloud_session::output` (`cli.rs`: confirm, the "or Sign In in the app" hint,
   `session_failure`, warnings, name folding, the launcher that turns `icloud <app> open`
   into `icloud-<app>-app` (and `open ID` into `icloud-<app>-app open ID`), found in `/usr/lib/icloud-<app>/` or beside the command),
@@ -76,7 +75,7 @@ Cargo workspace (`Cargo.toml`):
   omui's scripted QA (whose `language`, `close` and `picker` commands the scripts use); drawn by
   [omui](https://github.com/ferdousbhai/omui), whose `background` and `hold` the windows take. Both are internal: no binary, in
   no package. Put here what two or more of the apps would otherwise copy. Not here: anything
-  every iCloud tool shares, GTK app or not (that is `icloud-session`, whose API is frozen), what
+  every iCloud tool shares, GTK app or not (that is `icloud-session`), what
   one app alone needs (it stays in that app), and any GTK in `icloud-app` itself, not even
   behind a feature: `icloud` links it, a debug build shares generic code between the
   modules of one crate, and `cli/tests/links.rs` fails when GTK reaches it. Only the `*-app` binaries use `icloud-app-ui`.
@@ -112,9 +111,8 @@ Cargo workspace (`Cargo.toml`):
   reminders or what a file may delete. It was away from 2026-10-13 to 2026-11-13 as the iCloud half of
   Cloud Tasks; do not add a second provider beside iCloud here; another service may only be
   imported from. A Contacts window was here from 2026-11-13 to 2026-11-18 and became
-  [Cloud Contacts](https://github.com/ferdousbhai/cloud-contacts) (iCloud and Google together), which
-  links `icloud-session`, `icloud-app` and `icloud-app-ui` from this repository by git `rev`: keep
-  their APIs in mind when changing them. Its iCloud half is back as `contacts/`, a command line (below).
+  [Cloud Contacts](https://github.com/ferdousbhai/cloud-contacts) (iCloud and Google together). Its iCloud
+  half is back as `contacts/`, a command line (below).
 - `drive/` — `icloud-drive` (the package is the service alone): keeps `~/iCloud Drive` in sync both ways. No window: a library
   (`remote.rs` the Drive web API behind a trait, `plan.rs` the pure sync rules, `engine.rs`,
   `state.rs`, `local.rs`; `shown.rs` the files as `list` and `show` give them, from the folder and the last listing of

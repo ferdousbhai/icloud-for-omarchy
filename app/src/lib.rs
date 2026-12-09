@@ -1,6 +1,7 @@
-//! What the iCloud GTK apps share (Photos, Find My, Reminders, and Cloud Contacts by git):
-//! the helpers each of them used to carry a copy of. Internal: it builds no
-//! binary and ships in no package of its own.
+//! What the iCloud apps share (Notes and its sync engine, Photos, Find My,
+//! Reminders, Mail, Calendar, Contacts, Drive, the sign-in daemon and the
+//! `icloud` command): the helpers each of them used to carry a copy of.
+//! Internal: it builds no binary and ships in no package of its own.
 //!
 //! - [`bar`]: the small status file a background process leaves for the
 //!   bar widget.
