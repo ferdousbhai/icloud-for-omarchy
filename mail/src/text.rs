@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, ZonedDateTime};
 
 use crate::types::Address;
 
@@ -13,8 +13,10 @@ pub fn local_zone() -> TimeZone {
     TimeZone::try_system().unwrap_or(TimeZone::UTC)
 }
 
-fn local(ms: i64) -> Option<Zoned> {
-    Timestamp::from_millisecond(ms).ok().map(|t| t.to_zoned(local_zone()))
+fn local(ms: i64) -> Option<ZonedDateTime> {
+    Timestamp::from_millisecond(ms)
+        .ok()
+        .map(|t| t.to_zoned_datetime(local_zone()))
 }
 
 pub fn now_ms() -> i64 {
@@ -25,7 +27,7 @@ pub fn short_time(ms: i64) -> String {
     let Some(t) = local(ms) else {
         return String::new();
     };
-    let now = Zoned::now().with_time_zone(local_zone());
+    let now = ZonedDateTime::now().with_time_zone(local_zone());
     let age_s = now.timestamp().as_second() - t.timestamp().as_second();
     if t.date() == now.date() {
         t.strftime("%H:%M").to_string()

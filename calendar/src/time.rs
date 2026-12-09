@@ -77,7 +77,7 @@ pub fn local_instant(d: civil::Date, t: civil::Time) -> Result<Timestamp> {
 pub fn parse_time(s: &str, today: civil::Date) -> Result<Time> {
     let s = s.trim();
     if let Ok(t) = s.parse::<Timestamp>() {
-        bounded(t.to_zoned(TimeZone::UTC).date(), s)?;
+        bounded(t.to_zoned_datetime(TimeZone::UTC).date(), s)?;
         return Ok(Time::At(t));
     }
     if let Some(t) = parse_clock(s) {
@@ -224,7 +224,7 @@ pub mod stamp {
 pub fn utc(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> Timestamp {
     civil::date(year, month, day)
         .at(hour, minute, 0, 0)
-        .to_zoned(TimeZone::UTC)
+        .to_zoned_datetime(TimeZone::UTC)
         .unwrap()
         .timestamp()
 }

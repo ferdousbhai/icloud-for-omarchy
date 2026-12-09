@@ -318,7 +318,7 @@ fn source(e: &Event) -> Item {
 }
 
 fn today() -> jiff::civil::Date {
-    jiff::Zoned::now().date()
+    jiff::ZonedDateTime::now().date()
 }
 
 /// Runs `icloud calendar` with what `icloud` parsed, in `mode`, and returns the exit code.

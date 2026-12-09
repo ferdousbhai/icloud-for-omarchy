@@ -679,7 +679,7 @@ impl Ctx<'_> {
 
     /// WHEN as the files take a due date, read here and now.
     fn when(&self, flag: &str, text: &str) -> Result<due::Due, Failure> {
-        let now = folder::clock().to_zoned(self.local.clone());
+        let now = folder::clock().to_zoned_datetime(self.local.clone());
         due::parse_when(text, &now).map_err(|e| usage(format!("--{flag} {e}")))
     }
 
@@ -688,7 +688,7 @@ impl Ctx<'_> {
     fn held(&self, left: Option<&Left>) -> Result<Vec<Shown>, Failure> {
         match left {
             Some(left) => {
-                let now = folder::clock().to_zoned(self.local.clone());
+                let now = folder::clock().to_zoned_datetime(self.local.clone());
                 shown::from_files(&left.folder, &now).map_err(file)
             }
             None => Ok(shown::from_cache(&self.svc.store.cache().map_err(file)?, &self.local)),
@@ -854,7 +854,7 @@ impl Ctx<'_> {
         let mut polls = 0u64;
         let mut sync_failed = false;
         loop {
-            let now = folder::clock().to_zoned(self.local.clone());
+            let now = folder::clock().to_zoned_datetime(self.local.clone());
             let now_ms = now.timestamp().as_millisecond();
             let waiting = match store.left().map_err(file)? {
                 Some(left) => watch::from_files(&left.folder, &now).map_err(file)?,
@@ -903,7 +903,7 @@ impl Ctx<'_> {
             return Ok(None);
         }
         let mut state = store.folder().map_err(file)?.unwrap_or_default();
-        let now = folder::clock().to_zoned(self.local.clone());
+        let now = folder::clock().to_zoned_datetime(self.local.clone());
         let result = folder::sync(&self.svc, &dir, &mut state, &now);
         store.save_folder(&state).map_err(file)?;
         Ok(Some(result.map_err(cloud_error)?))
@@ -1012,7 +1012,7 @@ impl Ctx<'_> {
             )
             .hint("see to it (or wait a few seconds), then run `icloud reminders leave` again"));
         }
-        let now = folder::clock().to_zoned(self.local.clone());
+        let now = folder::clock().to_zoned_datetime(self.local.clone());
         let lost = Lost::of(
             &self.svc.cache().map_err(cloud_error)?,
             now.timestamp().as_millisecond(),
@@ -1050,7 +1050,7 @@ impl Ctx<'_> {
     /// the files alone.
     fn background_files(&self, dir: &std::path::Path) -> Outcome {
         let store = &self.svc.store;
-        let now = folder::clock().to_zoned(self.local.clone());
+        let now = folder::clock().to_zoned_datetime(self.local.clone());
         let pinned = {
             let _folder = store.folder_lock().map_err(file)?;
             files::pin_folder(dir, &now).map_err(file)?
@@ -1099,7 +1099,12 @@ impl Ctx<'_> {
 
     /// What the bar widget shows of the reminders, left each minute.
     /// Never worth failing the timer for.
-    fn tell_bar<'r>(&self, dated: impl Iterator<Item = crate::bar::Due<'r>>, open: Option<usize>, now: &jiff::Zoned) {
+    fn tell_bar<'r>(
+        &self,
+        dated: impl Iterator<Item = crate::bar::Due<'r>>,
+        open: Option<usize>,
+        now: &jiff::ZonedDateTime,
+    ) {
         if self.bar {
             let _ = icloud_app::bar::write("reminders", crate::bar::line(dated, open, now));
         }
@@ -1117,7 +1122,7 @@ impl Ctx<'_> {
                 ))
             }),
             Some(open.len()),
-            &jiff::Timestamp::now().to_zoned(self.local.clone()),
+            &jiff::Timestamp::now().to_zoned_datetime(self.local.clone()),
         );
     }
 

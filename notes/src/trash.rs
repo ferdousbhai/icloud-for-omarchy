@@ -93,7 +93,7 @@ fn move_to_trash_of(path: &Path, data_home: Option<&Path>) -> io::Result<()> {
     let record = format!(
         "[Trash Info]\nPath={}\nDeletionDate={}\n",
         encoded(recorded.as_deref().unwrap_or(&path)),
-        jiff::Zoned::now().strftime("%Y-%m-%dT%H:%M:%S")
+        jiff::ZonedDateTime::now().strftime("%Y-%m-%dT%H:%M:%S")
     );
     // The record is made first and never over another: it claims the name.
     for attempt in 1.. {

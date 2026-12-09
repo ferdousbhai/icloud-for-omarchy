@@ -20,7 +20,7 @@
 
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, Zoned};
+use jiff::{Timestamp, ZonedDateTime};
 
 /// When an all-day reminder notifies, in local time (Reminders' own
 /// default for all-day alerts is 09:00).
@@ -49,7 +49,7 @@ impl Due {
         }
         let wall = Timestamp::from_millisecond(ms)
             .map_err(|e| format!("due date {ms} out of range: {e}"))?
-            .to_zoned(TimeZone::UTC)
+            .to_zoned_datetime(TimeZone::UTC)
             .datetime();
         // Leaves room for any zone's offset at either end of jiff's range.
         if !(1..=9998).contains(&wall.year()) {
@@ -72,7 +72,7 @@ impl Due {
     /// The wall clock it was set at: in its `TimeZone` when anchored.
     pub fn wall(&self) -> DateTime {
         let zone = self.anchor().unwrap_or(TimeZone::UTC);
-        self.stored().to_zoned(zone).datetime()
+        self.stored().to_zoned_datetime(zone).datetime()
     }
 
     pub fn date(&self) -> Date {
@@ -91,7 +91,9 @@ impl Due {
         } else {
             self.wall()
         };
-        wall.to_zoned(local.clone()).expect("checked by Due::read").timestamp()
+        wall.to_zoned_datetime(local.clone())
+            .expect("checked by Due::read")
+            .timestamp()
     }
 
     /// A date, or a date and time in `local` ("2026-10-10 09:00"): how the
@@ -100,7 +102,7 @@ impl Due {
         if self.all_day {
             return self.date().to_string();
         }
-        let z = self.instant(local).to_zoned(local.clone());
+        let z = self.instant(local).to_zoned_datetime(local.clone());
         format!("{} {}", z.date(), z.time().strftime("%H:%M"))
     }
 
@@ -111,7 +113,7 @@ impl Due {
         match zone.iana_name() {
             Some(name) => {
                 let ms = wall
-                    .to_zoned(zone.clone())
+                    .to_zoned_datetime(zone.clone())
                     .map(|z| z.timestamp().as_millisecond())
                     .map_err(|e| format!("due date {wall} out of range: {e}"))?;
                 Due::read(ms, false, Some(name.to_owned()))
@@ -126,7 +128,7 @@ impl Due {
 }
 
 fn wall_as_utc(wall: DateTime) -> Result<i64, String> {
-    wall.to_zoned(TimeZone::UTC)
+    wall.to_zoned_datetime(TimeZone::UTC)
         .map(|z| z.timestamp().as_millisecond())
         .map_err(|e| format!("due date {wall} out of range: {e}"))
 }
@@ -135,7 +137,7 @@ fn wall_as_utc(wall: DateTime) -> Result<i64, String> {
 /// box): `2026-10-10`, `2026-10-10 17:30` (or `T17:30`),
 /// `today`, `tomorrow`, either followed by a time, a bare `17:30` (today),
 /// or `+30m`, `+2h`, `+3d` from `now`. A date alone is all-day.
-pub fn parse_when(s: &str, now: &Zoned) -> Result<Due, String> {
+pub fn parse_when(s: &str, now: &ZonedDateTime) -> Result<Due, String> {
     let bad = || {
         format!(
             "wants a due date like 2026-10-10, \"2026-10-10 17:30\", today, \"tomorrow 9:00\", 17:30 or +2h, not \"{s}\""
@@ -209,7 +211,7 @@ mod tests {
         TimeZone::get("Europe/Helsinki").unwrap()
     }
 
-    fn now() -> Zoned {
+    fn now() -> ZonedDateTime {
         // Friday 2026-10-09 14:20 in Helsinki (UTC+3).
         "2026-10-09T14:20:00+03:00[Europe/Helsinki]".parse().unwrap()
     }

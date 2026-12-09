@@ -11,7 +11,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use icloud_calendar::{Event, Range, Time};
 use jiff::civil::{Date, Weekday};
-use jiff::{ToSpan, Zoned};
+use jiff::{ToSpan, ZonedDateTime};
 use omui::{i18n, tr};
 
 /// The views, as the switcher and the settings name them.
@@ -419,7 +419,7 @@ impl Painter {
     fn listed(&self, days: Vec<(Date, Vec<&Event>)>, none: &str) -> gtk::Widget {
         let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
         list.add_css_class("agenda");
-        let this_year = Zoned::now().year();
+        let this_year = ZonedDateTime::now().year();
         let mut any = false;
         for (day, todays) in days {
             if todays.is_empty() {

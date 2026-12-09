@@ -28,7 +28,7 @@ impl Time {
     /// The local calendar date it falls on.
     pub fn local_date(&self) -> civil::Date {
         match self {
-            Time::At(t) => t.to_zoned(TimeZone::system()).date(),
+            Time::At(t) => t.to_zoned_datetime(TimeZone::system()).date(),
             Time::Date(d) => *d,
         }
     }
@@ -49,7 +49,11 @@ pub fn local_midnight(d: civil::Date) -> Timestamp {
 impl std::fmt::Display for Time {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Time::At(t) => write!(f, "{}", t.to_zoned(TimeZone::system()).strftime("%Y-%m-%dT%H:%M:%S%:z")),
+            Time::At(t) => write!(
+                f,
+                "{}",
+                t.to_zoned_datetime(TimeZone::system()).strftime("%Y-%m-%dT%H:%M:%S%:z")
+            ),
             Time::Date(d) => write!(f, "{}", d.strftime("%Y-%m-%d")),
         }
     }

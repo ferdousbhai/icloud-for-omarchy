@@ -12,7 +12,7 @@
 
 use std::path::Path;
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use serde::Serialize;
 
@@ -71,7 +71,7 @@ pub fn from_cache(cache: &Cache, local: &TimeZone) -> Vec<Waiting> {
 }
 
 /// The open reminders with a due time in the folder's files.
-pub fn from_files(dir: &Path, now: &Zoned) -> std::io::Result<Vec<Waiting>> {
+pub fn from_files(dir: &Path, now: &ZonedDateTime) -> std::io::Result<Vec<Waiting>> {
     Ok(files::open_due(dir, now)?
         .into_iter()
         .map(|r| Waiting {
@@ -97,7 +97,7 @@ pub fn lines(waiting: &[Waiting], after_ms: i64, now_ms: i64, local: &TimeZone) 
                 "today".to_owned()
             } else {
                 jiff::Timestamp::from_millisecond(w.at)
-                    .map(|t| t.to_zoned(local.clone()).time().strftime("%H:%M").to_string())
+                    .map(|t| t.to_zoned_datetime(local.clone()).time().strftime("%H:%M").to_string())
                     .unwrap_or_default()
             };
             Line {

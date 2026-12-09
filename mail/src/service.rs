@@ -167,7 +167,7 @@ fn decode<T: for<'d> Deserialize<'d>>(tag: char, s: &str) -> Option<T> {
 /// `toUTCString()` with GMT spelled `-0000`, as the app dates a draft.
 fn draft_date() -> String {
     jiff::Timestamp::now()
-        .to_zoned(jiff::tz::TimeZone::UTC)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
         .strftime("%a, %d %b %Y %H:%M:%S -0000")
         .to_string()
 }

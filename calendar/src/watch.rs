@@ -65,7 +65,7 @@ pub fn body(e: &Upcoming, now: Timestamp) -> String {
         format!("in {mins} min")
     };
     let local = TimeZone::system();
-    let (s, t) = (e.start.to_zoned(local.clone()), e.end.to_zoned(local));
+    let (s, t) = (e.start.to_zoned_datetime(local.clone()), e.end.to_zoned_datetime(local));
     let mut parts = vec![when, format!("{}–{}", s.strftime("%H:%M"), t.strftime("%H:%M"))];
     if let Some(l) = &e.location {
         parts.push(l.clone());
@@ -404,7 +404,7 @@ mod tests {
         // Starting in five minutes, its ten-minute lead was reached five minutes ago: said to a reader that was
         // away for an hour, and not to one that starts now.
         let soon = Timestamp::now() + SignedDuration::from_mins(5);
-        let soon_day = soon.to_zoned(TimeZone::UTC).date();
+        let soon_day = soon.to_zoned_datetime(TimeZone::UTC).date();
         let mut all_day = event("All day", soon);
         (all_day.start, all_day.end, all_day.all_day) =
             (Time::Date(soon_day), Time::Date(soon_day.tomorrow().unwrap()), true);

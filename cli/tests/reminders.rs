@@ -3375,7 +3375,7 @@ fn after_leaving_the_files_notify_when_due() {
     let path = dir.join("Work.md");
     let soon = jiff::Timestamp::from_millisecond(now_ms() + 2 * MINUTE)
         .unwrap()
-        .to_zoned(jiff::tz::TimeZone::UTC)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
         .strftime("%Y-%m-%d %H:%M")
         .to_string();
     std::fs::write(

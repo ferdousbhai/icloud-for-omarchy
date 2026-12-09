@@ -229,8 +229,11 @@ pub fn tidy(state: &mut State, now: Timestamp) {
 /// · all day"), then its place and its calendar. Clock times are local.
 pub fn body(e: &Kept, now: Timestamp) -> String {
     let local = TimeZone::system();
-    let (start, end) = (e.start.to_zoned(local.clone()), e.end.to_zoned(local.clone()));
-    let today = now.to_zoned(local).date();
+    let (start, end) = (
+        e.start.to_zoned_datetime(local.clone()),
+        e.end.to_zoned_datetime(local.clone()),
+    );
+    let today = now.to_zoned_datetime(local).date();
     let day = |d: civil::Date| match (d - today).get_days() {
         0 => "today".to_string(),
         1 => "tomorrow".to_string(),

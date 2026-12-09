@@ -8,7 +8,7 @@
 //! `undone` leave the same line at once, so the card does not wait a minute
 //! to agree with what it was just told.
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use serde_json::{Map, Value};
 
 /// The reminders the file names at most; the rest are only counted.
@@ -24,13 +24,17 @@ pub type Due<'a> = (Option<&'a str>, &'a str, i64);
 /// [{id?, title}], open?}`, the items soonest first. `titles` are the
 /// items' titles alone, as the file named them before it had `items`: a
 /// field of the file is added, never renamed.
-pub fn line<'a>(dated: impl IntoIterator<Item = Due<'a>>, open: Option<usize>, now: &Zoned) -> Map<String, Value> {
+pub fn line<'a>(
+    dated: impl IntoIterator<Item = Due<'a>>,
+    open: Option<usize>,
+    now: &ZonedDateTime,
+) -> Map<String, Value> {
     // Up to the next local midnight; without one (the calendar's last day), up to now.
     let end = now
         .date()
         .tomorrow()
         .ok()
-        .and_then(|d| d.at(0, 0, 0, 0).to_zoned(now.time_zone().clone()).ok())
+        .and_then(|d| d.at(0, 0, 0, 0).to_zoned_datetime(now.time_zone().clone()).ok())
         .map_or(now.timestamp().as_millisecond(), |z| z.timestamp().as_millisecond());
     let mut due: Vec<(i64, &str, Option<&str>)> = dated
         .into_iter()
@@ -83,12 +87,15 @@ mod tests {
         let at = |d: i8, h: i8| {
             date(2026, 10, d)
                 .at(h, 0, 0, 0)
-                .to_zoned(zone.clone())
+                .to_zoned_datetime(zone.clone())
                 .unwrap()
                 .timestamp()
                 .as_millisecond()
         };
-        let now = date(2026, 10, 9).at(14, 0, 0, 0).to_zoned(zone.clone()).unwrap();
+        let now = date(2026, 10, 9)
+            .at(14, 0, 0, 0)
+            .to_zoned_datetime(zone.clone())
+            .unwrap();
         let long = "x".repeat(300);
         let open = vec![
             (Some("REM-1"), "Tomorrow's", at(10, 0)),

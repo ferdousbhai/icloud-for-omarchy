@@ -1474,7 +1474,7 @@ impl Backend {
         let stem = format!(
             "{} (conflict backup {}",
             &self.current_note[..self.current_note.len().saturating_sub(3)],
-            jiff::Zoned::now().strftime("%Y-%m-%d %H%M%S")
+            jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H%M%S")
         );
         let mut backup = dir.join(format!("{stem}).md"));
         let mut n = 2;

@@ -18,7 +18,7 @@ use std::path::Path;
 
 use icloud_app::cli::fold;
 use icloud_app::sources;
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use serde::Serialize;
 
@@ -162,7 +162,7 @@ pub fn from_cache(cache: &Cache, local: &TimeZone) -> Vec<Shown> {
 
 /// Every reminder of the folder's files, for once the reminders left
 /// iCloud: the due ones by due time, then the rest file by file as written.
-pub fn from_files(dir: &Path, now: &Zoned) -> io::Result<Vec<Shown>> {
+pub fn from_files(dir: &Path, now: &ZonedDateTime) -> io::Result<Vec<Shown>> {
     let local = now.time_zone();
     let mut out: Vec<Shown> = Vec::new();
     for name in files::list_files(dir)? {
@@ -264,7 +264,7 @@ impl Filter {
 mod tests {
     use super::*;
 
-    fn now() -> Zoned {
+    fn now() -> ZonedDateTime {
         "2026-11-18T10:00:00[UTC]".parse().unwrap()
     }
 

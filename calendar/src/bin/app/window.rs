@@ -18,7 +18,7 @@ use std::sync::Arc;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use jiff::civil::Date;
-use jiff::{Timestamp, ToSpan, Zoned};
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 
 use icloud_app_ui::{SignInBanner, sign_in_ask};
@@ -205,7 +205,7 @@ impl Window {
         });
         action("previous", |this| this.shift(-1));
         action("next", |this| this.shift(1));
-        action("today", |this| this.go_to(Zoned::now().date()));
+        action("today", |this| this.go_to(ZonedDateTime::now().date()));
 
         for (view, button) in &self.switcher {
             let (weak, view) = (Rc::downgrade(self), *view);
@@ -268,7 +268,7 @@ impl Window {
         // The arrows point the way the days read, which is to the left right to left.
         on("Left", |this| this.shift(if i18n::is_rtl() { 1 } else { -1 }));
         on("Right", |this| this.shift(if i18n::is_rtl() { -1 } else { 1 }));
-        on("t", |this| this.go_to(Zoned::now().date()));
+        on("t", |this| this.go_to(ZonedDateTime::now().date()));
         on("d", |this| this.set_view(View::Day));
         on("w", |this| this.set_view(View::Week));
         on("m", |this| this.set_view(View::Month));
@@ -342,7 +342,7 @@ impl Window {
         if self.shell.dialog_open() {
             return;
         }
-        let today = Zoned::now().date();
+        let today = ZonedDateTime::now().date();
         let (first, days) = views::span(self.view.get(), self.anchor.get());
         let day = if today >= first && today < first + i64::from(days).days() {
             today
@@ -542,7 +542,7 @@ impl Window {
     /// results.
     fn render(self: &Rc<Self>) {
         let (view, anchor) = (self.view.get(), self.anchor.get());
-        let today = Zoned::now().date();
+        let today = ZonedDateTime::now().date();
         let calendars = self.calendars.borrow().clone();
         let weak = Rc::downgrade(self);
         let painter = Painter {
@@ -624,7 +624,7 @@ impl Window {
         }
         let generation = self.search_generation.get() + 1;
         self.search_generation.set(generation);
-        let today = Zoned::now().date();
+        let today = ZonedDateTime::now().date();
         let Some(range) = today
             .checked_sub(12.months())
             .ok()
@@ -1135,7 +1135,7 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
         colours,
         icloud: Arc::default(),
         view: Cell::new(View::Month),
-        anchor: Cell::new(Zoned::now().date()),
+        anchor: Cell::new(ZonedDateTime::now().date()),
         calendars: RefCell::default(),
         hidden: RefCell::default(),
         events: RefCell::default(),

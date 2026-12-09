@@ -11,7 +11,7 @@ use gtk::prelude::*;
 use icloud_calendar::{Event, EventChange, NewEvent, Time, check_span, time};
 use jiff::civil::{Date, Time as Clock};
 use jiff::tz::TimeZone;
-use jiff::{ToSpan, Zoned};
+use jiff::{ToSpan, ZonedDateTime};
 use omui::{background, i18n, tr};
 
 use crate::window::Window;
@@ -46,7 +46,7 @@ fn read_clock(s: &str) -> Option<Clock> {
 impl Draft {
     /// A new event of an hour on `on`: from the next whole hour when `on` is today, else from nine.
     pub fn new(on: Date, calendar_id: &str) -> Draft {
-        let now = Zoned::now();
+        let now = ZonedDateTime::now();
         let start = if on == now.date() && now.hour() < 23 {
             Clock::new(now.hour() + 1, 0, 0, 0)
         } else {
@@ -69,7 +69,7 @@ impl Draft {
     /// An event as it is, to change.
     pub fn of(e: &Event) -> Draft {
         let local = |t: &Time| match t {
-            Time::At(t) => t.to_zoned(TimeZone::system()).time(),
+            Time::At(t) => t.to_zoned_datetime(TimeZone::system()).time(),
             Time::Date(_) => Clock::constant(9, 0, 0, 0),
         };
         let last = if e.all_day {
@@ -96,7 +96,7 @@ impl Draft {
 
     /// The start and the end as iCloud takes them, or what is wrong, to show.
     pub fn span(&self) -> Result<(Time, Time), String> {
-        let today = Zoned::now().date();
+        let today = ZonedDateTime::now().date();
         let date = |s: &str| {
             time::parse_date(s, today)
                 .map_err(|_| tr!("Cannot read \"{}\" as a day: write one like 2026-12-24", s.trim()))
@@ -356,9 +356,9 @@ pub fn open(window: &Rc<Window>, draft: Draft, event: Option<Event>) {
                 start_clock: sc.text().into(),
                 end_day: sd.text().into(),
                 end_clock: sc.text().into(),
-                ..Draft::new(Zoned::now().date(), "")
+                ..Draft::new(ZonedDateTime::now().date(), "")
             };
-            let today = Zoned::now().date();
+            let today = ZonedDateTime::now().date();
             let Ok(start) = time::parse_date(&probe.start_day, today).and_then(|d| {
                 if probe.all_day {
                     Ok(Time::Date(d))
@@ -376,7 +376,7 @@ pub fn open(window: &Rc<Window>, draft: Draft, event: Option<Event>) {
             }
             match end {
                 Time::At(t) => {
-                    let local = t.to_zoned(TimeZone::system());
+                    let local = t.to_zoned_datetime(TimeZone::system());
                     ed.set_text(&day(local.date()));
                     ec.set_text(&clock(local.time()));
                 }
@@ -507,7 +507,7 @@ fn save(
     dialog.set_can_close(false);
     dialog.set_response_enabled("save", false);
     dialog.set_response_enabled("cancel", false);
-    let day = time::parse_date(&now.start_day, Zoned::now().date()).ok();
+    let day = time::parse_date(&now.start_day, ZonedDateTime::now().date()).ok();
     let (title, added) = (now.title.trim().to_owned(), event.is_none());
     let (weak, dialog) = (Rc::downgrade(window), dialog.clone());
     background(write, move |done| {

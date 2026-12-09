@@ -42,7 +42,7 @@ futures-lite = "2"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_22"] }
 icu_collator = "2"
 icu_properties = "2.3"
-jiff = "0.2"
+jiff = "1"
 jpeg-encoder = "0.7"
 libc = "0.2"
 # The system SQLite (the sqlite package), linked through pkg-config.

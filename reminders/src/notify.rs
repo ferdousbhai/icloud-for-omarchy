@@ -69,7 +69,7 @@ pub fn text(r: &Reminder, cache: &Cache, local: &TimeZone) -> String {
         Some(d) if d.all_day => "today".to_owned(),
         Some(d) => d
             .instant(local)
-            .to_zoned(local.clone())
+            .to_zoned_datetime(local.clone())
             .time()
             .strftime("%H:%M")
             .to_string(),

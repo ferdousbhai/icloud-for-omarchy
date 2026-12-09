@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use jiff::civil::{Date, DateTime, Weekday};
-use jiff::{ToSpan, Zoned};
+use jiff::{ToSpan, ZonedDateTime};
 use serde_json::{Value, json};
 
 /// The calendars, as `allcollections` hands them out.
@@ -348,7 +348,7 @@ fn main() -> std::io::Result<()> {
             .ok_or_else(|| std::io::Error::other("no address"))?
     );
     let fake = Fake {
-        events: Mutex::new(seed(Zoned::now().date())),
+        events: Mutex::new(seed(ZonedDateTime::now().date())),
         signed_out: Mutex::new(false),
         requests: Mutex::default(),
     };

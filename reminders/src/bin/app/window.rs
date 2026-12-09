@@ -395,7 +395,7 @@ impl Window {
         if text.is_empty() {
             return Ok(None);
         }
-        due::parse_when(text, &jiff::Zoned::now().with_time_zone(self.local.clone()))
+        due::parse_when(text, &jiff::ZonedDateTime::now().with_time_zone(self.local.clone()))
             .map(Some)
             .map_err(|_| {
                 tr!(
@@ -645,7 +645,7 @@ impl Window {
         }
         let now = jiff::Timestamp::now();
         // Within this one rebuild, today is one day for every row.
-        let today = now.to_zoned(self.local.clone()).date();
+        let today = now.to_zoned_datetime(self.local.clone()).date();
         for r in rows {
             self.rows
                 .append(&self.reminder_row(r, &cache, selected == UPCOMING, now, today));
@@ -723,7 +723,7 @@ fn due_label(d: &Due, local: &TimeZone, today: jiff::civil::Date) -> String {
     let (date, time) = if d.all_day {
         (d.date(), None)
     } else {
-        let z = d.instant(local).to_zoned(local.clone());
+        let z = d.instant(local).to_zoned_datetime(local.clone());
         (z.date(), Some(z.time()))
     };
     // The wall clock as it is shown, in a GLib date of no zone of its own:

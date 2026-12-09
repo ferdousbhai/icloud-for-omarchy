@@ -164,7 +164,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::cloudkit::{Error, Result};
@@ -717,7 +717,7 @@ fn bullet(body: &str) -> Option<&str> {
 
 /// The title and the due date after the last 📅 that reads as one. A
 /// backslash before that 📅 makes it the title's own ([`escaped`]).
-fn split_due(text: &str, now: &Zoned) -> (String, Option<String>) {
+fn split_due(text: &str, now: &ZonedDateTime) -> (String, Option<String>) {
     if let Some(at) = text.rfind(DUE_MARK) {
         if let Some(before) = text[..at].strip_suffix('\\') {
             return (format!("{before}{}", &text[at..]), None);
@@ -732,7 +732,7 @@ fn split_due(text: &str, now: &Zoned) -> (String, Option<String>) {
 /// A title as a line with no due date holds it: with a backslash before its
 /// last 📅 when the line would otherwise read as another title ("Call 📅
 /// tomorrow" as "Call", due tomorrow).
-fn escaped(title: &str, now: &Zoned) -> String {
+fn escaped(title: &str, now: &ZonedDateTime) -> String {
     match title.rfind(DUE_MARK) {
         Some(at) if split_due(title, now).0 != title => format!("{}\\{}", &title[..at], &title[at..]),
         _ => title.to_owned(),
@@ -745,7 +745,7 @@ fn heading(body: &str) -> bool {
     rest.len() < body.len() && (rest.is_empty() || rest.starts_with([' ', '\t']))
 }
 
-fn item(done: bool, text: &str, now: &Zoned) -> Option<Item> {
+fn item(done: bool, text: &str, now: &ZonedDateTime) -> Option<Item> {
     let (text, due) = split_due(strip_done(text.trim()), now);
     let (title, marks) = split_marks(strip_repeat(text.trim_end()));
     let Marks {
@@ -768,7 +768,7 @@ fn item(done: bool, text: &str, now: &Zoned) -> Option<Item> {
 /// at the margin is a reminder, checkbox or not; an indented checkbox is a
 /// subtask and any other indented line is a line of notes. A line marked
 /// for deletion (`- [-]`) is no item: see [`parse_marked`].
-pub fn parse(text: &str, now: &Zoned) -> Vec<Item> {
+pub fn parse(text: &str, now: &ZonedDateTime) -> Vec<Item> {
     parse_marked(text, now)
         .into_iter()
         .filter(|l| !l.cut)
@@ -778,7 +778,7 @@ pub fn parse(text: &str, now: &Zoned) -> Vec<Item> {
 
 /// [`parse`], with the lines marked for deletion too (`- [-] Milk`, at the
 /// margin or as a subtask), and whether each is a subtask.
-pub fn parse_marked(text: &str, now: &Zoned) -> Vec<Line> {
+pub fn parse_marked(text: &str, now: &ZonedDateTime) -> Vec<Line> {
     let read = |item: Option<Item>, cut: bool, sub: bool| item.map(|item| Line { item, cut, sub });
     let mut items: Vec<Line> = Vec::new();
     let mut blanks = 0;
@@ -826,7 +826,7 @@ pub fn parse_marked(text: &str, now: &Zoned) -> Vec<Line> {
     items
 }
 
-fn write_item(out: &mut String, r: &Reminder, sub: bool, now: &Zoned) {
+fn write_item(out: &mut String, r: &Reminder, sub: bool, now: &ZonedDateTime) {
     let pad = if sub { "    " } else { "" };
     let title = r.title.replace(['\n', '\r'], " ");
     let title = match title.trim() {
@@ -846,7 +846,10 @@ fn write_item(out: &mut String, r: &Reminder, sub: bool, now: &Zoned) {
     if let Some(ms) = r.completed_ms.filter(|_| r.completed)
         && let Ok(at) = jiff::Timestamp::from_millisecond(ms)
     {
-        out.push_str(&format!(" {DONE_MARK} {}", at.to_zoned(now.time_zone().clone()).date()));
+        out.push_str(&format!(
+            " {DONE_MARK} {}",
+            at.to_zoned_datetime(now.time_zone().clone()).date()
+        ));
     }
     out.push('\n');
     for line in r.notes.trim().lines() {
@@ -866,7 +869,7 @@ fn under<'r>(r: &'r Reminder, all: &[&Reminder]) -> Option<&'r str> {
 }
 
 /// A list's file, and the reminder each of its items is, in order.
-pub fn render(list: &List, cache: &Cache, now: &Zoned) -> (String, Vec<String>) {
+pub fn render(list: &List, cache: &Cache, now: &ZonedDateTime) -> (String, Vec<String>) {
     let now_ms = now.timestamp().as_millisecond();
     let shown = |r: &Reminder| !r.completed || r.completed_ms.is_some_and(|ms| now_ms - ms < KEEP_DONE_MS);
     let position = |r: &Reminder| list.order.iter().position(|id| id == r.uuid()).unwrap_or(usize::MAX);
@@ -933,7 +936,7 @@ fn unclear_marks(file: &str, titles: &[String]) -> String {
 }
 
 /// The items of a file this program wrote, each with its reminder.
-fn known(text: &str, ids: Vec<String>, now: &Zoned) -> std::result::Result<Vec<Known>, String> {
+fn known(text: &str, ids: Vec<String>, now: &ZonedDateTime) -> std::result::Result<Vec<Known>, String> {
     let items = parse(text, now);
     if items.len() != ids.len() {
         return Err(format!(
@@ -1021,7 +1024,7 @@ fn pair(base: &[Known], local: &[Item]) -> Vec<Option<usize>> {
 }
 
 /// What the file's items ask for, against the items it last held.
-pub fn diff(base: &[Known], local: &[Item], now: &Zoned) -> Delta {
+pub fn diff(base: &[Known], local: &[Item], now: &ZonedDateTime) -> Delta {
     let local: Vec<Line> = local
         .iter()
         .map(|it| Line {
@@ -1043,7 +1046,7 @@ pub fn diff(base: &[Known], local: &[Item], now: &Zoned) -> Delta {
 /// [`Delta::unclear`], and its reminder is neither deleted nor changed. A new indented checkbox is added as a subtask of the line at
 /// the margin above it ([`Delta::parents`]); one that is a reminder
 /// already stays where iCloud has it, whatever its indent.
-pub fn diff_marked(base: &[Known], local: &[Line], now: &Zoned) -> Delta {
+pub fn diff_marked(base: &[Known], local: &[Line], now: &ZonedDateTime) -> Delta {
     let items: Vec<Item> = local.iter().map(|l| l.item.clone()).collect();
     let pairs = pair(base, &items);
     let mut delta = Delta::default();
@@ -1423,7 +1426,7 @@ enum Source {
 struct Run<'a, 's> {
     svc: &'a Service<'s>,
     list: &'a List,
-    now: &'a Zoned,
+    now: &'a ZonedDateTime,
 }
 
 /// Writes a delta to iCloud, keeping `ls.items` as the file's items with
@@ -1546,7 +1549,7 @@ fn known_now(ls: &mut ListState, uuid: &str, made: &Reminder) {
 /// last written (changed since, by the user) was changed from the former:
 /// that is the one it asks less of. A write that never landed leaves the
 /// last one, and the user's edits are then of that.
-fn closer(writing: &Writing, ls: &ListState, text: &str, now: &Zoned) -> bool {
+fn closer(writing: &Writing, ls: &ListState, text: &str, now: &ZonedDateTime) -> bool {
     let local = parse(text, now);
     let size = |d: Delta| d.adds.len() + d.updates.len() + d.deletes.len();
     size(diff(&writing.items, &local, now)) < size(diff(&ls.items, &local, now))
@@ -1863,7 +1866,7 @@ fn lists_from_files(
     dir: &Path,
     existed: bool,
     state: &mut State,
-    now: &Zoned,
+    now: &ZonedDateTime,
     report: &mut Report,
 ) -> Result<std::collections::BTreeSet<String>> {
     let save = |state: &State| -> Result<()> { Ok(svc.store.save_folder(state)?) };
@@ -2202,7 +2205,7 @@ fn lists_from_files(
 /// caller syncs first): what it holds is taken as iCloud's state. One list's failure is a warning
 /// and does not stop the others. `state` is saved after each write to iCloud;
 /// the caller saves it once more when this returns.
-pub fn sync(svc: &Service, dir: &Path, state: &mut State, now: &Zoned) -> Result<Report> {
+pub fn sync(svc: &Service, dir: &Path, state: &mut State, now: &ZonedDateTime) -> Result<Report> {
     let mut report = Report::default();
     let cache = svc.cache()?;
     if cache.synced_ms.is_none() {
@@ -2446,11 +2449,11 @@ mod tests {
     use super::*;
     use jiff::tz::TimeZone;
 
-    fn now() -> Zoned {
+    fn now() -> ZonedDateTime {
         "2026-11-14T08:00:00Z"
             .parse::<jiff::Timestamp>()
             .unwrap()
-            .to_zoned(TimeZone::UTC)
+            .to_zoned_datetime(TimeZone::UTC)
     }
 
     #[test]

@@ -163,7 +163,7 @@ pub fn date_range(value: &str, now_ms: i64) -> Option<(Option<i64>, Option<i64>)
     let zone = local_zone();
     let start = |y: i32| {
         let y = i16::try_from(y).ok()?;
-        let first = Date::new(y, 1, 1).ok()?.to_zoned(zone.clone()).ok()?;
+        let first = Date::new(y, 1, 1).ok()?.to_zoned_datetime(zone.clone()).ok()?;
         Some(first.timestamp().as_millisecond())
     };
     // Both bounds are exclusive, as the listing commands' are.
@@ -183,7 +183,7 @@ mod tests {
 
     fn year_of(ms: i64) -> Option<i32> {
         let t = jiff::Timestamp::from_millisecond(ms).ok()?;
-        Some(i32::from(t.to_zoned(local_zone()).year()))
+        Some(i32::from(t.to_zoned_datetime(local_zone()).year()))
     }
 
     #[test]

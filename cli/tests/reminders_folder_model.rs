@@ -70,7 +70,7 @@ use icloud_reminders::service;
 use icloud_reminders::store::Cache;
 use icloud_reminders::topotext;
 use icloud_session::time::now_ms;
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
@@ -297,8 +297,8 @@ impl Truth {
     }
 }
 
-fn utc_now() -> Zoned {
-    jiff::Timestamp::now().to_zoned(TimeZone::UTC)
+fn utc_now() -> ZonedDateTime {
+    jiff::Timestamp::now().to_zoned_datetime(TimeZone::UTC)
 }
 
 /// A reminder as its line reads (the titles and notes made here need no

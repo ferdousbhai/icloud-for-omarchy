@@ -20,7 +20,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use jiff::Zoned;
+use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 
@@ -51,7 +51,7 @@ impl FileDue {
         } else {
             self.due
                 .instant(local)
-                .to_zoned(local.clone())
+                .to_zoned_datetime(local.clone())
                 .time()
                 .strftime("%H:%M")
                 .to_string()
@@ -88,7 +88,7 @@ pub fn list_files(dir: &Path) -> io::Result<Vec<String>> {
 
 /// `text` with each relative due date (`tomorrow`, `+2h`) written as the
 /// date it means now; `None` when there is none.
-pub fn pin(text: &str, now: &Zoned) -> Option<String> {
+pub fn pin(text: &str, now: &ZonedDateTime) -> Option<String> {
     let mut changed = false;
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
@@ -121,7 +121,7 @@ pub fn pin(text: &str, now: &Zoned) -> Option<String> {
 /// Pins the folder's relative due dates in place ([`pin`]); a file that
 /// changed while it was read is left for the next run. Returns the files
 /// written.
-pub fn pin_folder(dir: &Path, now: &Zoned) -> io::Result<Vec<String>> {
+pub fn pin_folder(dir: &Path, now: &ZonedDateTime) -> io::Result<Vec<String>> {
     let mut written = Vec::new();
     for name in list_files(dir)? {
         let path = dir.join(&name);
@@ -143,7 +143,7 @@ pub fn pin_folder(dir: &Path, now: &Zoned) -> io::Result<Vec<String>> {
 }
 
 /// Every open reminder with a due date in the folder's files.
-pub fn open_due(dir: &Path, now: &Zoned) -> io::Result<Vec<FileDue>> {
+pub fn open_due(dir: &Path, now: &ZonedDateTime) -> io::Result<Vec<FileDue>> {
     let local = now.time_zone();
     let mut out = Vec::new();
     for name in list_files(dir)? {
@@ -196,7 +196,7 @@ pub fn due_now(items: Vec<FileDue>, prev: &Waiting, now_ms: i64) -> (Vec<FileDue
 mod tests {
     use super::*;
 
-    fn now() -> Zoned {
+    fn now() -> ZonedDateTime {
         "2026-11-18T10:00:00[UTC]".parse().unwrap()
     }
 

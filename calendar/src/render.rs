@@ -23,7 +23,7 @@ pub fn calendars(list: &[Calendar]) -> String {
 
 fn clock(t: &Time) -> String {
     match t {
-        Time::At(t) => t.to_zoned(TimeZone::system()).strftime("%H:%M").to_string(),
+        Time::At(t) => t.to_zoned_datetime(TimeZone::system()).strftime("%H:%M").to_string(),
         Time::Date(_) => String::new(),
     }
 }
@@ -31,8 +31,10 @@ fn clock(t: &Time) -> String {
 /// Events grouped by local day; an event spanning days shows on each.
 pub fn agenda(events: &[Event], range: &Range) -> String {
     let local = TimeZone::system();
-    let first = range.start.to_zoned(local.clone()).date();
-    let last = (range.end - SignedDuration::from_secs(1)).to_zoned(local).date();
+    let first = range.start.to_zoned_datetime(local.clone()).date();
+    let last = (range.end - SignedDuration::from_secs(1))
+        .to_zoned_datetime(local)
+        .date();
     let mut out = String::new();
     let mut day = first;
     while day <= last {

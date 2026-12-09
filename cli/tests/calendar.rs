@@ -17,13 +17,16 @@ use serde_json::{Value, json};
 
 /// `hour` o'clock on `day`, in UTC.
 fn utc_at(day: civil::Date, hour: i8) -> Timestamp {
-    day.at(hour, 0, 0, 0).to_zoned(TimeZone::UTC).unwrap().timestamp()
+    day.at(hour, 0, 0, 0)
+        .to_zoned_datetime(TimeZone::UTC)
+        .unwrap()
+        .timestamp()
 }
 
 /// The date in UTC (the zone the commands run in here) `days` from now.
 fn utc_day(days: i64) -> civil::Date {
     (Timestamp::now() + SignedDuration::from_hours(24 * days))
-        .to_zoned(TimeZone::UTC)
+        .to_zoned_datetime(TimeZone::UTC)
         .date()
 }
 
@@ -129,7 +132,7 @@ impl Env {
     /// Puts an event in the "home" calendar, from `start` (UTC, to the minute) for an hour.
     fn add(&self, guid: &str, title: &str, start: Timestamp, extra: Value) {
         let date = |t: Timestamp| {
-            let t = t.to_zoned(TimeZone::UTC);
+            let t = t.to_zoned_datetime(TimeZone::UTC);
             json!([
                 t.strftime("%Y%m%d").to_string().parse::<u32>().unwrap(),
                 t.year(),
@@ -1157,7 +1160,7 @@ fn open_starts_the_window_at_the_event_where_it_is_installed() {
 fn background_notifies_once_of_an_event_about_to_start() {
     let env = start();
     let now = Timestamp::now();
-    let minute = |t: Timestamp| t - SignedDuration::from_secs(i64::from(t.to_zoned(TimeZone::UTC).second()));
+    let minute = |t: Timestamp| t - SignedDuration::from_secs(i64::from(t.to_zoned_datetime(TimeZone::UTC).second()));
     env.add(
         "soon",
         "-Standup",
@@ -1223,7 +1226,7 @@ fn background_notifies_once_of_an_event_about_to_start() {
 fn background_follows_each_events_own_alerts() {
     let env = start();
     let now = Timestamp::now();
-    let minute = |t: Timestamp| t - SignedDuration::from_secs(i64::from(t.to_zoned(TimeZone::UTC).second()));
+    let minute = |t: Timestamp| t - SignedDuration::from_secs(i64::from(t.to_zoned_datetime(TimeZone::UTC).second()));
     let before =
         |minutes: i64| json!({"before": true, "weeks": 0, "days": 0, "hours": 0, "minutes": minutes, "seconds": 0});
     // No alert: ten minutes before.
@@ -1248,7 +1251,7 @@ fn background_follows_each_events_own_alerts() {
         json!({"_alarms": [before(5)]}),
     );
     // All day tomorrow (UTC here): one with an alert reached a minute ago, one with none.
-    let tomorrow = now.to_zoned(TimeZone::UTC).date() + 1.day();
+    let tomorrow = now.to_zoned_datetime(TimeZone::UTC).date() + 1.day();
     let day = |d: civil::Date| {
         json!([
             d.strftime("%Y%m%d").to_string().parse::<u32>().unwrap(),
