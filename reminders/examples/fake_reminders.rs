@@ -75,6 +75,9 @@ pub struct State {
     view_only: Mutex<Vec<String>>,
     /// Answer every shared-database call with a server error.
     pub shared_fails: Mutex<bool>,
+    /// Answer every shared zone's changes/zone with a page that says more is
+    /// coming, and never anything else.
+    pub shared_endless: Mutex<Option<Endless>>,
     requests: Mutex<Vec<Value>>,
     /// Answer 421 to everything: a signed-out account.
     pub signed_out: Mutex<bool>,
@@ -84,6 +87,29 @@ pub struct State {
     /// then not answered while this stays set: a write whose answer is late
     /// or lost.
     pub hold_modify: Mutex<Option<usize>>,
+}
+
+/// How the pages of [`State::shared_endless`] go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Endless {
+    /// Each with a new token.
+    NewToken,
+    /// Each with the token it was asked from.
+    SameToken,
+}
+
+/// A changes/zone page with nothing in it that says more is coming.
+fn endless_page(sent: &Value, endless: Endless) -> Value {
+    let zone = &sent["zones"][0];
+    let asked = zone.get("syncToken").and_then(Value::as_str).unwrap_or("endless-0");
+    let token = match endless {
+        Endless::SameToken => asked.to_owned(),
+        Endless::NewToken => {
+            let n: u64 = asked.trim_start_matches("endless-").parse().unwrap_or(0);
+            format!("endless-{}", n + 1)
+        }
+    };
+    json!({ "zones": [{ "zoneID": zone["zoneID"], "syncToken": token, "moreComing": true, "records": [] }] })
 }
 
 fn doc(text: &str) -> Value {
@@ -415,10 +441,13 @@ impl State {
             }
             return match op {
                 "changes/database" => (200, self.shared_zones()),
-                "changes/zone" => (
-                    200,
-                    self.in_shared(sent, &sent["zones"][0]["zoneID"], |z| self.changes_in(z, sent)),
-                ),
+                "changes/zone" => match *self.shared_endless.lock().unwrap() {
+                    Some(endless) => (200, endless_page(sent, endless)),
+                    None => (
+                        200,
+                        self.in_shared(sent, &sent["zones"][0]["zoneID"], |z| self.changes_in(z, sent)),
+                    ),
+                },
                 "records/lookup" => (200, self.in_shared(sent, &sent["zoneID"], |z| lookup_in(z, sent))),
                 "records/modify" => (200, self.modify_shared(sent)),
                 _ => (404, json!({ "error": "not found" })),

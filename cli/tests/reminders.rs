@@ -1296,6 +1296,44 @@ fn shared_lists_that_cannot_be_read_keep_what_was_cached_and_say_so() {
 }
 
 #[test]
+fn a_shared_zone_whose_pages_never_end_fails_alone() {
+    for (endless, why) in [
+        (fake::Endless::NewToken, "gave up after 1000 requests"),
+        (fake::Endless::SameToken, "without a new syncToken"),
+    ] {
+        let env = start();
+        share_family(&env);
+        env.json(&["sync"]);
+        let before = env.sent("shared/changes/zone").len();
+        *env.state.shared_endless.lock().unwrap() = Some(endless);
+        env.state.put(fake::reminder(
+            "REM-TEA",
+            "List/LIST-GROCERIES",
+            "Tea",
+            "",
+            None,
+            now_ms(),
+        ));
+        let out = env.json(&["sync"]);
+        let warning = out["warning"].as_str().unwrap_or_default();
+        assert!(
+            warning.contains("lists shared with you were not synced") && warning.contains(why),
+            "{endless:?}: {out}"
+        );
+        // The account's own reminders are saved; the shared list keeps what was cached.
+        let cache = saved_cache(&env);
+        assert!(cache.reminders.contains_key("Reminder/REM-TEA"), "{endless:?}");
+        assert_eq!(cache.reminders["Reminder/REM-BREAD"].owner.as_deref(), Some("_OWNER"));
+        assert!(cache.shared_zones.contains_key("_OWNER"));
+        if endless == fake::Endless::NewToken {
+            // The listing took one request of the budget, the zone the rest.
+            let asked = env.sent("shared/changes/zone").len() - before;
+            assert_eq!(asked, 999, "{endless:?}");
+        }
+    }
+}
+
+#[test]
 fn a_list_making_a_run_ended_in_is_made_once() {
     for point in ["list-create-pending", "list-created"] {
         let env = start();

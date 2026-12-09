@@ -23,6 +23,9 @@
 //! All HTTP goes through [`SessionTransport`] (icloud-app's), over `icloud_session::Session`;
 //! the tests point that at a fake server with icloud-session's mock mode.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
 use serde_json::{Map, Value, json};
 
 pub use icloud_app::SessionTransport;
@@ -220,6 +223,54 @@ pub struct CloudKit<'t> {
     t: &'t SessionTransport,
     base: String,
     zone: Zone,
+    budget: Option<&'t Budget>,
+}
+
+/// What a run of requests may take in all: requests, records received and
+/// time. Each request of a [`CloudKit`] given one ([`CloudKit::within`])
+/// counts against it, and fails once it is spent; each answer is at most
+/// icloud-session's 64 MiB, so it bounds the data too.
+#[derive(Debug)]
+pub struct Budget {
+    /// Requests and records left.
+    requests: AtomicUsize,
+    records: AtomicUsize,
+    deadline: Instant,
+    /// What it started with, to say which ran out.
+    limits: (usize, usize, Duration),
+}
+
+impl Budget {
+    pub fn new(requests: usize, records: usize, time: Duration) -> Budget {
+        Budget {
+            requests: AtomicUsize::new(requests),
+            records: AtomicUsize::new(records),
+            deadline: Instant::now() + time,
+            limits: (requests, records, time),
+        }
+    }
+
+    /// One more request, if the budget has it.
+    fn request(&self) -> Result<()> {
+        let (requests, _, time) = self.limits;
+        if Instant::now() >= self.deadline {
+            return Err(Error::Other(format!("gave up after {} seconds", time.as_secs())));
+        }
+        take(&self.requests, 1).ok_or_else(|| Error::Other(format!("gave up after {requests} requests")))
+    }
+
+    /// `n` more records received, if the budget has them.
+    fn received(&self, n: usize) -> Result<()> {
+        let records = self.limits.1;
+        take(&self.records, n).ok_or_else(|| Error::Other(format!("gave up past {records} records")))
+    }
+}
+
+/// Takes `n` from what is `left`, if there is that much.
+fn take(left: &AtomicUsize, n: usize) -> Option<()> {
+    left.try_update(Ordering::SeqCst, Ordering::SeqCst, |l| l.checked_sub(n))
+        .ok()
+        .map(|_| ())
 }
 
 /// The account's own zone's `zoneID`.
@@ -241,6 +292,7 @@ impl<'t> CloudKit<'t> {
             t,
             base: format!("{}{DB_PATH}", database_root(t)?),
             zone: Zone::private(),
+            budget: None,
         })
     }
 
@@ -250,15 +302,25 @@ impl<'t> CloudKit<'t> {
             t,
             base: format!("{}{SHARED_DB_PATH}", database_root(t)?),
             zone,
+            budget: None,
         })
+    }
+
+    /// This zone, its requests counted against `budget`.
+    pub fn within(self, budget: &'t Budget) -> Self {
+        Self {
+            budget: Some(budget),
+            ..self
+        }
     }
 
     /// The zones other people shared with the account: the shared database's
     /// `changes/database` from the start, page by page. A zone marked
     /// `deleted` or `purged` (no longer shared) is left out, and one listed
     /// twice is one. A page that says more is coming without a new token is
-    /// an error, never asked for again (as notes-sync does).
-    pub fn shared_zones(t: &SessionTransport) -> Result<Vec<Zone>> {
+    /// an error, never asked for again (as notes-sync does). Every page
+    /// counts against `budget`.
+    pub fn shared_zones(t: &SessionTransport, budget: &Budget) -> Result<Vec<Zone>> {
         let url = format!(
             "{}{SHARED_DB_PATH}/changes/database?remapEnums=true&getCurrentSyncToken=true",
             database_root(t)?
@@ -270,12 +332,14 @@ impl<'t> CloudKit<'t> {
                 Some(t) => json!({ "syncToken": t }),
                 None => json!({}),
             };
+            budget.request()?;
             let v = t.post_json(&url, &body)?;
             server_error(&v)?;
             let listed = v
                 .get("zones")
                 .and_then(Value::as_array)
                 .ok_or_else(|| Error::Other("the shared database's changes/database returned no zones".into()))?;
+            budget.received(listed.len())?;
             for z in listed {
                 let id = z.get("zoneID");
                 let Some(name) = id.and_then(|id| id.get("zoneName")).and_then(Value::as_str) else {
@@ -313,6 +377,7 @@ impl<'t> CloudKit<'t> {
     /// The session appends its client params (clientBuildNumber, dsid, ...).
     fn post(&self, op: &str, body: &Value) -> Result<Value> {
         let url = format!("{}/{op}?remapEnums=true&getCurrentSyncToken=true", self.base);
+        self.spend()?;
         let v = self.t.post_json(&url, body)?;
         server_error(&v)?;
         Ok(v)
@@ -321,7 +386,13 @@ impl<'t> CloudKit<'t> {
     /// The JSON an asset field's `downloadURL` serves (a list's sections).
     pub fn asset_json(&self, url: &str) -> Result<Value> {
         // CloudKit leaves the file's name to the client.
+        self.spend()?;
         Ok(self.t.get_json(&url.replace("${f}", "asset.json"))?)
+    }
+
+    /// One more request, if this zone has a budget and it has one left.
+    fn spend(&self) -> Result<()> {
+        self.budget.map_or(Ok(()), Budget::request)
     }
 
     /// One page of changes/zone for `types`, from `token` (`None`: the whole
@@ -339,8 +410,12 @@ impl<'t> CloudKit<'t> {
             .and_then(|zs| zs.first())
             .ok_or_else(|| Error::Other("changes/zone returned no zone".into()))?;
         server_error(z)?;
+        let records = records_of(z);
+        if let Some(budget) = self.budget {
+            budget.received(records.len())?;
+        }
         Ok(ZoneChanges {
-            records: self.owned(records_of(z)),
+            records: self.owned(records),
             sync_token: z
                 .get("syncToken")
                 .and_then(Value::as_str)
@@ -351,12 +426,20 @@ impl<'t> CloudKit<'t> {
     }
 
     /// Every record of `types` changed since `token` (all of them without
-    /// one), page by page, and the token to ask from next time.
+    /// one), page by page, and the token to ask from next time. A page that
+    /// says more is coming without a new token is an error, never asked for
+    /// again.
     pub fn all_changes(&self, types: &[&str], token: Option<&str>) -> Result<(Vec<Record>, String)> {
         let mut page = self.zone_changes(types, token)?;
         let mut records = std::mem::take(&mut page.records);
         while page.more_coming {
-            page = self.zone_changes(types, Some(&page.sync_token))?;
+            let next = self.zone_changes(types, Some(&page.sync_token))?;
+            if next.more_coming && next.sync_token == page.sync_token {
+                return Err(Error::Other(
+                    "changes/zone said more is coming without a new syncToken".into(),
+                ));
+            }
+            page = next;
             records.append(&mut page.records);
         }
         Ok((records, page.sync_token))

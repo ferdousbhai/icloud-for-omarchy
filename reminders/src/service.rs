@@ -13,13 +13,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use crate::cloudkit::{self, CloudKit, Error, Record, Result, SessionTransport, Zone};
+use crate::cloudkit::{self, Budget, CloudKit, Error, Record, Result, SessionTransport, Zone};
 use crate::due::Due;
 use crate::model::{self, Change, List, Parsed, Reminder};
 use crate::store::{Cache, SharedZone, Store};
 
 /// A background run syncs when the last sync is older than this.
 pub const SYNC_EVERY: Duration = Duration::from_secs(4 * 60);
+
+/// What reading the lists others shared with the account may take in one
+/// sync, the listing of their zones and every zone together: requests,
+/// records, time. Some lists and a few hundred reminders take a dozen
+/// requests and a few seconds; a shared zone whose answers never end stops
+/// here, and the account's own reminders are saved all the same.
+pub const SHARED_BUDGET: (usize, usize, Duration) = (1_000, 100_000, Duration::from_secs(120));
 
 pub struct Service<'a> {
     t: &'a SessionTransport,
@@ -104,7 +111,9 @@ impl<'a> Service<'a> {
     /// unshared meanwhile), takes its lists and reminders from the cache. One
     /// that fails otherwise, or all of them when the listing does, keeps what
     /// was cached and is named in [`SyncReport::shared_error`]: the account's
-    /// own reminders still sync. Signed out fails the sync, as ever.
+    /// own reminders still sync. The listing and the zones share one
+    /// [`SHARED_BUDGET`] of requests, records and time; the zones it does not
+    /// reach fail so. Signed out fails the sync, as ever.
     pub fn sync(&self, full: bool) -> Result<SyncReport> {
         // The signed-in account's dsid: a cache of another account's data
         // is never shown.
@@ -117,7 +126,9 @@ impl<'a> Service<'a> {
 
         // Others' zones: `None` when they could not be listed.
         let mut shared_errors = Vec::new();
-        let listed = match CloudKit::shared_zones(self.t) {
+        let (requests, records, time) = SHARED_BUDGET;
+        let budget = Budget::new(requests, records, time);
+        let listed = match CloudKit::shared_zones(self.t, &budget) {
             Ok(zones) => Some(zones),
             Err(e) if e.is_sign_in() => return Err(e),
             Err(e) => {
@@ -134,11 +145,9 @@ impl<'a> Service<'a> {
                 .get(&owner)
                 .and_then(|z| z.sync_token.clone())
                 .filter(|_| same && !full);
-            match fetch_zone(
-                &CloudKit::connect_shared(self.t, zone.clone())?,
-                token.as_deref(),
-                &start.lists,
-            ) {
+            let fetched = CloudKit::connect_shared(self.t, zone.clone())
+                .and_then(|ck| fetch_zone(&ck.within(&budget), token.as_deref(), &start.lists));
+            match fetched {
                 Ok(f) => fetched_shared.push((owner, zone.name.clone(), f)),
                 // Unshared since it was listed: gone, as an unlisted one is.
                 Err(Error::CloudKit { code, .. }) if code == "ZONE_NOT_FOUND" => {}

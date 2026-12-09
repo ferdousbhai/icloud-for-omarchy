@@ -351,8 +351,10 @@ protocol notes.
   the zones others share with it, and each is read the same way, its
   `zoneID` naming the owner, with a sync token of its own. A zone no longer
   listed (or `ZONE_NOT_FOUND`) takes its lists and reminders with it; when
-  the shared database cannot be read, they keep their cached copy and the
-  sync says so, while the account's own still sync. Its reminders are
+  the shared database cannot be read, or reading it takes more than a
+  sync's budget for it (1,000 requests, 100,000 records, two minutes), they
+  keep their cached copy and the sync says so, while the account's own
+  still sync. Its reminders are
   ticked, added, edited and deleted in the window as any other, by a
   `records/modify` to the shared database with the owner's `zoneID`. It
   has a file too, headed `(shared with you)`, which ticks, adds and edits
