@@ -220,6 +220,52 @@ fn calendars_and_the_events_of_a_range_are_read_from_the_web_calendar() {
     assert_eq!(ids(&env.json(&["list", "--from", "-1", "--days", "1"])).len(), 0);
 }
 
+/// A time is shown in your zone, with its offset as `+05:30`, and iCloud is asked in that zone by its IANA name, whether
+/// `TZ` names it or the path of its file.
+#[test]
+fn times_are_shown_in_your_zone_and_asked_for_by_its_name() {
+    let env = start();
+    for (tz, name, start, end) in [
+        (
+            "Asia/Kolkata",
+            "Asia/Kolkata",
+            "2026-10-14T14:30:00+05:30",
+            "2026-10-14T15:30:00+05:30",
+        ),
+        (
+            "/usr/share/zoneinfo/America/New_York",
+            "America/New_York",
+            "2026-10-14T05:00:00-04:00",
+            "2026-10-14T06:00:00-04:00",
+        ),
+    ] {
+        let v = env.json_with(
+            &["list", "--from", "2026-10-12", "--days", "7"],
+            &[("TZ", Path::new(tz))],
+        );
+        assert_eq!(
+            ids(&v),
+            ["home/standup~20261013T080000Z", "home/dentist", "home/trip"],
+            "{tz}"
+        );
+        assert_eq!(
+            (&v["data"][1]["start"], &v["data"][1]["end"]),
+            (&json!(start), &json!(end)),
+            "{tz}"
+        );
+        assert_eq!(
+            (&v["data"][2]["start"], &v["data"][2]["end"]),
+            (&json!("2026-10-16"), &json!("2026-10-18"))
+        );
+        let get = env
+            .requests("GET")
+            .into_iter()
+            .rfind(|r| r.path == "/ca/events")
+            .unwrap();
+        assert_eq!(get.query["usertz"].as_str(), name, "{tz}");
+    }
+}
+
 #[test]
 fn each_mode_prints_its_own_and_text_is_for_a_terminal() {
     let env = start();

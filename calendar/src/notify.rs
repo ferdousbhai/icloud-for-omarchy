@@ -455,4 +455,31 @@ mod tests {
         assert_eq!(positional("-u"), "\u{2060}-u");
         assert_eq!(positional("Lunch -2"), "Lunch -2");
     }
+
+    /// notify.json is written byte for byte as it always was (a fraction of a second in threes of digits, `Z`), and a
+    /// file from before reads back the same: one written with an offset, or without the fields added since.
+    #[test]
+    fn notify_json_keeps_its_shape() {
+        let file = concat!(
+            r#"{"fetched_at":"2026-10-09T09:58:12.123456789Z","upcoming":[{"id":"home/a","title":"Dentist","#,
+            r#""start":"2026-10-09T10:00:00Z","end":"2026-10-09T11:00:00Z","all_day":false,"calendar":"Home","#,
+            r#""alerts":[10,-5],"alerts_read":"2026-10-09T09:58:12.120Z"},{"id":"home/b","title":"Trip","#,
+            r#""start":"2026-10-10T00:00:00Z","end":"2026-10-11T00:00:00Z","all_day":true,"location":"Ubud","#,
+            r#""calendar":"Home","alerts_read":"2026-10-09T09:58:12.123400Z"}],"#,
+            r#""sent":{"home/a|1791540000|10":"2026-10-09T09:50:00Z"}}"#
+        );
+        let state: State = serde_json::from_str(file).unwrap();
+        assert_eq!(serde_json::to_string(&state).unwrap(), file);
+
+        let old = r#"{"upcoming":[{"id":"home/a","title":"Dentist","start":"2026-10-09T18:00:00+08:00","end":"2026-10-09T11:00:00Z","calendar":"Home"}]}"#;
+        let state: State = serde_json::from_str(old).unwrap();
+        assert_eq!(state.upcoming[0].start, at(10, 0));
+        assert_eq!(
+            serde_json::to_string(&state).unwrap(),
+            concat!(
+                r#"{"fetched_at":null,"upcoming":[{"id":"home/a","title":"Dentist","start":"2026-10-09T10:00:00Z","#,
+                r#""end":"2026-10-09T11:00:00Z","all_day":false,"calendar":"Home"}],"sent":{}}"#
+            )
+        );
+    }
 }
