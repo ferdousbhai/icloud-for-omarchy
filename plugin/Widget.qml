@@ -19,10 +19,11 @@
 //     that starts as the card opens and no sooner than ten minutes after the last one, and never while the
 //     sign-in is not known to be made. When that round started and what it asked for is the one thing the
 //     widget writes: widget-thumbs.json, beside the two files above.
-// No timer here repeats. Everything read is taken as untrusted: numbers are clamped, names and titles are cut
-// to a line and shown as plain text, an id is used only if it is written as its app's ids are, a picture only
-// if it is a file of Photos' own preview cache, and nothing read is ever part of a command line: an id is one
-// argument of a program started without a shell.
+// No timer here repeats. Everything read is taken as untrusted. It is bounded where it is read: no answer and no
+// file reaches the shell beyond 64 KiB, as each comes through `head`, which stops there. Then numbers are clamped,
+// names and titles are cut to a line and shown as plain text, an id is used only if it is written as its app's ids
+// are, a picture only if it is a file of Photos' own preview cache, and nothing read is ever part of a command line:
+// an id is one argument of a program started without a shell.
 //
 // The card shows reminders' and notes' titles, devices' names and batteries, and photos' previews. Never a
 // note's text, a place or a file's name.
@@ -55,8 +56,24 @@ BarWidget {
   readonly property int thumbsEvery: 600
   // How long the line under the reminders says what a box did, with its Undo, in milliseconds.
   readonly property int receiptFor: 6000
-  // The most a status command may print and still be read.
+  // The most a status command may print, or a status file hold, and still be read.
   readonly property int answerLength: 65536
+  // What `head` passes on of an answer or a file: one byte past the most read, so that one too long is still
+  // known for one. The shell never holds more of either, however much a program prints or a file holds.
+  readonly property string answerCap: String(root.answerLength + 1)
+  // A command of the apps', with the fixed arguments it is given below (never anything read), its output cut by
+  // `head` on the way.
+  function capped(args) { return ["sh", "-c", 'cap=$1; shift; "$@" | head -c "$cap"', "sh", root.answerCap].concat(args) }
+  // A status file read by `head`, as much of it as an answer.
+  function capRead(name) { return ["sh", "-c", 'exec head -c "$1" -- "$2" 2>/dev/null', "sh", root.answerCap, root.folder + "/" + name] }
+  // The status files are watched by FileView and read by `head`. A FileView whose path is set while its preload is
+  // on reads the whole file: so their paths are set only once the widget is made, with preload off, and then they
+  // watch, write (widget-thumbs.json) and read nothing.
+  property bool made: false
+  Component.onCompleted: root.made = true
+  // A file is read again once a read under way has ended, so a change it began too early for is not missed.
+  function reread(reader) { if (reader.running) reader.again = true; else reader.running = true }
+  function readEnded(reader) { if (reader.again) { reader.again = false; Qt.callLater(function() { reader.running = true }) } }
   // iCloud Drive syncs every half minute: a last sync older than this, in seconds, is one still under way.
   readonly property int driveBehind: 120
 
@@ -135,8 +152,11 @@ BarWidget {
       onStreamFinished: root.installed = String(text).split("\n").filter(function(tool) { return root.tools.indexOf(tool) >= 0 })
     }
     onExited: {
-      sessionFile.reload()
-      remindersFile.reload()
+      // Set again now that the folder is there, the watches tell of a file arriving in it; nothing is read.
+      sessionWatch.reload()
+      remindersWatch.reload()
+      root.reread(sessionRead)
+      root.reread(remindersRead)
       root.tick()
       // The sign-in is asked for once at the start; after that, only while no file tells of it.
       if (root.has("icloud") && (!root.started || !root.sessionFromFile)) asking.running = true
@@ -187,17 +207,26 @@ BarWidget {
     }
   }
   FileView {
-    id: sessionFile
-    path: root.folder + "/session.json"
+    id: sessionWatch
+    path: root.made ? root.folder + "/session.json" : ""
+    preload: false
     watchChanges: true
     printErrors: false
-    onLoaded: root.sessionSaid(root.object(sessionFile.text()), true)
-    onLoadFailed: root.sessionSaid({}, true)
-    onFileChanged: reload()
+    onFileChanged: root.reread(sessionRead)
+  }
+  // No file, or one that is no status: {} all the same.
+  Process {
+    id: sessionRead
+    property bool again: false
+    command: root.capRead("session.json")
+    stdout: StdioCollector {
+      onStreamFinished: root.sessionSaid(root.object(text), true)
+    }
+    onExited: root.readEnded(sessionRead)
   }
   Process {
     id: asking
-    command: ["icloud", "auth", "--quiet", "status"]
+    command: root.capped(["icloud", "auth", "--quiet", "status"])
     stdout: StdioCollector {
       onStreamFinished: if (!root.sessionFromFile) root.sessionSaid(root.object(text), false)
     }
@@ -235,18 +264,26 @@ BarWidget {
     }
   }
   FileView {
-    id: remindersFile
-    path: root.folder + "/reminders.json"
+    id: remindersWatch
+    path: root.made ? root.folder + "/reminders.json" : ""
+    preload: false
     watchChanges: true
     printErrors: false
-    onLoaded: root.remindersSaid(root.object(remindersFile.text()))
-    onLoadFailed: root.remindersSaid({})
-    onFileChanged: reload()
+    onFileChanged: root.reread(remindersRead)
+  }
+  Process {
+    id: remindersRead
+    property bool again: false
+    command: root.capRead("reminders.json")
+    stdout: StdioCollector {
+      onStreamFinished: root.remindersSaid(root.object(text))
+    }
+    onExited: root.readEnded(remindersRead)
   }
   // Runs out only when no line came in time, and reads the file once more before believing that.
   Timer {
     id: old
-    onTriggered: remindersFile.reload()
+    onTriggered: root.reread(remindersRead)
   }
   readonly property bool remindersKnown: remindersFresh && has("icloud-reminders")
   // What the file names of the due reminders: { id, title }, the id "" where it has none that `open` and
@@ -410,7 +447,7 @@ BarWidget {
   }
   Process {
     id: askingFindmy
-    command: ["icloud", "findmy", "--quiet", "list", "--cached"]
+    command: root.capped(["icloud", "findmy", "--quiet", "list", "--cached"])
     stdout: StdioCollector {
       onStreamFinished: {
         var said = root.listed(text)
@@ -440,7 +477,7 @@ BarWidget {
   }
   Process {
     id: listingNotes
-    command: ["icloud", "notes", "--quiet", "list", "--limit", "3"]
+    command: root.capped(["icloud", "notes", "--quiet", "list", "--limit", "3"])
     stdout: StdioCollector {
       onStreamFinished: {
         var said = root.listed(text)
@@ -468,7 +505,7 @@ BarWidget {
   }
   Process {
     id: listingPhotos
-    command: ["icloud", "photos", "--quiet", "list", "--limit", "5"]
+    command: root.capped(["icloud", "photos", "--quiet", "list", "--limit", "5"])
     stdout: StdioCollector {
       onStreamFinished: {
         var said = root.listed(text)
@@ -512,12 +549,19 @@ BarWidget {
     root.thumbsRead = true
     root.wantThumbs()
   }
+  // Written through FileView, which reads nothing here; read once as the widget starts, through `head`.
   FileView {
     id: thumbsFile
-    path: root.folder + "/widget-thumbs.json"
+    path: root.made ? root.folder + "/widget-thumbs.json" : ""
+    preload: false
     printErrors: false
-    onLoaded: root.thumbsKept(root.object(thumbsFile.text()))
-    onLoadFailed: root.thumbsKept({})
+  }
+  Process {
+    running: true
+    command: root.capRead("widget-thumbs.json")
+    stdout: StdioCollector {
+      onStreamFinished: root.thumbsKept(root.object(text))
+    }
   }
   function wantThumbs() {
     if (!root.thumbsRead) return
@@ -554,7 +598,7 @@ BarWidget {
   }
   Process {
     id: askingNotes
-    command: ["icloud", "notes", "--quiet", "status"]
+    command: root.capped(["icloud", "notes", "--quiet", "status"])
     stdout: StdioCollector {
       onStreamFinished: {
         var said = root.object(text)
@@ -574,7 +618,7 @@ BarWidget {
   }
   Process {
     id: askingDrive
-    command: ["icloud", "drive", "--quiet", "status"]
+    command: root.capped(["icloud", "drive", "--quiet", "status"])
     stdout: StdioCollector {
       onStreamFinished: {
         var said = root.object(text)
@@ -595,7 +639,7 @@ BarWidget {
   }
   Process {
     id: askingPhotos
-    command: ["icloud", "photos", "--quiet", "status"]
+    command: root.capped(["icloud", "photos", "--quiet", "status"])
     stdout: StdioCollector {
       onStreamFinished: {
         var said = root.object(text)

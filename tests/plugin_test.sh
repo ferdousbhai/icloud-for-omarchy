@@ -85,20 +85,32 @@ urls=$(grep -ohE 'https?://[^" ]+' "$plugin"/*.qml "$plugin"/*.sh | sort -u)
 [ "$urls" = "https://github.com/ferdousbhai/icloud-for-omarchy#install" ] || fail "an address that is not the install page: $urls"
 # The only programs the widget starts by itself, with these arguments and no others: the ones that read what the
 # apps keep here, then the two that go to iCloud, each with one id that the widget has checked.
-commands=$(grep -ohE 'command: \[[^]]*\]' "$plugin/Widget.qml" | LC_ALL=C sort)
+# What the ones that read print, and the status files, reach the shell through `head`, cut at 64 KiB and a byte
+# (capped, capRead).
+commands=$(grep -ohE 'command: (root\.(capped|capRead)\()?(\[[^]]*\]|"[^"]*")\)?' "$plugin/Widget.qml" | LC_ALL=C sort)
 expected=$(LC_ALL=C sort <<'EOF'
-command: ["icloud", "auth", "--quiet", "status"]
-command: ["icloud", "drive", "--quiet", "status"]
-command: ["icloud", "findmy", "--quiet", "list", "--cached"]
-command: ["icloud", "notes", "--quiet", "list", "--limit", "3"]
-command: ["icloud", "notes", "--quiet", "status"]
+command: root.capped(["icloud", "auth", "--quiet", "status"])
+command: root.capped(["icloud", "drive", "--quiet", "status"])
+command: root.capped(["icloud", "findmy", "--quiet", "list", "--cached"])
+command: root.capped(["icloud", "notes", "--quiet", "list", "--limit", "3"])
+command: root.capped(["icloud", "notes", "--quiet", "status"])
 command: ["icloud", "photos", "--quiet", "export", "--thumb", root.thumbing]
-command: ["icloud", "photos", "--quiet", "list", "--limit", "5"]
-command: ["icloud", "photos", "--quiet", "status"]
+command: root.capped(["icloud", "photos", "--quiet", "list", "--limit", "5"])
+command: root.capped(["icloud", "photos", "--quiet", "status"])
 command: ["icloud", "reminders", "--quiet", "edit", root.ticking ? root.ticking.id : "", root.ticking && root.ticking.back ? "--undone" : "--done"]
+command: root.capRead("reminders.json")
+command: root.capRead("session.json")
+command: root.capRead("widget-thumbs.json")
 EOF
 )
 [ "$commands" = "$expected" ] || fail "the widget runs something else: $commands"
+# capped runs its fixed arguments with what they print cut by head; capRead reads one status file the same way.
+grep -qxF '  function capped(args) { return ["sh", "-c", '"'"'cap=$1; shift; "$@" | head -c "$cap"'"'"', "sh", root.answerCap].concat(args) }' "$plugin/Widget.qml" \
+  || fail "capped is not the one that cuts what a command prints"
+grep -qxF '  function capRead(name) { return ["sh", "-c", '"'"'exec head -c "$1" -- "$2" 2>/dev/null'"'"', "sh", root.answerCap, root.folder + "/" + name] }' "$plugin/Widget.qml" \
+  || fail "capRead is not the one that reads a file through head"
+grep -qxF '  readonly property string answerCap: String(root.answerLength + 1)' "$plugin/Widget.qml" \
+  || fail "head does not stop a byte past the most read"
 # No command is set anywhere else, and the one program started with no shell between is open.sh, with an app's
 # fixed word and one id.
 if grep -nE '\.command *=|\.exec\(' "$plugin"/*.qml; then
@@ -205,9 +217,10 @@ mv "$work/stubs/icloud.open" "$work/stubs/icloud"
 # service: the path it runs with here holds what it needs for that and, in bin, only the stand-ins the test puts
 # there. The stand-in for `icloud` says what the test left for it in said/, and notes how it was called.
 # open.sh runs there too, for an item the card opens: with bash and setsid, and no Omarchy launcher.
-for tool in sh mkdir cat bash setsid; do ln -s "$(command -v "$tool")" "$work/sys/$tool"; done
+for tool in sh mkdir cat head bash setsid; do ln -s "$(command -v "$tool")" "$work/sys/$tool"; done
 # The one stand-in for `icloud` answers `<app> --quiet status` with said/icloud-<app> (`auth`: said/icloud),
-# `list --limit N` with said/icloud-<app>.list and `list --cached` with said/icloud-<app>.devices, and fails an
+# `list --limit N` with said/icloud-<app>.list and `list --cached` with said/icloud-<app>.devices (a status, while
+# said/icloud-<app>.endless is there, with a line said over and over that never ends), and fails an
 # `edit` while said/icloud-<app>.fails is there. An app is there as its package leaves it: its window's command
 # (an empty stand-in), or for iCloud Drive its service (a stand-in for systemctl that knows it), and `icloud`,
 # which every app's package brings.
@@ -216,7 +229,7 @@ icloud_stand_in() {
     printf '#!/bin/sh\necho "icloud $*" >>"%s/calls"\n' "$work"
     printf 'case $1 in auth) said=icloud ;; *) said=icloud-$1 ;; esac\nshift\n'
     printf 'case "$*" in\n'
-    printf '  "--quiet status") cat "%s/said/$said" 2>/dev/null ;;\n' "$work"
+    printf '  "--quiet status") [ ! -e "%s/said/$said.endless" ] || exec %s %s/endless; cat "%s/said/$said" 2>/dev/null ;;\n' "$work" "$(command -v yes)" "$work" "$work"
     printf '  "--quiet list --limit "*) cat "%s/said/$said.list" 2>/dev/null ;;\n' "$work"
     printf '  "--quiet list --cached") cat "%s/said/$said.devices" 2>/dev/null ;;\n' "$work"
     printf '  "--quiet edit "*) [ ! -e "%s/said/$said.fails" ] || exit 1 ;;\n' "$work"
@@ -271,12 +284,21 @@ start() { # extra environment...
   env -u WAYLAND_DISPLAY -u DISPLAY HOME="$work/home" XDG_RUNTIME_DIR="$work/run" XDG_CACHE_HOME="$work/home/cache" \
     XDG_CONFIG_HOME="$work/home/config" XDG_STATE_HOME="$work/home/state" XDG_DATA_HOME="$work/home/data" \
     PATH="$work/bin:$work/sys" "$@" \
-    "${gdk[@]}" QT_QPA_PLATFORM=offscreen "$qs" --no-color -p "$work/shell" >"$work/log" 2>&1 &
+    "${gdk[@]}" QT_QPA_PLATFORM=offscreen "$qs" --no-color --log-rules 'quickshell.io.fileview.debug=true' \
+    -p "$work/shell" >"$work/log" 2>&1 &
   shell=$!
 }
 start ICLOUD_TEST_BAR=1
 
 now() { date +%s; }
+# FileView reads only the test shell's own file (tests/plugin/shell.qml), which shows that its reads are logged:
+# the widget's status files it watches and writes, and `head` reads them.
+read_by_head() {
+  grep -q 'Reader started for .*/icloud-test"' "$work/log" || fail "FileView's reads are not in the log"
+  if grep -E '(Reader started|Starting async load) for .*/icloud/[^/]*"' "$work/log"; then
+    fail "FileView read a status file whole"
+  fi
+}
 # A status file as its writer leaves it: whole beside the file, then moved over it.
 say() { # session|reminders fields-json [age-in-seconds]
   mkdir -p "$work/run/icloud"
@@ -414,6 +436,20 @@ for answer in '' 'half a li' '[1,2]' '{"signed_in":"<b>yes</b>"}' "{\"signed_in\
   shows 5 'unknown dim | iCloud: sign-in unknown'
   reads 5 'iCloud | SIGN-IN UNKNOWN | Notes | (green) | 97 notes'
 done
+# An answer that never ends is read no further than one too long, and what printed it is stopped with it.
+answers icloud "$signed_in"
+open_card
+shows 5 'well | iCloud: signed in'
+touch "$work/said/icloud.endless"
+open_card
+shows 5 'unknown dim | iCloud: sign-in unknown'
+rm "$work/said/icloud.endless"
+endless="$(command -v yes) $work/endless"
+for _ in $(seq 50); do
+  pgrep -fx "$endless" >/dev/null || break
+  sleep 0.1
+done
+! pgrep -fx "$endless" >/dev/null || fail "an answer that never ends is still being printed"
 
 # ---- the sign-in, as icloud-sessiond writes it ----------------------------------------------------------------
 # The file is followed as it changes, within seconds and with nothing asked.
@@ -443,6 +479,18 @@ shows 5 'well | iCloud: signed in'
 printf 'half a li' >"$work/run/icloud/session.json"
 shows 5 'out dim | iCloud: not signed in'
 [ "$(called "icloud auth")" -gt "$asked" ] || fail "the widget did not ask for the sign-in when its file no longer read"
+say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$in_a_month,\"signed_out\":false}"
+shows 5 'well | iCloud: signed in'
+# Nor does one too long to be a status, of which no more than an answer is read: 2 MiB of it here.
+asked=$(called "icloud auth")
+{
+  printf '{"signed_in":true,"signing_in":false,"expires_at":%s,"signed_out":false,"pad":"' "$in_a_month"
+  head -c 2097152 /dev/zero | tr '\0' x
+  printf '"}'
+} >"$work/run/icloud/.session.part"
+mv "$work/run/icloud/.session.part" "$work/run/icloud/session.json"
+shows 5 'out dim | iCloud: not signed in'
+[ "$(called "icloud auth")" -gt "$asked" ] || fail "the widget did not ask for the sign-in when its file was too long"
 say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$in_a_month,\"signed_out\":false}"
 shows 5 'well | iCloud: signed in'
 
@@ -832,6 +880,7 @@ EOF
 # that starts again starts no round early and asks for nothing twice.
 kept=$work/run/icloud/widget-thumbs.json
 again() { # what the bar says once the shell is back
+  read_by_head
   kill "$shell" 2>/dev/null || true
   wait "$shell" 2>/dev/null || true
   start ICLOUD_TEST_BAR=1
@@ -908,6 +957,7 @@ shows 5 'well | iCloud says: all is well'
 # card have to load on them without an error and read the same, a title shaped like markup too. This is the
 # nearest thing to the bar itself that needs no display, and it is what tells of a shell that changed under us.
 # (The shell's own button and popup ask more of a bar than the test has, so nothing is clicked or opened here.)
+read_by_head
 real=${OMARCHY_SHELL_DIR:-/usr/share/omarchy/shell}
 if [ -d "$real/Ui" ] && [ -d "$real/Commons" ]; then
   kill "$shell" 2>/dev/null || true
@@ -947,6 +997,7 @@ if [ -d "$real/Ui" ] && [ -d "$real/Commons" ]; then
   shows 8 'well | iCloud: no reminders due today'
   reads 8 'iCloud | NO REMINDERS DUE TODAY | Reminders | (green) | iCloud Drive | (green) | 93 files | Photos | (green) | 412 items | Notes | (green) | 97 notes | Find My | (green)'
   plain
+  read_by_head
   if grep -E 'Failed to load|is not installed|unavailable|TypeError|ReferenceError|is not a type|Unable to assign|non-existent property' "$work/log"; then
     fail "the widget did not load cleanly on the Omarchy shell at $real"
   fi
