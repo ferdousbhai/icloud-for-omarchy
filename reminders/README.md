@@ -390,7 +390,10 @@ protocol notes.
   update of `Name`; and for a deletion each reminder's `Deleted = 1`, then
   the list's. Psavvas/iCloud-Reminders-for-Windows holds back from list
   writes until it has seen them reach Apple devices; this app has not
-  checked that on a device either.
+  checked that on a device either. Making, renaming and deleting a list
+  were tried once, in November 2026, on a real account with a throwaway
+  list and confirmed in iCloud, not on a device; whether a deleted list
+  reaches Recently Deleted has not been checked.
 
 Not done yet: the window shows subtasks flat and no tags; attachments and
 alarms are not read; a repeat is read as every N days, weeks, months or

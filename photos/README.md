@@ -237,6 +237,11 @@ item says it was verified live, it has not been run against a real account:
 - **Delete** (`records/modify`, `isDeleted = 1` on the CPLAsset with its
   current change tag): matches a sanitised browser capture published with
   timlaing/pyicloud.
+- **The "already deleted" check** (`CloudKit::is_deleted`, a
+  `records/lookup` of the asset record when the catalog has an item as
+  deleted): unverified, as the lookup has only been checked for masters.
+  Only a clear answer counts; on an unclear one the delete fails as it did
+  before the check was asked.
 - **Adding to an album** (`upload --album`, command line only):
   `records/modify` creating a `CPLContainerRelation` named
   `<asset>-IN-<album>`, the shape the album listing returns. Verified live:
