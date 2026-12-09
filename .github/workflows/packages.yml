@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: |
           cargo fmt --all -- --check
           tests/install_test.sh
@@ -26,11 +26,11 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Cache Cargo downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             dist/cargo-${{ matrix.arch }}/registry/index
@@ -43,7 +43,7 @@ jobs:
       # recompiles whatever a newer rustc or a changed Cargo.lock invalidates; a stale cache only
       # costs time. Each run saves under its own key; the newest restores.
       - name: Cache compiled crates
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: dist/target-${{ matrix.arch }}
           key: cargo-target-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
@@ -56,7 +56,7 @@ jobs:
           sudo apt-get install -y arch-install-scripts zstd
       - name: Build and test packages
         run: sudo bin/arch-run bin/build-packages '${{ matrix.arch }}' /output
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: icloud-${{ matrix.arch }}
           path: |

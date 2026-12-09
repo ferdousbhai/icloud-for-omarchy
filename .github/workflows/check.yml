@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: |
           cargo fmt --all -- --check
           tests/install_test.sh
@@ -56,14 +56,17 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed rust git dbus gtk4 libshumate webkitgtk-6.0 \
             sqlite python nodejs util-linux procps-ng ttf-dejavu quickshell qt6-declarative jq
-      # With its history, so that the commit main was at before a push is there to compare with.
-      - uses: actions/checkout@v4
+      # With its history, so that the commit main was at before a push is there to compare with. Without the token,
+      # which nothing here pushes or fetches with: checkout keeps it in a file only root can read, that the clone's
+      # config includes, and git run as builder would stop at it.
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       # Cargo's downloads and the compiled dependencies: a stale cache only costs time. The newest of the caches each
       # run used to save under a key of its own restores until this key has one.
       - name: Restore Cargo's downloads and the compiled crates
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         id: cache
         with:
           path: |
@@ -143,7 +146,7 @@ jobs:
       # Saved by a run that built everything alone: one that skipped crates would save a cache without them, for
       # every later run to find and build them anew. And not for a tag, whose cache no other run may read.
       - name: Save Cargo's downloads and the compiled crates
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         if: steps.cache.outputs.cache-hit != 'true' && steps.said.outputs.everything == 'true' && github.ref_type != 'tag'
         with:
           path: |
