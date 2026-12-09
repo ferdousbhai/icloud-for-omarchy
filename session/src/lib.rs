@@ -44,8 +44,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_lite::{Stream, StreamExt};
-use zbus::blocking::Connection;
-use zbus::zvariant::OwnedValue;
+use zbus::{Connection, OwnedVariant};
 
 /// Well-known bus name of the daemon, on the session bus.
 pub const BUS_NAME: &str = "io.github.ferdousbhai.ICloudSession";
@@ -337,9 +336,7 @@ fn mock_status() -> Status {
 #[zbus::proxy(
     interface = "io.github.ferdousbhai.ICloudSession",
     default_service = "io.github.ferdousbhai.ICloudSession",
-    default_path = "/io/github/ferdousbhai/ICloudSession",
-    gen_async = false,
-    blocking_name = "DaemonProxy"
+    default_path = "/io/github/ferdousbhai/ICloudSession"
 )]
 trait Daemon {
     #[zbus(name = "Session")]
@@ -357,14 +354,20 @@ trait Daemon {
     fn sign_out(&self) -> zbus::Result<()>;
 }
 
-fn proxy(conn: &Connection) -> Result<DaemonProxy<'static>> {
-    Ok(DaemonProxy::builder(conn)
+async fn proxy(conn: &Connection) -> zbus::Result<DaemonProxy<'static>> {
+    DaemonProxy::builder(conn)
         .cache_properties(zbus::proxy::CacheProperties::No)
-        .build()?)
+        .build()
+        .await
+}
+
+/// One call to the daemon, made on this thread: the D-Bus API is async, this crate's is blocking.
+fn call<T>(conn: &Connection, f: impl AsyncFnOnce(&DaemonProxy<'static>) -> zbus::Result<T>) -> zbus::Result<T> {
+    zbus::block_on(async { f(&proxy(conn).await?).await })
 }
 
 fn session_bus() -> Result<Connection> {
-    Ok(Connection::session()?)
+    Ok(zbus::block_on(Connection::session())?)
 }
 
 fn read_status(conn: &Connection) -> Result<Status> {
@@ -372,16 +375,21 @@ fn read_status(conn: &Connection) -> Result<Status> {
 }
 
 /// Every property of the daemon, one `GetAll`.
-fn read_props(conn: &Connection) -> Result<HashMap<String, OwnedValue>> {
-    let props = zbus::blocking::fdo::PropertiesProxy::builder(conn)
-        .destination(BUS_NAME)?
-        .path(OBJECT_PATH)?
-        .cache_properties(zbus::proxy::CacheProperties::No)
-        .build()?;
-    Ok(props.get_all(zbus::names::InterfaceName::from_static_str_unchecked(INTERFACE))?)
+fn read_props(conn: &Connection) -> Result<HashMap<String, OwnedVariant>> {
+    Ok(zbus::block_on(async {
+        let props = zbus::fdo::PropertiesProxy::builder(conn)
+            .destination(BUS_NAME)
+            .path(OBJECT_PATH)
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await?;
+        props
+            .get_all(zbus::names::InterfaceName::from_static_str_unchecked(INTERFACE))
+            .await
+    })?)
 }
 
-fn status_from(all: &HashMap<String, OwnedValue>) -> Status {
+fn status_from(all: &HashMap<String, OwnedVariant>) -> Status {
     let bool_of = |k: &str| all.get(k).and_then(|v| bool::try_from(v).ok()).unwrap_or(false);
     let str_of = |k: &str| {
         all.get(k)
@@ -419,7 +427,7 @@ pub fn sign_in() -> Result<()> {
 
 /// [`sign_in`] on a given bus connection.
 pub fn sign_in_on(conn: &Connection) -> Result<()> {
-    Ok(proxy(conn)?.sign_in()?)
+    Ok(call(conn, async |d| d.sign_in().await)?)
 }
 
 /// Asks the daemon to open its sign-in window on Find My, where Apple asks
@@ -438,7 +446,7 @@ pub fn authorize_find_my() -> Result<()> {
 
 /// [`authorize_find_my`] on a given bus connection.
 pub fn authorize_find_my_on(conn: &Connection) -> Result<()> {
-    Ok(proxy(conn)?.authorize_find_my()?)
+    Ok(call(conn, async |d| d.authorize_find_my().await)?)
 }
 
 /// Forgets the account and the sign-in window's WebKit profile.
@@ -451,7 +459,7 @@ pub fn sign_out() -> Result<()> {
 
 /// [`sign_out`] on a given bus connection.
 pub fn sign_out_on(conn: &Connection) -> Result<()> {
-    Ok(proxy(conn)?.sign_out()?)
+    Ok(call(conn, async |d| d.sign_out().await)?)
 }
 
 /// The daemon's properties, one D-Bus round trip (starts the daemon if needed).
@@ -525,15 +533,15 @@ pub fn watch_forever(mut f: impl FnMut(Status) -> bool) {
 /// [`watch`] on a given bus connection.
 pub fn watch_on(conn: &Connection) -> Result<Watch> {
     // Subscribe before reading, so no change falls between the two.
-    let events = futures_lite::future::block_on(async {
-        let props = zbus::fdo::PropertiesProxy::builder(conn.inner())
-            .destination(BUS_NAME)?
-            .path(OBJECT_PATH)?
+    let events = zbus::block_on(async {
+        let props = zbus::fdo::PropertiesProxy::builder(conn)
+            .destination(BUS_NAME)
+            .path(OBJECT_PATH)
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
             .await?;
         let changes = props.receive_properties_changed().await?;
-        let dbus = zbus::fdo::DBusProxy::new(conn.inner()).await?;
+        let dbus = zbus::fdo::DBusProxy::new(conn).await?;
         let owners = dbus.receive_name_owner_changed_with_args(&[(0, BUS_NAME)]).await?;
         let owners = owners.map(|signal| match signal.args() {
             Ok(args) if args.new_owner().is_some() => Event::OwnerAppeared,
@@ -572,7 +580,7 @@ struct WatchInner {
     conn: Connection,
     events: Pin<Box<dyn Stream<Item = Event> + Send>>,
     /// The daemon's properties as last heard, and the status they make.
-    props: HashMap<String, OwnedValue>,
+    props: HashMap<String, OwnedVariant>,
     last: Status,
 }
 
@@ -589,7 +597,7 @@ impl Iterator for Watch {
     fn next(&mut self) -> Option<Status> {
         let w = self.inner.as_mut()?;
         loop {
-            match futures_lite::future::block_on(w.events.next())? {
+            match zbus::block_on(w.events.next())? {
                 Event::OwnerAppeared => continue,
                 Event::OwnerGone => match read_props(&w.conn) {
                     Ok(fresh) => w.props = fresh,
@@ -602,7 +610,7 @@ impl Iterator for Watch {
                         continue;
                     }
                     for (name, value) in args.changed_properties() {
-                        if let Ok(value) = OwnedValue::try_from(value) {
+                        if let Ok(value) = OwnedVariant::try_from(value) {
                             w.props.insert(name.to_string(), value);
                         }
                     }
@@ -789,7 +797,7 @@ impl Session {
             return Ok(snap.clone());
         }
         let conn = self.inner.conn.as_ref().expect("a real session has a connection");
-        let (cookie, params, webservices) = proxy(conn)?.session()?;
+        let (cookie, params, webservices) = call(conn, async |d| d.session().await)?;
         // The cookies must belong to the account this Session was made for:
         // after a sign-out and a sign-in as someone else, they would go out
         // with the old dsid. Read after the reply, so a switch in between
@@ -820,20 +828,22 @@ impl Session {
     /// and a sign-in as someone else the daemon merges nothing into their
     /// jar, and this is `SignInRequired` with the snapshot dropped.
     fn merge(&self, conn: &Connection, find_my: bool, set_cookies: &[&str]) -> Result<()> {
-        let daemon = proxy(conn)?;
+        let daemon = zbus::block_on(proxy(conn))?;
         let dsid = self.inner.dsid.as_str();
-        let merged = if find_my {
-            daemon.merge_find_my_cookies_for(dsid, set_cookies)
-        } else {
-            daemon.merge_cookies_for(dsid, set_cookies)
-        };
+        let merged = zbus::block_on(async {
+            if find_my {
+                daemon.merge_find_my_cookies_for(dsid, set_cookies).await
+            } else {
+                daemon.merge_cookies_for(dsid, set_cookies).await
+            }
+        });
         let merged = match merged {
             // A daemon from before the methods that name the account (it
             // merges into whatever account it holds): ask who that is
             // first, which leaves only the moment between the two calls.
             Err(e) if is_unknown_method(&e) => match self.is_the_daemons_account(conn) {
-                Ok(true) if find_my => daemon.merge_find_my_cookies(set_cookies).map_err(Error::from),
-                Ok(true) => daemon.merge_cookies(set_cookies).map_err(Error::from),
+                Ok(true) if find_my => zbus::block_on(daemon.merge_find_my_cookies(set_cookies)).map_err(Error::from),
+                Ok(true) => zbus::block_on(daemon.merge_cookies(set_cookies)).map_err(Error::from),
                 Ok(false) => Err(Error::SignInRequired),
                 Err(e) => Err(e),
             },
@@ -863,7 +873,7 @@ impl Session {
             if let Some(jar) = cached.as_ref() {
                 return Ok(jar.clone());
             }
-            let jar = proxy(conn)?.find_my_session()?;
+            let jar = call(conn, async |d| d.find_my_session().await)?;
             // Read after the reply, as `snapshot` does.
             if self.is_the_daemons_account(conn)? {
                 *cached = Some(jar.clone());
@@ -1076,7 +1086,7 @@ impl Session {
             return Err(Error::FindMyAuthRequired);
         };
         self.forget_find_my();
-        let changed = match proxy(conn)?.find_my_session() {
+        let changed = match call(conn, async |d| d.find_my_session().await) {
             Ok((now, _)) => now != cookie,
             // None held (another client's report is re-authorizing): report.
             Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == ERROR_FIND_MY_AUTH_REQUIRED => false,
@@ -1100,7 +1110,7 @@ impl Session {
     /// mode. Its errors (e.g. `KeyringUnavailable`) are the caller's.
     fn report_find_my_auth_required(&self) -> Result<bool> {
         match &self.inner.conn {
-            Some(conn) => Ok(proxy(conn)?.report_find_my_auth_required()?),
+            Some(conn) => Ok(call(conn, async |d| d.report_find_my_auth_required().await)?),
             None => Ok(false),
         }
     }
@@ -1109,7 +1119,7 @@ impl Session {
     fn report_sign_in_required(&self) -> Result<bool> {
         self.forget_snapshot();
         match &self.inner.conn {
-            Some(conn) => Ok(proxy(conn)?.report_sign_in_required()?),
+            Some(conn) => Ok(call(conn, async |d| d.report_sign_in_required().await)?),
             None => Ok(false),
         }
     }
@@ -1329,10 +1339,7 @@ mod tests {
     }
 
     fn method_error(name: &str, message: Option<&str>) -> zbus::Error {
-        let msg = zbus::message::Message::method_call("/", "M")
-            .unwrap()
-            .build(&())
-            .unwrap();
+        let msg = zbus::message::Message::method_call("/", "M").build(&()).unwrap();
         zbus::Error::MethodError(
             OwnedErrorName::try_from(name).unwrap(),
             message.map(str::to_string),

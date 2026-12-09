@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use icloud_session::{BUS_NAME, ERROR_SIGN_IN_REQUIRED, Error, INTERFACE, OBJECT_PATH, Session, SessionReply};
 use serde_json::{Value, json};
-use zbus::blocking::Connection;
+use zbus::Connection;
 
 const DSID: &str = "12345";
 const DAEMON: &str = env!("CARGO_BIN_EXE_icloud-sessiond");
@@ -410,10 +410,7 @@ exec '{DAEMON}' "$@""#,
     }
 
     fn conn(&self) -> Connection {
-        zbus::blocking::connection::Builder::address(self.address.as_str())
-            .unwrap()
-            .build()
-            .unwrap()
+        zbus::block_on(zbus::connection::Builder::address(self.address.as_str()).build()).unwrap()
     }
 
     fn account_path(&self) -> PathBuf {
@@ -589,11 +586,9 @@ exec '{DAEMON}' "$@""#,
 
     /// SIGKILLs the running daemon and waits until it has left the bus.
     fn kill_daemon(&self, conn: &Connection) {
-        let dbus = zbus::blocking::fdo::DBusProxy::new(conn).unwrap();
-        let owner = dbus.get_name_owner(BUS_NAME.try_into().unwrap()).unwrap();
-        let pid = dbus
-            .get_connection_unix_process_id(BUS_NAME.try_into().unwrap())
-            .unwrap();
+        let dbus = zbus::block_on(zbus::fdo::DBusProxy::new(conn)).unwrap();
+        let owner = zbus::block_on(dbus.get_name_owner(BUS_NAME.try_into().unwrap())).unwrap();
+        let pid = zbus::block_on(dbus.get_connection_unix_process_id(BUS_NAME.try_into().unwrap())).unwrap();
         assert!(
             Command::new("kill")
                 .args(["-9", &pid.to_string()])
@@ -605,16 +600,18 @@ exec '{DAEMON}' "$@""#,
         // call to the name still goes to the dead connection. (A client may
         // have started the next daemon already.)
         wait_until("the daemon to leave the bus", Duration::from_secs(30), || {
-            dbus.get_name_owner(BUS_NAME.try_into().unwrap())
-                .map_or(true, |now| now != owner)
+            zbus::block_on(dbus.get_name_owner(BUS_NAME.try_into().unwrap())).map_or(true, |now| now != owner)
         });
     }
 
     fn daemon_running(&self, conn: &Connection) -> bool {
-        zbus::blocking::fdo::DBusProxy::new(conn)
-            .unwrap()
-            .name_has_owner(BUS_NAME.try_into().unwrap())
-            .unwrap()
+        zbus::block_on(async {
+            zbus::fdo::DBusProxy::new(conn)
+                .await?
+                .name_has_owner(BUS_NAME.try_into().unwrap())
+                .await
+        })
+        .unwrap()
     }
 }
 
@@ -650,8 +647,8 @@ fn machine_error(out: &std::process::Output) -> Value {
     err
 }
 
-fn call<R: serde::de::DeserializeOwned + zbus::zvariant::Type>(conn: &Connection, method: &str) -> zbus::Result<R> {
-    let reply = conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), method, &())?;
+fn call<R: serde::de::DeserializeOwned + zbus::Type>(conn: &Connection, method: &str) -> zbus::Result<R> {
+    let reply = zbus::block_on(conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), method, &()))?;
     reply.body().deserialize()
 }
 
@@ -659,20 +656,19 @@ fn session(conn: &Connection) -> zbus::Result<SessionReply> {
     call(conn, "Session")
 }
 
-fn prop<T: TryFrom<zbus::zvariant::OwnedValue>>(conn: &Connection, name: &str) -> T
+fn prop<T: TryFrom<zbus::OwnedVariant>>(conn: &Connection, name: &str) -> T
 where
     T::Error: std::fmt::Debug,
 {
-    let reply = conn
-        .call_method(
-            Some(BUS_NAME),
-            OBJECT_PATH,
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(INTERFACE, name),
-        )
-        .unwrap();
-    let v: zbus::zvariant::OwnedValue = reply.body().deserialize().unwrap();
+    let reply = zbus::block_on(conn.call_method(
+        Some(BUS_NAME),
+        OBJECT_PATH,
+        Some("org.freedesktop.DBus.Properties"),
+        "Get",
+        &(INTERFACE, name),
+    ))
+    .unwrap();
+    let v: zbus::OwnedVariant = reply.body().deserialize().unwrap();
     T::try_from(v).unwrap()
 }
 
@@ -997,7 +993,7 @@ fn merge_cookies_merges_by_name_and_persists() {
     let conn = env.conn();
     session(&conn).unwrap();
     let expiry = now() + 86400;
-    conn.call_method(
+    zbus::block_on(conn.call_method(
         Some(BUS_NAME),
         OBJECT_PATH,
         Some(INTERFACE),
@@ -1006,7 +1002,7 @@ fn merge_cookies_merges_by_name_and_persists() {
             "X-APPLE-WEBAUTH-TOKEN=merged; Domain=.icloud.com; Path=/; Max-Age=86400; Secure",
             "NEW=1; Path=/",
         ],),
-    )
+    ))
     .unwrap();
     let (cookie, _, _) = session(&conn).unwrap();
     assert_eq!(
@@ -1045,13 +1041,13 @@ fn merges_that_name_another_account_are_refused() {
     watch.window_opened();
     assert!(watch.window_closed().find_my_authorized);
     let merge = |method: &str, dsid: &str, cookie: &str| {
-        conn.call_method(
+        zbus::block_on(conn.call_method(
             Some(BUS_NAME),
             OBJECT_PATH,
             Some(INTERFACE),
             method,
             &(dsid, vec![cookie]),
-        )
+        ))
         .map(drop)
     };
     let refused = |result: zbus::Result<()>| match result {
@@ -1073,13 +1069,13 @@ fn merges_that_name_another_account_are_refused() {
     icloud_session::sign_out_on(&conn).unwrap();
     assert!(refused(merge("MergeCookiesFor", DSID, "LATE=1; Path=/")));
     assert!(refused(merge("MergeFindMyCookiesFor", DSID, "LATE=1; Path=/")));
-    conn.call_method(
+    zbus::block_on(conn.call_method(
         Some(BUS_NAME),
         OBJECT_PATH,
         Some(INTERFACE),
         "MergeCookies",
         &(vec!["LATE=1"],),
-    )
+    ))
     .unwrap();
     assert!(env.account().is_none());
 }
@@ -1119,8 +1115,7 @@ printf 'HOME=/elsewhere\nWAYLAND_DISPLAY=wayland-7\nDISPLAY=:7\nXDG_CURRENT_DESK
         ..Default::default()
     });
     let conn = env.conn();
-    conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), "SignIn", &())
-        .unwrap();
+    zbus::block_on(conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), "SignIn", &())).unwrap();
     wait_until("the window to start", Duration::from_secs(10), || seen.exists());
     let home = env.root().join("home");
     assert_eq!(
@@ -2624,8 +2619,8 @@ fn a_keyring_that_cannot_be_read_holds_back_the_session_until_it_can() {
     assert!(status.signed_in);
     assert_eq!(status.apple_id.as_deref(), Some("someone@example.com"));
     // A client's 421 report gets the same answer, not "signed out".
-    let proxy = zbus::blocking::Proxy::new(&conn, BUS_NAME, OBJECT_PATH, INTERFACE).unwrap();
-    match proxy.call::<_, _, bool>("ReportSignInRequired", &()) {
+    let proxy = zbus::block_on(zbus::Proxy::new(&conn, BUS_NAME, OBJECT_PATH, INTERFACE)).unwrap();
+    match zbus::block_on(proxy.call::<_, _, bool>("ReportSignInRequired", &())) {
         Err(zbus::Error::MethodError(name, _, _)) => {
             assert_eq!(name.as_str(), icloud_session::ERROR_KEYRING_UNAVAILABLE)
         }
@@ -4609,13 +4604,13 @@ fi"#,
             name: "cookie merge",
             act: &|rig| {
                 let cookies = vec!["X-APPLE-WEBAUTH-TOKEN=a-merged; Domain=.icloud.com; Path=/".to_string()];
-                let _ = rig.conn.call_method(
+                let _ = zbus::block_on(rig.conn.call_method(
                     Some(BUS_NAME),
                     OBJECT_PATH,
                     Some(INTERFACE),
                     "MergeCookiesFor",
                     &(DSID, cookies),
-                );
+                ));
             },
             done: &|rig| {
                 wait_until("the merged cookie stored", Duration::from_secs(30), || {
@@ -4645,13 +4640,13 @@ fi"#,
         run(&Change {
             name: "SetPassword",
             act: &|rig| {
-                let _ = rig.conn.call_method(
+                let _ = zbus::block_on(rig.conn.call_method(
                     Some(BUS_NAME),
                     OBJECT_PATH,
                     Some(INTERFACE),
                     "SetPassword",
                     &("hunter2",),
-                );
+                ));
             },
             done: &|rig| {
                 rig.until("the password stored", |s| {
@@ -5080,18 +5075,24 @@ fi"#,
     impl Rig {
         /// The unique bus name of the daemon owning the name now.
         fn owner(&self) -> String {
-            zbus::blocking::fdo::DBusProxy::new(&self.conn)
-                .unwrap()
-                .get_name_owner(BUS_NAME.try_into().unwrap())
-                .unwrap()
-                .to_string()
+            zbus::block_on(async {
+                zbus::fdo::DBusProxy::new(&self.conn)
+                    .await?
+                    .get_name_owner(BUS_NAME.try_into().unwrap())
+                    .await
+            })
+            .unwrap()
+            .to_string()
         }
 
         fn on_bus(&self, unique: &str) -> bool {
-            zbus::blocking::fdo::DBusProxy::new(&self.conn)
-                .unwrap()
-                .name_has_owner(unique.try_into().unwrap())
-                .unwrap()
+            zbus::block_on(async {
+                zbus::fdo::DBusProxy::new(&self.conn)
+                    .await?
+                    .name_has_owner(unique.try_into().unwrap())
+                    .await
+            })
+            .unwrap()
         }
 
         /// Waits until the armed pause is reached; `paused` is its file.
@@ -5143,9 +5144,7 @@ fi"#,
         // The caller that had it by its unique name opens a window there.
         let direct = rig.env.conn();
         fs::write(rig.window.path().join("who"), "b").unwrap();
-        direct
-            .call_method(Some(first.as_str()), OBJECT_PATH, Some(INTERFACE), "SignIn", &())
-            .unwrap();
+        zbus::block_on(direct.call_method(Some(first.as_str()), OBJECT_PATH, Some(INTERFACE), "SignIn", &())).unwrap();
         // The next daemon starts, signed in as A.
         assert_eq!(rig.status().dsid.as_deref(), Some(DSID));
         assert_ne!(rig.owner(), first);
@@ -5166,15 +5165,14 @@ fi"#,
         // stores B.
         let cookies = vec!["X-APPLE-WEBAUTH-TOKEN=a-merged; Domain=.icloud.com; Path=/".to_string()];
         assert!(
-            rig.conn
-                .call_method(
-                    Some(BUS_NAME),
-                    OBJECT_PATH,
-                    Some(INTERFACE),
-                    "MergeCookiesFor",
-                    &(DSID, cookies)
-                )
-                .is_err()
+            zbus::block_on(rig.conn.call_method(
+                Some(BUS_NAME),
+                OBJECT_PATH,
+                Some(INTERFACE),
+                "MergeCookiesFor",
+                &(DSID, cookies)
+            ))
+            .is_err()
         );
         rig.still.store(true, Ordering::SeqCst);
         assert!(call::<bool>(&rig.conn, "ReportSignInRequired").unwrap());
@@ -5215,8 +5213,7 @@ fi"#,
             rig.paused(&paused);
             let direct = rig.env.conn();
             fs::write(rig.window.path().join("who"), "b").unwrap();
-            direct
-                .call_method(Some(first.as_str()), OBJECT_PATH, Some(INTERFACE), "SignIn", &())
+            zbus::block_on(direct.call_method(Some(first.as_str()), OBJECT_PATH, Some(INTERFACE), "SignIn", &()))
                 .unwrap();
             assert_eq!(rig.status().dsid.as_deref(), Some(DSID), "{case}");
             assert_ne!(rig.owner(), first, "{case}");
@@ -5260,15 +5257,14 @@ fi"#,
         rig.paused(&paused);
 
         let direct = rig.env.conn();
-        direct
-            .call_method(
-                Some(first.as_str()),
-                OBJECT_PATH,
-                Some(INTERFACE),
-                "AuthorizeFindMy",
-                &(),
-            )
-            .unwrap();
+        zbus::block_on(direct.call_method(
+            Some(first.as_str()),
+            OBJECT_PATH,
+            Some(INTERFACE),
+            "AuthorizeFindMy",
+            &(),
+        ))
+        .unwrap();
         assert!(!rig.status().find_my_authorized);
         assert_ne!(rig.owner(), first);
         fs::remove_file(&paused).unwrap();
@@ -5293,13 +5289,13 @@ fi"#,
 
     fn merge_on(conn: &Connection, dest: &str, cookie: &str) {
         let cookies = vec![format!("{cookie}; Domain=.icloud.com; Path=/")];
-        conn.call_method(
+        zbus::block_on(conn.call_method(
             Some(dest),
             OBJECT_PATH,
             Some(INTERFACE),
             "MergeCookiesFor",
             &(DSID, cookies),
-        )
+        ))
         .unwrap();
     }
 

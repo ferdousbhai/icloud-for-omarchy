@@ -29,8 +29,8 @@ use std::sync::Mutex;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use zbus::blocking::Connection;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use futures_lite::StreamExt;
+use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 use zeroize::Zeroizing;
 
 const APPLICATION: &str = "icloud-session";
@@ -214,17 +214,20 @@ impl Keyring {
 
 impl Open {
     fn new() -> zbus::Result<Open> {
-        let bus = Connection::session()?;
-        let (_, session): (OwnedValue, OwnedObjectPath) = bus
-            .call_method(
-                Some(BUS_NAME),
-                SERVICE_PATH,
-                Some(SERVICE),
-                "OpenSession",
-                &("plain", Value::from("")),
-            )?
-            .body()
-            .deserialize()?;
+        let (bus, reply) = zbus::block_on(async {
+            let bus = Connection::session().await?;
+            let reply = bus
+                .call_method(
+                    Some(BUS_NAME),
+                    SERVICE_PATH,
+                    Some(SERVICE),
+                    "OpenSession",
+                    &("plain", Variant::from("")),
+                )
+                .await?;
+            Ok::<_, zbus::Error>((bus, reply))
+        })?;
+        let (_, session): (OwnedVariant, OwnedObjectPath) = reply.body().deserialize()?;
         Ok(Open { bus, session })
     }
 
@@ -233,41 +236,47 @@ impl Open {
         path: &str,
         interface: &str,
         method: &str,
-        body: &(impl serde::Serialize + zbus::zvariant::DynamicType),
+        body: &(impl serde::Serialize + zbus::DynamicType),
     ) -> zbus::Result<R>
     where
-        R: for<'d> serde::Deserialize<'d> + zbus::zvariant::Type,
+        R: for<'d> serde::Deserialize<'d> + zbus::Type,
     {
-        self.bus
-            .call_method(Some(BUS_NAME), path, Some(interface), method, body)?
-            .body()
-            .deserialize()
+        zbus::block_on(
+            self.bus
+                .call_method(Some(BUS_NAME), path, Some(interface), method, body),
+        )?
+        .body()
+        .deserialize()
     }
 
     fn locked(&self, path: &str, interface: &str) -> zbus::Result<bool> {
-        let value: OwnedValue = self.call(path, "org.freedesktop.DBus.Properties", "Get", &(interface, "Locked"))?;
-        Ok(bool::try_from(value)?)
+        let value: OwnedVariant = self.call(path, "org.freedesktop.DBus.Properties", "Get", &(interface, "Locked"))?;
+        bool::try_from(value)
     }
 
     /// Runs the prompt at `path` ("/": none) and waits for its `Completed`:
     /// its result, or an error if the user dismissed it.
-    fn prompt(&self, path: &OwnedObjectPath) -> zbus::Result<Option<OwnedValue>> {
+    fn prompt(&self, path: &OwnedObjectPath) -> zbus::Result<Option<OwnedVariant>> {
         if path.as_str() == "/" {
             return Ok(None);
         }
-        let prompt = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy<'_>>::new(&self.bus)
-            .destination(BUS_NAME)?
-            .path(path.as_str())?
-            .interface(PROMPT)?
-            .cache_properties(zbus::proxy::CacheProperties::No)
-            .build()?;
-        // Listening before asking: the answer can come at once.
-        let mut completed = prompt.receive_signal("Completed")?;
-        prompt.call_method("Prompt", &("",))?;
-        let message = completed
-            .next()
-            .ok_or_else(|| failure("the keyring prompt went away"))?;
-        let (dismissed, result): (bool, OwnedValue) = message.body().deserialize()?;
+        let message = zbus::block_on(async {
+            let prompt = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&self.bus)
+                .destination(BUS_NAME)
+                .path(path.as_str())
+                .interface(PROMPT)
+                .cache_properties(zbus::proxy::CacheProperties::No)
+                .build()
+                .await?;
+            // Listening before asking: the answer can come at once.
+            let mut completed = prompt.receive_signal("Completed").await?;
+            prompt.call_method("Prompt", &("",)).await?;
+            completed
+                .next()
+                .await
+                .ok_or_else(|| failure("the keyring prompt went away"))
+        })?;
+        let (dismissed, result): (bool, OwnedVariant) = message.body().deserialize()?;
         if dismissed {
             return Err(failure("the keyring prompt was dismissed"));
         }
@@ -289,7 +298,7 @@ impl Open {
         if path.as_str() != "/" {
             return Ok(path);
         }
-        let properties = HashMap::from([("org.freedesktop.Secret.Collection.Label", Value::from(DEFAULT_LABEL))]);
+        let properties = HashMap::from([("org.freedesktop.Secret.Collection.Label", Variant::from(DEFAULT_LABEL))]);
         let (path, prompt): (OwnedObjectPath, OwnedObjectPath) =
             self.call(SERVICE_PATH, SERVICE, "CreateCollection", &(properties, DEFAULT_ALIAS))?;
         match self.prompt(&prompt)? {
@@ -340,8 +349,8 @@ impl Open {
     fn store(&self, label: String, attributes: HashMap<&str, String>, secret: &str) -> zbus::Result<()> {
         let collection = self.unlocked_default()?;
         let properties = HashMap::from([
-            ("org.freedesktop.Secret.Item.Label", Value::from(label)),
-            ("org.freedesktop.Secret.Item.Attributes", Value::from(attributes)),
+            ("org.freedesktop.Secret.Item.Label", Variant::from(label)),
+            ("org.freedesktop.Secret.Item.Attributes", Variant::from(attributes)),
         ]);
         let value = encode(secret);
         let secret = (&self.session, Vec::<u8>::new(), value.as_slice(), CONTENT_TYPE);
@@ -358,7 +367,7 @@ impl Open {
     fn delete(&self, attributes: &HashMap<&str, String>, keep: &[HashMap<&str, String>]) -> zbus::Result<usize> {
         self.unlocked_default()?;
         let mut n = 0;
-        let collections: OwnedValue = self.call(
+        let collections: OwnedVariant = self.call(
             SERVICE_PATH,
             "org.freedesktop.DBus.Properties",
             "Get",

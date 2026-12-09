@@ -56,7 +56,7 @@ tiny_http = "0.12"
 ureq = "2"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
 
 # Profiles only take effect at the workspace root. These were icloud-photos'
 # and now apply to every crate's release build.

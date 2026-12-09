@@ -19,6 +19,8 @@ icloud-app.workspace = true
 base64.workspace = true
 blocking = "1"
 clap.workspace = true
+# The stream of calls to the daemon, read from a thread of its own.
+futures-lite.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 ureq.workspace = true

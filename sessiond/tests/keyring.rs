@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use icloud_sessiond::secrets::{self, Kind};
 use zbus::object_server::{ObjectServer, SignalEmitter};
-use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 const ROOT: &str = "/org/freedesktop/secrets";
 
@@ -69,13 +69,13 @@ impl Prompt {
             let mut st = self.store.lock().unwrap();
             st.prompts += 1;
             if std::mem::take(&mut st.dismiss) {
-                (true, Value::from(""))
+                (true, Variant::from(""))
             } else {
                 match action {
                     Some(Action::MakeCollection(p)) => {
                         st.collections.get_mut(&p).unwrap().1 = false;
                         st.default = Some(p.clone());
-                        (false, Value::from(path(&p)))
+                        (false, Variant::from(path(&p)))
                     }
                     Some(Action::Unlock(paths)) => {
                         for p in &paths {
@@ -86,9 +86,9 @@ impl Prompt {
                                 i.locked = false;
                             }
                         }
-                        (false, Value::from(paths.iter().map(|p| path(p)).collect::<Vec<_>>()))
+                        (false, Variant::from(paths.iter().map(|p| path(p)).collect::<Vec<_>>()))
                     }
-                    None => (false, Value::from("")),
+                    None => (false, Variant::from("")),
                 }
             }
         };
@@ -97,7 +97,7 @@ impl Prompt {
     }
 
     #[zbus(signal)]
-    async fn completed(emitter: &SignalEmitter<'_>, dismissed: bool, result: Value<'_>) -> zbus::Result<()>;
+    async fn completed(emitter: &SignalEmitter<'_>, dismissed: bool, result: Variant<'_>) -> zbus::Result<()>;
 }
 
 async fn new_prompt(store: &Shared, server: &ObjectServer, action: Action) -> OwnedObjectPath {
@@ -123,14 +123,18 @@ struct Service(Shared);
 
 #[zbus::interface(name = "org.freedesktop.Secret.Service")]
 impl Service {
-    fn open_session(&self, algorithm: String, _input: OwnedValue) -> zbus::fdo::Result<(OwnedValue, OwnedObjectPath)> {
+    fn open_session(
+        &self,
+        algorithm: String,
+        _input: OwnedVariant,
+    ) -> zbus::fdo::Result<(OwnedVariant, OwnedObjectPath)> {
         if algorithm != "plain" {
             return Err(zbus::fdo::Error::NotSupported(algorithm));
         }
         let mut st = self.0.lock().unwrap();
         let p = format!("{ROOT}/session/s{}", st.sessions.len() + 1);
         st.sessions.push(p.clone());
-        Ok((OwnedValue::try_from(Value::from("")).unwrap(), path(&p)))
+        Ok((OwnedVariant::try_from(Variant::from("")).unwrap(), path(&p)))
     }
 
     fn read_alias(&self, name: String) -> OwnedObjectPath {
@@ -143,7 +147,7 @@ impl Service {
 
     async fn create_collection(
         &self,
-        properties: HashMap<String, OwnedValue>,
+        properties: HashMap<String, OwnedVariant>,
         alias: String,
         #[zbus(object_server)] server: &ObjectServer,
     ) -> (OwnedObjectPath, OwnedObjectPath) {
@@ -198,7 +202,7 @@ impl Collection {
 
     async fn create_item(
         &self,
-        properties: HashMap<String, OwnedValue>,
+        properties: HashMap<String, OwnedVariant>,
         secret: (OwnedObjectPath, Vec<u8>, Vec<u8>, String),
         replace: bool,
         #[zbus(object_server)] server: &ObjectServer,
@@ -336,19 +340,15 @@ fn keyring_speaks_the_secret_service() {
             });
         }
     }
-    let mut builder = zbus::blocking::connection::Builder::address(address.as_str())
-        .unwrap()
+    let mut builder = zbus::connection::Builder::address(address.as_str())
         .name("org.freedesktop.secrets")
-        .unwrap()
         .serve_at(ROOT, Service(store.clone()))
-        .unwrap()
-        .serve_at(other.as_str(), Collection(store.clone(), other.clone()))
-        .unwrap();
+        .serve_at(other.as_str(), Collection(store.clone(), other.clone()));
     for n in [1, 2] {
         let p = format!("{other}/o{n}");
-        builder = builder.serve_at(p.clone(), Item(store.clone(), p)).unwrap();
+        builder = builder.serve_at(p.clone(), Item(store.clone(), p));
     }
-    let _service = builder.build().unwrap();
+    let _service = zbus::block_on(builder.build()).unwrap();
     // SAFETY: the only test in this binary; set before any thread reads it.
     unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &address) };
 

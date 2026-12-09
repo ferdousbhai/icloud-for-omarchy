@@ -137,7 +137,7 @@ icloud_session::watch_forever(|status| { /* ... */ true }); // the same, reconne
 | `watch()` | Blocking iterator yielding the new `Status` after each `PropertiesChanged`, and after the daemon dies or restarts (re-read from the new instance). |
 | `watch_forever(f)` | What a sign-in banner wants: calls `f` with the current `Status` on every (re)connect and after each change, until `f` returns false. When the watch ends (the daemon idle-exited or restarted) or cannot start, it reconnects after 2 s, doubling up to 60 s; an outage is reported once on stderr. Returns at once in mock mode. |
 | `sign_in_required_message()` | For a command line reporting `SignInRequired` (which carries no reason): "sign in to iCloud required: {reason}" read from the daemon. |
-| `Session::connect_on(&conn)`, `status_on`, `watch_on`, `sign_in_on`, `authorize_find_my_on`, `sign_out_on` | The same on a given `zbus::blocking::Connection` (tests, tools). |
+| `Session::connect_on(&conn)`, `status_on`, `watch_on`, `sign_in_on`, `authorize_find_my_on`, `sign_out_on` | The same on a given `zbus::Connection` (tests, tools). |
 | `Session::mock(base_url)` | What mock mode gives `Session::connect()`. |
 
 Every `Set-Cookie` Apple sends a request goes back to the daemon through
@@ -171,8 +171,9 @@ with a D-Bus error of its own, e.g. `ERROR_PASSWORD_REJECTED` from
 `SetPassword`, or a failure on its side), `Io`. The enum is
 `#[non_exhaustive]`: match it with a wildcard arm.
 
-Every call is blocking: ureq for HTTP, zbus's blocking API with its own
-small executor thread for D-Bus, no tokio. GTK apps run calls on
+Every call is blocking: ureq for HTTP, and for D-Bus zbus's async API
+run to its end on the calling thread (`zbus::block_on`), the connection
+served between calls on zbus's own helper thread; no tokio. GTK apps run calls on
 `gio::spawn_blocking` or a thread pool. `Session` is cheap to clone and
 safe to share between threads.
 

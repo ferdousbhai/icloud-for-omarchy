@@ -11,10 +11,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use futures_lite::StreamExt;
 use icloud_session::{INTERFACE, OBJECT_PATH, SessionReply, time};
 use serde::Deserialize;
-use zbus::blocking::Connection;
-use zbus::zvariant::Value;
+use zbus::{Connection, Variant};
 
 use crate::apple::{self, ValidateError};
 use crate::cookies::{self, Cookie};
@@ -170,7 +170,7 @@ struct Props {
 
 impl Props {
     /// Each property's D-Bus name and value, in a fixed order.
-    fn values(&self) -> [(&'static str, Value<'_>); 9] {
+    fn values(&self) -> [(&'static str, Variant<'_>); 9] {
         [
             ("SignedIn", self.signed_in.into()),
             ("AppleId", self.apple_id.as_str().into()),
@@ -645,8 +645,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Takes the bus name, never queueing behind another instance: whether
 /// this one now owns it.
 fn take_name(conn: &Connection) -> zbus::Result<bool> {
-    let flags = zbus::fdo::RequestNameFlags::DoNotQueue.into();
-    Ok(conn.request_name_with_flags(icloud_session::BUS_NAME, flags)? == zbus::fdo::RequestNameReply::PrimaryOwner)
+    let flags = zbus::fdo::RequestNameFlags::DO_NOT_QUEUE;
+    let reply = zbus::block_on(conn.request_name_with_flags(icloud_session::BUS_NAME, flags))?;
+    Ok(reply == zbus::fdo::RequestNameReply::PrimaryOwner)
 }
 
 /// Kills a sign-in window and reaps it.
@@ -731,14 +732,18 @@ impl Daemon {
 
     /// Serves on the session bus until idle.
     pub fn run(self: &Arc<Daemon>) -> zbus::Result<()> {
-        let conn = zbus::blocking::connection::Builder::session()?
-            .serve_at(OBJECT_PATH, Service(self.clone()))?
-            .build()?;
+        // The bus is spoken to from plain threads, each call in a `zbus::block_on` of its own; between them the
+        // connection is served on zbus's helper thread.
+        let conn = zbus::block_on(
+            zbus::connection::Builder::session()
+                .serve_at(OBJECT_PATH, Service(self.clone()))
+                .build(),
+        )?;
         let _ = self.conn.set(conn.clone());
 
         // Listen for callers before taking the name: the call that
         // activated us is delivered as soon as we own it.
-        let messages = zbus::blocking::MessageIterator::from(&conn);
+        let messages = zbus::MessageStream::from(&conn);
         let me = self.clone();
         thread::spawn(move || me.track_clients(messages));
         // Look in the keyring before taking the name: the call that
@@ -878,7 +883,7 @@ impl Daemon {
         if *published == now && !all {
             return;
         }
-        let changed: HashMap<&str, Value<'_>> = now
+        let changed: HashMap<&str, Variant<'_>> = now
             .values()
             .into_iter()
             .zip(published.values())
@@ -887,13 +892,13 @@ impl Daemon {
             .collect();
         if let Some(conn) = self.conn() {
             let body = (INTERFACE, changed, Vec::<&str>::new());
-            if let Err(e) = conn.emit_signal(
+            if let Err(e) = zbus::block_on(conn.emit_signal(
                 None::<zbus::names::BusName<'_>>,
                 OBJECT_PATH,
                 "org.freedesktop.DBus.Properties",
                 "PropertiesChanged",
                 &body,
-            ) {
+            )) {
                 eprintln!("icloud-sessiond: PropertiesChanged: {e}");
             }
         }
@@ -2399,9 +2404,9 @@ impl Daemon {
 
     /// Records every caller of our object: the heartbeat runs while one
     /// called recently, and the daemon stays up while one is connected.
-    fn track_clients(&self, messages: zbus::blocking::MessageIterator) {
+    fn track_clients(&self, mut messages: zbus::MessageStream) {
         let own = self.conn().and_then(|c| c.unique_name()).map(|n| n.to_string());
-        for msg in messages {
+        while let Some(msg) = zbus::block_on(messages.next()) {
             let Ok(msg) = msg else { break };
             if msg.message_type() != zbus::message::Type::MethodCall {
                 continue;
@@ -2432,7 +2437,9 @@ impl Daemon {
     fn tick_until_idle(self: &Arc<Daemon>) {
         let tick = (self.cfg.idle.min(self.cfg.validate_max_age) / 4)
             .clamp(Duration::from_millis(50), Duration::from_secs(30));
-        let dbus = self.conn().and_then(|c| zbus::blocking::fdo::DBusProxy::new(c).ok());
+        let dbus = self
+            .conn()
+            .and_then(|c| zbus::block_on(zbus::fdo::DBusProxy::new(c)).ok());
         loop {
             thread::sleep(tick);
             self.follow_disk();
@@ -2449,7 +2456,7 @@ impl Daemon {
                     let Ok(name) = zbus::names::BusName::try_from(name.as_str()) else {
                         return true;
                     };
-                    !dbus.name_has_owner(name).unwrap_or(true)
+                    !zbus::block_on(dbus.name_has_owner(name)).unwrap_or(true)
                 })
                 .collect();
 
@@ -2490,19 +2497,19 @@ impl Daemon {
             return true;
         };
         let decided = Instant::now();
-        if let Err(e) = conn.release_name(icloud_session::BUS_NAME) {
+        if let Err(e) = zbus::block_on(conn.release_name(icloud_session::BUS_NAME)) {
             eprintln!("icloud-sessiond: releasing the bus name: {e}");
         }
         crash::point("release", "name");
         let pings = self.pings_seen.load(Ordering::SeqCst);
         let own = conn.unique_name().map(|n| n.to_string()).unwrap_or_default();
-        match conn.call_method(
+        match zbus::block_on(conn.call_method(
             Some(own.as_str()),
             OBJECT_PATH,
             Some("org.freedesktop.DBus.Peer"),
             "Ping",
             &(),
-        ) {
+        )) {
             Ok(_) => {
                 let start = Instant::now();
                 while self.pings_seen.load(Ordering::SeqCst) == pings && start.elapsed() < FLUSH_WAIT {

@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use zbus::blocking::Connection;
+use zbus::Connection;
 
 use crate::world::{APPLE_ID, DSID};
 
@@ -78,14 +78,13 @@ impl FakeSession {
         let state = Arc::new(State::default());
         state.signed_in.store(true, Ordering::SeqCst);
         *state.dsid.lock().unwrap() = DSID.to_string();
-        let connection = zbus::blocking::connection::Builder::address(address)
-            .unwrap()
-            .name(BUS_NAME)
-            .unwrap()
-            .serve_at(OBJECT_PATH, Service(state.clone()))
-            .unwrap()
-            .build()
-            .expect("the fake icloud-session owns its name on the private bus");
+        let connection = zbus::block_on(
+            zbus::connection::Builder::address(address)
+                .name(BUS_NAME)
+                .serve_at(OBJECT_PATH, Service(state.clone()))
+                .build(),
+        )
+        .expect("the fake icloud-session owns its name on the private bus");
         FakeSession {
             state,
             connection: Some(connection),

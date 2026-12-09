@@ -575,10 +575,13 @@ fn strip_newline(mut s: Secret) -> Secret {
 /// [`Error::Daemon`].
 fn call_daemon<B>(method: &str, body: &B) -> Result<(), Error>
 where
-    B: serde::Serialize + zbus::zvariant::DynamicType,
+    B: serde::Serialize + zbus::DynamicType,
 {
-    let conn = zbus::blocking::Connection::session()?;
-    conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), method, body)?;
+    zbus::block_on(async {
+        let conn = zbus::Connection::session().await?;
+        conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), method, body)
+            .await
+    })?;
     Ok(())
 }
 
