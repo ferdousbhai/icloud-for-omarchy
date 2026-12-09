@@ -22,6 +22,8 @@ futures-lite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+# The provider of ureq's TLS, handed to the daemon and the push channel too.
+rustls.workspace = true
 ureq.workspace = true
 url.workspace = true
 zbus.workspace = true

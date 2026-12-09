@@ -402,13 +402,10 @@ fn tcp(address: &str) -> Result<TcpStream, String> {
     Err(offline(last.unwrap_or_else(|| std::io::Error::other("no address"))))
 }
 
-// rustls 0.23.48 deprecates its ring provider for having no post-quantum key exchange. ureq's TLS is ring's,
-// and this connection takes the same.
-#[allow(deprecated)]
 fn tls(tcp: TcpStream) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let config = rustls::ClientConfig::builder_with_provider(icloud_session::tls_provider())
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .with_root_certificates(roots)
@@ -486,16 +483,21 @@ fn register(
         }
         Endpoint::Mock(base) => {
             let request = wire::register(icloud_session::MOCK_DSID, token, jwt, &signed, &wanted);
-            let mut call = ureq::post(&format!("{base}{REGISTRY_PATH}")).set("Content-Type", "application/protobuf");
+            // As icloud-session's requests: no proxy from the environment.
+            let agent: ureq::Agent = ureq::Agent::config_builder().proxy(None).build().into();
+            let mut call = agent
+                .post(format!("{base}{REGISTRY_PATH}"))
+                .header("Content-Type", "application/protobuf");
             for (name, value) in REGISTRY_HEADERS {
-                call = call.set(name, value);
+                call = call.header(name, value);
             }
-            let response = call.send_bytes(&request).map_err(|e| match e {
-                ureq::Error::Status(status, _) => format!("the push registry answered HTTP {status}"),
+            let response = call.send(&request[..]).map_err(|e| match e {
+                ureq::Error::StatusCode(status) => format!("the push registry answered HTTP {status}"),
                 e => format!("cannot reach the push registry: {e}"),
             })?;
             let mut body = Vec::new();
             response
+                .into_body()
                 .into_reader()
                 .take(1 << 20)
                 .read_to_end(&mut body)

@@ -40,13 +40,18 @@ pub enum ValidateError {
 }
 
 pub fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+    ureq::Agent::config_builder()
         // Well inside a D-Bus caller's own timeout (QtDBus waits 25 s), so a
         // `Session()` while Apple is unreachable still answers in time.
-        .timeout_connect(Duration::from_secs(10))
-        .timeout(Duration::from_secs(20))
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(20)))
         .user_agent(concat!("icloud-sessiond/", env!("CARGO_PKG_VERSION")))
+        .tls_config(icloud_session::tls())
+        // An error status is answered below, and no proxy is taken from the environment.
+        .http_status_as_error(false)
+        .proxy(None)
         .build()
+        .into()
 }
 
 /// A `/validate` body that still wants a 2FA challenge, at the top or in
@@ -81,27 +86,37 @@ pub fn validate(
     }
     let result = agent
         .post(url.as_str())
-        .set("Cookie", cookie)
-        .set("Origin", "https://www.icloud.com")
-        .set("Referer", "https://www.icloud.com/")
-        .set("Accept", "application/json")
-        .send_bytes(&[]);
+        .header("Cookie", cookie)
+        .header("Origin", "https://www.icloud.com")
+        .header("Referer", "https://www.icloud.com/")
+        .header("Accept", "application/json")
+        .send_empty();
     let response = match result {
+        Ok(response) if matches!(response.status().as_u16(), 401 | 421) => return Err(ValidateError::SignedOut),
+        Ok(response) if response.status().as_u16() >= 400 => {
+            return Err(failed(format!(
+                "/validate answered HTTP {}",
+                response.status().as_u16()
+            )));
+        }
         Ok(response) => response,
-        Err(ureq::Error::Status(401 | 421, _)) => return Err(ValidateError::SignedOut),
-        Err(ureq::Error::Status(status, _)) => return Err(failed(format!("/validate answered HTTP {status}"))),
         // The name did not resolve or nothing answered the connect: no
         // network, rather than a slow or broken Apple.
-        Err(ureq::Error::Transport(t))
-            if matches!(t.kind(), ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed) =>
-        {
-            return Err(failed(format!("Apple unreachable, offline? /validate: {t}")));
+        Err(e) if icloud_session::is_offline(&e) => {
+            return Err(failed(format!("Apple unreachable, offline? /validate: {e}")));
         }
         Err(e) => return Err(failed(format!("/validate: {e}"))),
     };
-    let set_cookies: Vec<String> = response.all("set-cookie").into_iter().map(str::to_string).collect();
+    let set_cookies: Vec<String> = response
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(str::to_string)
+        .collect();
     let mut body = Vec::new();
     response
+        .into_body()
         .into_reader()
         .take(8 << 20)
         .read_to_end(&mut body)

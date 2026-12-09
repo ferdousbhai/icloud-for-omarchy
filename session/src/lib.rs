@@ -669,8 +669,11 @@ impl std::fmt::Debug for Session {
     }
 }
 
+/// An answer, its body still to read.
+type HttpResponse = ureq::http::Response<ureq::Body>;
+
 enum Sent {
-    Ok(Box<ureq::Response>),
+    Ok(Box<HttpResponse>),
     Unauthorized {
         status: u16,
         body: String,
@@ -739,18 +742,25 @@ impl Session {
     }
 
     fn new(conn: Option<Connection>, mock_url: Option<String>, apple_id: String, dsid: String) -> Session {
-        let agent = ureq::AgentBuilder::new()
+        let agent = ureq::Agent::config_builder()
             // A connect that takes longer is a network that is down: fail
             // with `Offline` rather than sit for long.
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(Duration::from_secs(120))
-            .timeout_write(Duration::from_secs(120))
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_per_read(Some(Duration::from_secs(120)))
+            .timeout_per_write(Some(Duration::from_secs(120)))
             // Apps download in parallel (thumbnails, attachments): keep an
-            // idle connection per worker rather than ureq's default of one
+            // idle connection per worker rather than ureq's default of three
             // per host, so a burst reuses its TLS connections.
+            .max_idle_connections(100)
             .max_idle_connections_per_host(8)
             .user_agent(concat!("icloud-session/", env!("CARGO_PKG_VERSION")))
-            .build();
+            .tls_config(tls())
+            // An error status is answered here (its body read, a 421 judged), and no proxy is taken from the
+            // environment.
+            .http_status_as_error(false)
+            .proxy(None)
+            .build()
+            .into();
         Session {
             inner: Arc::new(Inner {
                 conn,
@@ -978,7 +988,7 @@ impl Session {
 
     fn request(&self, request: Request<'_>) -> Result<Response> {
         let response = self.send(&request)?;
-        let status = response.status();
+        let status = response.status().as_u16();
         let body = read_limited(response, MAX_BODY, "reading response")?;
         Ok(Response { status, body })
     }
@@ -1009,7 +1019,7 @@ impl Session {
     }
 
     /// A GET for a file: cookies attached, no client params appended.
-    fn send_download(&self, url: &str) -> Result<ureq::Response> {
+    fn send_download(&self, url: &str) -> Result<HttpResponse> {
         self.send(&Request {
             method: "GET",
             url,
@@ -1033,7 +1043,7 @@ impl Session {
                 .create_new(true)
                 .mode(0o644)
                 .open(&tmp)?;
-            let written = io::copy(&mut response.into_reader(), &mut file)
+            let written = io::copy(&mut response.into_body().into_reader(), &mut file)
                 .map_err(|e| Error::Network(format!("download interrupted: {e}")))?;
             file.flush()?;
             if durable {
@@ -1053,7 +1063,7 @@ impl Session {
     /// an icloud.com or service host the daemon confirms with Apple: still
     /// signed in → one retry with the fresh jar; signed out →
     /// `SignInRequired`.
-    fn send(&self, request: &Request<'_>) -> Result<ureq::Response> {
+    fn send(&self, request: &Request<'_>) -> Result<HttpResponse> {
         match self.send_once(request)? {
             Sent::Ok(response) => Ok(*response),
             Sent::FindMyAuth { cookie } => self.find_my_auth_required(request, &cookie),
@@ -1081,7 +1091,7 @@ impl Session {
     /// the stored password. Otherwise, or if the retry also answers 450
     /// (reported too), `FindMyAuthRequired`. Never more than one retry, so
     /// a 450 cannot loop.
-    fn find_my_auth_required(&self, request: &Request<'_>, cookie: &str) -> Result<ureq::Response> {
+    fn find_my_auth_required(&self, request: &Request<'_>, cookie: &str) -> Result<HttpResponse> {
         let Some(conn) = &self.inner.conn else {
             return Err(Error::FindMyAuthRequired);
         };
@@ -1143,34 +1153,44 @@ impl Session {
             None => (&snap.cookie, &snap.params),
         };
         let url = self.prepare(request, params, icloud)?;
-        let mut req = self
-            .inner
-            .agent
-            .request(request.method, &url)
-            .set("Origin", ORIGIN)
-            .set("Referer", REFERER)
-            .set("Accept", request.accept);
+        let mut req = ureq::http::Request::builder()
+            .method(request.method)
+            .uri(&url)
+            .header("Origin", ORIGIN)
+            .header("Referer", REFERER)
+            .header("Accept", request.accept);
         if icloud && !cookie.is_empty() {
-            req = req.set("Cookie", cookie);
+            req = req.header("Cookie", cookie);
         }
         if let Some(content_type) = request.content_type {
-            req = req.set("Content-Type", content_type);
+            req = req.header("Content-Type", content_type);
         }
         for (name, value) in request.headers {
-            req = req.set(name, value);
+            req = req.header(*name, *value);
         }
+        let bad_request = |e: ureq::http::Error| Error::Network(format!("bad request to {url}: {e}"));
+        let agent = &self.inner.agent;
         let result = match request.body {
-            Body::None => req.call(),
-            Body::Bytes(body) => req.send_bytes(body),
+            Body::None => agent.run(req.body(()).map_err(bad_request)?),
+            Body::Bytes(body) => agent.run(req.body(body).map_err(bad_request)?),
             Body::File(path) => {
-                let file = fs::File::open(path)?;
+                let mut file = fs::File::open(path)?;
                 let len = file.metadata()?.len();
-                req.set("Content-Length", &len.to_string()).send(file)
+                let req = req
+                    .header("Content-Length", len)
+                    .body(ureq::SendBody::from_reader(&mut file));
+                agent.run(req.map_err(bad_request)?)
             }
         };
+        let status = |r: &HttpResponse| r.status().as_u16();
         match result {
-            Ok(response) => {
-                let set_cookies: Vec<&str> = response.all("set-cookie");
+            Ok(response) if status(&response) < 400 => {
+                let set_cookies: Vec<&str> = response
+                    .headers()
+                    .get_all("set-cookie")
+                    .iter()
+                    .filter_map(|v| v.to_str().ok())
+                    .collect();
                 if icloud
                     && !set_cookies.is_empty()
                     && let Some(conn) = &self.inner.conn
@@ -1186,26 +1206,26 @@ impl Session {
             }
             // Find My wants the password again (pyicloud's
             // FIND_MY_REAUTH_REQUIRED, empty body), or ended its session.
-            Err(ureq::Error::Status(450 | 401 | 421, _)) if find_my.is_some() => {
+            Ok(response) if matches!(status(&response), 450 | 401 | 421) && find_my.is_some() => {
                 // A refused jar is never reused: the daemon decides what next.
                 self.forget_find_my();
                 Ok(Sent::FindMyAuth { cookie: cookie.clone() })
             }
             // Only the session's own hosts judge the session; a content
             // host's 401 (an expired signed URL) is a plain HTTP error.
-            Err(ureq::Error::Status(status @ (401 | 421), response)) if icloud => Ok(Sent::Unauthorized {
-                status,
+            Ok(response) if matches!(status(&response), 401 | 421) && icloud => Ok(Sent::Unauthorized {
+                status: status(&response),
                 body: read_body_lossy(response),
             }),
             // Mock mode, where Find My shares the (empty) main jar.
-            Err(ureq::Error::Status(450, _)) if icloud && self.inner.conn.is_none() => {
+            Ok(response) if status(&response) == 450 && icloud && self.inner.conn.is_none() => {
                 Ok(Sent::FindMyAuth { cookie: cookie.clone() })
             }
-            Err(ureq::Error::Status(status, response)) => Err(Error::Http {
-                status,
+            Ok(response) => Err(Error::Http {
+                status: status(&response),
                 body: read_body_lossy(response),
             }),
-            Err(ureq::Error::Transport(t)) if is_offline(&t) => Err(Error::Offline(t.to_string())),
+            Err(e) if is_offline(&e) => Err(Error::Offline(e.to_string())),
             Err(e) => Err(Error::Network(e.to_string())),
         }
     }
@@ -1248,8 +1268,32 @@ impl Session {
 
 /// The name did not resolve or nothing answered the connect: no network,
 /// rather than a slow or broken server.
-fn is_offline(t: &ureq::Transport) -> bool {
-    matches!(t.kind(), ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed)
+pub fn is_offline(e: &ureq::Error) -> bool {
+    use std::io::ErrorKind::{AddrNotAvailable, ConnectionRefused, HostUnreachable, NetworkDown, NetworkUnreachable};
+    match e {
+        ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect) => true,
+        ureq::Error::Io(e) => matches!(
+            e.kind(),
+            ConnectionRefused | HostUnreachable | NetworkUnreachable | NetworkDown | AddrNotAvailable
+        ),
+        _ => false,
+    }
+}
+
+/// rustls on ring, with Mozilla's roots: the TLS of every request here, of the daemon's to Apple (`apple.rs`) and of
+/// the apps' push channel. rustls 0.23.48 deprecates its ring provider, which has no post-quantum key exchange.
+#[allow(deprecated)]
+pub fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// ureq's TLS on [`tls_provider`].
+pub fn tls() -> ureq::tls::TlsConfig {
+    ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(tls_provider())
+        .build()
 }
 
 /// Whether `url`'s host domain-matches `.icloud.com` or is one of the
@@ -1298,9 +1342,10 @@ fn temp_sibling(path: &Path) -> PathBuf {
 
 /// A body of at most `limit` bytes, counted after ureq has ungzipped it: a
 /// longer one is a `BadResponse`, never read on.
-fn read_limited(response: ureq::Response, limit: u64, interrupted: &str) -> Result<Vec<u8>> {
+fn read_limited(response: HttpResponse, limit: u64, interrupted: &str) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     response
+        .into_body()
         .into_reader()
         .take(limit + 1)
         .read_to_end(&mut body)
@@ -1313,9 +1358,13 @@ fn read_limited(response: ureq::Response, limit: u64, interrupted: &str) -> Resu
 
 /// Up to 64 KiB of an error body as text. Bytes, not `read_to_string`,
 /// which drops everything on invalid UTF-8, as a cut inside a character is.
-fn read_body_lossy(response: ureq::Response) -> String {
+fn read_body_lossy(response: HttpResponse) -> String {
     let mut body = Vec::new();
-    let _ = response.into_reader().take(64 * 1024).read_to_end(&mut body);
+    let _ = response
+        .into_body()
+        .into_reader()
+        .take(64 * 1024)
+        .read_to_end(&mut body);
     String::from_utf8_lossy(&body).into_owned()
 }
 
@@ -1328,7 +1377,10 @@ mod tests {
     fn an_error_body_cut_inside_a_character_keeps_its_text() {
         // The 64 KiB cut falls in the middle of the two-byte "é".
         let text = format!("{}é tail", "a".repeat(64 * 1024 - 1));
-        let response = ureq::Response::new(500, "Internal Server Error", &text).unwrap();
+        let response = ureq::http::Response::builder()
+            .status(500)
+            .body(ureq::Body::builder().data(text))
+            .unwrap();
         let body = read_body_lossy(response);
         assert_eq!(body.len(), 64 * 1024 - 1 + '\u{FFFD}'.len_utf8());
         assert!(
