@@ -1300,6 +1300,7 @@ dependencies = [
  "icloud-app",
  "icloud-app-ui",
  "icloud-session",
+ "jiff",
  "jpeg-encoder",
  "libc",
  "omui",

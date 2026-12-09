@@ -47,7 +47,9 @@ uuid.workspace = true
 # renameat2(RENAME_NOREPLACE): originals never replace a file on disk.
 # (Already in the tree, through tempfile.)
 rustix = { workspace = true, features = ["fs"] }
-# localtime_r: the UTC offset an upload reports, without GLib.
+# The local zone's name and offset an upload reports, without GLib.
+jiff.workspace = true
+# getuid(2), and prctl(2) for the crashes the tests ask for.
 libc.workspace = true
 
 [dev-dependencies]
