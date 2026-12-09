@@ -111,6 +111,12 @@ start_stand_in() {
 }
 
 # One script: a fresh scratch home, display and stand-in, the app driven to its end, and all of it stopped again.
+# WebKit, which draws Mail's messages, runs its web process in a bubblewrap sandbox, and aborts where user namespaces
+# are not handed out (a container, as CI's). The scripts show only the stand-in's own mail, so there they run it
+# without that sandbox; the app itself never does.
+webkit=()
+bwrap --unshare-user --ro-bind / / true 2>/dev/null || webkit=(WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1)
+
 run() {
   local app=$1 script=$2 display port status=0 args=()
   [[ ! -f ${script%.jsonl}.args ]] || mapfile -t args < "${script%.jsonl}.args"
@@ -135,7 +141,7 @@ run() {
   # In the background and waited for, so that a signal runs the trap; `timeout` stops the app with it.
   (cd "$shots" && exec env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u GTK_THEME \
     HOME="$root/home" XDG_CONFIG_HOME="$root/config" XDG_STATE_HOME="$root/state" XDG_DATA_HOME="$root/data" \
-    XDG_CACHE_HOME="$root/cache" XDG_RUNTIME_DIR="$root/runtime" LC_ALL=C.UTF-8 TZ=UTC "${stand_in[@]}" \
+    XDG_CACHE_HOME="$root/cache" XDG_RUNTIME_DIR="$root/runtime" LC_ALL=C.UTF-8 TZ=UTC "${stand_in[@]}" "${webkit[@]}" \
     GDK_BACKEND=broadway BROADWAY_DISPLAY=":$display" OMUI_QA=1 OMUI_QA_INPUT="127.0.0.1:$port" OMUI_QA_FD=3 \
     timeout "${QA_TIMEOUT:-120}" "$target/debug/icloud-$app-app" "${args[@]}" < "$script" 3> "$root/answers" > "$root/app.log" 2>&1) &
   app_pid=$!
