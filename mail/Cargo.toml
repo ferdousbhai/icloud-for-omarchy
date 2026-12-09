@@ -36,7 +36,7 @@ clap.workspace = true
 # Times as this computer's zone shows them, and a draft's date.
 jiff.workspace = true
 # A message's header block: Message-ID, References, In-Reply-To, Reply-To.
-mail-parser = { version = "0.11", default-features = false, features = ["full_encoding"] }
+mail-parser = { version = "1", default-features = false, features = ["full_encoding"] }
 serde.workspace = true
 serde_json.workspace = true
 # A file on its way to a draft is posted from a private temporary file.

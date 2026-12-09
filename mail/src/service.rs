@@ -180,11 +180,10 @@ fn text_html(text: &str) -> String {
 
 /// A message's References, each in angle brackets.
 fn references(header: &mail_parser::Message) -> Vec<String> {
-    match header.references() {
-        mail_parser::HeaderValue::Text(t) => vec![format!("<{t}>")],
-        mail_parser::HeaderValue::TextList(l) => l.iter().map(|t| format!("<{t}>")).collect(),
-        _ => Vec::new(),
-    }
+    header
+        .references()
+        .map(|l| l.iter().map(|t| format!("<{t}>")).collect())
+        .unwrap_or_default()
 }
 
 fn str_of(v: &Value) -> String {
@@ -847,11 +846,7 @@ impl Mail {
         let (long_header, text, html, attachments) = self.body_and_files(&m)?;
         let header = mail_parser::MessageParser::default().parse_headers(long_header.as_bytes());
         let threading = header.as_ref().and_then(|h| {
-            let in_reply_to = match h.in_reply_to() {
-                mail_parser::HeaderValue::Text(t) => format!("<{t}>"),
-                mail_parser::HeaderValue::TextList(l) => format!("<{}>", l.first()?),
-                _ => return None,
-            };
+            let in_reply_to = format!("<{}>", h.in_reply_to()?.first()?);
             Some((in_reply_to, references(h).join(" ")))
         });
         let (inline, files): (Vec<_>, Vec<_>) = attachments.into_iter().partition(|a| a.inline);
@@ -1173,11 +1168,11 @@ impl Mail {
                 .as_ref()
                 .and_then(|h| h.reply_to())
                 .map(|a| {
-                    a.iter()
+                    a.mailboxes()
                         .filter_map(|x| {
                             Some(Address {
-                                name: x.name.as_deref().map(str::to_string),
-                                email: x.address.as_deref()?.to_string(),
+                                name: x.name().map(str::to_string),
+                                email: x.address()?.to_string(),
                             })
                         })
                         .collect()
