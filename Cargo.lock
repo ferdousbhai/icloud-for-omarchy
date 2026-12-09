@@ -1154,7 +1154,7 @@ dependencies = [
 
 [[package]]
 name = "icloud"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "base64",
  "chrono",
@@ -1183,7 +1183,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-app"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "base64",
  "clap",
@@ -1202,7 +1202,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-app-ui"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "async-channel",
  "gtk4",
@@ -1213,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-calendar"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1234,7 +1234,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-contacts"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "clap",
  "gtk4",
@@ -1253,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-drive"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "clap",
  "icloud-app",
@@ -1269,7 +1269,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-findmy"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "clap",
  "gtk4",
@@ -1288,7 +1288,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-mail"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "ammonia",
  "base64",
@@ -1311,7 +1311,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-notes"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "async-channel",
  "cairo-rs",
@@ -1334,7 +1334,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-notes-sync"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "base64",
  "clap",
@@ -1357,7 +1357,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-photos"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "async-channel",
  "base64",
@@ -1381,7 +1381,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-reminders"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "base64",
  "clap",
@@ -1402,7 +1402,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-session"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "clap",
  "flate2",
@@ -1419,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-sessiond"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "base64",
  "blocking",
