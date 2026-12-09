@@ -1,10 +1,10 @@
 //! What the windows of the iCloud GTK apps share (Photos, Notes, Find My,
-//! Reminders, and Cloud Contacts by git): the application each window runs
-//! in, under the app's one short name ([`application`], [`name_window`]),
+//! Reminders, Contacts, Calendar and Mail): the application each window runs
+//! in, under the app's one short name ([`application`]),
 //! the strings of this crate in every language ([`register_catalogs`],
 //! [`catalog_check`]), and the sign-in banner ([`SignInBanner`]), drawn by
-//! [omui](https://github.com/ferdousbhai/omui), whose `main`, `application`
-//! and `background` the apps' windows use. Internal: it builds no binary and
+//! [omui](https://github.com/ferdousbhai/omui), whose `application` and
+//! `background` the apps' windows use. Internal: it builds no binary and
 //! ships in no package of its own.
 //!
 //! This is the GTK half of `icloud-app` (`app/`), and a crate of its own
@@ -18,8 +18,6 @@
 mod banner;
 
 use std::path::Path;
-
-use gtk::prelude::*;
 
 pub use banner::{SignInBanner, sign_in_ask};
 
@@ -53,16 +51,6 @@ pub fn application(
     // omui gives every window added to the application `name` as its
     // Wayland app id, on every map, and makes it the program's name.
     omui::application(id, name, title, app_css, open)
-}
-
-/// Gives `window`, one the app keeps outside its application, the app's
-/// short name as its Wayland app id: `omui::name_window`, which names it by
-/// the program's name, the `name` [`application`] set. A window of the
-/// application needs no call; omui names those as they join it. `name` is
-/// kept so that apps calling this still build, and must be that same name.
-pub fn name_window(window: &impl IsA<gtk::Window>, name: &'static str) {
-    debug_assert_eq!(gtk::glib::prgname().as_deref(), Some(name));
-    omui::name_window(window);
 }
 
 /// The catalog test of an app whose crate is at `manifest_dir` (its

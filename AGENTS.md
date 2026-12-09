@@ -70,11 +70,11 @@ Cargo workspace (`Cargo.toml`):
   `cli/tests/*.rs` share (`testing.rs`, and `fake_push.rs`, a stand-in for the push channel, feature `testing`,
   dev-dependencies only). `app/ui/` —
   `icloud-app-ui`, the GTK half: `application`, omui's with the app's catalogs and app/ui's registered (omui
-  gives every window the app's short name as its Wayland app id; `name_window` is `omui::name_window`, kept for
-  callers), the catalog test (`catalog_check`), the sign-in banner (`banner.rs`, with Find
+  gives every window the app's short name as its Wayland app id), the catalog test (`catalog_check`), the sign-in
+  banner (`banner.rs`, with Find
   My's password ask, translated, its strings in `app/ui/src/i18n/en.json`), and feature `qa`, which turns on
   omui's scripted QA (whose `language`, `close` and `picker` commands the scripts use); drawn by
-  [omui](https://github.com/ferdousbhai/omui), whose `main`, `background` and `hold` the windows take. Both are internal: no binary, in
+  [omui](https://github.com/ferdousbhai/omui), whose `background` and `hold` the windows take. Both are internal: no binary, in
   no package. Put here what two or more of the apps would otherwise copy. Not here: anything
   every iCloud tool shares, GTK app or not (that is `icloud-session`, whose API is frozen), what
   one app alone needs (it stays in that app), and any GTK in `icloud-app` itself, not even
