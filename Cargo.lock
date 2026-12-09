@@ -226,6 +226,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
+name = "base64"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1093,7 +1099,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 name = "icloud"
 version = "0.18.1"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "clap",
  "icloud-app",
  "icloud-calendar",
@@ -1121,7 +1127,7 @@ dependencies = [
 name = "icloud-app"
 version = "0.18.1"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "clap",
  "icloud-session",
  "ring",
@@ -1223,7 +1229,7 @@ name = "icloud-mail"
 version = "0.18.1"
 dependencies = [
  "ammonia",
- "base64",
+ "base64 0.23.1",
  "clap",
  "gtk4",
  "icloud-app",
@@ -1268,7 +1274,7 @@ dependencies = [
 name = "icloud-notes-sync"
 version = "0.18.1"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "clap",
  "flate2",
  "icloud-app",
@@ -1292,7 +1298,7 @@ name = "icloud-photos"
 version = "0.18.1"
 dependencies = [
  "async-channel",
- "base64",
+ "base64 0.23.1",
  "clap",
  "gtk4",
  "icloud-app",
@@ -1316,7 +1322,7 @@ dependencies = [
 name = "icloud-reminders"
 version = "0.18.1"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "clap",
  "flate2",
  "gtk4",
@@ -1354,7 +1360,7 @@ dependencies = [
 name = "icloud-sessiond"
 version = "0.18.1"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "blocking",
  "clap",
  "icloud-app",
@@ -2706,7 +2712,7 @@ version = "2.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02d1a66277ed75f640d608235660df48c8e3c19f3b4edb6a263315626cc3c01d"
 dependencies = [
- "base64",
+ "base64 0.22.1",
  "flate2",
  "log",
  "once_cell",

@@ -35,7 +35,7 @@ icloud-app-ui = { path = "app/ui" }
 # (Photos, Find My and Reminders). None of them loads libadwaita.
 omui = { git = "https://github.com/ferdousbhai/omui", rev = "54aaf9cde3ef1d77dc2e959d1c3c09acdb77fd37" } # v0.6.3
 async-channel = "2"
-base64 = "0.22"
+base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 futures-lite = "2"
