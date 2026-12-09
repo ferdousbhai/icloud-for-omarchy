@@ -645,7 +645,7 @@ pub fn serve_with(listener: TcpListener, state: Arc<State>) -> std::io::Result<(
     Ok(())
 }
 
-#[allow(dead_code)] // tests/cli.rs includes this file.
+#[allow(dead_code)] // cli/tests/reminders.rs and reminders_folder_model.rs include this file.
 fn main() -> std::io::Result<()> {
     let addr = std::env::args().nth(1).unwrap_or_else(|| "127.0.0.1:8765".into());
     let listener = TcpListener::bind(&addr)?;

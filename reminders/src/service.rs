@@ -782,7 +782,7 @@ fn saved_list(id: &str, records: &[Record]) -> Result<Option<List>> {
 
 /// `ICLOUD_REMINDERS_UUID_ORDER=up|down` (debug builds only) makes each new
 /// UUID sort after (`up`) or before (`down`) every one made earlier, also by
-/// another process: `tests/folder_model.rs` runs each case both ways, so an
+/// another process: `cli/tests/reminders_folder_model.rs` runs each case both ways, so an
 /// outcome that hangs on which of two reminders has the lower ID shows. A
 /// release build has no hook.
 pub const UUID_ORDER: &str = "ICLOUD_REMINDERS_UUID_ORDER";

@@ -1,4 +1,4 @@
-//! A fake of iCloud Mail's web services, as icloud.com's Mail app is answered: what `tests/cli.rs` runs the built
+//! A fake of iCloud Mail's web services, as icloud.com's Mail app is answered: what `cli/tests/mail.rs` runs the built
 //! command against, through icloud-session's mock mode. From cloud-mail v0.9.0 `crates/cloudmail/tests/support/mod.rs`
 //! (its iCloud Mail part). Every name and address in it is made up.
 

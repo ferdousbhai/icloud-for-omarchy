@@ -1,4 +1,4 @@
-//! What the apps' command-line tests share (`<app>/tests/cli.rs`): running
+//! What the apps' command-line tests share (`cli/tests/<app>.rs`): running
 //! the built binary against the app's fake server through icloud-session's
 //! mock mode, reading what it printed, and the checks every app repeats
 //! (the command line links no GTK).

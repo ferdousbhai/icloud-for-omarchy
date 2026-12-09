@@ -309,9 +309,9 @@ the window closed while a write is on its way (the fake answers a `Slow …`
 reminder late), which `close.after` checks reached the cache before the
 app ended by itself.
 
-`tests/cli.rs` runs the built command line against the fake: `sync`, the
+`cli/tests/reminders.rs` runs the built command line against the fake: `sync`, the
 folder's files, and notifications (a stand-in `omarchy-notification-send`
-records them). `tests/folder_model.rs` runs seeded random edits to the
+records them). `cli/tests/reminders_folder_model.rs` runs seeded random edits to the
 folder's files and to iCloud, list files made, renamed, removed (one, two
 at once, the whole folder, a shared list's) or away for a moment,
 Syncthing conflict copies, runs killed

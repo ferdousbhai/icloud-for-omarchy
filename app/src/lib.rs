@@ -23,7 +23,8 @@
 //!   channel.
 //!
 //! No GTK here, not even behind a feature: the command lines link this
-//! crate and must not load the toolkit (each app's `tests/cli.rs` checks),
+//! crate and must not load the toolkit (`cli/tests/links.rs` and each app's
+//! `cli/tests/<app>.rs` check),
 //! and a debug build shares generic code between the modules of one crate.
 //! What the windows share (the sign-in banner, `background`, the `*-app`
 //! binaries' main) is the sibling crate `icloud-app-ui` (`ui/`), which only

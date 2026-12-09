@@ -107,7 +107,7 @@ impl State {
     }
 
     /// Deletes a card, as another device would.
-    #[allow(dead_code)] // tests/model.rs
+    #[allow(dead_code)] // cli/tests/contacts_model.rs
     pub fn remove(&self, id: &str) {
         let mut b = self.book.lock().unwrap();
         b.seq += 1;
@@ -131,12 +131,12 @@ impl State {
     }
 
     /// The requests after the first `n`.
-    #[allow(dead_code)] // tests/model.rs
+    #[allow(dead_code)] // cli/tests/contacts_model.rs
     pub fn requests_since(&self, n: usize) -> Vec<Value> {
         self.requests.lock().unwrap().get(n..).unwrap_or_default().to_vec()
     }
 
-    #[allow(dead_code)] // tests/model.rs
+    #[allow(dead_code)] // cli/tests/contacts_model.rs
     pub fn request_count(&self) -> usize {
         self.requests.lock().unwrap().len()
     }
@@ -308,7 +308,7 @@ pub fn serve_with(listener: TcpListener, state: Arc<State>) -> std::io::Result<(
     Ok(())
 }
 
-#[allow(dead_code)] // tests/cli.rs includes this file.
+#[allow(dead_code)] // cli/tests/contacts.rs and contacts_model.rs include this file.
 fn main() -> std::io::Result<()> {
     let addr = std::env::args().nth(1).unwrap_or_else(|| "127.0.0.1:8765".into());
     let listener = TcpListener::bind(&addr)?;

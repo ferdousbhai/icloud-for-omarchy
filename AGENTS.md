@@ -139,7 +139,7 @@ Cargo workspace (`Cargo.toml`):
     `Change`s applied to a copy), `service.rs` (fetch, writes, the 412 and 420 retries), `store.rs` (the one thing
     kept: `cache.json` under `~/.local/share/icloud-contacts`, which the writes' tokens and `--cached` need),
     `vcard.rs` (`export`), `draft.rs` (the edit dialog's fields and checks, GTK-free), `cli.rs`.
-    `examples/fake_contacts.rs` is the fake; `tests/model.rs` is the random-edit suite (`--deep`). The window is
+    `examples/fake_contacts.rs` is the fake; `cli/tests/contacts_model.rs` is the random-edit suite (`--deep`). The window is
     `icloud-contacts-app` (`src/bin/app/`, behind the default `ui` feature, which `icloud` turns off), built like
     Reminders' (`open [ID]`, `app.show-contact`, `dev/qa/`, `tests/window.rs`), packaged as `icloud-contacts`; it
     calls the library in process (`Service`, `Cache`, `vcard`), never `icloud`. It is Cloud Contacts 0.5.5's window

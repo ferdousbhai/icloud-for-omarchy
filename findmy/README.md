@@ -165,7 +165,7 @@ once its window is closed, at once with nothing on its way (`idle.jsonl`)
 and only after Apple has answered a Lost Mode that was (`close.jsonl`: the
 fake answers the phone number `+1 555 0199` two seconds late).
 
-`tests/cli.rs` runs the built binary this way for every command.
+`cli/tests/findmy.rs` runs the built binary this way for every command.
 
 ### Tests
 

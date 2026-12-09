@@ -52,7 +52,7 @@
 //! `ICLOUD_REMINDERS_MODEL_STEPS=<n>`.
 
 #[path = "../../reminders/examples/fake_reminders.rs"]
-#[allow(dead_code)] // what tests/cli.rs alone uses
+#[allow(dead_code)] // what cli/tests/reminders.rs alone uses
 mod fake;
 
 use std::collections::{BTreeMap, BTreeSet};

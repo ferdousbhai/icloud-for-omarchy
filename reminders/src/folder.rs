@@ -176,7 +176,7 @@ use crate::store::Cache;
 /// `ICLOUD_REMINDERS_CRASH_AT=<point>[:<n>]` (debug builds only) ends the
 /// process the `n`th time (default the first) a folder run reaches
 /// `<point>`, as a kill would: the points sit between each write and what
-/// records it (`tests/folder_model.rs`). A release build has no hook.
+/// records it (`cli/tests/reminders_folder_model.rs`). A release build has no hook.
 pub const CRASH_AT: &str = "ICLOUD_REMINDERS_CRASH_AT";
 
 /// Every point [`CRASH_AT`] can name.

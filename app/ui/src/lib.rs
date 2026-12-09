@@ -9,8 +9,8 @@
 //!
 //! This is the GTK half of `icloud-app` (`app/`), and a crate of its own
 //! rather than a feature of that one for a reason: the apps' command lines
-//! link `icloud-app` and must not load GTK (each app's `tests/cli.rs`
-//! checks). A debug build shares generic code between the modules of one
+//! link `icloud-app` and must not load GTK (`cli/tests/links.rs` and each
+//! app's `cli/tests/<app>.rs` check). A debug build shares generic code between the modules of one
 //! crate, so GTK code anywhere in a crate a command line links ends up in
 //! that command line. Only the `*-app` binaries may use this crate; nothing
 //! an app's library uses belongs here.
