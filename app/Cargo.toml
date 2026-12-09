@@ -31,9 +31,9 @@ uuid.workspace = true
 base64.workspace = true
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 ureq.workspace = true
-webpki-roots = "0.26"
+webpki-roots = "1"
 
 [dev-dependencies]
 tempfile.workspace = true
