@@ -120,7 +120,6 @@ NOTICE                                                  => nothing
 docs/screenshots/tour.webp                              => nothing
 preview.png                                             => nothing
 .agents/skills/faster-ci/SKILL.md                       => nothing
-.claude/skills/faster-ci                                => nothing
 .gitignore                                              => nothing
 .git-blame-ignore-revs                                  => nothing
 .github/FUNDING.yml                                     => nothing

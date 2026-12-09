@@ -93,8 +93,7 @@ tests/check_changed_test.py               everything
 
 # Checked by what always runs, or by nothing bin/check has: prose, pictures, the shared support's record and its
 # checker (bin/check-shared-support, tests/test_shared_support.py), and agent skills kept for working here
-# (.agents/skills, with Claude Code's links to them in .claude/skills), which nothing builds, ships or tests: the
-# skill the command installs is docs/skills/, above.
+# (.agents/skills), which nothing builds, ships or tests: the skill the command installs is docs/skills/, above.
 AGENTS.md                                 nothing
 SHARED_SUPPORT.md                         nothing
 LICENSE                                   nothing
@@ -102,7 +101,6 @@ NOTICE                                    nothing
 docs/*                                    nothing
 preview.png                               nothing     # the plugin marketplace's picture of the bar widget
 .agents/*                                 nothing
-.claude/*                                 nothing
 .gitignore                                nothing
 .git-blame-ignore-revs                    nothing
 .github/FUNDING.yml                       nothing
