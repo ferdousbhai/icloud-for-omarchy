@@ -45,5 +45,4 @@ icloud-app-ui = { workspace = true, optional = true }
 
 [dev-dependencies]
 icloud-app = { workspace = true, features = ["testing"] }
-tempfile.workspace = true
 tiny_http.workspace = true
