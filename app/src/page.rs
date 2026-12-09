@@ -82,12 +82,18 @@ impl Paging {
 
     /// The page of `items` (the whole list, in order) this asks for, `limit` a page.
     pub fn page<T>(&self, items: Vec<T>, limit: usize) -> Result<Page<T>, CliError> {
+        let total = items.len();
+        self.page_of_first(items, total, limit)
+    }
+
+    /// [`Paging::page`] of a list of `total` items given only the first of them, in order: at least
+    /// [`Paging::want`] (or all there are). For a source too large to hold whole.
+    pub fn page_of_first<T>(&self, first: Vec<T>, total: usize, limit: usize) -> Result<Page<T>, CliError> {
         let start = self.offset()?;
         let size = self.size(limit);
-        let total = items.len();
         let end = start.saturating_add(size).min(total);
-        let next = (end < total).then(|| format!("o{end}"));
-        let items = items.into_iter().skip(start).take(size).collect();
+        let next = (end < total).then(|| offset_token(end));
+        let items = first.into_iter().skip(start).take(size).collect();
         Ok(Page { items, next, total })
     }
 

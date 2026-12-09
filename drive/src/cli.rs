@@ -368,6 +368,8 @@ fn shown_failure(e: shown::Error) -> CliError {
     match e {
         shown::Error::Io(e) => failure(&engine::Error::Io(e)),
         shown::Error::Db(e) => failure(&engine::Error::Db(e)),
+        e @ shown::Error::TooMany(_) => CliError::new("too_many_items", EXIT_ERROR, format!("the folder holds {e}"))
+            .hint("list a folder within it, or without --recursive"),
     }
 }
 
@@ -403,14 +405,20 @@ fn list(
     let folder = folder.map(item_path).transpose()?.unwrap_or_default();
     folder_there(paths)?;
     let state = state_there(paths)?;
-    let items = shown::list(&paths.folder, state.as_ref(), &paths.top, &folder, recursive)
-        .map_err(shown_failure)?
-        .ok_or_else(|| not_found(format!("no folder {folder} in iCloud Drive")))?;
-    let kept: Vec<&Shown> = items
-        .iter()
-        .filter(|item| query.is_none_or(|words| shown::named(item.name(), words)))
-        .collect();
-    let page = paging.page(kept, limit)?;
+    // Only what the page needs is kept: its items and those before it.
+    let wanted = |item: &Shown| query.is_none_or(|words| shown::named(item.name(), words));
+    let listing = shown::list(
+        &paths.folder,
+        state.as_ref(),
+        &paths.top,
+        &folder,
+        recursive,
+        &wanted,
+        paging.want(limit)?,
+    )
+    .map_err(shown_failure)?
+    .ok_or_else(|| not_found(format!("no folder {folder} in iCloud Drive")))?;
+    let page = paging.page_of_first(listing.items, listing.total, limit)?;
     let (total, rows) = (page.total, page.items);
     sources::say(APP, How::Listed, rows.iter().map(|item| item.source(&paths.folder)));
     let summary = if rows.len() < total {

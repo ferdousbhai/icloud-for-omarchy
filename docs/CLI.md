@@ -703,7 +703,7 @@ they are: their edits are sent by the next sync that works.
 | Kind | Codes |
 |---|---|
 | other | `busy` (the service stayed mid-sync for two minutes), `io`, `error`, `http` (a 4xx); a `sync` that left items for later (with data); `sync_incomplete` (`leave`: the last sync left items for later, so nothing was left); `omacloud` (`leave`: omacloud gave no answer) |
-| usage | `usage`, `too_many_deletions` (look with `sync --dry-run`, confirm with `sync --yes`), `other_account` (the folder was synced with another Apple ID), `other_folder` (`--dir` names a folder other than the one the sync state belongs to; give it its own with `--state-dir`), `other_top` (`--top` names a folder of iCloud Drive other than the one the sync state belongs to; give it its own `--dir` and `--state-dir`), `start`/`stop`/`leave` with `--dir` (`usage`: the background sync keeps `~/iCloud Drive` only), `list`, `search`, `show` or `open` with a path that is not below the folder (absolute, with a `..` or a hidden step), `exists` (`leave --to` a folder that is not empty); `leave` without `--yes` where nobody can be asked |
+| usage | `usage`, `too_many_deletions` (look with `sync --dry-run`, confirm with `sync --yes`), `other_account` (the folder was synced with another Apple ID), `other_folder` (`--dir` names a folder other than the one the sync state belongs to; give it its own with `--state-dir`), `other_top` (`--top` names a folder of iCloud Drive other than the one the sync state belongs to; give it its own `--dir` and `--state-dir`), `start`/`stop`/`leave` with `--dir` (`usage`: the background sync keeps `~/iCloud Drive` only), `list`, `search`, `show` or `open` with a path that is not below the folder (absolute, with a `..` or a hidden step), `exists` (`leave --to` a folder that is not empty); `leave` without `--yes` where nobody can be asked; `too_many_items` (`list` or `search` came to more than a million entries, in the folder and in the last listing of iCloud together, and stopped: list a folder within it, or without `--recursive`) |
 | a person acts | `sign_in_required`, `session_rejected`, `drive_unavailable` (iCloud Drive is not on for this Apple ID); `status` while signed out (with data); `left_icloud` (`sync`, `start` or `leave` once iCloud Drive left iCloud on this computer); `omacloud_missing`, `omacloud_not_set_up`, `omacloud_folder_off` (`leave`: Omacloud is not installed, not set up, or does not sync the folder; the hint is the command that fixes it, and nothing changed) |
 | not found | `folder_missing` (the local folder is gone, so nothing is synced or listed; `leave --to` into a folder that is not there); `not_found` (`list`, `show`, `open`: no such folder or file, here or in the last listing of iCloud); `not_downloaded` (`open`: the file is still only in iCloud and stays there: the sync leaves it, as it does a package or an app's folder, or it is a folder, or something is in its way here) |
 | unavailable | `offline`, `network`, `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx) |
@@ -3408,7 +3408,7 @@ effect: read; works without the sign-in.
 
 - data: `[{path, name, kind ("file", "folder"), size (bytes) | null, modified (RFC 3339) | null, downloaded, local_path | null, reason?}]: path is the item's id, below the folder`
 - meta: `{next_page_token?}`
-- errors: `error`, `folder_missing`, `io`, `left_icloud`, `not_found`, `usage`
+- errors: `error`, `folder_missing`, `io`, `left_icloud`, `not_found`, `too_many_items`, `usage`
 
 #### `icloud drive search`
 
@@ -3429,7 +3429,7 @@ effect: read; works without the sign-in.
 
 - data: `[item], as drive.list gives them`
 - meta: `{next_page_token?}`
-- errors: `error`, `folder_missing`, `io`, `left_icloud`, `not_found`, `usage`
+- errors: `error`, `folder_missing`, `io`, `left_icloud`, `not_found`, `too_many_items`, `usage`
 
 #### `icloud drive show`
 

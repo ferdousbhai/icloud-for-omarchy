@@ -10,8 +10,9 @@
 //! synced, and a link is not followed, as the last step of a path or on the
 //! way to it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::hash::{BuildHasher, RandomState};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -161,15 +162,59 @@ fn local_one(root: &Path, path: &str) -> Option<Shown> {
     (meta.is_dir() || meta.is_file()).then(|| of_meta(root, path.to_owned(), &meta))
 }
 
+/// How many entries `list` and `search` look at in all, in the folder and in
+/// the last listing of iCloud Drive together: past it they stop and say so
+/// ([`Error::TooMany`]) instead of walking on.
+pub const LOOK_MAX: usize = 1_000_000;
+
+/// What a listing keeps as it goes: the first [`Kept::keep`] items by path
+/// that `wanted` takes, and how many it took in all. Nothing past those is
+/// held, however large the tree.
+struct Kept<'w> {
+    items: BTreeMap<String, Shown>,
+    keep: usize,
+    total: usize,
+    looked: usize,
+    look_max: usize,
+    wanted: &'w dyn Fn(&Shown) -> bool,
+}
+
+impl Kept<'_> {
+    /// One more entry looked at, if the budget has it.
+    fn look(&mut self) -> Result<(), Error> {
+        self.looked += 1;
+        if self.looked > self.look_max {
+            return Err(Error::TooMany(self.look_max));
+        }
+        Ok(())
+    }
+
+    fn add(&mut self, item: Shown) {
+        if !(self.wanted)(&item) {
+            return;
+        }
+        self.total += 1;
+        let past =
+            self.items.len() >= self.keep && self.items.last_key_value().is_some_and(|(last, _)| *last < item.path);
+        if !past {
+            self.items.insert(item.path.clone(), item);
+            if self.items.len() > self.keep {
+                self.items.pop_last();
+            }
+        }
+    }
+}
+
 /// The files and folders in `folder` of `root` on this computer, and below
 /// them when `recursive`.
-fn local(root: &Path, folder: &str, recursive: bool, out: &mut BTreeMap<String, Shown>) -> io::Result<()> {
+fn local(root: &Path, folder: &str, recursive: bool, out: &mut Kept) -> Result<(), Error> {
     let dir = if folder.is_empty() {
         root.to_path_buf()
     } else {
         root.join(folder)
     };
     for entry in fs::read_dir(dir)? {
+        out.look()?;
         let entry = entry?;
         let Some(name) = entry.file_name().to_str().filter(|n| listed(n)).map(str::to_owned) else {
             continue;
@@ -184,19 +229,20 @@ fn local(root: &Path, folder: &str, recursive: bool, out: &mut BTreeMap<String, 
         let path = join(folder, &name);
         if meta.is_dir() && recursive {
             match local(root, &path, true, out) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
+                Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
+                done => done?,
             }
         }
-        out.insert(path.clone(), of_meta(root, path, &meta));
+        out.add(of_meta(root, path, &meta));
     }
     Ok(())
 }
 
-/// Every item of the last listing of iCloud Drive by its path below `top`
-/// (the id of the folder of iCloud Drive that `root` is), as iCloud has it:
-/// not here until [`list`] finds it in the folder.
-fn in_icloud(state: &State, top: &str) -> rusqlite::Result<BTreeMap<String, Shown>> {
+/// Each item of the last listing of iCloud Drive with its path below `top`
+/// (the id of the folder of iCloud Drive that `root` is), as iCloud has it
+/// (not here until [`list`] finds it in the folder), handed to `each` until
+/// it says to stop. A path two items have is handed once.
+fn in_icloud(state: &State, top: &str, mut each: impl FnMut(Shown) -> Result<bool, Error>) -> Result<(), Error> {
     let nodes = state.cached_remote()?;
     // Why the sync leaves an item in iCloud: what it set aside by id (a
     // package), and what the last sync left out by path (an app's own
@@ -227,25 +273,31 @@ fn in_icloud(state: &State, top: &str) -> rusqlite::Result<BTreeMap<String, Show
             steps.join("/")
         })
     };
-    let mut out = BTreeMap::new();
-    for node in &nodes {
+    // The paths handed so far, by a hash: a few bytes each, not the paths.
+    let hasher = RandomState::new();
+    let mut handed: HashSet<u64> = HashSet::new();
+    // The last of two items of one path was the one listed.
+    for node in nodes.iter().rev() {
         let Some(path) = path_of(node) else { continue };
+        if !handed.insert(hasher.hash_one(&path)) {
+            continue;
+        }
         let is_dir = node.kind != Kind::File;
         let reason = reason_of(node, &path);
-        out.insert(
-            path.clone(),
-            Shown {
-                path,
-                is_dir,
-                size: (!is_dir).then_some(node.size),
-                modified_ms: (!is_dir && node.mtime_ms > 0).then_some(node.mtime_ms),
-                downloaded: false,
-                local_path: None,
-                reason,
-            },
-        );
+        let item = Shown {
+            path,
+            is_dir,
+            size: (!is_dir).then_some(node.size),
+            modified_ms: (!is_dir && node.mtime_ms > 0).then_some(node.mtime_ms),
+            downloaded: false,
+            local_path: None,
+            reason,
+        };
+        if !each(item)? {
+            break;
+        }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// What can go wrong reading the folder and the sync's state.
@@ -255,11 +307,24 @@ pub enum Error {
     Io(#[from] io::Error),
     #[error("{0}")]
     Db(#[from] rusqlite::Error),
+    /// More entries than [`LOOK_MAX`] to look at.
+    #[error("more than {0} items to look at")]
+    TooMany(usize),
+}
+
+/// What [`list`] found: the first items by path, as many as were to be
+/// kept, and how many there are in all.
+#[derive(Debug)]
+pub struct Listing {
+    pub items: Vec<Shown>,
+    pub total: usize,
 }
 
 /// The items in `folder` (a path below `root`, empty for the top), and
 /// below them when `recursive`, by path: what is on this computer, then
-/// what the last listing of iCloud Drive names besides. `None` when
+/// what the last listing of iCloud Drive names besides; of those, the ones
+/// `wanted` takes. Only the first `keep` by path are kept, and the rest
+/// counted, after at most [`LOOK_MAX`] entries looked at. `None` when
 /// `folder` is no folder, here or in iCloud.
 pub fn list(
     root: &Path,
@@ -267,32 +332,61 @@ pub fn list(
     top: &str,
     folder: &str,
     recursive: bool,
-) -> Result<Option<Vec<Shown>>, Error> {
-    let mut items = BTreeMap::new();
+    wanted: &dyn Fn(&Shown) -> bool,
+    keep: usize,
+) -> Result<Option<Listing>, Error> {
+    list_within(root, state, top, (folder, recursive), wanted, keep, LOOK_MAX)
+}
+
+/// [`list`], looking at no more than `look_max` entries.
+fn list_within(
+    root: &Path,
+    state: Option<&State>,
+    top: &str,
+    (folder, recursive): (&str, bool),
+    wanted: &dyn Fn(&Shown) -> bool,
+    keep: usize,
+    look_max: usize,
+) -> Result<Option<Listing>, Error> {
+    let mut kept = Kept {
+        items: BTreeMap::new(),
+        keep,
+        total: 0,
+        looked: 0,
+        look_max,
+        wanted,
+    };
     let here = folder.is_empty() || local_one(root, folder).is_some_and(|f| f.is_dir);
     if here {
-        match local(root, folder, recursive, &mut items) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound && !folder.is_empty() => {}
+        match local(root, folder, recursive, &mut kept) {
+            Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound && !folder.is_empty() => {}
             done => done?,
         }
     }
     let mut there = false;
     if let Some(state) = state {
-        let remote = in_icloud(state, top)?;
-        there = remote.get(folder).is_some_and(|f| f.is_dir);
-        for (path, item) in remote {
-            let inside = match path.rsplit_once('/') {
+        in_icloud(state, top, |item| {
+            kept.look()?;
+            if item.path == folder {
+                there = item.is_dir;
+            }
+            let inside = match item.path.rsplit_once('/') {
                 _ if folder.is_empty() && recursive => true,
                 None => folder.is_empty(),
                 Some((parent, _)) if recursive => crate::state::is_under(parent, folder),
                 Some((parent, _)) => parent == folder,
             };
-            if inside && !items.contains_key(&path) && local_one(root, &path).is_none() {
-                items.insert(path, item);
+            // What the folder holds was listed from the folder.
+            if inside && local_one(root, &item.path).is_none() {
+                kept.add(item);
             }
-        }
+            Ok(true)
+        })?;
     }
-    Ok((here || there).then(|| items.into_values().collect()))
+    Ok((here || there).then(|| Listing {
+        items: kept.items.into_values().collect(),
+        total: kept.total,
+    }))
 }
 
 /// The item at `path`: the one on this computer, else the one the last
@@ -301,10 +395,17 @@ pub fn one(root: &Path, state: Option<&State>, top: &str, path: &str) -> Result<
     if let Some(item) = local_one(root, path) {
         return Ok(Some(item));
     }
-    Ok(match state {
-        Some(state) => in_icloud(state, top)?.remove(path),
-        None => None,
-    })
+    let mut found = None;
+    if let Some(state) = state {
+        in_icloud(state, top, |item| {
+            let it = item.path == path;
+            if it {
+                found = Some(item);
+            }
+            Ok(!it)
+        })?;
+    }
+    Ok(found)
 }
 
 /// Whether each of `words` is in `name`, case aside.
@@ -364,6 +465,49 @@ mod tests {
             ])
             .unwrap();
         (dir, root, state)
+    }
+
+    /// Everything [`super::list`] finds, kept whole.
+    fn list(
+        root: &Path,
+        state: Option<&State>,
+        top: &str,
+        folder: &str,
+        recursive: bool,
+    ) -> Result<Option<Vec<Shown>>, Error> {
+        Ok(super::list(root, state, top, folder, recursive, &|_| true, usize::MAX)?.map(|l| l.items))
+    }
+
+    #[test]
+    fn a_listing_keeps_the_first_items_it_is_asked_for_and_counts_the_rest() {
+        let (_dir, root, state) = drive();
+        let whole = list(&root, Some(&state), ROOT_ID, "", true).unwrap().unwrap();
+        assert_eq!(whole.len(), 8);
+        for keep in [1, 3, 8, 20] {
+            let cut = super::list(&root, Some(&state), ROOT_ID, "", true, &|_| true, keep)
+                .unwrap()
+                .unwrap();
+            assert_eq!(cut.total, 8, "{keep}");
+            assert_eq!(cut.items, whole[..keep.min(8)], "{keep}");
+        }
+        // A search's words are applied as it goes, before anything is kept.
+        let pdfs = super::list(&root, Some(&state), ROOT_ID, "", true, &|i| named(i.name(), "pdf"), 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!((paths(&pdfs.items), pdfs.total), (vec!["Docs/Plan.pdf"], 2));
+    }
+
+    #[test]
+    fn a_listing_stops_at_its_budget_of_entries() {
+        let (_dir, root, state) = drive();
+        let everything = |_: &Shown| true;
+        // The folder and the last listing of iCloud hold some twenty entries between them.
+        let at = |look_max| list_within(&root, Some(&state), ROOT_ID, ("", true), &everything, 1, look_max);
+        assert!(at(100).unwrap().is_some());
+        assert!(matches!(at(5), Err(Error::TooMany(5))));
+        // Here alone counts too.
+        let here = list_within(&root, None, ROOT_ID, ("", true), &everything, 1, 2);
+        assert!(matches!(here, Err(Error::TooMany(2))));
     }
 
     fn paths(items: &[Shown]) -> Vec<&str> {

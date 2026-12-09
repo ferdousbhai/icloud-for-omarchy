@@ -23,7 +23,10 @@ icloud drive open Docs/Plan.pdf   # in your program for it, that one file downlo
 kept: no network, and nothing is changed. A file is named by its path below
 the folder, which is what `show` and `open` take. What is in iCloud and not
 here (not downloaded yet, or left out by the sync, as a package is) is
-listed with `downloaded` false.
+listed with `downloaded` false. A listing holds only the page it gives and
+those before it, and looks at no more than a million entries (here and in
+iCloud together): past that it stops with `too_many_items`; list a folder
+within it.
 
 The first sync downloads your whole Drive and uploads whatever the folder
 already holds; files that are the same on both sides are left as they are.

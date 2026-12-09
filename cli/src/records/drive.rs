@@ -25,12 +25,12 @@ pub const APP: App = App {
             .local()
             .data(ITEM)
             .meta("{next_page_token?}")
-            .errors(&["not_found"]),
+            .errors(&["not_found", "too_many_items"]),
         Record::new("drive.search", Read)
             .local()
             .data("[item], as drive.list gives them")
             .meta("{next_page_token?}")
-            .errors(&["not_found"]),
+            .errors(&["not_found", "too_many_items"]),
         Record::new("drive.show", Read)
             .local()
             .data("the item, as in drive.list")
