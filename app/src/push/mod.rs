@@ -402,6 +402,9 @@ fn tcp(address: &str) -> Result<TcpStream, String> {
     Err(offline(last.unwrap_or_else(|| std::io::Error::other("no address"))))
 }
 
+// rustls 0.23.48 deprecates its ring provider for having no post-quantum key exchange. ureq's TLS is ring's,
+// and this connection takes the same.
+#[allow(deprecated)]
 fn tls(tcp: TcpStream) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String> {
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
