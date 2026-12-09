@@ -9,10 +9,17 @@
 //! creates, changes, deletes, uploads, syncs, signs in or prints a status
 //! says nothing.
 //!
+//! The lines are titles and first words of the owner's notes, mail and the
+//! like, so the file is theirs alone: made readable by them only, and added
+//! to only when it is a regular file of theirs that no one else may read or
+//! write (Ghost removes it before each turn, and the first command to say
+//! something makes it). A link, a pipe or a device there is never written.
+//!
 //! Every line names the one command, `"app":"icloud"`, and the item as
 //! `"id":"<app>:<id>"` (`notes:Notes/Groceries.md`): the argument
 //! `icloud open` takes, so that a card runs `icloud open <id>` (the client
 //! runs `<app> open <id>` with the line's `app` and `id`).
+use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
@@ -108,9 +115,37 @@ pub fn say_to(file: &Path, app: &str, how: How, items: impl IntoIterator<Item = 
         return;
     }
     // Added to, never rewritten: other commands of the same turn say theirs in the same file.
-    if let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open(file) {
+    if let Ok(mut file) = private_append(file) {
         let _ = file.write_all(lines.as_bytes());
     }
+}
+
+/// `path` opened to add to: made, mode 0600, when it is not there; else
+/// only a regular file of this user's that no one else may read or write.
+/// A link there is not followed, and a pipe neither opened (with no reader
+/// it would wait) nor written.
+fn private_append(path: &Path) -> std::io::Result<File> {
+    use rustix::fs::{Mode, OFlags};
+    use std::os::unix::fs::MetadataExt;
+    let private = |meta: &std::fs::Metadata| {
+        meta.file_type().is_file() && meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o077 == 0
+    };
+    let refused = || std::io::Error::other(format!("{} is not a file of this user's alone", path.display()));
+    // Before it is opened: a device is never opened at all.
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !private(&meta) => return Err(refused()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let flags =
+        OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(rustix::fs::open(path, flags, Mode::RUSR | Mode::WUSR)?);
+    // And what was opened, which may have been put there since.
+    if !private(&file.metadata()?) {
+        return Err(refused());
+    }
+    Ok(file)
 }
 
 /// Say the items the app `app` (`notes`, or as it was named, `icloud-notes`) showed, where a harness asked.
@@ -193,6 +228,55 @@ mod tests {
         assert_eq!(said.len(), MOST);
         assert_eq!(said[0]["text"].as_str().unwrap().chars().count(), TEXT);
         assert_eq!(said[MOST - 1]["id"], format!("photos:{}", MOST - 1));
+    }
+
+    #[test]
+    fn the_file_is_the_user_s_alone_and_nothing_else_is_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        // Made by the first command: readable by the user only, whatever the umask.
+        let file = dir.path().join("sources.jsonl");
+        say_to(&file, "icloud-notes", How::Read, [item("a", "A")]);
+        assert_eq!(mode(&file), 0o600);
+        say_to(&file, "icloud-notes", How::Read, [item("b", "B")]);
+        assert_eq!(said(&file).len(), 2, "a file of the user's alone is added to");
+
+        // One others may read is not written to.
+        let open = dir.path().join("open.jsonl");
+        std::fs::write(&open, "").unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
+        say_to(&open, "icloud-notes", How::Read, [item("a", "A")]);
+        assert_eq!(std::fs::read_to_string(&open).unwrap(), "");
+
+        // Nor a link, to a file of the user's alone or to none.
+        let target = dir.path().join("target.jsonl");
+        std::fs::write(&target, "").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.path().join("link.jsonl");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        say_to(&link, "icloud-notes", How::Read, [item("a", "A")]);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "");
+        let dangling = dir.path().join("dangling.jsonl");
+        std::os::unix::fs::symlink(dir.path().join("made.jsonl"), &dangling).unwrap();
+        say_to(&dangling, "icloud-notes", How::Read, [item("a", "A")]);
+        assert!(
+            !dir.path().join("made.jsonl").exists(),
+            "a link to nothing makes nothing"
+        );
+
+        // Nor a pipe, which with no reader would hold the command.
+        let fifo = dir.path().join("fifo.jsonl");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .unwrap();
+        say_to(&fifo, "icloud-notes", How::Read, [item("a", "A")]);
     }
 
     #[test]
