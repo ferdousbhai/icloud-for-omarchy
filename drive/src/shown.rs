@@ -380,8 +380,9 @@ fn list_within(
                 Some((parent, _)) if recursive => crate::state::is_under(parent, folder),
                 Some((parent, _)) => parent == folder,
             };
-            // What the folder holds was listed from the folder.
-            if inside && local_one(root, &item.path).is_none() {
+            // What the folder holds was listed from the folder. Check the
+            // filter first so search skips `lstat` on non-matching remote paths.
+            if inside && (kept.wanted)(&item) && local_one(root, &item.path).is_none() {
                 kept.add(item);
             }
             Ok(true)

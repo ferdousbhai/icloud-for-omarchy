@@ -80,24 +80,82 @@ const MAX_TREE_DEPTH: usize = 128;
 /// a vault file holds may abort the process.
 const PARSER_STACK_BYTES: usize = 32 << 20;
 
+/// Reusable 32 MiB parser worker thread owned by each calling thread.
+/// Avoids spawning a fresh OS thread (32 MiB stack mmap/munmap) per markdown parse
+/// while still isolating `markdown-rs` panics and deep recursion off the caller's stack.
+struct ParserWorker {
+    tx: Option<std::sync::mpsc::SyncSender<String>>,
+    rx: std::sync::mpsc::Receiver<Result<mdast::Node, Unparsed>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ParserWorker {
+    fn spawn() -> Result<Self, Unparsed> {
+        let (req_tx, req_rx) = std::sync::mpsc::sync_channel::<String>(0);
+        let (resp_tx, resp_rx) = std::sync::mpsc::sync_channel::<Result<mdast::Node, Unparsed>>(0);
+        let handle = std::thread::Builder::new()
+            .name("md-parse".into())
+            .stack_size(PARSER_STACK_BYTES)
+            .spawn(move || {
+                while let Ok(source) = req_rx.recv() {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let root =
+                            markdown::to_mdast(&source, &parse_options()).expect("markdown without MDX always parses");
+                        if exceeds_depth(&root, MAX_TREE_DEPTH) {
+                            dismantle(root);
+                            return Err(Unparsed::TooDeep);
+                        }
+                        Ok(root)
+                    }))
+                    .unwrap_or(Err(Unparsed::Panicked));
+                    if resp_tx.send(result).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|_| Unparsed::Panicked)?;
+        Ok(ParserWorker {
+            tx: Some(req_tx),
+            rx: resp_rx,
+            handle: Some(handle),
+        })
+    }
+
+    fn parse(&self, source: String) -> Option<Result<mdast::Node, Unparsed>> {
+        self.tx.as_ref()?.send(source).ok()?;
+        self.rx.recv().ok()
+    }
+}
+
+impl Drop for ParserWorker {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+thread_local! {
+    static PARSER_WORKER: std::cell::RefCell<Option<ParserWorker>> = const { std::cell::RefCell::new(None) };
+}
+
 /// markdown-rs's tree for `source`, refused where it panics or nests deeper
 /// than `MAX_TREE_DEPTH`.
 pub(crate) fn parse_bounded(source: &str) -> Result<mdast::Node, Unparsed> {
-    let parsed = std::thread::scope(|scope| {
-        let parser = std::thread::Builder::new()
-            .stack_size(PARSER_STACK_BYTES)
-            .spawn_scoped(scope, || {
-                let root = markdown::to_mdast(source, &parse_options()).expect("markdown without MDX always parses");
-                if exceeds_depth(&root, MAX_TREE_DEPTH) {
-                    dismantle(root);
-                    return Err(Unparsed::TooDeep);
-                }
-                Ok(root)
-            })
-            .map_err(|_| Unparsed::Panicked)?;
-        parser.join().map_err(|_| Unparsed::Panicked)
-    });
-    parsed?
+    PARSER_WORKER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(ParserWorker::spawn()?);
+        }
+        match slot.as_ref().and_then(|w| w.parse(source.to_owned())) {
+            Some(result) => result,
+            None => {
+                *slot = None;
+                Err(Unparsed::Panicked)
+            }
+        }
+    })
 }
 
 /// Whether `root` has a node more than `limit` levels down, without recursing.

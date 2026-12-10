@@ -133,15 +133,8 @@ pub fn tz_name(value: &str) -> Option<String> {
 /// Apple's date array for a wall-clock time.
 pub fn apple_date(t: civil::DateTime) -> Value {
     let minutes = i32::from(t.hour()) * 60 + i32::from(t.minute());
-    json!([
-        t.strftime("%Y%m%d").to_string().parse::<u32>().unwrap_or(0),
-        t.year(),
-        t.month(),
-        t.day(),
-        t.hour(),
-        t.minute(),
-        minutes
-    ])
+    let ymd = i32::from(t.year()) * 10000 + i32::from(t.month()) * 100 + i32::from(t.day());
+    json!([ymd, t.year(), t.month(), t.day(), t.hour(), t.minute(), minutes])
 }
 
 /// The wall-clock time in an Apple date array (its first six fields).
@@ -476,6 +469,20 @@ impl ICloud {
         }
         out.sort_by_cached_key(Event::sort_key);
         Ok(out)
+    }
+
+    /// Only the alarms of one event (skips the extra `/ca/allcollections` round trip).
+    pub fn event_alarms(&self, id: &str) -> Result<Vec<i64>> {
+        let (pguid, guid, _) = self.event_parts(id)?;
+        let (_, data) = self.read(pguid, guid)?;
+        Ok(data["Alarm"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|x| x["pGuid"].as_str() == Some(guid))
+            .filter_map(alarm_of)
+            .map(|a| a.minutes_before)
+            .collect())
     }
 
     /// One event in full, by the ID a listing gave it: an occurrence of a repeating event with that occurrence's

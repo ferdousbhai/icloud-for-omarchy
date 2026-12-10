@@ -569,21 +569,45 @@ pub fn session_failure(e: &crate::Error) -> CliError {
 /// JSON, pretty-printed, with the DEL and C1 controls escaped (terminals act
 /// on C1 codes, and strings can carry device names a sender chose).
 pub fn pretty<T: Serialize + ?Sized>(v: &T) -> String {
-    json_safe(&serde_json::to_string_pretty(v).unwrap_or_default())
+    json_safe_owned(serde_json::to_string_pretty(v).unwrap_or_default())
 }
 
 /// [`pretty`], on one line.
 pub fn compact<T: Serialize + ?Sized>(v: &T) -> String {
-    json_safe(&serde_json::to_string(v).unwrap_or_default())
+    json_safe_owned(serde_json::to_string(v).unwrap_or_default())
+}
+
+fn has_del_or_c1(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == 0x7f || (b == 0xc2 && bytes.get(i + 1).is_some_and(|&n| (0x80..=0x9f).contains(&n))) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn json_safe_owned(json: String) -> String {
+    if !has_del_or_c1(&json) {
+        return json;
+    }
+    json_safe(&json)
 }
 
 /// Escapes U+007F–U+009F as `\u00XX`. They only occur inside JSON strings, so
 /// the JSON is unchanged.
 pub fn json_safe(json: &str) -> String {
+    use std::fmt::Write as _;
+    if !has_del_or_c1(json) {
+        return json.to_owned();
+    }
     let mut out = String::with_capacity(json.len());
     for c in json.chars() {
         if ('\u{7f}'..='\u{9f}').contains(&c) {
-            out.push_str(&format!("\\u{:04x}", c as u32));
+            let _ = write!(out, "\\u{:04x}", c as u32);
         } else {
             out.push(c);
         }
@@ -594,6 +618,9 @@ pub fn json_safe(json: &str) -> String {
 /// Text safe for a terminal: every control character except newline and tab
 /// becomes `?`, so a device name cannot drive the terminal.
 pub fn terminal_safe(s: &str) -> String {
+    if s.bytes().all(|b| matches!(b, b'\n' | b'\t' | 0x20..=0x7e)) {
+        return s.to_owned();
+    }
     s.chars()
         .map(|c| {
             if c.is_control() && c != '\n' && c != '\t' {

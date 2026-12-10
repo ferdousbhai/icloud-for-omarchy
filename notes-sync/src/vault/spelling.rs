@@ -77,6 +77,11 @@ fn upgraded_file(file_text: &str, state: &CloneState) -> Option<String> {
 /// spelling if it is in an older one, or finish an upgrade a run cut short.
 /// `state` is updated as written.
 pub fn upgrade_vault_spelling(target_dir: &Path, state: &mut CloneState) -> Result<(), Error> {
+    // Reuse the upgraded text computed during the initial scan so a normal
+    // migration does not run `upgrade_spelling` twice per note; crash recovery
+    // starts with an empty cache and recomputes from disk.
+    let mut cached_files: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
+    let mut cached_bases: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
     let pending = match state.extra.get(PENDING_SPELLING_KEY) {
         Some(Value::Object(pending)) => pending.clone(),
         _ if spelling_of_generator(state.generator.as_deref()) >= MARKDOWN_SPELLING => return Ok(()),
@@ -84,11 +89,18 @@ pub fn upgrade_vault_spelling(target_dir: &Path, state: &mut CloneState) -> Resu
             let mut pending = Map::new();
             for record_name in state.notes.keys() {
                 let (file, base) = note_texts(target_dir, state, record_name)?;
-                let file_hash = file
-                    .as_deref()
-                    .filter(|f| upgraded_file(f, state).is_some())
-                    .map(text_hash);
-                let base_hash = base.as_deref().filter(|b| upgrade_spelling(b).is_some()).map(text_hash);
+                let file_hash = file.as_deref().and_then(|f| {
+                    let upgraded = upgraded_file(f, state)?;
+                    let hash = text_hash(f);
+                    cached_files.insert(record_name.clone(), (hash.clone(), upgraded));
+                    Some(hash)
+                });
+                let base_hash = base.as_deref().and_then(|b| {
+                    let upgraded = upgrade_spelling(b)?;
+                    let hash = text_hash(b);
+                    cached_bases.insert(record_name.clone(), (hash.clone(), upgraded));
+                    Some(hash)
+                });
                 if file_hash.is_some() || base_hash.is_some() {
                     pending.insert(record_name.clone(), json!({ "file": file_hash, "base": base_hash }));
                 }
@@ -115,15 +127,27 @@ pub fn upgrade_vault_spelling(target_dir: &Path, state: &mut CloneState) -> Resu
         let (file, base) = note_texts(target_dir, state, record_name)?;
         if let (Some(file), Some(hash)) = (file, hashes["file"].as_str())
             && text_hash(&file) == hash
-            && let Some(upgraded) = upgraded_file(&file, state)
         {
-            write_note_file(&target_dir.join(&state.notes[record_name].file), &upgraded)?;
+            let upgraded = cached_files
+                .remove(record_name)
+                .filter(|(h, _)| h == hash)
+                .map(|(_, text)| text)
+                .or_else(|| upgraded_file(&file, state));
+            if let Some(upgraded) = upgraded {
+                write_note_file(&target_dir.join(&state.notes[record_name].file), &upgraded)?;
+            }
         }
         if let (Some(base), Some(hash)) = (base, hashes["base"].as_str())
             && text_hash(&base) == hash
-            && let Some(upgraded) = upgrade_spelling(&base)
         {
-            replace_base_copy(target_dir, record_name, &upgraded)?;
+            let upgraded = cached_bases
+                .remove(record_name)
+                .filter(|(h, _)| h == hash)
+                .map(|(_, text)| text)
+                .or_else(|| upgrade_spelling(&base));
+            if let Some(upgraded) = upgraded {
+                replace_base_copy(target_dir, record_name, &upgraded)?;
+            }
         }
     }
     state.extra.remove(PENDING_SPELLING_KEY);

@@ -215,13 +215,16 @@ impl Viewer {
         let len = self.ids.borrow().len();
         let i = self.index.get() as isize + delta;
         if i >= 0 && (i as usize) < len {
-            let ids = self.ids.borrow().clone();
-            self.show(app, ids, i as usize);
+            self.show_at(app, i as usize);
         }
     }
 
     pub fn show(&self, app: &Rc<App>, ids: Vec<String>, index: usize) {
         *self.ids.borrow_mut() = ids;
+        self.show_at(app, index);
+    }
+
+    fn show_at(&self, app: &Rc<App>, index: usize) {
         self.index.set(index);
         let len = self.ids.borrow().len();
         self.prev.set_visible(index > 0);

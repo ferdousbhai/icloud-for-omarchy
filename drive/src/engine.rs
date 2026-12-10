@@ -275,22 +275,29 @@ impl<R: Remote> Engine<'_, R> {
             }
         }
 
-        let short = |id: &str| format!("short_listing:{id}");
+        const SHORT_PREFIX: &str = "short_listing:";
+        let short = |id: &str| format!("{SHORT_PREFIX}{id}");
+        let mut short_listed = self.state.meta_keys_with_prefix(SHORT_PREFIX)?;
         let mut out = Vec::new();
         let mut capped = Vec::new();
         let mut to_list = vec![self.top.id.clone()];
         while let Some(folder) = to_list.pop() {
             let kids = match self.remote.list(&folder) {
                 Ok((_, kids)) => {
-                    if !dry_run && folder != self.top.id && self.state.meta(&short(&folder))?.is_some() {
-                        self.state.clear_meta(&short(&folder))?;
+                    if !dry_run && folder != self.top.id {
+                        let key = short(&folder);
+                        if short_listed.remove(&key) {
+                            self.state.clear_meta(&key)?;
+                        }
                     }
                     kids
                 }
                 Err(e @ remote::Error::Partial { .. }) if folder != self.top.id => {
-                    if self.state.meta(&short(&folder))?.is_none() {
+                    let key = short(&folder);
+                    if !short_listed.contains(&key) {
                         if !dry_run {
-                            self.state.set_meta(&short(&folder), &now_ms().to_string())?;
+                            self.state.set_meta(&key, &now_ms().to_string())?;
+                            short_listed.insert(key);
                         }
                         return Err(e.into());
                     }
@@ -303,14 +310,14 @@ impl<R: Remote> Engine<'_, R> {
                 if kid.kind == Kind::Folder {
                     let unchanged = by_id.get(kid.id.as_str()).is_some_and(|c| c.etag == kid.etag)
                         && !must_list.contains(&kid.docwsid)
-                        && self.state.meta(&short(&kid.id))?.is_none();
+                        && !short_listed.contains(&short(&kid.id));
                     if unchanged {
                         let mut reuse = vec![kid.id.as_str()];
                         while let Some(id) = reuse.pop() {
                             for node in children.get(id).into_iter().flatten() {
                                 out.push((*node).clone());
                                 if node.kind == Kind::Folder {
-                                    if self.state.meta(&short(&node.id))?.is_some() {
+                                    if short_listed.contains(&short(&node.id)) {
                                         // Its contents were never cached.
                                         to_list.push(node.id.clone());
                                     } else {

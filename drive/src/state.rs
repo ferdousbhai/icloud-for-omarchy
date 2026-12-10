@@ -38,7 +38,9 @@ pub struct Ignored {
 }
 
 /// The SQL test for "`path` is ?1 or below it" (see [`is_under`]).
-const UNDER_1: &str = "(path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/')";
+/// Uses a range scan (`'/'` < `'0'` in ASCII/BINARY collation) so SQLite can
+/// use the UNIQUE index on `items(path)` instead of a full-table `substr` scan.
+const UNDER_1: &str = "(path = ?1 OR (path >= ?1 || '/' AND path < ?1 || '0'))";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS items (
@@ -280,23 +282,33 @@ impl State {
             .filter(|r| is_under(&r.path, from))
             .map(|r| (r, format!("{to}{}", &r.path[from.len()..])))
             .collect();
+        let moved_paths: std::collections::HashSet<&str> = rows_moved.iter().map(|(_, p)| p.as_str()).collect();
         // A stale row still claiming the destination gives way, with what
         // is below it, and so does any other on a path the move takes;
         // others below the destination (moved there already) stay.
         let holder = rows.iter().any(|r| r.path == to && !is_under(&r.path, from));
-        for row in rows.iter().filter(|r| !is_under(&r.path, from)) {
-            if (holder && is_under(&row.path, to)) || rows_moved.iter().any(|(_, p)| *p == row.path) {
-                tx.execute("DELETE FROM items WHERE id = ?1", [&row.node.id])?;
+        {
+            let mut del = tx.prepare_cached("DELETE FROM items WHERE id = ?1")?;
+            for row in rows.iter().filter(|r| !is_under(&r.path, from)) {
+                if (holder && is_under(&row.path, to)) || moved_paths.contains(row.path.as_str()) {
+                    del.execute([&row.node.id])?;
+                }
             }
         }
         // Each out of the way first (a path no file can have), so none
         // takes a path another moving row still holds: a folder moved into
         // a new folder of its own name has a row below it at its new path.
-        for (row, _) in &rows_moved {
-            tx.execute("UPDATE items SET path = char(0) || id WHERE id = ?1", [&row.node.id])?;
+        {
+            let mut park = tx.prepare_cached("UPDATE items SET path = char(0) || id WHERE id = ?1")?;
+            for (row, _) in &rows_moved {
+                park.execute([&row.node.id])?;
+            }
         }
-        for (row, path) in &rows_moved {
-            tx.execute("UPDATE items SET path = ?1 WHERE id = ?2", params![path, row.node.id])?;
+        {
+            let mut place = tx.prepare_cached("UPDATE items SET path = ?1 WHERE id = ?2")?;
+            for (row, path) in &rows_moved {
+                place.execute(params![path, row.node.id])?;
+            }
         }
         self.insert("items", moved)?;
         tx.commit()?;
@@ -320,6 +332,14 @@ impl State {
     pub fn clear_meta(&self, key: &str) -> rusqlite::Result<()> {
         self.db.execute("DELETE FROM meta WHERE key = ?1", [key])?;
         Ok(())
+    }
+
+    /// All `meta` keys starting with `prefix` (loaded in one query).
+    pub fn meta_keys_with_prefix(&self, prefix: &str) -> rusqlite::Result<std::collections::HashSet<String>> {
+        let mut stmt = self
+            .db
+            .prepare_cached("SELECT key FROM meta WHERE substr(key, 1, length(?1)) = ?1")?;
+        stmt.query_map([prefix], |r| r.get(0))?.collect()
     }
 
     /// The last listing of iCloud Drive, every node below the top folder.

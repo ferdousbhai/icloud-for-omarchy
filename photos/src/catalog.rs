@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS assets(
   lat REAL NULL,
   lon REAL NULL
 );
-CREATE INDEX IF NOT EXISTS assets_by_date ON assets(deleted, created DESC);
+CREATE INDEX IF NOT EXISTS assets_by_date ON assets(deleted, created DESC, id);
 CREATE INDEX IF NOT EXISTS assets_by_master ON assets(master_id);
 CREATE TABLE IF NOT EXISTS albums(
   id TEXT PRIMARY KEY,
@@ -788,22 +788,39 @@ impl Catalog {
         Ok(())
     }
 
+    /// Clear cached thumb/medium paths and evicted medium files in one transaction.
+    pub fn clear_cached_paths(&self, cleared: &[(String, PathKind)], evicted_medium: &[PathBuf]) -> Result<()> {
+        if cleared.is_empty() && evicted_medium.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        for (id, kind) in cleared {
+            self.set_path(id, *kind, None)?;
+        }
+        for path in evicted_medium {
+            self.forget_medium(path)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// A file or folder of downloaded originals moved from `from` to `to`:
     /// point every original and Live Photo video at or under `from` there.
     /// Returns the paths changed.
     pub fn move_paths(&self, from: &Path, to: &Path) -> Result<usize> {
         let from = from.to_string_lossy();
         let under = format!("{from}/");
+        let ceiling = format!("{from}0");
         let to = to.to_string_lossy();
         let mut n = 0;
         for col in ["local_path", "live_path"] {
             n += self
                 .conn
                 .prepare_cached(&format!(
-                    "UPDATE assets SET {col} = ?3 || substr({col}, length(?1) + 1)
-                     WHERE {col} = ?1 OR substr({col}, 1, length(?2)) = ?2"
+                    "UPDATE assets SET {col} = ?4 || substr({col}, length(?1) + 1)
+                     WHERE {col} = ?1 OR ({col} >= ?2 AND {col} < ?3)"
                 ))?
-                .execute(params![from, under, to])?;
+                .execute(params![from, under, ceiling, to])?;
         }
         Ok(n)
     }
@@ -811,12 +828,16 @@ impl Catalog {
     /// The originals and Live Photo videos recorded under the folder `dir`,
     /// each with its size as iCloud reports it (0 when not known).
     pub fn paths_under(&self, dir: &Path) -> Result<Vec<(PathBuf, i64)>> {
-        let under = format!("{}/", dir.to_string_lossy());
+        let base = dir.to_string_lossy();
+        let under = format!("{base}/");
+        let ceiling = format!("{base}0");
         let mut st = self.conn.prepare(
-            "SELECT local_path, size FROM assets WHERE substr(local_path, 1, length(?1)) = ?1
-             UNION ALL SELECT live_path, live_size FROM assets WHERE substr(live_path, 1, length(?1)) = ?1",
+            "SELECT local_path, size FROM assets WHERE local_path >= ?1 AND local_path < ?2
+             UNION ALL SELECT live_path, live_size FROM assets WHERE live_path >= ?1 AND live_path < ?2",
         )?;
-        let rows = st.query_map([under], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?)))?;
+        let rows = st.query_map(params![under, ceiling], |r| {
+            Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?))
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

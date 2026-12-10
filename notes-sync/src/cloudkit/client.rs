@@ -854,6 +854,7 @@ pub const DOWNLOAD_WORKERS: usize = 4;
 pub struct DownloadQueue<'a, T: Transport> {
     db: &'a Database<T>,
     queued: std::collections::HashSet<PathBuf>,
+    downloader: Option<super::transport::SharedDownloader>,
     pool: Option<DownloadPool>,
 }
 
@@ -862,6 +863,43 @@ struct DownloadPool {
     workers: Vec<std::thread::JoinHandle<()>>,
     failures: std::sync::Arc<DownloadFailures>,
     next: usize,
+}
+
+impl DownloadPool {
+    fn start(download: super::transport::SharedDownloader) -> Self {
+        let (jobs, receiver) = std::sync::mpsc::channel::<(usize, String, PathBuf)>();
+        let receiver = std::sync::Arc::new(std::sync::Mutex::new(receiver));
+        let failures: std::sync::Arc<DownloadFailures> = Default::default();
+        let workers = (0..DOWNLOAD_WORKERS)
+            .map(|_| {
+                let (receiver, failures, download) = (receiver.clone(), failures.clone(), download.clone());
+                std::thread::spawn(move || {
+                    use std::sync::atomic::Ordering;
+                    loop {
+                        let job = receiver.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                        let Ok((i, url, dest)) = job else { break };
+                        if failures.stopped.load(Ordering::SeqCst) {
+                            continue;
+                        }
+                        match download(&url, &dest) {
+                            Ok(_) => crate::crash::point(crate::crash::ATTACHMENT_DOWNLOAD),
+                            Err(e) => {
+                                let mut errors = failures.errors.lock().unwrap_or_else(|e| e.into_inner());
+                                errors.push((i, asset_error(e)));
+                                failures.stopped.store(true, Ordering::SeqCst);
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        DownloadPool {
+            jobs: Some(jobs),
+            workers,
+            failures,
+            next: 0,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -875,48 +913,15 @@ struct DownloadFailures {
 
 impl<'a, T: Transport> DownloadQueue<'a, T> {
     pub fn new(db: &'a Database<T>) -> Self {
-        let shared = db
+        let downloader = db
             .transport
             .shared_downloader()
             .filter(|_| !crate::crash::downloads_in_line());
-        let pool = shared.map(|download| {
-            let (jobs, receiver) = std::sync::mpsc::channel::<(usize, String, PathBuf)>();
-            let receiver = std::sync::Arc::new(std::sync::Mutex::new(receiver));
-            let failures: std::sync::Arc<DownloadFailures> = Default::default();
-            let workers = (0..DOWNLOAD_WORKERS)
-                .map(|_| {
-                    let (receiver, failures, download) = (receiver.clone(), failures.clone(), download.clone());
-                    std::thread::spawn(move || {
-                        use std::sync::atomic::Ordering;
-                        loop {
-                            let job = receiver.lock().unwrap_or_else(|e| e.into_inner()).recv();
-                            let Ok((i, url, dest)) = job else { break };
-                            if failures.stopped.load(Ordering::SeqCst) {
-                                continue;
-                            }
-                            match download(&url, &dest) {
-                                Ok(_) => crate::crash::point(crate::crash::ATTACHMENT_DOWNLOAD),
-                                Err(e) => {
-                                    let mut errors = failures.errors.lock().unwrap_or_else(|e| e.into_inner());
-                                    errors.push((i, asset_error(e)));
-                                    failures.stopped.store(true, Ordering::SeqCst);
-                                }
-                            }
-                        }
-                    })
-                })
-                .collect();
-            DownloadPool {
-                jobs: Some(jobs),
-                workers,
-                failures,
-                next: 0,
-            }
-        });
         DownloadQueue {
             db,
             queued: std::collections::HashSet::new(),
-            pool,
+            downloader,
+            pool: None,
         }
     }
 
@@ -925,6 +930,11 @@ impl<'a, T: Transport> DownloadQueue<'a, T> {
     pub fn push(&mut self, url: String, dest: PathBuf) -> Result<(), CkError> {
         if !self.queued.insert(dest.clone()) {
             return Ok(());
+        }
+        if self.pool.is_none()
+            && let Some(download) = self.downloader.take()
+        {
+            self.pool = Some(DownloadPool::start(download));
         }
         let Some(pool) = &mut self.pool else {
             return self.db.fetch_asset(&url, &dest).map(drop);

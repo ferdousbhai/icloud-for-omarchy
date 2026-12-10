@@ -446,25 +446,49 @@ impl Contact {
     /// company or an email, or, with three digits or more and no letters,
     /// in a phone number's digits.
     pub fn matches(&self, query: &str) -> bool {
-        let q = fold(query.trim());
-        let texts = [
-            self.display_name(),
-            self.person_name(),
-            self.field(Field::Nickname).to_owned(),
-            self.field(Field::Company).to_owned(),
-        ];
-        if texts.iter().any(|t| fold(t).contains(&q)) {
-            return true;
-        }
-        if self.values(Multi::Email).iter().any(|e| fold(&e.value).contains(&q)) {
-            return true;
-        }
-        let d = digits(&q);
-        d.len() >= 3
-            && !q.chars().any(char::is_alphabetic)
-            && self.values(Multi::Phone).iter().any(|p| digits(&p.value).contains(&d))
+        ContactQuery::new(query).matches(self)
+    }
+}
+
+/// Pre-folded search query so filtering a whole address book does not re-fold
+/// the query string for every contact.
+pub struct ContactQuery {
+    folded: String,
+    phone_digits: Option<String>,
+}
+
+impl ContactQuery {
+    pub fn new(query: &str) -> Self {
+        let folded = fold(query.trim());
+        let d = digits(&folded);
+        let phone_digits = (d.len() >= 3 && !folded.chars().any(char::is_alphabetic)).then_some(d);
+        ContactQuery { folded, phone_digits }
     }
 
+    pub fn matches(&self, contact: &Contact) -> bool {
+        let q = &self.folded;
+        let texts = [
+            contact.display_name(),
+            contact.person_name(),
+            contact.field(Field::Nickname).to_owned(),
+            contact.field(Field::Company).to_owned(),
+        ];
+        if texts.iter().any(|t| fold(t).contains(q)) {
+            return true;
+        }
+        if contact.values(Multi::Email).iter().any(|e| fold(&e.value).contains(q)) {
+            return true;
+        }
+        self.phone_digits.as_deref().is_some_and(|d| {
+            contact
+                .values(Multi::Phone)
+                .iter()
+                .any(|p| digits(&p.value).contains(d))
+        })
+    }
+}
+
+impl Contact {
     /// Applies `changes` to this card; an error names a value to remove
     /// that is not there. That is judged on the card as it was: two
     /// removals may name the same value (one number written two ways).

@@ -30,8 +30,8 @@ use crate::doc::document::{
 };
 use crate::doc::embeds::{
     AttachmentReference, EmbedSlot, NewAttachmentLink, OBJECT_REPLACEMENT_CHARACTER, attachment_link_spellings,
-    decode_note_embed_slots, has_attachment_link_to, has_attachment_reference, has_embed_marker,
-    has_unknown_content_marker, plan_embed_representations, plan_new_attachment_links, unplaced_content,
+    embed_slots_of, has_attachment_link_to, has_attachment_reference, has_embed_marker, has_unknown_content_marker,
+    plan_embed_representations, plan_new_attachment_links, unplaced_content,
 };
 use crate::doc::encode::{
     DEFAULT_FOLDER_RECORD_NAME, NewAttachmentFields, TRASH_FOLDER_RECORD_NAME, build_attachment_create_fields,
@@ -42,7 +42,7 @@ use crate::doc::format::{FormatParagraph, decode_note_format, note_holds_format}
 use crate::doc::proto::topotext::{AttachmentInfo, AttributeRun};
 use crate::doc::reconcile::{reconcile_edited_note_format, reconcile_note_format};
 use crate::doc::table_edit::prepare_table_attachment_update;
-use crate::doc::text::{compress_note_document, decode_note_body_text, decode_note_string, decompress_note_document};
+use crate::doc::text::{compress_note_document, decode_note_string, decompress_note_document};
 use crate::js::{self, posix};
 use crate::md::frontmatter::{
     NOTE_TITLE_KEY, frontmatter_readable, join_frontmatter, read_note_id, read_note_title, set_note_id,
@@ -3219,7 +3219,8 @@ fn prepare_note_text_update(
             .collect();
         js::from_utf16(&units)
     };
-    let touches_placeholder = compute_splices(&remaining_text, &edited_text).iter().any(|splice| {
+    let splices = compute_splices(&remaining_text, &edited_text);
+    let touches_placeholder = splices.iter().any(|splice| {
         js::slice16(&remaining_text, splice.start, splice.start + splice.delete_length)
             .contains(OBJECT_REPLACEMENT_CHARACTER)
             || splice.insert_text.contains(OBJECT_REPLACEMENT_CHARACTER)
@@ -3255,7 +3256,7 @@ fn prepare_note_text_update(
     // no splice deletes any of it or inserts inside it.
     let unplaced = unplaced_texts_of(&doc.attribute_runs, &doc.text);
     let unplaced_ranges = unplaced_content(&doc.attribute_runs, &js::utf16(&remaining_text));
-    let touches_unplaced = compute_splices(&remaining_text, &edited_text).iter().any(|splice| {
+    let touches_unplaced = splices.iter().any(|splice| {
         let end = splice.start + splice.delete_length;
         unplaced_ranges.iter().any(|range| {
             (splice.start < range.end && end > range.start)
@@ -3304,20 +3305,17 @@ fn prepare_note_text_update(
         Err(e) => return Ok(Err(exception(e))),
     };
     let compressed = compress_note_document(&raw);
-    match decode_note_body_text(&compressed) {
-        Ok(text) if text == desired.text => {}
-        Ok(_) => return Ok(Err(TextUpdateRefusal::RebuiltDecodeFailed)),
-        Err(e) => return Ok(Err(exception(e))),
-    }
-    match decode_note_embed_slots(&compressed) {
-        Ok(Some(slots)) if slots == expected_slots => {}
-        Ok(_) => return Ok(Err(TextUpdateRefusal::RebuiltEmbedFailed)),
-        Err(e) => return Ok(Err(exception(e))),
-    }
     let rebuilt = match decode_note_string(&compressed) {
         Ok(s) => s,
         Err(e) => return Ok(Err(exception(e))),
     };
+    if rebuilt.string() != desired.text {
+        return Ok(Err(TextUpdateRefusal::RebuiltDecodeFailed));
+    }
+    match embed_slots_of(&rebuilt) {
+        Some(slots) if slots == expected_slots => {}
+        _ => return Ok(Err(TextUpdateRefusal::RebuiltEmbedFailed)),
+    }
     if unplaced_texts_of(&rebuilt.attribute_run, rebuilt.string()) != unplaced {
         return Ok(Err(TextUpdateRefusal::RebuiltEmbedFailed));
     }

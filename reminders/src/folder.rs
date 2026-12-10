@@ -863,44 +863,49 @@ fn write_item(out: &mut String, r: &Reminder, sub: bool, now: &ZonedDateTime) {
     }
 }
 
-/// The reminder `r` is written under: its parent, when that is in the file.
-fn under<'r>(r: &'r Reminder, all: &[&Reminder]) -> Option<&'r str> {
-    r.parent_id.as_deref().filter(|p| all.iter().any(|o| o.id == *p))
-}
-
 /// A list's file, and the reminder each of its items is, in order.
 pub fn render(list: &List, cache: &Cache, now: &ZonedDateTime) -> (String, Vec<String>) {
+    use std::collections::{HashMap, HashSet};
     let now_ms = now.timestamp().as_millisecond();
     let shown = |r: &Reminder| !r.completed || r.completed_ms.is_some_and(|ms| now_ms - ms < KEEP_DONE_MS);
-    let position = |r: &Reminder| list.order.iter().position(|id| id == r.uuid()).unwrap_or(usize::MAX);
-    // Open ones in the list's order, then completed ones, newest first.
-    let key = |r: &Reminder| {
-        (
-            r.completed,
-            if r.completed { -r.completed_ms.unwrap_or(0) } else { 0 },
-            position(r),
-            r.created_ms,
-            r.id.clone(),
-        )
-    };
+    let order_pos: HashMap<&str, usize> = list.order.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
     let mut all: Vec<&Reminder> = cache
         .reminders
         .values()
         .filter(|r| r.list_id == list.id && shown(r))
         .collect();
-    all.sort_by_key(|r| key(r));
+    // Open ones in the list's order, then completed ones, newest first.
+    all.sort_by_cached_key(|r| {
+        (
+            r.completed,
+            if r.completed { -r.completed_ms.unwrap_or(0) } else { 0 },
+            order_pos.get(r.uuid()).copied().unwrap_or(usize::MAX),
+            r.created_ms,
+            r.id.clone(),
+        )
+    });
+    let present: HashSet<&str> = all.iter().map(|r| r.id.as_str()).collect();
+    let mut children_by_parent: HashMap<&str, Vec<&Reminder>> = HashMap::new();
+    let mut roots: Vec<&Reminder> = Vec::with_capacity(all.len());
+    for &r in &all {
+        if let Some(parent) = r.parent_id.as_deref().filter(|p| present.contains(*p)) {
+            children_by_parent.entry(parent).or_default().push(r);
+        } else {
+            roots.push(r);
+        }
+    }
 
     // The heading is not read back, so it can say whose the list is.
     let theirs = if list.owner.is_some() { SHARED_WITH_YOU } else { "" };
     let mut text = format!("# {}{theirs}\n", list.name.replace(['\n', '\r'], " "));
-    let mut ids = Vec::new();
+    let mut ids = Vec::with_capacity(all.len());
     // The ones in no section, then each section under its heading (which is
     // not read back: a line belongs to the section iCloud has it in).
     let section = |r: &Reminder| list.sections.section(r.uuid());
     let headings = std::iter::once((None, "")).chain(list.sections.shown().map(|(id, name)| (Some(id), name)));
     for (id, name) in headings {
         let mut first = true;
-        for r in all.iter().filter(|r| under(r, &all).is_none() && section(r) == id) {
+        for &r in roots.iter().filter(|r| section(r) == id) {
             if std::mem::take(&mut first) {
                 text.push('\n');
                 if id.is_some() {
@@ -909,9 +914,11 @@ pub fn render(list: &List, cache: &Cache, now: &ZonedDateTime) -> (String, Vec<S
             }
             write_item(&mut text, r, false, now);
             ids.push(r.id.clone());
-            for child in all.iter().filter(|c| under(c, &all) == Some(r.id.as_str())) {
-                write_item(&mut text, child, true, now);
-                ids.push(child.id.clone());
+            if let Some(children) = children_by_parent.get(r.id.as_str()) {
+                for &child in children {
+                    write_item(&mut text, child, true, now);
+                    ids.push(child.id.clone());
+                }
             }
         }
     }

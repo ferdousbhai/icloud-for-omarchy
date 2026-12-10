@@ -16,16 +16,24 @@ pub struct SessionTransport {
 
 impl SessionTransport {
     /// Runs `f` with the session, connecting first if there is none.
+    /// The mutex is held only while cloning or clearing the `Session` handle,
+    /// so concurrent callers share its connection pool without serializing I/O.
     pub fn with<T>(&self, f: impl FnOnce(&Session) -> Result<T>) -> Result<T> {
-        let mut guard = self.session.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.is_none() {
-            *guard = Some(Session::connect()?);
-        }
-        let result = f(guard.as_ref().expect("just connected"));
+        let session = {
+            let mut guard = self.session.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.is_none() {
+                *guard = Some(Session::connect()?);
+            }
+            guard.as_ref().expect("just connected").clone()
+        };
+        let result = f(&session);
         if let Err(Error::SignInRequired | Error::KeyringUnavailable(_) | Error::Service(_) | Error::Daemon { .. }) =
             &result
         {
-            *guard = None;
+            let mut guard = self.session.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.as_ref().is_some_and(|cur| cur.same_session(&session)) {
+                *guard = None;
+            }
         }
         result
     }

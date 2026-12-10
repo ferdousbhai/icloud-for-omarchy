@@ -193,11 +193,17 @@ fn find<'a>(root: &'a clap::Command, path: &str) -> Option<&'a clap::Command> {
 
 fn run(argv: Vec<OsString>) -> u8 {
     let mode_before_parse = output::argv_mode();
-    let root = tree();
-    let matches = match root.clone().try_get_matches_from(&argv) {
+    let mut raw = Args::command();
+    let matches = match raw.try_get_matches_from_mut(&argv) {
         Ok(m) => m,
         Err(e) if !e.use_stderr() => {
-            let _ = e.print();
+            if e.kind() == clap::error::ErrorKind::DisplayHelp
+                && let Err(decorated) = tree().try_get_matches_from(&argv)
+            {
+                let _ = decorated.print();
+            } else {
+                let _ = e.print();
+            }
             return EXIT_OK;
         }
         Err(e) => return usage_error(&e, &argv, mode_before_parse),
@@ -223,7 +229,7 @@ fn run(argv: Vec<OsString>) -> u8 {
             .report(mode);
         }
         if record.effect.changes() && record.dry_run == DryRun::Echo && flag(m, "dry_run") {
-            let cmd = find(&root, &path).expect("a parsed command is in the tree");
+            let cmd = find(&raw, &path).expect("a parsed command is in the tree");
             return echo(&path, cmd, m).print(mode);
         }
     }
@@ -249,7 +255,7 @@ fn run(argv: Vec<OsString>) -> u8 {
         App::Photos(cli) => icloud_photos::cli::run(cli, mode),
         App::Findmy(cli) => icloud_findmy::cli::run(cli, mode),
         App::Open { reference } => open(&reference, &argv, mode),
-        App::Schema { path, markdown } => print_schema(&root, path.as_deref(), markdown, mode),
+        App::Schema { path, markdown } => print_schema(&tree(), path.as_deref(), markdown, mode),
     }
 }
 

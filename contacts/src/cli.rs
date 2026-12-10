@@ -381,10 +381,11 @@ impl Ctx<'_> {
 
     fn list(&self, query: Option<&str>, limit: usize, paging: &Paging) -> Outcome {
         let cache = self.fresh()?;
+        let parsed = query.map(crate::model::ContactQuery::new);
         let matching: Vec<&Contact> = cache
             .contacts
             .iter()
-            .filter(|c| query.is_none_or(|q| c.matches(q)))
+            .filter(|c| parsed.as_ref().is_none_or(|q| q.matches(c)))
             .collect();
         let page = paging.page(matching, limit)?;
         let rows = &page.items;

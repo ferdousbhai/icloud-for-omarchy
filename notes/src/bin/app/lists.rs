@@ -212,13 +212,15 @@ fn refill(list: &gtk::ListBox, shown: String, fill: impl FnOnce()) {
         scroller.vadjustment().set_value(value);
     }
     if let Some(item) = focused {
-        let mut i = 0;
-        while let Some(row) = list.row_at_index(i) {
-            if item_of(&row).as_ref() == Some(&item) {
+        let mut child = list.first_child();
+        while let Some(w) = child {
+            child = w.next_sibling();
+            if let Ok(row) = w.downcast::<gtk::ListBoxRow>()
+                && item_of(&row).as_ref() == Some(&item)
+            {
                 row.grab_focus();
                 break;
             }
-            i += 1;
         }
     }
 }
@@ -227,22 +229,26 @@ fn refill(list: &gtk::ListBox, shown: String, fill: impl FnOnce()) {
 /// list that selects nothing (the tree) marks it as the current row.
 pub fn select(list: &gtk::ListBox, item: Option<&Item>) {
     if list.selection_mode() == gtk::SelectionMode::None {
-        let mut i = 0;
-        while let Some(row) = list.row_at_index(i) {
-            let current = item.is_some_and(|item| item_of(&row).as_ref() == Some(item));
-            omui::set_class(&row, "current", current);
-            i += 1;
+        let mut child = list.first_child();
+        while let Some(w) = child {
+            child = w.next_sibling();
+            if let Ok(row) = w.downcast::<gtk::ListBoxRow>() {
+                let current = item.is_some_and(|item| item_of(&row).as_ref() == Some(item));
+                omui::set_class(&row, "current", current);
+            }
         }
         return;
     }
     while_updating(list, || {
-        let mut i = 0;
-        while let Some(row) = list.row_at_index(i) {
-            if item.is_some_and(|item| item_of(&row).as_ref() == Some(item)) {
+        let mut child = list.first_child();
+        while let Some(w) = child {
+            child = w.next_sibling();
+            if let Ok(row) = w.downcast::<gtk::ListBoxRow>()
+                && item.is_some_and(|item| item_of(&row).as_ref() == Some(item))
+            {
                 list.select_row(Some(&row));
                 return;
             }
-            i += 1;
         }
         list.unselect_all();
     });
@@ -287,7 +293,12 @@ fn drop_on_folder(row: &gtk::ListBoxRow, folder: &str, handlers: &Rc<Handlers>) 
 /// Fills the folder list: All Notes, then every folder, indented by depth,
 /// with its note count.
 pub fn fill_folders(list: &gtk::ListBox, b: &Backend, handlers: &Rc<Handlers>) {
-    let shown = format!("{:?}{:?}", b.folders(), b.folder_note_counts());
+    use std::fmt::Write as _;
+    let counts = b.folder_note_counts();
+    let mut shown = String::new();
+    for folder in b.folders() {
+        let _ = writeln!(shown, "{folder}\0{}", counts.get(folder).copied().unwrap_or(0));
+    }
     refill(list, shown, || {
         for folder in b.folders() {
             let count = b.folder_note_counts().get(folder).copied().unwrap_or(0);

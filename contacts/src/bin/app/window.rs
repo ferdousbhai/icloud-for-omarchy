@@ -814,11 +814,12 @@ impl Window {
     fn follow_search(self: &Rc<Self>) {
         let query = self.search.text();
         *self.visible.borrow_mut() = (!query.trim().is_empty()).then(|| {
+            let parsed = icloud_contacts::model::ContactQuery::new(&query);
             let cache = self.cache.borrow();
             cache
                 .contacts
                 .iter()
-                .filter(|c| c.matches(&query))
+                .filter(|c| parsed.matches(c))
                 .map(|c| c.id().to_owned())
                 .collect()
         });

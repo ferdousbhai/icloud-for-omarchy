@@ -703,12 +703,50 @@ struct Inner {
     dsid: String,
 }
 
+type Origin = (String, String, Option<u16>);
+
 /// One `Session()` answer.
 #[derive(Clone)]
 struct Snapshot {
     cookie: String,
     params: HashMap<String, String>,
     webservices: HashMap<String, String>,
+    service_origins: std::collections::HashSet<Origin>,
+    find_my_origin: Option<Origin>,
+}
+
+impl Snapshot {
+    fn new(cookie: String, params: HashMap<String, String>, webservices: HashMap<String, String>) -> Self {
+        let service_origins = webservices.values().filter_map(|s| origin(s)).collect();
+        let find_my_origin = webservices.get("findme").and_then(|s| origin(s));
+        Snapshot {
+            cookie,
+            params,
+            webservices,
+            service_origins,
+            find_my_origin,
+        }
+    }
+
+    fn is_session_origin(&self, o: &Origin, allow_http_loopback: bool, mock_origin: Option<&Origin>) -> bool {
+        let (scheme, host, _) = o;
+        if scheme == "https" && (host == "icloud.com" || host.ends_with(".icloud.com")) {
+            return true;
+        }
+        if mock_origin.is_some_and(|m| m == o) {
+            return true;
+        }
+        if !scheme_allowed(scheme, host, allow_http_loopback) {
+            return false;
+        }
+        self.service_origins.contains(o)
+    }
+
+    fn is_find_my_origin(&self, o: &Origin, allow_http_loopback: bool) -> bool {
+        self.find_my_origin
+            .as_ref()
+            .is_some_and(|f| scheme_allowed(&f.0, &f.1, allow_http_loopback) && f == o)
+    }
 }
 
 impl std::fmt::Debug for Session {
@@ -756,6 +794,11 @@ enum Body<'a> {
 }
 
 impl Session {
+    /// Whether `self` and `other` share the same underlying session handle.
+    pub fn same_session(&self, other: &Session) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     /// Connects to `icloud-sessiond` on the session bus (D-Bus activates it)
     /// and fetches the session. `SignInRequired` when signed out.
     /// In mock mode ([`mock_url`]), a fake session and no D-Bus.
@@ -884,11 +927,7 @@ impl Session {
             let params = ["clientBuildNumber", "clientMasteringNumber", "clientId"]
                 .map(|k| (k.to_string(), "mock".to_string()))
                 .into();
-            return Ok(Snapshot {
-                cookie: String::new(),
-                params,
-                webservices: mock_webservices(base),
-            });
+            return Ok(Snapshot::new(String::new(), params, mock_webservices(base)));
         }
         let mut cached = self.inner.cached.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, snap)) = cached.as_ref()
@@ -906,11 +945,7 @@ impl Session {
             *cached = None;
             return Err(Error::SignInRequired);
         }
-        let snap = Snapshot {
-            cookie,
-            params,
-            webservices,
-        };
+        let snap = Snapshot::new(cookie, params, webservices);
         *cached = Some((Instant::now(), snap.clone()));
         Ok(snap)
     }
@@ -1253,16 +1288,25 @@ impl Session {
         // hosts (icloud-content.com downloads and upload URLs). Re-evaluated on
         // every redirect hop: once a request starts on or redirects to a
         // non-session host, credentials are never attached or re-attached.
-        let started_find_my = is_find_my_host(logical_url.as_str(), &snap.webservices, allow_http_loopback);
+        let mock_origin = mock.and_then(origin);
+        let initial_origin = origin_of(&logical_url);
+        let started_find_my = initial_origin
+            .as_ref()
+            .is_some_and(|o| snap.is_find_my_origin(o, allow_http_loopback));
         let mut carry_session = true;
         let mut carry_find_my = started_find_my;
-        let mut prev_origin = origin(logical_url.as_str());
+        let mut prev_origin = initial_origin;
 
         for hop in 0..=MAX_REDIRECTS {
-            let hop_origin = origin(logical_url.as_str());
-            let Some((ref scheme, ref host, _)) = hop_origin else {
+            let hop_origin = if hop == 0 {
+                prev_origin.clone()
+            } else {
+                origin_of(&logical_url)
+            };
+            let Some(ref cur_origin) = hop_origin else {
                 return Err(Error::Network(format!("bad URL {}", redacted_url(&logical_url))));
             };
+            let (scheme, host, _) = cur_origin;
             // Real (non-mock) sessions never use plaintext HTTP (except
             // loopback in the `testing` fixture mode, compiled out of
             // production builds).
@@ -1274,10 +1318,10 @@ impl Session {
                 // (cross-origin redirects with a body are already refused below).
                 extra_headers = &[];
             }
-            prev_origin = hop_origin;
 
-            let hop_icloud = is_session_host(logical_url.as_str(), &snap.webservices, allow_http_loopback, mock);
-            let hop_find_my = is_find_my_host(logical_url.as_str(), &snap.webservices, allow_http_loopback);
+            let hop_icloud = snap.is_session_origin(cur_origin, allow_http_loopback, mock_origin.as_ref());
+            let hop_find_my = snap.is_find_my_origin(cur_origin, allow_http_loopback);
+            prev_origin = hop_origin;
             carry_session = carry_session && hop_icloud;
             carry_find_my = carry_find_my && hop_find_my;
             // Never cross-contaminate main and Find My jars across redirects.
@@ -1502,47 +1546,27 @@ pub fn tls() -> ureq::tls::TlsConfig {
         .build()
 }
 
-/// Whether `url` is an HTTPS `.icloud.com` host or one of the `webservices`
-/// hosts over an allowed scheme. Plaintext HTTP never matches `.icloud.com` or
-/// any non-loopback host. In mock mode (where `conn` is `None` and no
-/// credentials exist), the mock base origin also counts as a session host so
-/// fake-server 421/450 tests behave like real services.
+#[cfg(test)]
 fn is_session_host(
     url: &str,
     webservices: &HashMap<String, String>,
     allow_http_loopback: bool,
     mock_base: Option<&str>,
 ) -> bool {
-    let Some((scheme, host, port)) = origin(url) else {
+    let Some(o) = origin(url) else {
         return false;
     };
-    if scheme == "https" && (host == "icloud.com" || host.ends_with(".icloud.com")) {
-        return true;
-    }
-    if let Some(base) = mock_base
-        && origin(base).is_some_and(|(s, h, p)| s == scheme && h == host && p == port)
-    {
-        return true;
-    }
-    if !scheme_allowed(&scheme, &host, allow_http_loopback) {
-        return false;
-    }
-    webservices.values().any(|service| {
-        origin(service).is_some_and(|(s, h, p)| {
-            scheme_allowed(&s, &h, allow_http_loopback) && s == scheme && h == host && p == port
-        })
-    })
+    let snap = Snapshot::new(String::new(), HashMap::new(), webservices.clone());
+    snap.is_session_origin(&o, allow_http_loopback, mock_base.and_then(origin).as_ref())
 }
 
-/// Whether `url` is on the `findme` web service's host over an allowed scheme.
+#[cfg(test)]
 fn is_find_my_host(url: &str, webservices: &HashMap<String, String>, allow_http_loopback: bool) -> bool {
-    let Some((fs, fh, fp)) = webservices.get("findme").and_then(|f| origin(f)) else {
+    let Some(o) = origin(url) else {
         return false;
     };
-    if !scheme_allowed(&fs, &fh, allow_http_loopback) {
-        return false;
-    }
-    origin(url).is_some_and(|(s, h, p)| s == fs && h == fh && p == fp)
+    let snap = Snapshot::new(String::new(), HashMap::new(), webservices.clone());
+    snap.is_find_my_origin(&o, allow_http_loopback)
 }
 
 fn is_loopback_host(host: &str) -> bool {
@@ -1553,14 +1577,18 @@ fn scheme_allowed(scheme: &str, host: &str, allow_http_loopback: bool) -> bool {
     scheme == "https" || (allow_http_loopback && scheme == "http" && is_loopback_host(host))
 }
 
-/// Lower-cased scheme, host and effective port of a URL.
-fn origin(url: &str) -> Option<(String, String, Option<u16>)> {
-    let u = url::Url::parse(url).ok()?;
+/// Lower-cased scheme, host and effective port of a parsed URL.
+fn origin_of(u: &url::Url) -> Option<Origin> {
     Some((
         u.scheme().to_ascii_lowercase(),
         u.host_str()?.to_ascii_lowercase(),
         u.port_or_known_default(),
     ))
+}
+
+/// Lower-cased scheme, host and effective port of a URL string.
+fn origin(url: &str) -> Option<Origin> {
+    origin_of(&url::Url::parse(url).ok()?)
 }
 
 /// Scheme, host, port and path without query or userinfo, so error messages

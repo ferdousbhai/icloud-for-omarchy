@@ -616,8 +616,19 @@ impl Serializer {
     /// `state.safe(value, {before, after})` (no caller passes `encode`).
     fn safe(&self, input: &[u16], before: &[u16], after: &[u16]) -> W {
         let value: W = before.iter().chain(input).chain(after).copied().collect();
+        // Every unsafe pattern matches a specific ASCII code unit; skip any
+        // pattern whose target character does not appear in `value`.
+        let mut present: u128 = 0;
+        for &u in &value {
+            if u < 128 {
+                present |= 1u128 << u;
+            }
+        }
         let mut infos: BTreeMap<usize, (bool, bool)> = BTreeMap::new();
         for pattern in unsafe_patterns() {
+            if pattern.character < 128 && (present & (1u128 << pattern.character)) == 0 {
+                continue;
+            }
             if !pattern.in_scope(&self.stack) {
                 continue;
             }
@@ -640,6 +651,13 @@ impl Serializer {
                     .or_insert((has_before, has_after));
                 last_index = end;
             }
+        }
+        if infos.is_empty() {
+            return if (present & (1u128 << b'\\')) == 0 {
+                input.to_vec()
+            } else {
+                escape_backslashes(input, after)
+            };
         }
         let positions: Vec<usize> = infos.keys().copied().collect();
 

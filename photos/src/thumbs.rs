@@ -754,16 +754,17 @@ pub fn prune_cache(cat: &Catalog, dirs: &Dirs, medium_cap: u64) -> Result<usize>
                 Err(e) => e.kind() == io::ErrorKind::NotFound,
             }
     };
+    let mut cleared = Vec::new();
     for (id, thumb, medium) in cat.cached_renditions_of_removed()? {
         if let Some(p) = thumb
             && remove(&p)
         {
-            cat.set_path(&id, PathKind::Thumb, None)?;
+            cleared.push((id.clone(), PathKind::Thumb));
         }
         if let Some(p) = medium
             && remove(&p)
         {
-            cat.set_path(&id, PathKind::Medium, None)?;
+            cleared.push((id, PathKind::Medium));
         }
     }
 
@@ -780,15 +781,17 @@ pub fn prune_cache(cat: &Catalog, dirs: &Dirs, medium_cap: u64) -> Result<usize>
     };
     let mut total: u64 = files.iter().map(|f| f.1).sum();
     files.sort();
+    let mut evicted_medium = Vec::new();
     for (_, size, path) in files {
         if total <= medium_cap {
             break;
         }
         if remove(&path) {
             total = total.saturating_sub(size);
-            cat.forget_medium(&path)?;
+            evicted_medium.push(path);
         }
     }
+    cat.clear_cached_paths(&cleared, &evicted_medium)?;
     Ok(removed.get())
 }
 

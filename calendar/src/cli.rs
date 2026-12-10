@@ -609,8 +609,8 @@ impl Ctx {
             stale.sort_by_key(|i| state.upcoming[*i].start);
             for i in stale.into_iter().take(ALERT_READS) {
                 let kept = &mut state.upcoming[i];
-                match self.icloud.event(&kept.id) {
-                    Ok(detail) => kept.alerts = Some(detail.alarms.iter().map(|a| a.minutes_before).collect()),
+                match self.icloud.event_alarms(&kept.id) {
+                    Ok(alerts) => kept.alerts = Some(alerts),
                     Err(e) => warning(&format!(
                         "the alerts of \"{}\" could not be read ({})",
                         kept.title,

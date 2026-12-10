@@ -91,13 +91,24 @@ impl Cache {
     /// The reminders `keep` takes: due ones by due time, then undated ones
     /// in their list's own order.
     pub fn sorted(&self, local: &TimeZone, keep: impl Fn(&Reminder) -> bool) -> Vec<&Reminder> {
+        let orders: std::collections::HashMap<&str, std::collections::HashMap<&str, usize>> = self
+            .lists
+            .iter()
+            .map(|l| {
+                (
+                    l.id.as_str(),
+                    l.order.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect(),
+                )
+            })
+            .collect();
         let position = |r: &Reminder| {
-            self.list(&r.list_id)
-                .and_then(|l| l.order.iter().position(|id| id == r.uuid()))
+            orders
+                .get(r.list_id.as_str())
+                .and_then(|o| o.get(r.uuid()).copied())
                 .unwrap_or(usize::MAX)
         };
         let mut rows: Vec<&Reminder> = self.reminders.values().filter(|r| keep(r)).collect();
-        rows.sort_by_key(|r| {
+        rows.sort_by_cached_key(|r| {
             (
                 r.due.as_ref().map_or(i64::MAX, |d| d.instant(local).as_millisecond()),
                 position(r),

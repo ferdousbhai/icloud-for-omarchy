@@ -454,14 +454,11 @@ pub fn merge_note_versions(base: &str, local: &str, remote: &str) -> MergeOutcom
 /// U+2029), and `.` matches anything but those.
 pub fn has_conflict_markers(text: &str) -> bool {
     text.split(['\n', '\r', '\u{2028}', '\u{2029}']).any(|line| {
-        let marker = |ch: char, labelled: bool| {
-            let rest = line.strip_prefix(&ch.to_string().repeat(7));
-            match rest {
-                Some("") => true,
-                Some(rest) => labelled && rest.starts_with(' '),
-                None => false,
-            }
+        let marker = |prefix: &str, labelled: bool| match line.strip_prefix(prefix) {
+            Some("") => true,
+            Some(rest) => labelled && rest.starts_with(' '),
+            None => false,
         };
-        marker('<', true) || marker('|', true) || marker('=', false) || marker('>', true)
+        marker("<<<<<<<", true) || marker("|||||||", true) || marker("=======", false) || marker(">>>>>>>", true)
     })
 }

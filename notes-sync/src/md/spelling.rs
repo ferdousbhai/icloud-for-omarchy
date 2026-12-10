@@ -54,8 +54,9 @@ pub fn upgrade_spelling(markdown: &str) -> Option<String> {
             *line = crate::doc::embeds::OBJECT_REPLACEMENT_CHARACTER.to_string();
         }
     }
-    let (wanted, legacy_lines) = read_note_lines(&analysis.join("\n"), true).ok()?;
-    let (now, _) = read_note_lines(&analysis.join("\n"), false).ok()?;
+    let analysis_text = analysis.join("\n");
+    let (wanted, legacy_lines) = read_note_lines(&analysis_text, true).ok()?;
+    let (now, mut now_lines) = read_note_lines(&analysis_text, false).ok()?;
     if same_note(&wanted, &now) {
         return None;
     }
@@ -64,13 +65,9 @@ pub fn upgrade_spelling(markdown: &str) -> Option<String> {
     // often each original line was rewritten.
     let mut origin: Vec<Option<usize>> = (0..real.len()).map(Some).collect();
     let mut attempts = vec![0u32; real.len()];
-    loop {
-        let (_, now_lines) = read_note_lines(&analysis.join("\n"), false).ok()?;
-        let Some(at) = (0..analysis.len()).find(|&at| {
-            origin[at].is_some_and(|o| attempts[o] < MOST_ATTEMPTS && !same_line(&legacy_lines[o], &now_lines[at]))
-        }) else {
-            break;
-        };
+    while let Some(at) = (0..analysis.len()).find(|&at| {
+        origin[at].is_some_and(|o| attempts[o] < MOST_ATTEMPTS && !same_line(&legacy_lines[o], &now_lines[at]))
+    }) {
         let o = origin[at]?;
         attempts[o] += 1;
         let before = (real.clone(), analysis.clone(), origin.clone());
@@ -111,14 +108,16 @@ pub fn upgrade_spelling(markdown: &str) -> Option<String> {
         }
         // A separator or a number that leaves the line read otherwise all
         // the same is taken back, and the line given up on.
+        let (_, updated_lines) = read_note_lines(&analysis.join("\n"), false).ok()?;
         if tentative {
-            let (_, now_lines) = read_note_lines(&analysis.join("\n"), false).ok()?;
             let moved = origin.iter().position(|&line| line == Some(o))?;
-            if !same_line(&legacy_lines[o], &now_lines[moved]) {
+            if !same_line(&legacy_lines[o], &updated_lines[moved]) {
                 (real, analysis, origin) = before;
                 attempts[o] = MOST_ATTEMPTS;
+                continue;
             }
         }
+        now_lines = updated_lines;
     }
     (real != original).then(|| real.join("\n"))
 }
