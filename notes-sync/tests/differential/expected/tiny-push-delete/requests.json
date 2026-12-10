@@ -80,7 +80,7 @@
                 }
               },
               "parent": {
-                "recordName": "DefaultFolder-CloudKit"
+                "recordName": "TrashFolder-CloudKit"
               }
             }
           }

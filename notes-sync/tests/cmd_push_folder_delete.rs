@@ -45,8 +45,18 @@ fn replay(cassette: Cassette, log: PathBuf) -> impl Connector {
 /// record in `records`.
 struct Server {
     token: String,
-    records: Vec<Value>,
+    records: Mutex<Vec<Value>>,
     log: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+impl Server {
+    fn new(token: String, records: Vec<Value>, log: Arc<Mutex<Vec<(String, Value)>>>) -> Self {
+        Self {
+            token,
+            records: Mutex::new(records),
+            log,
+        }
+    }
 }
 
 impl Transport for Server {
@@ -60,7 +70,7 @@ impl Transport for Server {
                 let records = if since == Some(self.token.as_str()) {
                     vec![]
                 } else {
-                    self.records.clone()
+                    self.records.lock().unwrap().clone()
                 };
                 json!({ "zones": [{ "zoneID": zone, "moreComing": false, "syncToken": self.token, "records": records }] })
             }
@@ -71,20 +81,74 @@ impl Transport for Server {
                     .iter()
                     .map(|r| &r["recordName"])
                     .collect();
-                let found: Vec<&Value> = self
-                    .records
+                let records = self.records.lock().unwrap();
+                let found: Vec<Value> = records
                     .iter()
                     .filter(|r| wanted.contains(&&r["recordName"]))
+                    .cloned()
                     .collect();
                 json!({ "records": found })
             }
             Some("/records/modify") => {
-                let done: Vec<Value> = body["operations"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|op| json!({ "recordName": op["record"]["recordName"], "deleted": true }))
-                    .collect();
+                let mut records = self.records.lock().unwrap();
+                let mut done = Vec::new();
+                for op in body["operations"].as_array().unwrap() {
+                    let kind = op["operationType"].as_str().unwrap_or("delete");
+                    let name = op["record"]["recordName"].as_str().unwrap().to_owned();
+                    match kind {
+                        "update" => {
+                            let stored = records
+                                .iter_mut()
+                                .find(|r| r["recordName"].as_str() == Some(name.as_str()))
+                                .expect("record to update");
+                            if let Some(fields) = op["record"]["fields"].as_object() {
+                                let dest = stored["fields"].as_object_mut().unwrap();
+                                for (k, v) in fields {
+                                    if v.as_object().is_some_and(|o| o.is_empty()) {
+                                        dest.remove(k);
+                                    } else {
+                                        dest.insert(k.clone(), v.clone());
+                                    }
+                                }
+                            }
+                            if let Some(parent) = op["record"].get("parent") {
+                                stored["parent"] = parent.clone();
+                            }
+                            let next_tag = format!("{}-u", stored["recordChangeTag"].as_str().unwrap_or("0"));
+                            stored["recordChangeTag"] = json!(next_tag);
+                            done.push(stored.clone());
+                        }
+                        "delete" => {
+                            // Mirror CloudKit: deleting a record while another live
+                            // record still points to it via `parent` fails with
+                            // VALIDATING_REFERENCE_ERROR.
+                            let blocker = records.iter().find(|r| {
+                                r["recordName"].as_str() != Some(name.as_str())
+                                    && !r["deleted"].as_bool().unwrap_or(false)
+                                    && r["parent"]["recordName"].as_str() == Some(name.as_str())
+                            });
+                            if let Some(holder) = blocker {
+                                done.push(json!({
+                                    "recordName": name,
+                                    "serverErrorCode": "VALIDATING_REFERENCE_ERROR",
+                                    "reason": format!(
+                                        "recordID={}, title=Record delete would violate validating reference",
+                                        holder["recordName"].as_str().unwrap_or("")
+                                    ),
+                                }));
+                            } else {
+                                if let Some(stored) = records
+                                    .iter_mut()
+                                    .find(|r| r["recordName"].as_str() == Some(name.as_str()))
+                                {
+                                    stored["deleted"] = json!(true);
+                                }
+                                done.push(json!({ "recordName": name, "deleted": true }));
+                            }
+                        }
+                        other => panic!("unexpected operationType: {other}"),
+                    }
+                }
                 json!({ "records": done })
             }
             _ if path.ends_with("/shared/changes/database") => {
@@ -180,11 +244,7 @@ fn delete_its_folder(vault: &Path, extra: &[Value]) -> (PushResult, Vec<Value>, 
 
     let log = Arc::new(Mutex::new(Vec::new()));
     let token = state.sync_token.clone().unwrap();
-    let server = Server {
-        token: token.clone(),
-        records: all_records.clone(),
-        log: log.clone(),
-    };
+    let server = Server::new(token.clone(), all_records.clone(), log.clone());
     let result = run_push_with(&serve(server), vault, &mut |_| {}, &PushOptions::default()).unwrap();
     let modifies: Vec<Value> = log
         .lock()
@@ -215,11 +275,7 @@ fn deleting_its_folder_keeps(extra: Value) {
 
     // As the reason says, a pull brings the directory back: the folder
     // still holds that note in iCloud.
-    let server = Server {
-        token,
-        records,
-        log: Arc::default(),
-    };
+    let server = Server::new(token, records, Arc::default());
     run_pull_with(&serve(server), &vault, &mut NoProgress, &mut |_| {}).unwrap();
     assert!(vault.join("Private").is_dir());
 }
@@ -273,11 +329,7 @@ fn a_folder_deleted_here_is_not_made_again_by_a_pull_before_the_push() {
     .unwrap();
     let token = read_clone_state(&vault).unwrap().unwrap().sync_token.unwrap();
     std::fs::remove_dir(vault.join("Private")).unwrap();
-    let server = || Server {
-        token: token.clone(),
-        records: all_records.clone(),
-        log: Arc::default(),
-    };
+    let server = || Server::new(token.clone(), all_records.clone(), Arc::default());
     run_pull_with(&serve(server()), &vault, &mut NoProgress, &mut |_| {}).unwrap();
     assert!(!vault.join("Private").exists());
     let result = run_push_with(&serve(server()), &vault, &mut |_| {}, &PushOptions::default()).unwrap();
@@ -291,4 +343,110 @@ fn a_folder_deleted_here_is_not_made_again_by_a_pull_before_the_push() {
     assert_eq!(entry.resolution, PlanResolution::Ready);
     let state = read_clone_state(&vault).unwrap().unwrap();
     assert!(!state.folders.as_ref().unwrap().contains_key(FOLDER));
+}
+
+/// tiny-clone with the note placed inside `Private` (`FOLDER`), including
+/// Apple Notes's record-level `parent` pointing at `FOLDER`.
+fn clone_with_note_in_private(vault: &Path, options: &CloneOptions) -> (String, Vec<Value>) {
+    let mut c = cassette("tiny-clone.json");
+    let records = c.interactions[0].response.body.as_mut().unwrap()["zones"][0]["records"]
+        .as_array_mut()
+        .unwrap();
+    records.push(folder_record());
+    let note = records
+        .iter_mut()
+        .find(|r| r["recordType"].as_str() == Some("Note"))
+        .unwrap();
+    note["fields"]["Folder"]["value"]["recordName"] = json!(FOLDER);
+    note["fields"]["Folders"]["value"][0]["recordName"] = json!(FOLDER);
+    note["parent"] = json!({ "recordName": FOLDER });
+    let all = records.clone();
+    run_clone_with(
+        &replay(c, vault.with_extension("clone.json")),
+        vault,
+        &mut NoProgress,
+        options,
+    )
+    .unwrap();
+    let token = read_clone_state(vault).unwrap().unwrap().sync_token.unwrap();
+    (token, all)
+}
+
+fn push_and_assert_folder_deleted(vault: &Path, token: String, records: Vec<Value>) -> Vec<Value> {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let server = Server::new(token, records, log.clone());
+    let result = run_push_with(&serve(server), vault, &mut |_| {}, &PushOptions::default()).unwrap();
+    assert!(
+        result
+            .entries
+            .iter()
+            .all(|e| e.outcome.as_ref().is_none_or(|o| o.succeeded)),
+        "{result:?}"
+    );
+    let state = read_clone_state(vault).unwrap().unwrap();
+    assert!(!state.folders.as_ref().unwrap().contains_key(FOLDER));
+    log.lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _)| path.contains("/records/modify"))
+        .flat_map(|(_, body)| body["operations"].as_array().unwrap().clone())
+        .filter(|op| op["operationType"] == "update")
+        .collect()
+}
+
+#[test]
+fn moving_a_note_out_updates_parent_and_allows_deleting_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    let (token, records) = clone_with_note_in_private(&vault, &CloneOptions::default());
+
+    std::fs::rename(vault.join("Private/Test Note.md"), vault.join("Test Note.md")).unwrap();
+    std::fs::remove_dir(vault.join("Private")).unwrap();
+
+    let updates = push_and_assert_folder_deleted(&vault, token, records);
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    assert_eq!(
+        updates[0]["record"]["parent"],
+        json!({ "recordName": "DefaultFolder-CloudKit" })
+    );
+}
+
+#[test]
+fn moving_and_retitling_a_note_out_keeps_the_new_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    let options = CloneOptions {
+        filename_as_title: true,
+        ..CloneOptions::default()
+    };
+    let (token, records) = clone_with_note_in_private(&vault, &options);
+
+    std::fs::rename(vault.join("Private/Test Note.md"), vault.join("Renamed Note.md")).unwrap();
+    std::fs::remove_dir(vault.join("Private")).unwrap();
+
+    let updates = push_and_assert_folder_deleted(&vault, token, records);
+    assert!(updates.len() >= 2, "expected move + retitle updates: {updates:?}");
+    for op in updates {
+        assert_eq!(
+            op["record"]["parent"],
+            json!({ "recordName": "DefaultFolder-CloudKit" })
+        );
+    }
+}
+
+#[test]
+fn trashing_a_note_updates_parent_and_allows_deleting_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    let (token, records) = clone_with_note_in_private(&vault, &CloneOptions::default());
+
+    std::fs::remove_file(vault.join("Private/Test Note.md")).unwrap();
+    std::fs::remove_dir(vault.join("Private")).unwrap();
+
+    let updates = push_and_assert_folder_deleted(&vault, token, records);
+    assert_eq!(updates.len(), 1, "{updates:?}");
+    assert_eq!(
+        updates[0]["record"]["parent"],
+        json!({ "recordName": "TrashFolder-CloudKit" })
+    );
 }

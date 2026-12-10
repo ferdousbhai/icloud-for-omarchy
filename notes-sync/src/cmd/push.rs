@@ -3636,7 +3636,10 @@ fn trash_update(record_name: &str, record: &CloudKitRecord) -> RecordUpdate {
         record_type: "Note".into(),
         record_change_tag: record.record_change_tag.clone().unwrap_or_default(),
         fields: build_note_trash_fields(record, rt::now_ms()),
-        parent_record_name: record.parent_record_name.clone(),
+        // Move the CloudKit record parent along with Folder/Folders so
+        // deleting the folder this note left isn't rejected with
+        // VALIDATING_REFERENCE_ERROR.
+        parent_record_name: Some(TRASH_FOLDER_RECORD_NAME.to_owned()),
     }
 }
 
@@ -3788,6 +3791,14 @@ fn execute<T: Transport>(
                     "{to_file}: skipped - the folder it moved into could not be created"
                 )));
             }
+            // When the note changes folder, move its CloudKit parent too so
+            // deleting the old folder isn't rejected with VALIDATING_REFERENCE_ERROR
+            // (and a follow-up retitle doesn't write the old parent back).
+            let parent_record_name = if *relocated {
+                Some(folder_record_name.clone())
+            } else {
+                record.parent_record_name.clone()
+            };
             let modify = |fields: UpdateFields, tag: String| -> Result<Result<CloudKitRecord, String>, Error> {
                 let result = db.update_note_record(
                     &private,
@@ -3796,7 +3807,7 @@ fn execute<T: Transport>(
                         record_type: "Note".into(),
                         record_change_tag: tag,
                         fields,
-                        parent_record_name: record.parent_record_name.clone(),
+                        parent_record_name: parent_record_name.clone(),
                     },
                 )?;
                 Ok(match result {
