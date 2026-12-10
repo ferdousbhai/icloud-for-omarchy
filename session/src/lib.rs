@@ -112,6 +112,10 @@ const MAX_BODY: u64 = 64 << 20;
 /// note's text) into memory; large files stream to disk with
 /// [`Session::download`].
 const MAX_BYTES: u64 = 32 << 20;
+/// Maximum redirects followed for one request (`ureq`'s own redirect following
+/// is disabled so every hop is re-checked for HTTPS and session-host scope
+/// before credentials are attached).
+const MAX_REDIRECTS: usize = 10;
 
 const ORIGIN: &str = "https://www.icloud.com";
 const REFERER: &str = "https://www.icloud.com/";
@@ -643,6 +647,11 @@ struct Inner {
     /// `None` in mock mode.
     conn: Option<Connection>,
     mock_url: Option<String>,
+    /// Only set by [`Session::connect_on_http_fixture`] (`testing` feature):
+    /// allows plaintext HTTP to loopback hosts for daemon integration tests
+    /// while keeping production builds strictly HTTPS-only.
+    #[cfg(feature = "testing")]
+    http_loopback: bool,
     agent: ureq::Agent,
     cached: Mutex<Option<(Instant, Snapshot)>>,
     /// The daemon's `FindMySession()`, until Find My sets cookies, refuses
@@ -696,6 +705,7 @@ struct Request<'a> {
     headers: &'a [(&'a str, &'a str)],
 }
 
+#[derive(Clone, Copy)]
 enum Body<'a> {
     None,
     Bytes(&'a [u8]),
@@ -714,8 +724,19 @@ impl Session {
         }
     }
 
-    /// [`Session::connect`] on a given bus connection.
+    /// [`Session::connect`] on a given bus connection. Always requires HTTPS.
     pub fn connect_on(conn: &Connection) -> Result<Session> {
+        Session::connect_on_inner(conn, false)
+    }
+
+    /// [`Session::connect_on`] allowing plaintext HTTP to loopback hosts alone,
+    /// for daemon integration tests running against a local fake server.
+    #[cfg(feature = "testing")]
+    pub fn connect_on_http_fixture(conn: &Connection) -> Result<Session> {
+        Session::connect_on_inner(conn, true)
+    }
+
+    fn connect_on_inner(conn: &Connection, http_loopback: bool) -> Result<Session> {
         let status = read_status(conn)?;
         if !status.signed_in {
             return Err(Error::SignInRequired);
@@ -723,6 +744,7 @@ impl Session {
         let session = Session::new(
             Some(conn.clone()),
             None,
+            http_loopback,
             status.apple_id.unwrap_or_default(),
             status.dsid.unwrap_or_default(),
         );
@@ -731,17 +753,27 @@ impl Session {
     }
 
     /// A mock session sending everything to `base_url` (what
-    /// `ICLOUD_SESSION_MOCK=1` gives [`Session::connect`]).
+    /// `ICLOUD_SESSION_MOCK=1` gives [`Session::connect`]). Holds no D-Bus
+    /// connection and no credentials.
     pub fn mock(base_url: &str) -> Session {
         Session::new(
             None,
             Some(base_url.trim_end_matches('/').to_string()),
+            false,
             MOCK_APPLE_ID.to_string(),
             MOCK_DSID.to_string(),
         )
     }
 
-    fn new(conn: Option<Connection>, mock_url: Option<String>, apple_id: String, dsid: String) -> Session {
+    fn new(
+        conn: Option<Connection>,
+        mock_url: Option<String>,
+        http_loopback: bool,
+        apple_id: String,
+        dsid: String,
+    ) -> Session {
+        #[cfg(not(feature = "testing"))]
+        let _ = http_loopback;
         let agent = ureq::Agent::config_builder()
             // A connect that takes longer is a network that is down: fail
             // with `Offline` rather than sit for long.
@@ -755,6 +787,9 @@ impl Session {
             .max_idle_connections_per_host(8)
             .user_agent(concat!("icloud-session/", env!("CARGO_PKG_VERSION")))
             .tls_config(tls())
+            // Redirects are handled explicitly in `send_once` so every hop is
+            // checked for HTTPS and session-host scope before sending cookies.
+            .max_redirects(0)
             // An error status is answered here (its body read, a 421 judged), and no proxy is taken from the
             // environment.
             .http_status_as_error(false)
@@ -765,6 +800,8 @@ impl Session {
             inner: Arc::new(Inner {
                 conn,
                 mock_url,
+                #[cfg(feature = "testing")]
+                http_loopback,
                 agent,
                 cached: Mutex::new(None),
                 find_my: Mutex::new(None),
@@ -784,6 +821,17 @@ impl Session {
 
     fn mock_url(&self) -> Option<&str> {
         self.inner.mock_url.as_deref()
+    }
+
+    fn allow_http_loopback(&self) -> bool {
+        #[cfg(feature = "testing")]
+        {
+            self.inner.http_loopback
+        }
+        #[cfg(not(feature = "testing"))]
+        {
+            false
+        }
     }
 
     /// The daemon's `Session()`, reused in-process for up to
@@ -1135,117 +1183,215 @@ impl Session {
     }
 
     fn send_once(&self, request: &Request<'_>) -> Result<Sent> {
-        let snap = self.snapshot()?;
+        let mut snap = self.snapshot()?;
+        let allow_http_loopback = self.allow_http_loopback();
+        let mock = self.mock_url();
+
+        let mut logical_url = url::Url::parse(request.url).map_err(|e| Error::Network(format!("bad URL: {e}")))?;
+        let mut method = request.method;
+        let mut content_type = request.content_type;
+        let mut body = request.body;
+        let mut extra_headers = request.headers;
+        let mut client_params = request.client_params;
+
         // The jar is `.icloud.com` cookies: like a browser, send them (and
-        // take Set-Cookie back) only to icloud.com and the service hosts
-        // Apple listed, never to the signed content hosts (icloud-content.com
-        // downloads and upload URLs). Judged on the URL as given, so mock
-        // mode behaves as the real hosts would.
-        let icloud = is_session_host(request.url, &snap.webservices);
-        // Find My has its own jar (a one-factor sign-in the main session
-        // cannot stand in for): the `findme` host gets it instead.
-        let find_my = match &self.inner.conn {
-            Some(conn) if is_find_my_host(request.url, &snap.webservices) => Some(self.find_my_jar(conn)?),
-            _ => None,
-        };
-        let (cookie, params) = match &find_my {
-            Some((cookie, params)) => (cookie, params),
-            None => (&snap.cookie, &snap.params),
-        };
-        let url = self.prepare(request, params, icloud)?;
-        let mut req = ureq::http::Request::builder()
-            .method(request.method)
-            .uri(&url)
-            .header("Origin", ORIGIN)
-            .header("Referer", REFERER)
-            .header("Accept", request.accept);
-        if icloud && !cookie.is_empty() {
-            req = req.header("Cookie", cookie);
-        }
-        if let Some(content_type) = request.content_type {
-            req = req.header("Content-Type", content_type);
-        }
-        for (name, value) in request.headers {
-            req = req.header(*name, *value);
-        }
-        let bad_request = |e: ureq::http::Error| Error::Network(format!("bad request to {url}: {e}"));
-        let agent = &self.inner.agent;
-        let result = match request.body {
-            Body::None => agent.run(req.body(()).map_err(bad_request)?),
-            Body::Bytes(body) => agent.run(req.body(body).map_err(bad_request)?),
-            Body::File(path) => {
-                let mut file = fs::File::open(path)?;
-                let len = file.metadata()?.len();
-                let req = req
-                    .header("Content-Length", len)
-                    .body(ureq::SendBody::from_reader(&mut file));
-                agent.run(req.map_err(bad_request)?)
+        // take Set-Cookie back) only over HTTPS to icloud.com and the service
+        // hosts Apple listed, never over plain HTTP and never to signed content
+        // hosts (icloud-content.com downloads and upload URLs). Re-evaluated on
+        // every redirect hop: once a request starts on or redirects to a
+        // non-session host, credentials are never attached or re-attached.
+        let started_find_my = is_find_my_host(logical_url.as_str(), &snap.webservices, allow_http_loopback);
+        let mut carry_session = true;
+        let mut carry_find_my = started_find_my;
+        let mut prev_origin = origin(logical_url.as_str());
+
+        for hop in 0..=MAX_REDIRECTS {
+            let hop_origin = origin(logical_url.as_str());
+            let Some((ref scheme, ref host, _)) = hop_origin else {
+                return Err(Error::Network(format!("bad URL {}", redacted_url(&logical_url))));
+            };
+            // Real (non-mock) sessions never use plaintext HTTP (except
+            // loopback in the `testing` fixture mode, compiled out of
+            // production builds).
+            if mock.is_none() && !scheme_allowed(scheme, host, allow_http_loopback) {
+                return Err(Error::Network(format!("refusing non-HTTPS URL ({scheme}://{host})")));
             }
-        };
-        let status = |r: &HttpResponse| r.status().as_u16();
-        match result {
-            Ok(response) if status(&response) < 400 => {
-                let set_cookies: Vec<&str> = response
+            if hop > 0 && hop_origin != prev_origin {
+                // Never forward caller-supplied headers across origins.
+                extra_headers = &[];
+            }
+            prev_origin = hop_origin;
+
+            let hop_icloud = is_session_host(logical_url.as_str(), &snap.webservices, allow_http_loopback, mock);
+            let hop_find_my = is_find_my_host(logical_url.as_str(), &snap.webservices, allow_http_loopback);
+            carry_session = carry_session && hop_icloud;
+            carry_find_my = carry_find_my && hop_find_my;
+            // Never cross-contaminate main and Find My jars across redirects.
+            if (started_find_my && !carry_find_my) || (!started_find_my && hop_find_my) {
+                carry_session = false;
+            }
+
+            // Find My has its own jar (a one-factor sign-in the main session
+            // cannot stand in for): the `findme` host gets it instead.
+            let find_my = match &self.inner.conn {
+                Some(conn) if carry_session && carry_find_my => Some(self.find_my_jar(conn)?),
+                _ => None,
+            };
+            let (cookie, params) = match &find_my {
+                Some((cookie, params)) => (cookie, params),
+                None => (&snap.cookie, &snap.params),
+            };
+
+            let wire_url = self.prepare(&logical_url, params, client_params && carry_session)?;
+            // Defense in depth: verify the actual wire URL uses an allowed
+            // scheme before attaching real credentials or merging Set-Cookie.
+            let trusted_session_hop = self.inner.conn.is_some()
+                && carry_session
+                && origin(&wire_url).is_some_and(|(s, h, _)| scheme_allowed(&s, &h, allow_http_loopback));
+
+            let mut req = ureq::http::Request::builder()
+                .method(method)
+                .uri(&wire_url)
+                .header("Origin", ORIGIN)
+                .header("Referer", REFERER)
+                .header("Accept", request.accept);
+            if trusted_session_hop && !cookie.is_empty() {
+                req = req.header("Cookie", cookie);
+            }
+            if let Some(ct) = content_type {
+                req = req.header("Content-Type", ct);
+            }
+            for (name, value) in extra_headers {
+                req = req.header(*name, *value);
+            }
+            let bad_request =
+                |e: ureq::http::Error| Error::Network(format!("bad request to {}: {e}", redacted_url(&logical_url)));
+            let agent = &self.inner.agent;
+            let result = match body {
+                Body::None => agent.run(req.body(()).map_err(bad_request)?),
+                Body::Bytes(bytes) => agent.run(req.body(bytes).map_err(bad_request)?),
+                Body::File(path) => {
+                    let mut file = fs::File::open(path)?;
+                    let len = file.metadata()?.len();
+                    let req = req
+                        .header("Content-Length", len)
+                        .body(ureq::SendBody::from_reader(&mut file));
+                    agent.run(req.map_err(bad_request)?)
+                }
+            };
+
+            let response = match result {
+                Ok(response) => response,
+                Err(e) if is_offline(&e) => return Err(Error::Offline(e.to_string())),
+                Err(e) => return Err(Error::Network(e.to_string())),
+            };
+
+            let status = response.status().as_u16();
+            if status < 400 {
+                let set_cookies: Vec<String> = response
                     .headers()
                     .get_all("set-cookie")
                     .iter()
                     .filter_map(|v| v.to_str().ok())
+                    .map(str::to_string)
                     .collect();
-                if icloud
+                if trusted_session_hop
                     && !set_cookies.is_empty()
                     && let Some(conn) = &self.inner.conn
                 {
-                    self.merge(conn, find_my.is_some(), &set_cookies)?;
+                    let refs: Vec<&str> = set_cookies.iter().map(String::as_str).collect();
+                    self.merge(conn, find_my.is_some(), &refs)?;
                     if find_my.is_some() {
                         self.forget_find_my();
                     } else {
                         self.forget_snapshot();
                     }
                 }
-                Ok(Sent::Ok(Box::new(response)))
+
+                if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                    let Some(location) = response.headers().get("location").and_then(|v| v.to_str().ok()) else {
+                        return Err(Error::Http {
+                            status,
+                            body: read_body_lossy(response),
+                        });
+                    };
+                    if hop == MAX_REDIRECTS {
+                        return Err(Error::Network(format!(
+                            "too many redirects (more than {MAX_REDIRECTS})"
+                        )));
+                    }
+                    logical_url = logical_url
+                        .join(location)
+                        .map_err(|e| Error::Network(format!("bad redirect URL: {e}")))?;
+                    if status == 303 || (matches!(status, 301 | 302) && method == "POST") {
+                        method = "GET";
+                        content_type = None;
+                        body = Body::None;
+                    }
+                    client_params = false;
+                    if trusted_session_hop && !set_cookies.is_empty() {
+                        snap = self.snapshot()?;
+                    }
+                    continue;
+                }
+
+                if status >= 300 {
+                    return Err(Error::Http {
+                        status,
+                        body: read_body_lossy(response),
+                    });
+                }
+                return Ok(Sent::Ok(Box::new(response)));
             }
+
             // Find My wants the password again (pyicloud's
             // FIND_MY_REAUTH_REQUIRED, empty body), or ended its session.
-            Ok(response) if matches!(status(&response), 450 | 401 | 421) && find_my.is_some() => {
+            if matches!(status, 450 | 401 | 421) && find_my.is_some() {
                 // A refused jar is never reused: the daemon decides what next.
                 self.forget_find_my();
-                Ok(Sent::FindMyAuth { cookie: cookie.clone() })
+                return Ok(Sent::FindMyAuth { cookie: cookie.clone() });
             }
             // Only the session's own hosts judge the session; a content
             // host's 401 (an expired signed URL) is a plain HTTP error.
-            Ok(response) if matches!(status(&response), 401 | 421) && icloud => Ok(Sent::Unauthorized {
-                status: status(&response),
-                body: read_body_lossy(response),
-            }),
-            // Mock mode, where Find My shares the (empty) main jar.
-            Ok(response) if status(&response) == 450 && icloud && self.inner.conn.is_none() => {
-                Ok(Sent::FindMyAuth { cookie: cookie.clone() })
+            if matches!(status, 401 | 421) && carry_session {
+                return Ok(Sent::Unauthorized {
+                    status,
+                    body: read_body_lossy(response),
+                });
             }
-            Ok(response) => Err(Error::Http {
-                status: status(&response),
+            // Mock mode, where Find My shares the (empty) main jar.
+            if status == 450 && carry_session && self.inner.conn.is_none() {
+                return Ok(Sent::FindMyAuth { cookie: cookie.clone() });
+            }
+            return Err(Error::Http {
+                status,
                 body: read_body_lossy(response),
-            }),
-            Err(e) if is_offline(&e) => Err(Error::Offline(e.to_string())),
-            Err(e) => Err(Error::Network(e.to_string())),
+            });
         }
+        unreachable!("loop returns on hop == MAX_REDIRECTS")
     }
 
-    /// The final URL: client params added on icloud.com hosts, and in mock
+    /// The final URL: client params added on session hosts, and in mock
     /// mode rewritten to the mock base keeping path and query.
-    fn prepare(&self, request: &Request<'_>, params: &HashMap<String, String>, icloud: bool) -> Result<String> {
-        let bad_url = |e: url::ParseError| Error::Network(format!("bad URL {}: {e}", request.url));
-        let mut url = url::Url::parse(request.url).map_err(bad_url)?;
+    fn prepare(
+        &self,
+        logical_url: &url::Url,
+        params: &HashMap<String, String>,
+        add_client_params: bool,
+    ) -> Result<String> {
+        let mut url = logical_url.clone();
         if let Some(base) = self.mock_url()
-            && !request.url.starts_with(base)
+            && origin(logical_url.as_str()) != origin(base)
         {
             let mut rewritten = format!("{base}{}", url.path());
             if let Some(query) = url.query() {
                 rewritten.push('?');
                 rewritten.push_str(query);
             }
-            url = url::Url::parse(&rewritten).map_err(bad_url)?;
+            url = url::Url::parse(&rewritten)
+                .map_err(|e| Error::Network(format!("bad URL {}: {e}", redacted_url(logical_url))))?;
         }
-        if request.client_params && icloud {
+        if add_client_params {
             let present: Vec<String> = url.query_pairs().map(|(k, _)| k.into_owned()).collect();
             let param = |k: &str| params.get(k).map(String::as_str).unwrap_or_default();
             let wanted = [
@@ -1295,32 +1441,77 @@ pub fn tls() -> ureq::tls::TlsConfig {
         .build()
 }
 
-/// Whether `url`'s host domain-matches `.icloud.com` or is one of the
-/// service hosts in `webservices`.
-fn is_session_host(url: &str, webservices: &HashMap<String, String>) -> bool {
-    let Some((host, port)) = origin(url) else {
+/// Whether `url` is an HTTPS `.icloud.com` host or one of the `webservices`
+/// hosts over an allowed scheme. Plaintext HTTP never matches `.icloud.com` or
+/// any non-loopback host. In mock mode (where `conn` is `None` and no
+/// credentials exist), the mock base origin also counts as a session host so
+/// fake-server 421/450 tests behave like real services.
+fn is_session_host(
+    url: &str,
+    webservices: &HashMap<String, String>,
+    allow_http_loopback: bool,
+    mock_base: Option<&str>,
+) -> bool {
+    let Some((scheme, host, port)) = origin(url) else {
         return false;
     };
-    host == "icloud.com"
-        || host.ends_with(".icloud.com")
-        || webservices
-            .values()
-            .any(|service| origin(service).is_some_and(|(h, p)| h == host && p == port))
+    if scheme == "https" && (host == "icloud.com" || host.ends_with(".icloud.com")) {
+        return true;
+    }
+    if let Some(base) = mock_base
+        && origin(base).is_some_and(|(s, h, p)| s == scheme && h == host && p == port)
+    {
+        return true;
+    }
+    if !scheme_allowed(&scheme, &host, allow_http_loopback) {
+        return false;
+    }
+    webservices.values().any(|service| {
+        origin(service).is_some_and(|(s, h, p)| {
+            scheme_allowed(&s, &h, allow_http_loopback) && s == scheme && h == host && p == port
+        })
+    })
 }
 
-/// Whether `url` is on the `findme` web service's host.
-fn is_find_my_host(url: &str, webservices: &HashMap<String, String>) -> bool {
-    webservices
-        .get("findme")
-        .and_then(|f| origin(f))
-        .is_some_and(|f| origin(url) == Some(f))
+/// Whether `url` is on the `findme` web service's host over an allowed scheme.
+fn is_find_my_host(url: &str, webservices: &HashMap<String, String>, allow_http_loopback: bool) -> bool {
+    let Some((fs, fh, fp)) = webservices.get("findme").and_then(|f| origin(f)) else {
+        return false;
+    };
+    if !scheme_allowed(&fs, &fh, allow_http_loopback) {
+        return false;
+    }
+    origin(url).is_some_and(|(s, h, p)| s == fs && h == fh && p == fp)
 }
 
-/// Lower-cased host and port of a URL.
-fn origin(url: &str) -> Option<(String, Option<u16>)> {
-    url::Url::parse(url)
-        .ok()
-        .and_then(|u| Some((u.host_str()?.to_ascii_lowercase(), u.port_or_known_default())))
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1")
+}
+
+fn scheme_allowed(scheme: &str, host: &str, allow_http_loopback: bool) -> bool {
+    scheme == "https" || (allow_http_loopback && scheme == "http" && is_loopback_host(host))
+}
+
+/// Lower-cased scheme, host and effective port of a URL.
+fn origin(url: &str) -> Option<(String, String, Option<u16>)> {
+    let u = url::Url::parse(url).ok()?;
+    Some((
+        u.scheme().to_ascii_lowercase(),
+        u.host_str()?.to_ascii_lowercase(),
+        u.port_or_known_default(),
+    ))
+}
+
+/// Scheme, host, port and path without query or userinfo, so error messages
+/// never expose signed download tokens.
+fn redacted_url(url: &url::Url) -> String {
+    match url.host_str() {
+        Some(host) => match url.port() {
+            Some(port) => format!("{}://{host}:{port}{}", url.scheme(), url.path()),
+            None => format!("{}://{host}{}", url.scheme(), url.path()),
+        },
+        None => format!("{}:", url.scheme()),
+    }
 }
 
 fn mock_webservices(base: &str) -> HashMap<String, String> {
@@ -1448,5 +1639,80 @@ mod tests {
             zbus::fdo::Error::UnknownMethod("x".into())
         )));
         assert!(!super::is_unknown_method(&method_error(ERROR_SIGN_IN_REQUIRED, None)));
+    }
+
+    #[test]
+    fn session_and_find_my_hosts_require_https() {
+        let mut ws = std::collections::HashMap::new();
+        ws.insert("ckdatabasews".into(), "https://p42-ckdatabasews.icloud.com:443".into());
+        ws.insert("findme".into(), "https://p42-fmipweb.icloud.com:443".into());
+        ws.insert("custom".into(), "https://svc.example.com".into());
+        ws.insert("insecure".into(), "http://p42-insecure.icloud.com".into());
+        ws.insert("loopback".into(), "http://127.0.0.1:8765".into());
+
+        // HTTPS .icloud.com and HTTPS webservices match.
+        assert!(super::is_session_host("https://icloud.com/a", &ws, false, None));
+        assert!(super::is_session_host("https://www.icloud.com/a", &ws, false, None));
+        assert!(super::is_session_host(
+            "https://p42-ckdatabasews.icloud.com/a",
+            &ws,
+            false,
+            None
+        ));
+        assert!(super::is_session_host(
+            "https://svc.example.com:443/a",
+            &ws,
+            false,
+            None
+        ));
+        assert!(super::is_find_my_host(
+            "https://p42-fmipweb.icloud.com/fmip",
+            &ws,
+            false
+        ));
+
+        // Plaintext HTTP NEVER matches in production, even for .icloud.com,
+        // matching port 443, or loopback entries in webservices.
+        for url in [
+            "http://icloud.com/a",
+            "http://www.icloud.com/a",
+            "http://p42-ckdatabasews.icloud.com/a",
+            "http://p42-ckdatabasews.icloud.com:443/a",
+            "http://p42-insecure.icloud.com/a",
+            "http://svc.example.com/a",
+            "http://127.0.0.1:8765/a",
+            "https://cvws.icloud-content.com/B/asset",
+            "https://evil-icloud.com/a",
+        ] {
+            assert!(
+                !super::is_session_host(url, &ws, false, None),
+                "production must reject {url}"
+            );
+        }
+        for url in [
+            "http://p42-fmipweb.icloud.com/fmip",
+            "http://p42-fmipweb.icloud.com:443/fmip",
+            "https://p42-ckdatabasews.icloud.com/fmip",
+        ] {
+            assert!(!super::is_find_my_host(url, &ws, false), "find_my must reject {url}");
+        }
+
+        // Loopback fixture mode permits ONLY loopback HTTP matching a
+        // loopback webservice, never http://*.icloud.com or remote HTTP.
+        assert!(super::is_session_host("http://127.0.0.1:8765/a", &ws, true, None));
+        assert!(!super::is_session_host("http://www.icloud.com/a", &ws, true, None));
+        assert!(!super::is_session_host(
+            "http://p42-insecure.icloud.com/a",
+            &ws,
+            true,
+            None
+        ));
+        assert!(!super::is_session_host("http://127.0.0.1:9999/a", &ws, true, None));
+    }
+
+    #[test]
+    fn redacted_url_omits_query_and_userinfo() {
+        let u = url::Url::parse("https://user:secret@cvws.icloud-content.com:443/B/asset?o=signed-token").unwrap();
+        assert_eq!(super::redacted_url(&u), "https://cvws.icloud-content.com/B/asset");
     }
 }

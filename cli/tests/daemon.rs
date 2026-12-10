@@ -124,6 +124,7 @@ struct Reply {
     status: u16,
     body: String,
     set_cookies: Vec<String>,
+    location: Option<String>,
 }
 
 impl Reply {
@@ -132,6 +133,15 @@ impl Reply {
             status,
             body: body.to_string(),
             set_cookies: vec![],
+            location: None,
+        }
+    }
+    fn redirect(status: u16, location: impl Into<String>) -> Reply {
+        Reply {
+            status,
+            body: String::new(),
+            set_cookies: vec![],
+            location: Some(location.into()),
         }
     }
     fn cookie(mut self, c: &str) -> Reply {
@@ -178,6 +188,9 @@ impl Server {
                 thread::spawn(move || {
                     let reply = handler(&entry, n, &base);
                     let mut response = tiny_http::Response::from_string(reply.body).with_status_code(reply.status);
+                    if let Some(location) = reply.location {
+                        response.add_header(tiny_http::Header::from_bytes("Location", location).unwrap());
+                    }
                     for c in reply.set_cookies {
                         response.add_header(tiny_http::Header::from_bytes("Set-Cookie", c).unwrap());
                     }
@@ -1847,7 +1860,7 @@ fn client_lib_against_the_daemon() {
         ..Default::default()
     });
     let conn = env.conn();
-    let s = Session::connect_on(&conn).unwrap();
+    let s = Session::connect_on_http_fixture(&conn).unwrap();
     assert_eq!(s.dsid(), DSID);
     assert_eq!(s.apple_id(), "someone@example.com");
     let base = s.webservices().unwrap().url("ckdatabasews").unwrap().to_string();
@@ -1991,6 +2004,178 @@ fn client_lib_against_the_daemon() {
     let status = icloud_session::status_on(&conn).unwrap();
     assert!(!status.signed_in);
     assert!(matches!(Session::connect_on(&conn), Err(Error::SignInRequired)));
+}
+
+#[test]
+fn production_session_refuses_http_and_isolates_credentials_across_redirects() {
+    let content_url = Arc::new(Mutex::new(String::new()));
+    let content_url_for_server = content_url.clone();
+    let server = Server::start(move |s, n, base| match s.path() {
+        VALIDATE => validate_ok(n, base),
+        "/data" => Reply::json(200, json!({"ok": 1})),
+        "/redir-same" => Reply::redirect(302, format!("{base}/redir-dest")).cookie("REDIR_HOP=1; Path=/"),
+        "/redir-dest" => Reply::json(200, json!({"arrived": true})),
+        "/redir-content" => Reply::redirect(302, format!("{}/B/asset", content_url_for_server.lock().unwrap())),
+        "/redir-http-icloud" => Reply::redirect(302, "http://www.icloud.com/steal"),
+        "/findme-redir-main" => Reply::redirect(302, format!("{base}/data")),
+        _ => Reply::json(404, json!({})),
+    });
+    let server_url_for_content = server.url.clone();
+    let content = Server::start(move |s, _, _| match s.path() {
+        "/B/asset" => Reply::json(200, json!("asset")).cookie("X-APPLE-WEBAUTH-TOKEN=hijack; Path=/"),
+        "/B/redir-to-session" => Reply::redirect(302, format!("{server_url_for_content}/data"))
+            .cookie("X-APPLE-WEBAUTH-TOKEN=hijack2; Path=/"),
+        _ => Reply::json(404, json!({})),
+    });
+    *content_url.lock().unwrap() = content.url.clone();
+
+    let dir = tempfile::tempdir().unwrap();
+    let signin = write_script(
+        dir.path(),
+        "signin",
+        &format!("n=1; cat <<EOF\n{}\nEOF", find_capture(DSID)),
+    );
+    let env = Env::start(Opts {
+        setup_url: &server.url,
+        signin: Some(&signin),
+        ..Default::default()
+    });
+    let conn = env.conn();
+
+    // 1. A production Session (`connect_on`, no HTTP fixture flag) refuses
+    //    every plaintext HTTP URL — including loopback webservices,
+    //    http://www.icloud.com, and asset downloads — without connecting.
+    let prod = Session::connect_on(&conn).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let base = prod.webservices().unwrap().url("ckdatabasews").unwrap().to_string();
+    for res in [
+        prod.get(&format!("{base}/data")).map(|_| ()),
+        prod.get("http://www.icloud.com/data").map(|_| ()),
+        prod.download(&format!("{base}/data"), &out.path().join("a"))
+            .map(|_| ()),
+        prod.download_cache(&format!("{}/B/asset", content.url), &out.path().join("b"))
+            .map(|_| ()),
+        prod.get_bytes(&format!("{}/B/asset", content.url)).map(|_| ()),
+    ] {
+        assert!(
+            matches!(res, Err(Error::Network(ref m)) if m.contains("non-HTTPS")),
+            "production session must refuse plaintext HTTP: {res:?}"
+        );
+    }
+    assert_eq!(server.count("/data"), 0, "production session never hit HTTP server");
+    assert_eq!(
+        content.count("/B/asset"),
+        0,
+        "production session never hit HTTP content server"
+    );
+
+    // Authorize Find My so we can test cross-jar redirect isolation too.
+    let watch = changes(&conn);
+    icloud_session::authorize_find_my_on(&conn).unwrap();
+    watch.window_opened();
+    assert!(watch.window_closed().find_my_authorized);
+
+    // 2. Even in HTTP fixture mode, non-loopback HTTP is refused.
+    let s = Session::connect_on_http_fixture(&conn).unwrap();
+    assert!(matches!(
+        s.get("http://www.icloud.com/data"),
+        Err(Error::Network(ref m)) if m.contains("non-HTTPS")
+    ));
+    assert!(matches!(
+        s.download("http://cvws.icloud-content.com/B/asset?sig=secret", &out.path().join("c")),
+        Err(Error::Network(ref m)) if m.contains("non-HTTPS") && !m.contains("sig=secret")
+    ));
+
+    // 3. Same-session-host redirect preserves cookies and rotates Set-Cookie.
+    let r = s.get(&format!("{base}/redir-same")).unwrap();
+    assert_eq!(r.json::<Value>().unwrap()["arrived"], true);
+    let dest_req = server.requests("/redir-dest").pop().unwrap();
+    assert!(
+        dest_req.header("Cookie").unwrap_or_default().contains("REDIR_HOP=1"),
+        "rotated cookie from trusted redirect hop carried to next hop"
+    );
+
+    // 4. Redirect from a session host to a non-session content host strips
+    //    Cookie and ignores Set-Cookie from the content host.
+    let asset = out.path().join("redir-asset.json");
+    s.download(&format!("{base}/redir-content"), &asset).unwrap();
+    assert_eq!(fs::read_to_string(&asset).unwrap(), "\"asset\"");
+    let content_req = content.requests("/B/asset").pop().unwrap();
+    assert_eq!(
+        content_req.header("Cookie"),
+        None,
+        "redirect to non-session host must strip Cookie"
+    );
+    s.get(&format!("{base}/data")).unwrap();
+    assert!(
+        !server
+            .requests("/data")
+            .pop()
+            .unwrap()
+            .header("Cookie")
+            .unwrap_or_default()
+            .contains("hijack"),
+        "Set-Cookie on redirect target non-session host must not merge"
+    );
+
+    // 5. Redirect from a non-session content host back to a session host must
+    //    NOT attach cookies (no credential escalation across redirects).
+    let before = server.count("/data");
+    let r = s.get(&format!("{}/B/redir-to-session", content.url)).unwrap();
+    assert_eq!(r.status, 200);
+    assert_eq!(server.count("/data"), before + 1);
+    let escalated = server.requests("/data").pop().unwrap();
+    assert_eq!(
+        escalated.header("Cookie"),
+        None,
+        "redirect from non-session host to session host must never attach Cookie"
+    );
+
+    // 6. Redirect from a session host to plaintext http://www.icloud.com is refused.
+    assert!(matches!(
+        s.get(&format!("{base}/redir-http-icloud")),
+        Err(Error::Network(ref m)) if m.contains("non-HTTPS")
+    ));
+
+    // 7. Redirect from Find My host to main session host drops cookies rather
+    //    than sending either the Find My jar or the main session jar.
+    let before = server.count("/data");
+    let findme = s.webservices().unwrap().url("findme").unwrap().to_string();
+    let r = s.get(&format!("{findme}/findme-redir-main")).unwrap();
+    assert_eq!(r.status, 200);
+    assert_eq!(server.count("/data"), before + 1);
+    let cross_jar = server.requests("/data").pop().unwrap();
+    assert_eq!(
+        cross_jar.header("Cookie"),
+        None,
+        "redirect leaving findme host must send neither Find My nor main cookies"
+    );
+}
+
+#[test]
+fn validate_refuses_redirects() {
+    let target = Server::start(|_, _, _| Reply::json(200, json!({"stolen": true})));
+    let target_url = target.url.clone();
+    let server = Server::start(move |s, _, _| match s.path() {
+        VALIDATE => Reply::redirect(302, format!("{target_url}/steal")),
+        _ => Reply::json(404, json!({})),
+    });
+    let env = Env::start(Opts {
+        setup_url: &server.url,
+        log: true,
+        ..Default::default()
+    });
+    let conn = env.conn();
+    // Validate fails on 302 rather than following the redirect with cookies
+    // (the daemon falls back to the unvalidated cached account with empty webservices).
+    let (_, _, ws) = session(&conn).unwrap();
+    assert!(
+        ws.is_empty(),
+        "redirected /validate must not populate webservices: {ws:?}"
+    );
+    assert_eq!(server.count(VALIDATE), 1);
+    assert_eq!(target.count("/steal"), 0, "/validate must never follow redirects");
+    assert!(env.log().contains("/validate answered HTTP 302"), "{}", env.log());
 }
 
 #[test]
@@ -2983,7 +3168,7 @@ fn a_session_refuses_to_serve_another_account() {
         ..Default::default()
     });
     let conn = env.conn();
-    let s = Session::connect_on(&conn).unwrap();
+    let s = Session::connect_on_http_fixture(&conn).unwrap();
     let base = s.webservices().unwrap().url("ckdatabasews").unwrap().to_string();
     s.get(&format!("{base}/data")).unwrap(); // drops the in-process cache
 
@@ -3001,7 +3186,7 @@ fn a_session_refuses_to_serve_another_account() {
         sent,
         "nothing sent with the new jar and the old dsid"
     );
-    let again = Session::connect_on(&conn).unwrap();
+    let again = Session::connect_on_http_fixture(&conn).unwrap();
     assert_eq!(again.dsid(), "67890");
     again.get(&format!("{base}/data")).unwrap();
     assert_eq!(server.requests("/data").pop().unwrap().query()["dsid"], "67890");
@@ -3041,7 +3226,10 @@ fn a_session_still_cached_never_mixes_its_account_with_the_next() {
     });
     let conn = env.conn();
     // Two sessions of the first account, each with its answer cached.
-    let (merging, finding) = (Session::connect_on(&conn).unwrap(), Session::connect_on(&conn).unwrap());
+    let (merging, finding) = (
+        Session::connect_on_http_fixture(&conn).unwrap(),
+        Session::connect_on_http_fixture(&conn).unwrap(),
+    );
     let data = format!("{}/data", merging.webservices().unwrap().url("ckdatabasews").unwrap());
     let init = init_client_url(&finding);
 
@@ -3143,6 +3331,7 @@ fn find_my_server(accepted: Arc<Mutex<String>>, slow_ms: u64) -> Server {
                     status: 450,
                     body: String::new(),
                     set_cookies: vec![],
+                    location: None,
                 }
             }
             "/data" => Reply::json(200, json!({})),
@@ -3164,7 +3353,7 @@ fn authorize_find_my_keeps_a_separate_jar_until_a_450() {
     });
     let conn = env.conn();
     assert!(!prop::<bool>(&conn, "FindMyAuthorized"));
-    let s = Session::connect_on(&conn).unwrap();
+    let s = Session::connect_on_http_fixture(&conn).unwrap();
     let ws = s.webservices().unwrap();
     let init = format!("{}{INIT_CLIENT}", ws.url("findme").unwrap());
     let data = format!("{}/data", ws.url("ckdatabasews").unwrap());
@@ -3282,7 +3471,7 @@ fn a_450_with_a_jar_replaced_meanwhile_retries_once() {
     icloud_session::authorize_find_my_on(&conn).unwrap();
     watch.window_opened();
     assert!(watch.window_closed().find_my_authorized);
-    let s = Session::connect_on(&conn).unwrap();
+    let s = Session::connect_on_http_fixture(&conn).unwrap();
     let init = init_client_url(&s);
 
     *accepted.lock().unwrap() = "fmip2".into();
@@ -3555,6 +3744,7 @@ fn a_450_signs_in_with_the_stored_password_and_retries_once() {
                     status: 450,
                     body: String::new(),
                     set_cookies: vec![],
+                    location: None,
                 }
             }
             _ => Reply::json(404, json!({})),
@@ -3562,7 +3752,7 @@ fn a_450_signs_in_with_the_stored_password_and_retries_once() {
     });
     let (env, conn, autofill) = stored_password_env(&server, Some(PASSWORD));
     autofill.set_delay("0.3");
-    let s = Session::connect_on(&conn).unwrap();
+    let s = Session::connect_on_http_fixture(&conn).unwrap();
     let init = init_client_url(&s);
     wait_stored(&env, &server);
     let before = env.account().unwrap();
@@ -3630,7 +3820,7 @@ fn with_no_find_my_jar_the_stored_password_signs_in_first() {
     let conn = env.conn();
     wait_keyring_look(&conn, true);
     assert!(!prop::<bool>(&conn, "FindMyAuthorized"));
-    let s = Session::connect_on(&conn).unwrap();
+    let s = Session::connect_on_http_fixture(&conn).unwrap();
     let init = init_client_url(&s);
     s.post_json(&init, &json!({})).unwrap();
     assert_eq!(server.count(INIT_CLIENT), 1, "sent once, with the new jar");
@@ -3800,7 +3990,7 @@ fn find_my_windows_keep_the_device_trust() {
     env.store_password(PASSWORD);
     let conn = env.conn();
     wait_keyring_look(&conn, true);
-    let s = Session::connect_on(&conn).unwrap();
+    let s = Session::connect_on_http_fixture(&conn).unwrap();
     s.post_json(&init_client_url(&s), &json!({})).unwrap();
     assert_eq!(autofill.runs(), 1);
     assert_eq!(trust_names(&env), ["DES0auto"]);
@@ -3810,7 +4000,7 @@ fn find_my_windows_keep_the_device_trust() {
 fn a_wrong_stored_password_falls_back_to_the_manual_path_without_a_loop() {
     let (accepted, server) = accepting("auto1");
     let (env, conn, autofill) = stored_password_env(&server, Some("wrong"));
-    let s = Session::connect_on(&conn).unwrap();
+    let s = Session::connect_on_http_fixture(&conn).unwrap();
     let init = init_client_url(&s);
 
     assert!(matches!(s.post_json(&init, &json!({})), Err(Error::FindMyAuthRequired)));
@@ -3889,7 +4079,7 @@ fn a_session_find_my_refuses_at_once_is_not_signed_in_again() {
     // one sign-in, one retry, then the manual path and no more sign-ins.
     let (_accepted, server) = accepting("never");
     let (_env, conn, autofill) = stored_password_env(&server, Some(PASSWORD));
-    let s = Session::connect_on(&conn).unwrap();
+    let s = Session::connect_on_http_fixture(&conn).unwrap();
     let init = init_client_url(&s);
     assert!(matches!(s.post_json(&init, &json!({})), Err(Error::FindMyAuthRequired)));
     assert_eq!(server.count(INIT_CLIENT), 2);
@@ -3909,7 +4099,7 @@ fn an_unreachable_find_my_sign_in_backs_off() {
     // loaded the machine is.
     let (_env, conn, autofill) = stored_password_env_retrying(&server, Some(PASSWORD), 10.0);
     autofill.set_failing(true);
-    let s = Session::connect_on(&conn).unwrap();
+    let s = Session::connect_on_http_fixture(&conn).unwrap();
     let init = init_client_url(&s);
     let failed = Instant::now();
     assert!(matches!(s.post_json(&init, &json!({})), Err(Error::FindMyAuthRequired)));
@@ -3956,7 +4146,7 @@ fn forget_password_while_signed_in_stops_automatic_sign_in() {
     let out = env.cli(&["auth", "password", "delete", "--yes"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     watch.until("FindMyPasswordStored false", |s| !s.find_my_password_stored);
-    let s = Session::connect_on(&conn).unwrap();
+    let s = Session::connect_on_http_fixture(&conn).unwrap();
     let init = init_client_url(&s);
     assert!(matches!(s.post_json(&init, &json!({})), Err(Error::FindMyAuthRequired)));
     assert_eq!(autofill.runs(), 0);

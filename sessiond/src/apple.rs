@@ -13,11 +13,35 @@ use crate::files::{CLIENT_BUILD_NUMBER, CLIENT_ID, CLIENT_MASTERING_NUMBER};
 /// Apple's setup host, where `/setup/ws/1/validate` lives.
 const SETUP_URL: &str = "https://setup.icloud.com";
 
-pub fn setup_url() -> String {
-    std::env::var("ICLOUD_SESSION_SETUP_URL")
-        .ok()
+fn is_test_secret_file_mode() -> bool {
+    std::env::var_os("ICLOUD_SESSION_TEST_SECRET_FILE")
         .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| SETUP_URL.to_string())
+        .is_some()
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1")
+}
+
+fn url_allowed(url: &url::Url, allow_http_loopback: bool) -> bool {
+    let scheme = url.scheme();
+    scheme.eq_ignore_ascii_case("https")
+        || (allow_http_loopback
+            && scheme.eq_ignore_ascii_case("http")
+            && url
+                .host_str()
+                .is_some_and(|h| is_loopback_host(&h.to_ascii_lowercase())))
+}
+
+pub fn setup_url() -> String {
+    // Only allow a custom setup URL when isolated from the real Secret Service
+    // keyring (`ICLOUD_SESSION_TEST_SECRET_FILE` set by the daemon test suite).
+    if is_test_secret_file_mode()
+        && let Some(url) = std::env::var("ICLOUD_SESSION_SETUP_URL").ok().filter(|v| !v.is_empty())
+    {
+        return url;
+    }
+    SETUP_URL.to_string()
 }
 
 #[derive(Debug)]
@@ -47,6 +71,8 @@ pub fn agent() -> ureq::Agent {
         .timeout_global(Some(Duration::from_secs(20)))
         .user_agent(concat!("icloud-sessiond/", env!("CARGO_PKG_VERSION")))
         .tls_config(icloud_session::tls())
+        // Never follow redirects from /validate with session cookies attached.
+        .max_redirects(0)
         // An error status is answered below, and no proxy is taken from the environment.
         .http_status_as_error(false)
         .proxy(None)
@@ -69,9 +95,13 @@ pub fn validate(
     params: &BTreeMap<String, String>,
     dsid: Option<&str>,
 ) -> Result<Validated, ValidateError> {
+    let allow_http_loopback = is_test_secret_file_mode();
     let failed = |m: String| ValidateError::Failed(m);
     let mut url = url::Url::parse(&format!("{setup_url}/setup/ws/1/validate"))
         .map_err(|e| failed(format!("bad setup URL: {e}")))?;
+    if !url_allowed(&url, allow_http_loopback) {
+        return Err(failed("refusing non-HTTPS setup URL".into()));
+    }
     {
         let param = |k: &str| params.get(k).map(String::as_str).unwrap_or_default();
         let mut query = url.query_pairs_mut();
@@ -93,7 +123,7 @@ pub fn validate(
         .send_empty();
     let response = match result {
         Ok(response) if matches!(response.status().as_u16(), 401 | 421) => return Err(ValidateError::SignedOut),
-        Ok(response) if response.status().as_u16() >= 400 => {
+        Ok(response) if !(200..300).contains(&response.status().as_u16()) => {
             return Err(failed(format!(
                 "/validate answered HTTP {}",
                 response.status().as_u16()
@@ -145,7 +175,11 @@ pub fn validate(
         .map(|services| {
             services
                 .iter()
-                .filter_map(|(key, service)| Some((key.clone(), service.get("url")?.as_str()?.to_string())))
+                .filter_map(|(key, service)| {
+                    let raw = service.get("url")?.as_str()?;
+                    let parsed = url::Url::parse(raw).ok()?;
+                    url_allowed(&parsed, allow_http_loopback).then(|| (key.clone(), raw.to_string()))
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -156,4 +190,30 @@ pub fn validate(
         webservices,
         set_cookies,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_allowed_requires_https_outside_loopback_fixtures() {
+        let parse = |s: &str| url::Url::parse(s).unwrap();
+        assert!(url_allowed(&parse("https://setup.icloud.com/x"), false));
+        assert!(!url_allowed(&parse("http://setup.icloud.com/x"), false));
+        assert!(!url_allowed(&parse("http://127.0.0.1:8765/x"), false));
+        assert!(url_allowed(&parse("http://127.0.0.1:8765/x"), true));
+        assert!(url_allowed(&parse("http://localhost:8765/x"), true));
+        assert!(!url_allowed(&parse("http://setup.icloud.com/x"), true));
+    }
+
+    #[test]
+    fn validate_refuses_non_https_without_connecting() {
+        let agent = agent();
+        let err = validate(&agent, "http://setup.icloud.com", "a=1", &BTreeMap::new(), None).unwrap_err();
+        assert!(
+            matches!(err, ValidateError::Failed(ref m) if m.contains("non-HTTPS")),
+            "{err:?}"
+        );
+    }
 }

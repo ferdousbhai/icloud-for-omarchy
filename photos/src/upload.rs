@@ -192,7 +192,12 @@ impl<'t> Uploader<'t> {
     /// clear. Plain http is allowed only to loopback, and only when the
     /// upload service itself is there (the fake server in mock mode).
     fn check_target(&self, url: &str) -> Result<()> {
-        let loopback = |u: &str| u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost");
+        let loopback = |u: &str| {
+            u.starts_with("http://127.0.0.1:")
+                || u.starts_with("http://127.0.0.1/")
+                || u.starts_with("http://localhost:")
+                || u.starts_with("http://localhost/")
+        };
         if url.starts_with("https://") || (loopback(url) && loopback(&self.base)) {
             Ok(())
         } else {
