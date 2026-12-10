@@ -124,17 +124,32 @@ fn drain(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>
     })
 }
 
+/// Spawns `command`, retrying briefly on `ETXTBSY` (on Linux, a sibling thread's
+/// `fork` between creating an executable test script and its `exec` can hold the
+/// write descriptor open for a moment).
+fn spawn_command(command: &mut Command) -> io::Result<Child> {
+    for attempt in 0..50 {
+        match command.spawn() {
+            Err(err) if err.kind() == io::ErrorKind::ExecutableFileBusy && attempt + 1 < 50 => {
+                thread::sleep(Duration::from_millis(2));
+            }
+            other => return other,
+        }
+    }
+    unreachable!()
+}
+
 /// `<engine> --quiet vault-info <vault>`: its answer, or `None` when it
 /// gave none in time (it is stopped then).
 pub fn vault_info(tool: &Path, vault: &Path) -> Option<VaultInfo> {
-    let mut child = Command::new(tool)
+    let mut command = Command::new(tool);
+    command
         .args(["--quiet", "vault-info"])
         .arg(vault)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    let mut child = spawn_command(&mut command).ok()?;
     let output = drain(child.stdout.take());
     let started = Instant::now();
     let status = loop {
@@ -208,7 +223,7 @@ pub fn start(tool: &Path, args: &[String], vault: &Path, lock_fd: RawFd) -> io::
         )
     };
     std::fs::read_dir(vault).map_err(|e| child_setup("chdir", e))?;
-    let mut child = command.spawn()?;
+    let mut child = spawn_command(&mut command)?;
     let pid = rustix::process::Pid::from_child(&child);
     Ok(Running {
         pidfd: rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
