@@ -559,13 +559,24 @@ fn failure(e: &engine::Error) -> CliError {
 /// `wait` for the service's pass to end.
 fn lock(paths: &Paths, wait: Duration) -> Result<fs::File, CliError> {
     fs::create_dir_all(&paths.state_dir).map_err(|e| failure(&engine::Error::Io(e)))?;
-    let file = fs::File::create(paths.state_dir.join("lock")).map_err(|e| failure(&engine::Error::Io(e)))?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(paths.state_dir.join("lock"))
+        .map_err(|e| failure(&engine::Error::Io(e)))?;
     let until = Instant::now().checked_add(wait);
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
             Err(fs::TryLockError::WouldBlock) if until.is_none_or(|u| Instant::now() < u) => {
-                std::thread::sleep(Duration::from_secs(1))
+                let step = until.map_or(Duration::from_millis(50), |u| {
+                    u.saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(50))
+                });
+                if !step.is_zero() {
+                    std::thread::sleep(step);
+                }
             }
             Err(fs::TryLockError::WouldBlock) => {
                 return Err(CliError::new("busy", EXIT_ERROR, "a sync is running already")

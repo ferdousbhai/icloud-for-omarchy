@@ -23,6 +23,9 @@ const GZIP_MAGIC: &[u8] = &[0x1f, 0x8b];
 #[error("unreadable text document: {0}")]
 pub struct DecodeError(&'static str);
 
+/// Upper bound on a decompressed TitleDocument/NotesDocument protobuf (guards against zip bombs in shared zones).
+const MAX_DECOMPRESSED: u64 = 4 * 1024 * 1024;
+
 /// The text of a `TitleDocument` / `NotesDocument` field value: base64 of
 /// a `Document { version: [Version { data: String }] }`, gzip-compressed
 /// (its magic number first) or else zlib-compressed. Anything else is an
@@ -31,11 +34,18 @@ pub fn decode(b64: &str) -> Result<String, DecodeError> {
     let raw = STANDARD.decode(b64).map_err(|_| DecodeError("not base64"))?;
     let mut data = Vec::new();
     let read = if raw.starts_with(GZIP_MAGIC) {
-        flate2::read::GzDecoder::new(raw.as_slice()).read_to_end(&mut data)
+        flate2::read::GzDecoder::new(raw.as_slice())
+            .take(MAX_DECOMPRESSED + 1)
+            .read_to_end(&mut data)
     } else {
-        flate2::read::ZlibDecoder::new(raw.as_slice()).read_to_end(&mut data)
+        flate2::read::ZlibDecoder::new(raw.as_slice())
+            .take(MAX_DECOMPRESSED + 1)
+            .read_to_end(&mut data)
     };
     read.map_err(|_| DecodeError("neither gzip- nor zlib-compressed"))?;
+    if data.len() as u64 > MAX_DECOMPRESSED {
+        return Err(DecodeError("document exceeds maximum size"));
+    }
     field(&data, 2)
         .and_then(|version| field(version, 3))
         .and_then(text_of)
@@ -246,5 +256,16 @@ mod tests {
         assert!(decode("!!!").is_err());
         assert!(decode(&STANDARD.encode([0xff, 0xff, 0xff])).is_err());
         assert!(decode(&STANDARD.encode([0x12, 0x7f, 0x01])).is_err());
+    }
+
+    #[test]
+    fn oversized_compressed_document_is_rejected() {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let zeros = vec![0u8; 64 * 1024];
+        for _ in 0..80 {
+            gz.write_all(&zeros).unwrap();
+        }
+        let b64 = STANDARD.encode(gz.finish().unwrap());
+        assert_eq!(decode(&b64), Err(DecodeError("document exceeds maximum size")));
     }
 }

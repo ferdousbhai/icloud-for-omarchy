@@ -193,7 +193,7 @@ impl<R: Remote> Engine<'_, R> {
     /// yet into one that was is in neither, and would read as removed):
     /// the feed is asked again after, and while it names anything new the
     /// folders are listed again, a few times at most.
-    fn crawl(&mut self) -> Result<Listed> {
+    fn crawl(&mut self, dry_run: bool) -> Result<Listed> {
         let fresh_enough = self
             .state
             .meta("full_listing_ms")?
@@ -215,27 +215,29 @@ impl<R: Remote> Engine<'_, R> {
         let mut tries = 0;
         let out = loop {
             tries += 1;
-            let listed = self.list_below(&cached, &changes);
+            let listed = self.list_below(&cached, &changes, dry_run)?;
             if tries == LISTING_TRIES {
-                break listed?;
+                break listed;
             }
             // A feed that cannot say leaves the listing as it is (the next
             // sync starts from the token kept below, or over).
             let Ok(after) = self.remote.changes(Some(&changes.token)) else {
-                break listed?;
+                break listed;
             };
             if after.folders.is_empty() && after.files.is_empty() {
-                break listed?;
+                break listed;
             }
             changes.folders.extend(after.folders);
             changes.files.extend(after.files);
             changes.token = after.token;
         };
-        if !trust_cache {
-            self.state.set_meta("full_listing_ms", &now_ms().to_string())?;
+        if !dry_run {
+            if !trust_cache {
+                self.state.set_meta("full_listing_ms", &now_ms().to_string())?;
+            }
+            self.state.store_remote(&out.0)?;
+            self.state.set_meta("feed_token", &changes.token)?;
         }
-        self.state.store_remote(&out.0)?;
-        self.state.set_meta("feed_token", &changes.token)?;
         Ok(out)
     }
 
@@ -246,7 +248,7 @@ impl<R: Remote> Engine<'_, R> {
     /// below them is in the listing (nor cached), and the sync leaves them
     /// alone on both sides. A folder that lists short the first time stops
     /// the sync, as an answer cut short would.
-    fn list_below(&self, cached: &[Node], changes: &remote::Changes) -> Result<Listed> {
+    fn list_below(&self, cached: &[Node], changes: &remote::Changes, dry_run: bool) -> Result<Listed> {
         let by_id: HashMap<&str, &Node> = cached.iter().map(|n| (n.id.as_str(), n)).collect();
         let by_docwsid: HashMap<&str, &Node> = cached.iter().map(|n| (n.docwsid.as_str(), n)).collect();
         let mut children: HashMap<&str, Vec<&Node>> = HashMap::new();
@@ -280,14 +282,16 @@ impl<R: Remote> Engine<'_, R> {
         while let Some(folder) = to_list.pop() {
             let kids = match self.remote.list(&folder) {
                 Ok((_, kids)) => {
-                    if folder != self.top.id && self.state.meta(&short(&folder))?.is_some() {
+                    if !dry_run && folder != self.top.id && self.state.meta(&short(&folder))?.is_some() {
                         self.state.clear_meta(&short(&folder))?;
                     }
                     kids
                 }
                 Err(e @ remote::Error::Partial { .. }) if folder != self.top.id => {
                     if self.state.meta(&short(&folder))?.is_none() {
-                        self.state.set_meta(&short(&folder), &now_ms().to_string())?;
+                        if !dry_run {
+                            self.state.set_meta(&short(&folder), &now_ms().to_string())?;
+                        }
                         return Err(e.into());
                     }
                     capped.push((folder, format!("{e}, so nothing in it is synced")));
@@ -339,10 +343,12 @@ impl<R: Remote> Engine<'_, R> {
         // the next sync tries them again.
         let mut stuck: Vec<Stuck> = Vec::new();
         for _ in 0..MAX_ROUNDS {
-            let (nodes, capped) = self.crawl()?;
+            let (nodes, capped) = self.crawl(dry_run)?;
             let snapshot = Snapshot::build_below(&self.top.id, &nodes);
             // A package that is gone from iCloud is no longer left out.
-            self.state.keep_ignored(|id| snapshot.nodes.contains_key(id))?;
+            if !dry_run {
+                self.state.keep_ignored(|id| snapshot.nodes.contains_key(id))?;
+            }
             let base = self.state.rows()?;
             if !self.root.is_dir() {
                 // Missing (unmounted, renamed), now or since the last round.
@@ -359,11 +365,12 @@ impl<R: Remote> Engine<'_, R> {
             } else {
                 Default::default()
             };
-            let base = if self.recover_placed(&entries)? | self.recover_sending(&base, &snapshot, &entries)? {
-                self.state.rows()?
-            } else {
-                base
-            };
+            let base =
+                if !dry_run && (self.recover_placed(&entries)? | self.recover_sending(&base, &snapshot, &entries)?) {
+                    self.state.rows()?
+                } else {
+                    base
+                };
             unseen = skipped
                 .iter()
                 .map(|s| (s.path.clone(), s.reason.to_string()))
@@ -465,7 +472,7 @@ impl<R: Remote> Engine<'_, R> {
         if !self.root.is_dir() {
             return Err(Error::FolderMissing(self.root.clone()));
         }
-        let (nodes, capped) = self.crawl()?;
+        let (nodes, capped) = self.crawl(false)?;
         let snapshot = Snapshot::build_below(&self.top.id, &nodes);
         let Some(id) = snapshot.by_path.get(path).cloned() else {
             if let Some((_, why)) = snapshot
@@ -635,9 +642,17 @@ impl<R: Remote> Engine<'_, R> {
     fn set_aside(&self, path: &str) -> io::Result<()> {
         let from = self.abs(path);
         let date = &rfc3339(now_ms() / 1000)[..10];
-        fs::rename(&from, local::conflict_path(&from, &self.host, date))?;
-        crash::point("local.set_aside");
-        Ok(())
+        for _ in 0..32 {
+            let dest = local::conflict_path(&from, &self.host, date);
+            if local::rename_no_replace(&from, &dest)? {
+                crash::point("local.set_aside");
+                return Ok(());
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not find a free conflict copy name",
+        ))
     }
 
     /// Records the item as in step at `path`.
@@ -1011,15 +1026,18 @@ impl<R: Remote> Engine<'_, R> {
                 match self.stat(path)? {
                     None => {}
                     Some(now) if now.is_dir => {
-                        // Only a folder whose every file is still as it was.
-                        let (entries, _) = local::scan(&self.abs(path))?;
+                        // Only a folder whose every file is still as it was (and with nothing skipped inside).
+                        let (entries, skipped) = local::scan(&self.abs(path))?;
+                        if !skipped.is_empty() {
+                            return Ok(false);
+                        }
                         let rows = self.state.rows()?;
+                        let by_path: HashMap<&str, &Row> = rows.iter().map(|r| (r.path.as_str(), r)).collect();
                         let intact = entries.iter().all(|(p, e)| {
                             let full = format!("{path}/{p}");
-                            rows.iter().any(|r| {
-                                r.path == full
-                                    && (e.is_dir || (e.size == r.local.size && e.mtime_ns == r.local.mtime_ns))
-                            })
+                            by_path
+                                .get(full.as_str())
+                                .is_some_and(|r| e.is_dir || (e.size == r.local.size && e.mtime_ns == r.local.mtime_ns))
                         });
                         if !intact {
                             return Ok(false);

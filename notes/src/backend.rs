@@ -1473,7 +1473,7 @@ impl Backend {
         let dir = self.vault.conflict_backup_dir().join(&self.current_folder);
         let stem = format!(
             "{} (conflict backup {}",
-            &self.current_note[..self.current_note.len().saturating_sub(3)],
+            self.current_note.strip_suffix(".md").unwrap_or(&self.current_note),
             jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H%M%S")
         );
         let mut backup = dir.join(format!("{stem}).md"));

@@ -123,6 +123,7 @@ pub fn safe_filename(name: &str) -> String {
 impl OutgoingAttachment {
     /// Reads a file to send, named after it and typed by its extension.
     pub fn from_path(path: &Path) -> Result<Self> {
+        use std::io::Read;
         let fail = |why: String| Error::Usage(format!("can't attach {}: {why}", path.display()));
         let meta = std::fs::metadata(path).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => fail("no such file".into()),
@@ -131,7 +132,27 @@ impl OutgoingAttachment {
         if meta.is_dir() {
             return Err(fail("it's a directory".into()));
         }
-        let content = std::fs::read(path).map_err(|e| fail(e.to_string()))?;
+        if !meta.is_file() {
+            return Err(fail("not a regular file".into()));
+        }
+        if meta.len() > LIMIT {
+            return Err(Error::Usage(format!(
+                "attachments total {} — iCloud Mail rejects messages over {} (after encoding)",
+                human_size(meta.len() as i64),
+                human_size(LIMIT as i64)
+            )));
+        }
+        let mut content = Vec::with_capacity(meta.len() as usize);
+        std::fs::File::open(path)
+            .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut content))
+            .map_err(|e| fail(e.to_string()))?;
+        if content.len() as u64 > LIMIT {
+            return Err(Error::Usage(format!(
+                "attachments total {} — iCloud Mail rejects messages over {} (after encoding)",
+                human_size(content.len() as i64),
+                human_size(LIMIT as i64)
+            )));
+        }
         let filename = safe_filename(
             &path
                 .file_name()

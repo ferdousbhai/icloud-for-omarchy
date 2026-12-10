@@ -302,8 +302,11 @@ fn apply_changes(ck: &CloudKit, cat: &mut Catalog, all: Vec<Record>, new_token: 
             }
         }
         for r in &records {
+            if r.deleted || r.record_type.is_none() {
+                report.removed += cat.apply_tombstone(&r.name)?;
+                continue;
+            }
             match r.record_type.as_deref() {
-                None => report.removed += cat.apply_tombstone(&r.name)?,
                 Some("CPLAlbum") => {
                     if let Some(album) = Album::from_record(r) {
                         cat.upsert_album(&album)?;
@@ -315,7 +318,6 @@ fn apply_changes(ck: &CloudKit, cat: &mut Catalog, all: Vec<Record>, new_token: 
                         cat.apply_relation(&rel)?;
                     }
                 }
-                _ if r.deleted => report.removed += cat.apply_tombstone(&r.name)?,
                 _ => {}
             }
         }

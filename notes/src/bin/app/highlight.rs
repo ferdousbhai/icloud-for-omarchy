@@ -238,23 +238,71 @@ pub fn markup(line: &str) -> String {
         }
         let run: String = text[i..j].iter().collect();
         let run = gtk::glib::markup_escape_text(&run);
-        let attributes: String = styles[i]
-            .iter()
-            .map(|style| match *style {
-                "h1" => r#" size="160%" weight="bold""#,
-                "h2" => r#" size="125%" weight="bold""#,
-                "h3" => r#" size="108%" weight="bold""#,
-                "bold" => r#" weight="bold""#,
-                "italic" => r#" style="italic""#,
-                "quote" => r##" style="italic" foreground="#555555""##,
-                "strike" => r#" strikethrough="true""#,
-                "done" => r##" strikethrough="true" foreground="#777777""##,
-                "rule" | "muted" => r##" foreground="#777777""##,
-                "code" => r##" font_family="monospace" background="#eeeeee""##,
-                "link" => r##" underline="single" foreground="#1a5fb4""##,
-                _ => "",
-            })
-            .collect();
+        // Deduplicate Pango span attributes (GMarkupParser rejects duplicate attribute names like weight="bold" twice).
+        let (mut size, mut weight, mut style_attr, mut fg, mut bg, mut strike, mut family, mut underline) =
+            (None, false, false, None, None, false, false, false);
+        for style in &styles[i] {
+            match *style {
+                "h1" => {
+                    size = Some("160%");
+                    weight = true;
+                }
+                "h2" => {
+                    size = Some("125%");
+                    weight = true;
+                }
+                "h3" => {
+                    size = Some("108%");
+                    weight = true;
+                }
+                "bold" => weight = true,
+                "italic" => style_attr = true,
+                "quote" => {
+                    style_attr = true;
+                    fg = Some("#555555");
+                }
+                "strike" => strike = true,
+                "done" => {
+                    strike = true;
+                    fg = Some("#777777");
+                }
+                "rule" | "muted" => fg = Some("#777777"),
+                "code" => {
+                    family = true;
+                    bg = Some("#eeeeee");
+                }
+                "link" => {
+                    underline = true;
+                    fg = Some("#1a5fb4");
+                }
+                _ => {}
+            }
+        }
+        let mut attributes = String::new();
+        if let Some(s) = size {
+            attributes.push_str(&format!(r#" size="{s}""#));
+        }
+        if weight {
+            attributes.push_str(r#" weight="bold""#);
+        }
+        if style_attr {
+            attributes.push_str(r#" style="italic""#);
+        }
+        if strike {
+            attributes.push_str(r#" strikethrough="true""#);
+        }
+        if family {
+            attributes.push_str(r#" font_family="monospace""#);
+        }
+        if underline {
+            attributes.push_str(r#" underline="single""#);
+        }
+        if let Some(c) = fg {
+            attributes.push_str(&format!(r#" foreground="{c}""#));
+        }
+        if let Some(c) = bg {
+            attributes.push_str(&format!(r#" background="{c}""#));
+        }
         if attributes.is_empty() {
             out.push_str(&run);
         } else {
@@ -450,6 +498,11 @@ mod tests {
             r#"<span size="125%" weight="bold">Weekend</span>"#
         );
         assert_eq!(markup("a **b** <c>"), r#"a <span weight="bold">b</span> &lt;c&gt;"#);
+        // Overlapping styles must not emit duplicate XML attributes (which Pango rejects).
+        for sample in ["# **Title**", "> *quoted*", "> [link](https://example.com)"] {
+            let out = markup(sample);
+            pango::parse_markup(&out, '\0').unwrap_or_else(|e| panic!("invalid markup for {sample:?}: {out} ({e})"));
+        }
     }
 
     #[test]

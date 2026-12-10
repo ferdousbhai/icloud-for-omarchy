@@ -139,7 +139,11 @@ fn of_meta(root: &Path, path: String, meta: &fs::Metadata) -> Shown {
         path,
         is_dir: meta.is_dir(),
         size: (!meta.is_dir()).then_some(meta.len()),
-        modified_ms: Some(meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000),
+        modified_ms: Some(
+            meta.mtime()
+                .saturating_mul(1000)
+                .saturating_add(meta.mtime_nsec() / 1_000_000),
+        ),
         downloaded: true,
         reason: None,
     }

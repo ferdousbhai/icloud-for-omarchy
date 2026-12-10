@@ -101,7 +101,9 @@ pub struct Failure {
 pub fn failure(e: icloud_mail::error::Error) -> Failure {
     let sign_in = matches!(
         e,
-        icloud_mail::error::Error::Session(icloud_session::Error::SignInRequired)
+        icloud_mail::error::Error::Session(
+            icloud_session::Error::SignInRequired | icloud_session::Error::Http { status: 401 | 421, .. }
+        ) | icloud_mail::error::Error::Refused { status: 401 | 421, .. }
     );
     // What iCloud no longer has is said in the window's words; the library's names the ID, for a terminal.
     let message = if e.is_not_found() {
@@ -1063,8 +1065,10 @@ impl Window {
         background(
             move || -> Result<PathBuf, String> {
                 let bytes = mail.download_attachment(&id).map_err(|e| e.to_string())?.bytes;
-                save_new(&downloads(), &icloud_mail::attach::safe_filename(&filename), &bytes)
-                    .map_err(|e| e.to_string())
+                let safe = icloud_mail::attach::safe_filename(&filename);
+                let visible = safe.trim_start_matches('.');
+                let name = if visible.is_empty() { "attachment" } else { visible };
+                save_new(&downloads(), name, &bytes).map_err(|e| e.to_string())
             },
             move |result| {
                 let Some(this) = weak.upgrade() else { return };
@@ -1862,7 +1866,8 @@ fn mailto(uri: &str) -> Seed {
 }
 
 fn percent_decode(s: &str) -> String {
-    url::form_urlencoded::parse(format!("x={}", s.replace('+', "%2B")).as_bytes())
+    let encoded = s.replace('+', "%2B").replace('&', "%26");
+    url::form_urlencoded::parse(format!("x={encoded}").as_bytes())
         .next()
         .map(|(_, v)| v.into_owned())
         .unwrap_or_default()
@@ -1882,7 +1887,7 @@ fn save_new(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     let mut path = dir.join(name);
-    loop {
+    for _ in 0..10_000 {
         path = icloud_mail::text::unused_path(path);
         match tmp.persist_noclobber(&path) {
             Ok(_) => return Ok(path),
@@ -1890,6 +1895,10 @@ fn save_new(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<
             Err(e) => return Err(e.error),
         }
     }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not find a free file name",
+    ))
 }
 
 /// Every key the window answers to, by section, as the shortcuts overlay lists them. The README has the same keys in

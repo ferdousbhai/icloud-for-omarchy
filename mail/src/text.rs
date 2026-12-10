@@ -152,11 +152,11 @@ pub fn html_to_text(html: &str) -> String {
     }
     let out = out
         .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
-        .replace("&#39;", "'");
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
     let mut lines: Vec<&str> = out.lines().map(str::trim_end).collect();
     lines.dedup_by(|a, b| a.trim().is_empty() && b.trim().is_empty());
     lines.join("\n").trim().to_string()
@@ -173,9 +173,11 @@ pub fn human_size(bytes: i64) -> String {
     }
 }
 
-/// `path`, or `name (1).ext`, `name (2).ext`, … when something is already there.
+/// `path`, or `name (1).ext`, `name (2).ext`, … when something is already there
+/// (including a dangling symlink).
 pub fn unused_path(path: PathBuf) -> PathBuf {
-    if !path.exists() {
+    let taken = |p: &std::path::Path| p.symlink_metadata().is_ok();
+    if !taken(&path) {
         return path;
     }
     let stem = path
@@ -188,7 +190,7 @@ pub fn unused_path(path: PathBuf) -> PathBuf {
         .unwrap_or_default();
     (1..)
         .map(|i| path.with_file_name(format!("{stem} ({i}){ext}")))
-        .find(|p| !p.exists())
+        .find(|p| !taken(p))
         .expect("an unused name exists")
 }
 
@@ -240,9 +242,17 @@ mod tests {
     #[test]
     fn html_text() {
         assert_eq!(
-            html_to_text("<style>x{}</style><p>Hi &amp; bye</p><p>2</p>"),
-            "Hi & bye\n\n2"
+            html_to_text("<style>x{}</style><p>Hi &amp; bye &amp;lt;tag&amp;gt;</p><p>2</p>"),
+            "Hi & bye &lt;tag&gt;\n\n2"
         );
+    }
+
+    #[test]
+    fn unused_path_skips_dangling_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("report.pdf");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &link).unwrap();
+        assert_eq!(unused_path(link), dir.path().join("report (1).pdf"));
     }
 
     #[test]

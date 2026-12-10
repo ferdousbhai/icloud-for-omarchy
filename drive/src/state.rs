@@ -93,7 +93,9 @@ impl State {
     pub fn open(dir: &Path) -> rusqlite::Result<State> {
         std::fs::create_dir_all(dir).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         let db = Connection::open(dir.join("state.db"))?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
         db.execute_batch(SCHEMA)?;
         Ok(State { db })
     }

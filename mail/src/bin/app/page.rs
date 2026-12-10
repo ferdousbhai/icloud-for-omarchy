@@ -241,10 +241,14 @@ fn has_remote_images(html: &str) -> bool {
         "src=\"http",
         "src='http",
         "src=http",
+        "src=\"//",
+        "src='//",
         "url(http",
         "url('http",
         "url(\"http",
         "background=\"http",
+        "background='http",
+        "background=http",
     ]
     .iter()
     .any(|p| lower.contains(p))
@@ -362,6 +366,10 @@ fn linkify(escaped: &str) -> String {
 /// A URL without the punctuation, quote or unmatched closing bracket of the sentence around it.
 fn trim_url(mut url: &str) -> &str {
     while let Some(c) = url.chars().last() {
+        // Never strip the `;` terminating an HTML entity like `&amp;` inside an escaped URL.
+        if c == ';' && url.ends_with("&amp;") {
+            break;
+        }
         let open = match c {
             ')' => Some('('),
             ']' => Some('['),

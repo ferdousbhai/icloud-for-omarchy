@@ -247,8 +247,12 @@ pub fn on_msg(app: &Rc<App>, msg: UploadMsg) {
             if uploaded > 0 {
                 // CloudKit takes ~15-20 s to make new assets queryable.
                 app.sync();
-                let a = app.clone();
-                glib::timeout_add_seconds_local_once(20, move || a.sync());
+                let weak = Rc::downgrade(app);
+                glib::timeout_add_seconds_local_once(20, move || {
+                    if let Some(a) = weak.upgrade() {
+                        a.sync();
+                    }
+                });
             }
         }
     }

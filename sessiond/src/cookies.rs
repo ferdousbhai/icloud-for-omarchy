@@ -56,14 +56,20 @@ impl Cookie {
 /// True for icloud.com and any subdomain, with or without a leading dot.
 pub fn is_icloud_domain(domain: &str) -> bool {
     let host = domain.trim_start_matches('.');
-    host == "icloud.com" || host.ends_with(".icloud.com")
+    host.eq_ignore_ascii_case("icloud.com")
+        || (host.len() > ".icloud.com".len()
+            && host.is_char_boundary(host.len() - ".icloud.com".len())
+            && host[host.len() - ".icloud.com".len()..].eq_ignore_ascii_case(".icloud.com"))
 }
 
 /// True for apple.com and any subdomain (idmsa.apple.com, Apple's sign-in
 /// frame), with or without a leading dot.
 pub fn is_apple_domain(domain: &str) -> bool {
     let host = domain.trim_start_matches('.');
-    host == "apple.com" || host.ends_with(".apple.com")
+    host.eq_ignore_ascii_case("apple.com")
+        || (host.len() > ".apple.com".len()
+            && host.is_char_boundary(host.len() - ".apple.com".len())
+            && host[host.len() - ".apple.com".len()..].eq_ignore_ascii_case(".apple.com"))
 }
 
 /// icloud.com's mark of a browser trusted after 2FA.
@@ -227,12 +233,12 @@ fn parse_cookie_date(value: &str) -> Option<u64> {
             day = Some(d);
             continue;
         }
-        if month.is_none() && token.len() >= 3 {
-            let prefix = token[..3].to_ascii_lowercase();
-            if let Some(i) = MONTHS.iter().position(|m| *m == prefix) {
-                month = Some(i as u64 + 1);
-                continue;
-            }
+        if month.is_none()
+            && let Some(prefix) = token.get(..3)
+            && let Some(i) = MONTHS.iter().position(|m| m.eq_ignore_ascii_case(prefix))
+        {
+            month = Some(i as u64 + 1);
+            continue;
         }
         if year.is_none()
             && let Some(y) = leading_digits(token, 2, 4)
@@ -443,5 +449,15 @@ mod tests {
         // Stored as the jar's cookies are, and read back the same.
         let text = serde_json::to_string(&trust).unwrap();
         assert_eq!(serde_json::from_str::<Vec<Cookie>>(&text).unwrap(), trust);
+    }
+
+    #[test]
+    fn non_ascii_dates_do_not_panic_and_domains_ignore_ascii_case() {
+        assert!(parse_cookie_date("éé, 28-Oct-2026 11:47:33 GMT").is_some());
+        assert!(parse_cookie_date("日本語 28-Oct-2026 11:47:33 GMT").is_some());
+        assert!(is_icloud_domain(".ICLOUD.COM"));
+        assert!(is_icloud_domain("P65-CALDAV.ICLOUD.COM"));
+        assert!(is_apple_domain("IDMSA.APPLE.COM"));
+        assert!(!is_apple_domain("notapple.com"));
     }
 }

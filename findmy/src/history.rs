@@ -87,8 +87,10 @@ impl History {
     }
 
     fn init(conn: Connection) -> rusqlite::Result<History> {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
              CREATE TABLE IF NOT EXISTS history (
                  device_id TEXT NOT NULL,
                  ts        INTEGER NOT NULL,
@@ -254,5 +256,16 @@ pub fn distance_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let dp = (lat2 - lat1).to_radians();
     let dl = (lon2 - lon1).to_radians();
     let a = (dp / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
-    2.0 * R * a.sqrt().asin()
+    2.0 * R * a.clamp(0.0, 1.0).sqrt().asin()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antipodal_distance_is_finite() {
+        let d = distance_m(0.0, 0.0, 0.0, 180.0);
+        assert!(d.is_finite() && d > 20_000_000.0 && d < 20_100_000.0, "{d}");
+    }
 }

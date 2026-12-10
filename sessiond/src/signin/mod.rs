@@ -269,6 +269,8 @@ fn to_browser(c: &Cookie) -> Value {
 fn for_log(uri: &str) -> String {
     match url::Url::parse(uri) {
         Ok(mut url) if url.has_host() => {
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
             url.set_query(None);
             url.set_fragment(None);
             url.to_string()

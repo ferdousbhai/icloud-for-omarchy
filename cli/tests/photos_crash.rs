@@ -719,15 +719,15 @@ struct Model {
 /// The command and the crash points it reaches.
 fn points_of(command: &str) -> &'static [&'static str] {
     match command {
-        "download" => &[
+        "export" => &[
             "download.original.fetched",
             "download.original.placed",
             "download.live.fetched",
             "download.live.placed",
         ],
         "delete" => &["delete.sent", "delete.retried"],
-        "restore" => &["restore.sent", "restore.retried"],
-        "upload" => &["upload.reserved", "upload.sent", "upload.registered"],
+        "undelete" => &["restore.sent", "restore.retried"],
+        "add" => &["upload.reserved", "upload.sent", "upload.registered"],
         _ => &[],
     }
 }

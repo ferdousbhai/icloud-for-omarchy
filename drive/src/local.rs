@@ -144,7 +144,9 @@ fn entry_of(meta: &fs::Metadata) -> Entry {
         mtime_ns: if meta.is_dir() {
             0
         } else {
-            meta.mtime() * 1_000_000_000 + meta.mtime_nsec()
+            meta.mtime()
+                .saturating_mul(1_000_000_000)
+                .saturating_add(meta.mtime_nsec())
         },
         ino: meta.ino(),
     }

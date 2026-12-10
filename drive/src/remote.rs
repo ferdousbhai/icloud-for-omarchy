@@ -171,8 +171,32 @@ pub fn parse_date(text: &str) -> i64 {
     else {
         return 0;
     };
+    if !(1..=12).contains(&mo)
+        || !(1..=31).contains(&d)
+        || !(0..=23).contains(&h)
+        || !(0..=59).contains(&mi)
+        || !(0..=60).contains(&s)
+    {
+        return 0;
+    }
+    let max_day = match mo {
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 31,
+    };
+    if d > max_day {
+        return 0;
+    }
     let days = icloud_session::time::days_from_civil(y, mo as u32, d as u32);
-    (days * 86_400 + h * 3600 + mi * 60 + s) * 1000
+    days.saturating_mul(86_400)
+        .saturating_add(h * 3600 + mi * 60 + s)
+        .saturating_mul(1000)
 }
 
 fn text(v: &Value, key: &str) -> String {
@@ -427,10 +451,15 @@ fn upload_dir() -> std::path::PathBuf {
 }
 
 fn new_upload_form() -> std::io::Result<TempFile> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let dir = upload_dir();
-    std::fs::create_dir_all(&dir)?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
     let path = dir.join(format!("upload-{}", uuid::Uuid::new_v4().simple()));
-    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
     Ok(TempFile { path, file })
 }
 
@@ -473,6 +502,9 @@ impl Remote for DriveApi {
             }
             if page["moreComing"] != true {
                 return Ok(changes);
+            }
+            if token.as_deref() == Some(changes.token.as_str()) {
+                return Err(Error::Api("change feed syncToken did not advance".into()));
             }
             token = Some(changes.token.clone());
         }

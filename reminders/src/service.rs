@@ -428,10 +428,11 @@ impl<'a> Service<'a> {
                 for (id, change_tag) in &gone {
                     ops.push(model::tag_delete_op(id, &r.id, change_tag.as_deref()));
                 }
-                for name in want
-                    .iter()
-                    .filter(|n| !live.iter().any(|t| t.1.to_lowercase() == n.to_lowercase()))
-                {
+                let mut seen: BTreeSet<String> = live.iter().map(|t| t.1.to_lowercase()).collect();
+                for name in want {
+                    if !seen.insert(name.to_lowercase()) {
+                        continue;
+                    }
                     let uuid = new_uuid();
                     ops.push(model::tag_create_op(&uuid, &r.id, name, now));
                     ids.push(uuid);
@@ -568,7 +569,10 @@ impl<'a> Service<'a> {
             }
             other => other?,
         };
-        let live = saved_list(&l.id, &records)?;
+        let mut live = saved_list(&l.id, &records)?;
+        if let Some(updated) = live.as_mut() {
+            updated.sections = l.sections.clone();
+        }
         Ok(Saved {
             warning: self.list_written(&l.id, live.as_ref()),
             value: live,

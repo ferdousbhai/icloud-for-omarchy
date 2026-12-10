@@ -129,12 +129,24 @@ impl Device {
             _ => None,
         };
         // pyicloud: location is only usable when LOC is on and it is present.
-        // One that does not say when it was taken is no fix either.
+        // One that does not say when it was taken, or has non-finite/out-of-range
+        // coordinates, is no fix either.
         let location = raw.location.filter(|_| loc).and_then(|l| {
+            if !l.latitude.is_finite()
+                || !l.longitude.is_finite()
+                || !(-90.0..=90.0).contains(&l.latitude)
+                || !(-180.0..=180.0).contains(&l.longitude)
+            {
+                return None;
+            }
+            let accuracy = l
+                .horizontal_accuracy
+                .filter(|a| a.is_finite() && *a >= 0.0)
+                .unwrap_or(0.0);
             Some(Fix {
                 lat: l.latitude,
                 lon: l.longitude,
-                accuracy: l.horizontal_accuracy.unwrap_or(0.0),
+                accuracy,
                 ts_ms: l.time_stamp.filter(|&ts| ts > 0)?,
                 is_old: l.is_old.unwrap_or(false),
             })

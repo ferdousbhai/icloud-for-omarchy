@@ -38,12 +38,15 @@ impl Time {
     }
 }
 
-/// A date's first instant in the local time zone (the earliest one, across a DST change; midnight UTC in a gap). The
-/// last instant there is for one past it (the last day of the year 9999).
+/// A date's first instant in the local time zone (the earliest one, across a DST change; the
+/// post-gap local instant if midnight itself falls in a DST spring-forward gap). The last instant
+/// there is for one past it (the last day of the year 9999).
 pub fn local_midnight(d: civil::Date) -> Timestamp {
+    let tz = TimeZone::system();
     let midnight = d.to_datetime(civil::Time::midnight());
-    crate::time::earliest(&TimeZone::system(), midnight)
-        .unwrap_or_else(|| TimeZone::UTC.to_timestamp(midnight).unwrap_or(Timestamp::MAX))
+    tz.to_ambiguous_timestamp(midnight)
+        .compatible()
+        .unwrap_or_else(|_| TimeZone::UTC.to_timestamp(midnight).unwrap_or(Timestamp::MAX))
 }
 
 impl std::fmt::Display for Time {

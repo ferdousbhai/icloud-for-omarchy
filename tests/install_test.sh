@@ -32,7 +32,7 @@ not() { ! "$@"; }
 
 if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
   # One file per call: `bash -n a b` parses only a and passes b to it as $1.
-  for f in install.sh install-everything.sh packaging/PKGBUILD bin/build bin/build-packages bin/arch-run bin/check bin/collect-packages bin/dev-install bin/dev-uninstall bin/make-installers bin/release bin/verify-release .githooks/pre-push; do
+  for f in install.sh install-everything.sh packaging/PKGBUILD bin/build bin/build-packages bin/arch-run bin/check bin/collect-packages bin/dev-install bin/dev-uninstall bin/make-installers bin/qa bin/release bin/verify-release .githooks/pre-push; do
     bash -n "$f"
   done
   # Generated installers must preserve the reviewed repository setup.

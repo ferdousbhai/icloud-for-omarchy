@@ -183,7 +183,9 @@ impl World {
         let address = address.trim().to_string();
         assert!(address.starts_with("unix:"), "dbus-daemon printed {address:?}");
         let session = FakeSession::start(&address);
-        let vault = dir.path().join("vault");
+        let vault = fs::canonicalize(dir.path())
+            .unwrap_or_else(|_| dir.path().to_path_buf())
+            .join("vault");
         Some(World {
             dir,
             bin,

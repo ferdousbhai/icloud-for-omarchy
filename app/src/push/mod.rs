@@ -43,8 +43,9 @@ pub mod wire;
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use tungstenite::Message;
@@ -146,12 +147,16 @@ impl Endpoint {
 /// Starts the channel for `topics` on a thread of its own; its events come on the receiver. `None` in mock mode
 /// without a mock channel. The thread ends once the receiver is dropped and it next has something to say.
 pub fn start(topics: &[Topic]) -> Option<Receiver<Event>> {
+    start_with_stop(topics, Arc::new(AtomicBool::new(false)))
+}
+
+fn start_with_stop(topics: &[Topic], stop: Arc<AtomicBool>) -> Option<Receiver<Event>> {
     let endpoint = Endpoint::find()?;
     let (tx, rx) = mpsc::sync_channel(QUEUE);
     let topics = topics.to_vec();
     std::thread::Builder::new()
         .name("icloud-push".into())
-        .spawn(move || run(&endpoint, &topics, &tx))
+        .spawn(move || run(&endpoint, &topics, &tx, &stop))
         .ok()?;
     Some(rx)
 }
@@ -164,14 +169,20 @@ enum Ended {
     Gone,
 }
 
-fn run(endpoint: &Endpoint, topics: &[Topic], tx: &SyncSender<Event>) {
+fn run(endpoint: &Endpoint, topics: &[Topic], tx: &SyncSender<Event>, stop: &AtomicBool) {
     let mut failures = 0u32;
     loop {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
         let mut was_up = false;
-        match connection(endpoint, topics, tx, &mut was_up) {
+        match connection(endpoint, topics, tx, stop, &mut was_up) {
             Ok(Ended::Gone) => return,
             Ok(Ended::Renew) => failures = 0,
             Err(why) => {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
                 if was_up {
                     failures = 0;
                 }
@@ -202,6 +213,7 @@ fn connection(
     endpoint: &Endpoint,
     topics: &[Topic],
     tx: &SyncSender<Event>,
+    stop: &AtomicBool,
     was_up: &mut bool,
 ) -> Result<Ended, String> {
     let key = wire::Key::new()?;
@@ -209,8 +221,9 @@ fn connection(
     let names: Vec<&str> = topics.iter().map(|t| t.name()).collect();
     send(&mut ws, wire::filter(&names))?;
     send(&mut ws, wire::jwt_request())?;
+    let jwt_until = Instant::now() + ANSWER;
     let jwt = loop {
-        match read_answer(&mut ws)? {
+        match read_answer_until(&mut ws, jwt_until)? {
             wire::Incoming::Jwt {
                 jwt: Some(jwt),
                 status: 1,
@@ -230,6 +243,10 @@ fn connection(
     let mut heard = Instant::now();
     let mut pinged = false;
     loop {
+        if stop.load(Ordering::Relaxed) {
+            let _ = ws.close(None);
+            return Ok(Ended::Gone);
+        }
         if Instant::now() >= renew_at {
             let _ = ws.close(None);
             return Ok(Ended::Renew);
@@ -303,8 +320,16 @@ fn send(ws: &mut Socket, bytes: Vec<u8>) -> Result<(), String> {
 
 /// The next message of the server while connecting, waiting no longer than [`ANSWER`].
 fn read_answer(ws: &mut Socket) -> Result<wire::Incoming, String> {
-    let until = Instant::now() + ANSWER;
+    read_answer_until(ws, Instant::now() + ANSWER)
+}
+
+fn read_answer_until(ws: &mut Socket, until: Instant) -> Result<wire::Incoming, String> {
     loop {
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("the push service did not answer".into());
+        }
+        ws.get_mut().wait_at_most(remaining);
         match ws.read() {
             Ok(Message::Binary(frame)) => {
                 return wire::incoming(&frame).ok_or_else(|| "the push service sent what is not a message".into());
@@ -401,16 +426,25 @@ fn tcp(address: &str) -> Result<TcpStream, String> {
     Err(offline(last.unwrap_or_else(|| std::io::Error::other("no address"))))
 }
 
+fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
+    static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let config = rustls::ClientConfig::builder_with_provider(icloud_session::tls_provider())
+                .with_safe_default_protocol_versions()
+                .map_err(|e| e.to_string())?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            Ok(Arc::new(config))
+        })
+        .clone()
+}
+
 fn tls(tcp: TcpStream) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String> {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = rustls::ClientConfig::builder_with_provider(icloud_session::tls_provider())
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from(HOST).map_err(|e| e.to_string())?;
-    let conn = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| e.to_string())?;
+    let conn = rustls::ClientConnection::new(tls_config()?, name).map_err(|e| e.to_string())?;
     Ok(rustls::StreamOwned::new(conn, tcp))
 }
 
@@ -514,10 +548,17 @@ pub struct Waiter {
     topics: Vec<Topic>,
     interval: Duration,
     push: Option<Receiver<Event>>,
+    stop: Arc<AtomicBool>,
     started: bool,
     up: bool,
     said_down: bool,
     last: Instant,
+}
+
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Waiter {
@@ -527,6 +568,7 @@ impl Waiter {
             topics: topics.to_vec(),
             interval,
             push: None,
+            stop: Arc::new(AtomicBool::new(false)),
             started: false,
             up: false,
             said_down: false,
@@ -550,7 +592,7 @@ impl Waiter {
         if !self.started {
             self.started = true;
             if !self.topics.is_empty() {
-                self.push = start(&self.topics);
+                self.push = start_with_stop(&self.topics, self.stop.clone());
             }
         }
         let wake = self.sleep(until);

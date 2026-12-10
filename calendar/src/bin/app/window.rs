@@ -851,7 +851,10 @@ fn colour(text: &str) -> Option<String> {
 }
 
 fn is_sign_in(e: &Error) -> bool {
-    matches!(e, Error::Session(icloud_session::Error::SignInRequired))
+    matches!(
+        e,
+        Error::Session(icloud_session::Error::SignInRequired | icloud_session::Error::Http { status: 401 | 421, .. })
+    )
 }
 
 /// Every key of the window, for its overlay (`?` and F1). A key's name is not translated.

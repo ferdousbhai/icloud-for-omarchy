@@ -35,7 +35,7 @@ pub mod time;
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -1133,8 +1133,19 @@ impl Session {
                 .create_new(true)
                 .mode(0o644)
                 .open(&tmp)?;
-            let written = io::copy(&mut response.into_body().into_reader(), &mut file)
-                .map_err(|e| Error::Network(format!("download interrupted: {e}")))?;
+            let mut reader = response.into_body().into_reader();
+            let mut buf = [0u8; 64 * 1024];
+            let mut written = 0u64;
+            loop {
+                let n = reader
+                    .read(&mut buf)
+                    .map_err(|e| Error::Network(format!("download interrupted: {e}")))?;
+                if n == 0 {
+                    break;
+                }
+                file.write_all(&buf[..n])?;
+                written += n as u64;
+            }
             file.flush()?;
             if durable {
                 file.sync_all()?;

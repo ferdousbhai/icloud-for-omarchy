@@ -901,9 +901,27 @@ impl Window {
         };
         let action = |m: Multi, v: &str| match m {
             Multi::Phone => Action::Copy,
-            Multi::Email => Action::Open(format!("mailto:{v}")),
-            Multi::Url if v.contains("://") => Action::Open(v.to_owned()),
-            Multi::Url => Action::Open(format!("https://{v}")),
+            Multi::Email => {
+                let mut enc = String::with_capacity(v.len());
+                for b in v.bytes() {
+                    if b.is_ascii_alphanumeric() || b"._+-@".contains(&b) {
+                        enc.push(b as char);
+                    } else {
+                        enc.push_str(&format!("%{b:02X}"));
+                    }
+                }
+                Action::Open(format!("mailto:{enc}"))
+            }
+            Multi::Url => {
+                let lower = v.to_ascii_lowercase();
+                if lower.starts_with("http://") || lower.starts_with("https://") {
+                    Action::Open(v.to_owned())
+                } else if v.contains("://") {
+                    Action::Copy
+                } else {
+                    Action::Open(format!("https://{v}"))
+                }
+            }
         };
         for m in [Multi::Phone, Multi::Email, Multi::Url] {
             let rows = c
@@ -1017,7 +1035,10 @@ impl AddressRows {
 
 /// The iCloud web session is gone: the window shows its sign-in banner.
 fn is_sign_in(e: &Error) -> bool {
-    matches!(e, Error::Session(icloud_session::Error::SignInRequired))
+    matches!(
+        e,
+        Error::Session(icloud_session::Error::SignInRequired | icloud_session::Error::Http { status: 401 | 421, .. })
+    )
 }
 
 fn store_in(dir: Option<PathBuf>) -> Result<Store> {

@@ -1534,7 +1534,11 @@ impl Daemon {
                 if same {
                     let expiry_note = describe_token_expiry(token_expiry, time::now_secs());
                     eprintln!("icloud-sessiond: Apple ended the session ({why}; {expiry_note}); signed out");
-                    let waiting = matches!(st.session_renew_block, Some(LoginBlock::Until(t)) if Instant::now() < t);
+                    let waiting = match st.session_renew_block {
+                        Some(LoginBlock::Password(_)) => true,
+                        Some(LoginBlock::Until(t)) => Instant::now() < t,
+                        None => false,
+                    };
                     let renew_target = if st.password_stored && !st.signing_in && !waiting {
                         Some((st.signin_seq, apple_id, dsid))
                     } else {
@@ -1984,6 +1988,12 @@ impl Daemon {
             }
             Err(LoginError::Failed(m)) => Some(m),
         };
+        let still_same = lock(&self.state).generation == generation;
+        if !still_same {
+            return Err(ServiceError::Failed(
+                "signed out while checking the password; nothing stored".into(),
+            ));
+        }
         self.secrets
             .set(&apple_id, &password)
             .map_err(|e| ServiceError::Failed(format!("storing the password in the keyring failed: {e}")))?;
@@ -2036,14 +2046,14 @@ impl Daemon {
     /// unless one is open. The outcome arrives as property changes.
     fn sign_in(self: &Arc<Daemon>, find: bool) {
         let (seq, cancelled_renew) = {
-            let mut renew = (!find).then(|| lock(&self.renew_child));
+            let mut renew = lock(&self.renew_child);
             let mut st = lock(&self.state);
             if st.signing_in {
                 return;
             }
             st.signing_in = true;
             st.signin_seq += 1;
-            let cancelled = renew.as_mut().and_then(|slot| slot.take().map(|(_, c)| c));
+            let cancelled = renew.take().map(|(_, c)| c);
             (st.signin_seq, cancelled)
         };
         if let Some(child) = cancelled_renew {
@@ -2650,6 +2660,11 @@ impl Daemon {
             };
             if still_applies {
                 notify::send_once(&me.cfg.paths.notified, &captured_at, stage, &headline, &body);
+            } else {
+                let mut st = lock(&me.state);
+                if st.notified.as_ref() == Some(&(captured_at, stage)) {
+                    st.notified = None;
+                }
             }
         });
     }
@@ -2776,9 +2791,10 @@ impl Daemon {
                     false
                 }
             };
-        self.secrets
-            .set_item(Kind::Session, &account.apple_id, &secret)
-            .map_err(|e| format!("storing the session's cookies in the keyring failed: {e}"))?;
+        if let Err(e) = self.secrets.set_item(Kind::Session, &account.apple_id, &secret) {
+            self.clear_change_pending();
+            return Err(format!("storing the session's cookies in the keyring failed: {e}").into());
+        }
         written.secret = Some(secret);
         if cleared {
             self.clear_removal_pending();
@@ -3038,6 +3054,7 @@ impl Daemon {
             return true;
         };
         let decided = Instant::now();
+        self.owned.store(false, Ordering::SeqCst);
         if let Err(e) = zbus::block_on(conn.release_name(icloud_session::BUS_NAME)) {
             eprintln!("icloud-sessiond: releasing the bus name: {e}");
         }
@@ -3060,6 +3077,7 @@ impl Daemon {
             Err(e) => eprintln!("icloud-sessiond: pinging itself before exiting: {e}"),
         }
         if lock(&self.state).last_call >= decided && take_name(conn).unwrap_or(false) {
+            self.owned.store(true, Ordering::SeqCst);
             return false;
         }
         self.wait_for_calls();
@@ -3075,6 +3093,7 @@ impl Daemon {
         };
         if window_open() {
             if take_name(conn).unwrap_or(false) {
+                self.owned.store(true, Ordering::SeqCst);
                 return false;
             }
             while window_open() {
@@ -3362,7 +3381,9 @@ impl Capture {
         let params = BTreeMap::from([
             (
                 files::CLIENT_ID.to_string(),
-                pick(self.client_id, &uuid::Uuid::new_v4().to_string()),
+                self.client_id
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             ),
             (
                 files::CLIENT_BUILD_NUMBER.to_string(),

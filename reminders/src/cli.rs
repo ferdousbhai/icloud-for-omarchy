@@ -660,11 +660,11 @@ impl Ctx<'_> {
                 }
                 self.edit(&id, changes)
             }
-            Command::Delete { id, .. } => self.delete(&id),
+            Command::Delete { id, yes, .. } => self.delete(&id, yes),
             Command::Lists(ListsCommand::List { limit, paging }) => self.lists(limit, &paging, left.as_ref()),
             Command::Lists(ListsCommand::Add { name, .. }) => self.list_add(&name),
             Command::Lists(ListsCommand::Edit { list, name, .. }) => self.list_rename(&list, &name),
-            Command::Lists(ListsCommand::Delete { list, .. }) => self.list_delete(&list),
+            Command::Lists(ListsCommand::Delete { list, yes, .. }) => self.list_delete(&list, yes),
             Command::Leave { yes, .. } => self.leave(yes, left),
             Command::Background { .. } if left.is_some() => self.background_files(&left.as_ref().expect("left").folder),
             Command::Sync { full, .. } => self.sync(full),
@@ -1343,8 +1343,14 @@ impl Ctx<'_> {
     }
 
     /// `delete`: see [`Command::Delete`].
-    fn delete(&self, id: &str) -> Outcome {
+    fn delete(&self, id: &str, yes: bool) -> Outcome {
         let (r, list) = self.cached(id)?;
+        icloud_app::cli::confirm(
+            self.mode,
+            "delete",
+            yes,
+            &format!("Delete \"{}\" from {list}?", r.title),
+        )?;
         let saved = self.svc.update(&r, &[Change::Deleted]).map_err(cloud_error)?;
         if let Ok(cache) = self.svc.cache() {
             self.tell_bar_of(&cache);
@@ -1468,11 +1474,17 @@ impl Ctx<'_> {
 
     /// `lists delete`: see [`ListsCommand::Delete`]: each of its reminders, then the list, as the folder deletes
     /// a list whose file was removed.
-    fn list_delete(&self, which: &str) -> Outcome {
+    fn list_delete(&self, which: &str, yes: bool) -> Outcome {
         let list = self.find_list(Some(which))?;
         if list.owner.is_some() {
             return Err(cloud_error(cloudkit::Error::ReadOnly(list.name.clone())));
         }
+        icloud_app::cli::confirm(
+            self.mode,
+            "lists delete",
+            yes,
+            &format!("Delete list \"{}\" and all of its reminders?", list.name),
+        )?;
         let _folder = self.svc.store.folder_lock().map_err(file)?;
         let mut warnings = Vec::new();
         let mine: Vec<Reminder> = self

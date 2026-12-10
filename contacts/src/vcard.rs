@@ -17,7 +17,8 @@ fn esc(s: &str) -> String {
 /// A `TYPE=` parameter from an iCloud label: the standard ones as vCard
 /// names them, a custom one quoted.
 fn kind(label: &str) -> String {
-    match label {
+    let clean: String = label.chars().filter(|c| !c.is_control()).collect();
+    match clean.as_str() {
         "MOBILE" | "IPHONE" => "CELL".into(),
         "HOME FAX" => "HOME,FAX".into(),
         "WORK FAX" => "WORK,FAX".into(),
@@ -84,12 +85,12 @@ pub fn card(c: &Contact) -> String {
         let parts = ["", "", &a.street, &a.city, &a.state, &a.postal_code, &a.country].map(esc);
         lines.push(format!("ADR;TYPE={}:{}", kind(&a.label), parts.join(";")));
     }
-    let bday = c.field(Field::Birthday);
+    let bday: String = c.field(Field::Birthday).chars().filter(|ch| !ch.is_control()).collect();
     if !bday.is_empty() {
         // A birthday without a year is --MM-DD in vCard.
         lines.push(format!(
             "BDAY:{}",
-            bday.strip_prefix("1604").map_or(bday.to_owned(), |md| format!("-{md}"))
+            bday.strip_prefix("1604").map_or(bday.clone(), |md| format!("-{md}"))
         ));
     }
     lines.push(format!("UID:{}", esc(c.id())));
@@ -168,5 +169,22 @@ mod tests {
     fn folds_long_lines() {
         let folded = fold(&"é".repeat(60));
         assert!(folded.split("\r\n").all(|l| l.len() <= 75));
+    }
+
+    #[test]
+    fn labels_and_birthday_strip_control_chars_to_prevent_vcard_injection() {
+        let c = Contact(
+            json!({
+                "contactId": "ID1",
+                "phones": [{"label": "Work\r\nEMAIL:evil@example.com", "field": "+1 555"}],
+                "birthday": "1990-05-01\r\nNOTE:injected"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let v = card(&c);
+        assert!(!v.contains("\r\nEMAIL:"), "{v}");
+        assert!(!v.contains("\r\nNOTE:"), "{v}");
     }
 }

@@ -877,26 +877,32 @@ impl<'t> CloudKit<'t> {
     /// capture of icloud.com creating one has been made. A per-record error
     /// fails the call (the request is atomic).
     pub fn add_to_album(&self, album_id: &str, asset_ids: &[&str]) -> Result<()> {
-        let operations: Vec<Value> = asset_ids
-            .iter()
-            .map(|asset| {
-                json!({ "operationType": "create", "record": {
-                    "recordName": format!("{asset}-IN-{album_id}"),
-                    "recordType": "CPLContainerRelation",
-                    "fields": {
-                        "containerId": { "value": album_id, "type": "STRING" },
-                        "itemId": { "value": asset, "type": "STRING" },
-                        "isKeyAsset": { "value": 0, "type": "INT64" },
-                    },
-                } })
-            })
-            .collect();
-        let v = self.post(
-            "records/modify",
-            &json!({ "atomic": true, "operations": operations, "zoneID": Self::zone() }),
-        )?;
-        let records = v.get("records").and_then(Value::as_array);
-        records.into_iter().flatten().try_for_each(server_error)
+        if asset_ids.is_empty() {
+            return Ok(());
+        }
+        for chunk in asset_ids.chunks(200) {
+            let operations: Vec<Value> = chunk
+                .iter()
+                .map(|asset| {
+                    json!({ "operationType": "create", "record": {
+                        "recordName": format!("{asset}-IN-{album_id}"),
+                        "recordType": "CPLContainerRelation",
+                        "fields": {
+                            "containerId": { "value": album_id, "type": "STRING" },
+                            "itemId": { "value": asset, "type": "STRING" },
+                            "isKeyAsset": { "value": 0, "type": "INT64" },
+                        },
+                    } })
+                })
+                .collect();
+            let v = self.post(
+                "records/modify",
+                &json!({ "atomic": true, "operations": operations, "zoneID": Self::zone() }),
+            )?;
+            let records = v.get("records").and_then(Value::as_array);
+            records.into_iter().flatten().try_for_each(server_error)?;
+        }
+        Ok(())
     }
 }
 

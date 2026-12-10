@@ -246,15 +246,24 @@ pub fn parse_birthday(s: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     let bad = || format!("birthday \"{s}\": use YYYY-MM-DD, or MM-DD without a year");
-    let parts: Vec<&str> = s.trim_start_matches("--").split('-').collect();
+    let rest = s.strip_prefix("--").unwrap_or(s);
+    let parts: Vec<&str> = rest.split('-').collect();
     let (y, m, d) = match parts.as_slice() {
-        [y, m, d] if y.len() == 4 => (y.parse::<u32>().map_err(|_| bad())?, *m, *d),
+        [y, m, d] if !s.starts_with("--") && y.len() == 4 => (y.parse::<u32>().map_err(|_| bad())?, *m, *d),
         [m, d] => (1604, *m, *d),
         _ => return Err(bad()),
     };
+    if y == 0 {
+        return Err(bad());
+    }
     let m: u32 = m.parse().map_err(|_| bad())?;
     let d: u32 = d.parse().map_err(|_| bad())?;
-    let days = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let feb = if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
+        29
+    } else {
+        28
+    };
+    let days = [31, feb, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     if !(1..=12).contains(&m) || d == 0 || d > days[m as usize - 1] {
         return Err(bad());
     }

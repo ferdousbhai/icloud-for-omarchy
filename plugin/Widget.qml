@@ -272,7 +272,7 @@ BarWidget {
     // Nothing tells of a timer that stopped, so the line's own age has to: one timer, set for the moment
     // this line goes old, which the next minute's line sets again long before it runs out.
     if (root.remindersFresh) {
-      old.interval = Math.ceil(left * 1000)
+      old.interval = Math.min(Math.ceil(left * 1000), 2000000000)
       old.restart()
     } else {
       old.stop()
@@ -768,7 +768,7 @@ BarWidget {
     var held = signIn === "again" ? "red" : signIn === "out" ? "yellow" : ""
     function row(key, there, dot, words, note, fact) {
       if (root.has("icloud-" + key) && there)
-        out.push({ key: key, name: strings.t("app." + key), words: held !== "" ? "" : words !== "" || dot !== "green" ? words : fact, dot: held !== "" ? held : dot, note: note })
+        out.push({ key: key, name: strings.t("app." + key), words: held !== "" ? "" : words !== "" || dot !== "green" ? words : fact, dot: held !== "" ? held : dot, note: held !== "" ? "" : note })
     }
     row("reminders", true, remindersKnown ? "green" : "red", remindersKnown ? "" : strings.t("reminders.stopped"), "", fact("fact.reminders", openReminders))
     // Calendar asks iCloud each time and keeps only its notifier's file: with the sign-in it works.
@@ -817,7 +817,7 @@ BarWidget {
   }
   // The app's own window, or for iCloud Drive its folder (open.sh).
   function openApp(key) {
-    if (["reminders", "drive", "photos", "notes", "findmy"].indexOf(key) >= 0) run("bash " + quoted(here + "/open.sh") + " " + key)
+    if (["reminders", "calendar", "drive", "photos", "notes", "findmy"].indexOf(key) >= 0) run("bash " + quoted(here + "/open.sh") + " " + key)
   }
   // A program and its arguments, as they are: no shell reads them.
   function launch(argv) {

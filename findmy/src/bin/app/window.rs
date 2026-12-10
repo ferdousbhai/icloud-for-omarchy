@@ -398,9 +398,10 @@ impl Window {
         match (self.selected_device(), selected) {
             (Some(d), _) => {
                 self.show_selected(&d);
-                if !self.centered.replace(true)
+                if !self.centered.get()
                     && let Some(fix) = d.location
                 {
+                    self.centered.set(true);
                     self.map.show_initial(&fix);
                 }
                 self.load_trail_if_needed(&d);

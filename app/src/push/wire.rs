@@ -5,7 +5,7 @@
 //! 2026-12-06, when a connection, its token, the JWT and a registration were accepted as written here.
 
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 
 // ---------- protocol buffers ----------
 
@@ -116,7 +116,7 @@ pub struct Signed {
 impl Key {
     pub fn new() -> Result<Key, String> {
         let pair =
-            EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).map_err(|_| "could not make a key".to_string())?;
+            EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING).map_err(|_| "could not make a key".to_string())?;
         Ok(Key {
             pair,
             rng: SystemRandom::new(),
@@ -142,35 +142,19 @@ impl Key {
             }
         }
         nonce.extend_from_slice(&random);
-        let fixed = self
+        let der_sig = self
             .pair
             .sign(&self.rng, &nonce)
             .map_err(|_| "could not sign".to_string())?;
+        let mut signature = Vec::with_capacity(2 + der_sig.as_ref().len());
+        signature.extend_from_slice(&[1, 3]);
+        signature.extend_from_slice(der_sig.as_ref());
         Ok(Signed {
             public_key: self.pair.public_key().as_ref().to_vec(),
             nonce,
-            signature: der(fixed.as_ref()),
+            signature,
         })
     }
-}
-
-/// `r ‖ s` (32 bytes each) as icloud.com writes it: 1, 3, then a DER SEQUENCE of two INTEGERs, each given a
-/// leading zero when its top bit is set (and never shortened).
-fn der(fixed: &[u8]) -> Vec<u8> {
-    let (r, s) = fixed.split_at(fixed.len() / 2);
-    let int = |x: &[u8]| {
-        let mut v = vec![2u8, (x.len() + usize::from(x[0] > 127)) as u8];
-        if x[0] > 127 {
-            v.push(0);
-        }
-        v.extend_from_slice(x);
-        v
-    };
-    let (r, s) = (int(r), int(s));
-    let mut out = vec![1, 3, 0x30, (r.len() + s.len()) as u8];
-    out.extend(r);
-    out.extend(s);
-    out
 }
 
 // ---------- the messages ----------
@@ -200,10 +184,15 @@ pub fn connect_path(signed: &Signed) -> String {
 }
 
 pub fn hex(bytes: &[u8], upper: bool) -> String {
-    bytes
-        .iter()
-        .map(|b| if upper { format!("{b:02X}") } else { format!("{b:02x}") })
-        .collect()
+    const LOWER: &[u8; 16] = b"0123456789abcdef";
+    const UPPER: &[u8; 16] = b"0123456789ABCDEF";
+    let table = if upper { UPPER } else { LOWER };
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(table[(b >> 4) as usize] as char);
+        out.push(table[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// `WebClientToServerMessage { webFilterMessage { allowedTopics } }`: the topics this connection wants.
@@ -358,6 +347,13 @@ mod tests {
             UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, &s.public_key)
                 .verify(&s.nonce, &s.signature[2..])
                 .expect("the DER signature verifies");
+        }
+        // Sign enough nonces to exercise leading-zero r/s values in canonical ASN.1 DER.
+        for i in 0..512u64 {
+            let s = key.sign(Purpose::Connect, i).unwrap();
+            UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, &s.public_key)
+                .verify(&s.nonce, &s.signature[2..])
+                .expect("every DER signature verifies");
         }
     }
 

@@ -440,12 +440,16 @@ fn send_message(c: &Rc<Compose>) {
         return;
     }
     let req = request(c);
-    if req.to.is_empty() && req.cc.is_empty() {
+    if req.to.is_empty() && req.cc.is_empty() && req.bcc.is_empty() {
         say(c, &tr("Add someone to send it to."));
         c.to.grab_focus();
         return;
     }
-    if req.subject.trim().is_empty() && req.text.trim().is_empty() && req.attachments.is_empty() {
+    if req.subject.trim().is_empty()
+        && req.text.trim().is_empty()
+        && req.attachments.is_empty()
+        && c.kept.borrow().is_empty()
+    {
         say(c, &tr("There is nothing to send."));
         return;
     }
@@ -675,11 +679,21 @@ fn add_files(c: &Rc<Compose>, paths: Vec<std::path::PathBuf>) {
             for r in result.unwrap_or_else(|e| vec![Err(e)]) {
                 match r {
                     Ok(a) => {
-                        let mut all = c.added.borrow().clone();
-                        all.push(a.clone());
-                        match icloud_mail::attach::check_limit(&all, icloud_mail::attach::LIMIT) {
-                            Ok(()) => c.added.borrow_mut().push(a),
-                            Err(e) => problem = problem.or(Some(e.to_string())),
+                        let kept_total: u64 = c.kept.borrow().iter().map(|k| u64::try_from(k.size).unwrap_or(0)).sum();
+                        let added_total: u64 = c.added.borrow().iter().map(|x| x.size()).sum();
+                        let total = kept_total.saturating_add(added_total).saturating_add(a.size());
+                        if total <= icloud_mail::attach::LIMIT {
+                            c.added.borrow_mut().push(a);
+                        } else {
+                            let err = icloud_mail::attach::check_limit(&[a], 0).unwrap_err();
+                            let _ = err;
+                            problem = problem.or_else(|| {
+                                Some(format!(
+                                    "attachments total {} — iCloud Mail rejects messages over {} (after encoding)",
+                                    icloud_mail::text::human_size(total as i64),
+                                    icloud_mail::text::human_size(icloud_mail::attach::LIMIT as i64)
+                                ))
+                            });
                         }
                     }
                     Err(e) => problem = problem.or(Some(e)),

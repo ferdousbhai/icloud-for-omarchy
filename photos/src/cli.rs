@@ -2165,10 +2165,13 @@ fn parse_date(s: &str) -> std::result::Result<i64, String> {
     let parts: Vec<&str> = date.split('-').collect();
     let [y, m, d] = parts.as_slice() else { return Err(bad()) };
     let (y, m, d) = (num(y)?, num(m)?, num(d)?);
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+    let (Ok(yi), Ok(mi8), Ok(di8)) = (i16::try_from(y), i8::try_from(m), i8::try_from(d)) else {
+        return Err(bad());
+    };
+    if jiff::civil::Date::new(yi, mi8, di8).is_err() {
         return Err(bad());
     }
-    let mut secs = 0;
+    let mut secs = 0i64;
     let time = time.trim_end_matches('Z');
     if !time.is_empty() {
         let t: Vec<&str> = time.split(':').collect();
@@ -2176,12 +2179,15 @@ fn parse_date(s: &str) -> std::result::Result<i64, String> {
             return Err(bad());
         }
         let (h, mi, se) = (num(t[0])?, num(t[1])?, t.get(2).map_or(Ok(0), |x| num(x))?);
-        if h > 23 || mi > 59 || se > 60 {
+        if !(0..=23).contains(&h) || !(0..=59).contains(&mi) || !(0..=60).contains(&se) {
             return Err(bad());
         }
         secs = h * 3600 + mi * 60 + se;
     }
-    Ok(days_from_civil(y, m as u32, d as u32) * 86_400 + secs)
+    days_from_civil(y, m as u32, d as u32)
+        .checked_mul(86_400)
+        .and_then(|ds| ds.checked_add(secs))
+        .ok_or_else(bad)
 }
 
 /// `LAT,LON` in degrees, or a place's name. Two numbers with a comma between

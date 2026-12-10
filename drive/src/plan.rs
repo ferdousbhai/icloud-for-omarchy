@@ -227,7 +227,7 @@ pub(crate) fn parent_of(path: &str) -> &str {
 /// Changed so recently that it may still be being written. A date in the
 /// future (another clock, an unpacked archive) is not "recent".
 fn settling(entry: &Entry, now_ns: i64) -> bool {
-    (0..SETTLE_NS).contains(&(now_ns - entry.mtime_ns))
+    (0..SETTLE_NS).contains(&now_ns.saturating_sub(entry.mtime_ns))
 }
 
 fn remote_changed(row: &Row, node: &Node) -> bool {
@@ -237,7 +237,9 @@ fn remote_changed(row: &Row, node: &Node) -> bool {
 /// A local file and an iCloud one of the same size and date: taken as the
 /// same file.
 fn same_file(entry: &Entry, node: &Node) -> bool {
-    !entry.is_dir && entry.size == node.size && (entry.mtime_ns / 1_000_000 - node.mtime_ms).abs() <= SAME_TIME_MS
+    !entry.is_dir
+        && entry.size == node.size
+        && (entry.mtime_ns / 1_000_000).abs_diff(node.mtime_ms) <= SAME_TIME_MS as u64
 }
 
 fn local_changed(row: &Row, entry: &Entry) -> bool {

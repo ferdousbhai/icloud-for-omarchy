@@ -279,7 +279,16 @@ impl<T: Transport> FindMe<T> {
     pub fn play_sound(&mut self, device: &Device) -> Result<()> {
         device.check_play_sound()?;
         let url = self.url("playSound")?;
-        check_status(&self.transport.post_json(&url, &play_sound_body(&device.id))?)
+        let res = self.transport.post_json(&url, &play_sound_body(&device.id));
+        if matches!(
+            &res,
+            Err(Error::Session(
+                icloud_session::Error::SignInRequired | icloud_session::Error::FindMyAuthRequired
+            ))
+        ) {
+            self.reset();
+        }
+        check_status(&res?)
     }
 
     /// Turns on Lost Mode: the device locks and shows `message`, with a
@@ -287,10 +296,17 @@ impl<T: Transport> FindMe<T> {
     pub fn lost_mode(&mut self, device: &Device, phone: &str, message: &str) -> Result<()> {
         device.check_lost_mode()?;
         let url = self.url("lostDevice")?;
-        check_status(
-            &self
-                .transport
-                .post_json(&url, &lost_mode_body(&device.id, phone, message))?,
-        )
+        let res = self
+            .transport
+            .post_json(&url, &lost_mode_body(&device.id, phone, message));
+        if matches!(
+            &res,
+            Err(Error::Session(
+                icloud_session::Error::SignInRequired | icloud_session::Error::FindMyAuthRequired
+            ))
+        ) {
+            self.reset();
+        }
+        check_status(&res?)
     }
 }

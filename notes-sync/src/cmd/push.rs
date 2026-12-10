@@ -1073,7 +1073,7 @@ pub fn plan_folder_dir_changes(
         .collect();
     own.sort_by_key(|(dir, _)| dir.split('/').count());
     let mut new_dirs: HashSet<&String> = dirs_on_disk.iter().filter(|d| !dir_index.contains_key(*d)).collect();
-    let parent_of = |dir: &str| posix::dirname(dir).trim_start_matches('.').to_owned();
+    let parent_of = |dir: &str| note_dir_of(dir).to_owned();
     let has_notes = |dir: &str| untracked_dirs.contains(dir);
     let missing_empty =
         |dir: &&String| !dirs_on_disk.contains(*dir) && !notes.values().any(|n| note_dir_of(&n.file) == **dir);
@@ -3431,13 +3431,23 @@ fn send_with_attachment_changes<T: Transport>(
     for attachment in new_attachments {
         let path = target_dir.join(&attachment.file);
         let link = format!("attachments/{}", attachment.name);
-        // As planned: still a regular file of a size this tool uploads.
-        let regular = std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file());
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) if regular && !bytes.is_empty() && bytes.len() as u64 <= MAX_NEW_ATTACHMENT_BYTES => bytes,
-            Ok(_) => return Ok(Err(format!("{link} changed while it was being pushed"))),
+        // As planned: still a regular file of a size this tool uploads (check metadata before reading).
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(m) => m,
             Err(e) => return Ok(Err(format!("{link} couldn't be read: {e}"))),
         };
+        if !meta.file_type().is_file() || meta.len() == 0 || meta.len() > MAX_NEW_ATTACHMENT_BYTES {
+            return Ok(Err(format!("{link} changed while it was being pushed")));
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        match std::fs::File::open(&path).and_then(|f| {
+            use std::io::Read;
+            f.take(MAX_NEW_ATTACHMENT_BYTES + 1).read_to_end(&mut bytes)
+        }) {
+            Ok(_) if !bytes.is_empty() && bytes.len() as u64 <= MAX_NEW_ATTACHMENT_BYTES => {}
+            Ok(_) => return Ok(Err(format!("{link} changed while it was being pushed"))),
+            Err(e) => return Ok(Err(format!("{link} couldn't be read: {e}"))),
+        }
         let asset = db.upload_asset(zone, "Media", &attachment.media_record_name, "Asset", &bytes)?;
         let checksum = asset
             .get("fileChecksum")

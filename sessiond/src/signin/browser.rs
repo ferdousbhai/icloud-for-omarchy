@@ -135,12 +135,14 @@ pub struct Browser {
 
 /// The program on `path` (`$PATH`), as the shell would find it.
 fn find_program(path: &OsStr, program: &Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let is_exec = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0));
     if program.components().count() > 1 {
-        return program.is_file().then(|| program.to_path_buf());
+        return is_exec(program).then(|| program.to_path_buf());
     }
     std::env::split_paths(path)
         .map(|dir| dir.join(program))
-        .find(|p| p.is_file())
+        .find(|p| is_exec(p))
 }
 
 /// Removes the private directories of windows that no longer run.
@@ -382,6 +384,9 @@ fn listening_ports(pid: u32) -> Vec<u16> {
             }
         }
     }
+    if inodes.is_empty() {
+        return Vec::new();
+    }
     let mut ports = Vec::new();
     for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
         let Ok(text) = std::fs::read_to_string(table) else {
@@ -441,7 +446,11 @@ mod tests {
     #[test]
     fn the_first_of_the_family_installed_is_the_browser() {
         let bin = tempfile::tempdir().unwrap();
-        let install = |name: &str| std::fs::write(bin.path().join(name), "").unwrap();
+        let install = |name: &str| {
+            let p = bin.path().join(name);
+            std::fs::write(&p, "").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
         let found = || find_on(bin.path().as_os_str(), None);
         let error = found().unwrap_err();
         assert!(
@@ -450,6 +459,10 @@ mod tests {
                 && error.contains("ICLOUD_SESSION_BROWSER"),
             "{error}"
         );
+        // Non-executable files on PATH are ignored.
+        std::fs::write(bin.path().join("chromium"), "").unwrap();
+        assert!(found().is_err());
+        std::fs::remove_file(bin.path().join("chromium")).unwrap();
         // Not of the family, whatever else is a browser.
         install("firefox");
         assert!(found().is_err());

@@ -196,12 +196,16 @@ impl<'a> Service<'a> {
             };
             let (start, _) = client.startup()?;
             let (tokens, listed) = client.delete(&start, fresh.id(), fresh.etag())?;
-            if !listed && self.fresh(c)?.is_some() {
-                return Err(icloud_session::Error::BadResponse(format!(
-                    "iCloud did not delete contact {}; try again later",
-                    c.id()
-                ))
-                .into());
+            if !listed {
+                if self.fresh(c)?.is_some() {
+                    return Err(icloud_session::Error::BadResponse(format!(
+                        "iCloud did not delete contact {}; try again later",
+                        c.id()
+                    ))
+                    .into());
+                }
+                // `self.fresh(c)` already synced and persisted the latest tokens and cache.
+                return Ok(None);
             }
             return Ok(self.record(tokens, |cache| cache.remove(c.id())));
         }

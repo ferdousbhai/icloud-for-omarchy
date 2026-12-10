@@ -12,7 +12,7 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/ferdousbhai/icloud-for-omarchy'
 license=('MIT')
 options=('!debug' '!lto')  # makepkg's C LTO leaves aws-lc's objects (rustls's crypto) unlinkable
-makedepends=('rust' 'cargo' 'git' 'dbus' 'gtk4' 'libshumate' 'webkitgtk-6.0')
+makedepends=('rust' 'cargo' 'git' 'dbus' 'gtk4' 'libshumate' 'webkitgtk-6.0' 'sqlite')
 
 pkgver() {
   local description

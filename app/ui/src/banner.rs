@@ -140,12 +140,18 @@ impl State {
     fn update(&mut self, status: icloud_session::Status) -> Change {
         let before = self.status.replace(status.clone());
         let was_signed_in = before.as_ref().map(|s| s.signed_in);
+        let switched_account = before.as_ref().is_some_and(|s| {
+            s.signed_in && status.signed_in && s.dsid.is_some() && status.dsid.is_some() && s.dsid != status.dsid
+        });
         let was_authorized = before.as_ref().is_some_and(|s| s.find_my_authorized);
         let window_closed = before.as_ref().is_some_and(|s| s.signing_in) && !status.signing_in;
         // Signed in anew (a request had said so while the status still
-        // read signed in, if the window just closed): a new session, so
-        // whether Find My wants its password is for the next refresh to say.
-        if status.signed_in && (was_signed_in == Some(false) || (self.sign_in_needed && window_closed)) {
+        // read signed in, if the window just closed, or a different account
+        // signed in): a new session, so whether Find My wants its password is
+        // for the next refresh to say.
+        if status.signed_in
+            && (was_signed_in == Some(false) || switched_account || (self.sign_in_needed && window_closed))
+        {
             self.sign_in_needed = false;
             self.find_my_needed = false;
             return Change::SignedIn;
@@ -243,9 +249,12 @@ impl SignInBanner {
             // The daemon's status, then every change, until the window is gone.
             .spawn(move || icloud_session::watch_forever(|status| tx.send_blocking(status).is_ok()))
             .expect("spawn the sign-in status thread");
-        let following = core.clone();
+        let weak_watch = Rc::downgrade(&core);
         glib::spawn_future_local(async move {
             while let Ok(status) = rx.recv().await {
+                let Some(following) = weak_watch.upgrade() else {
+                    break;
+                };
                 let change = following.state.borrow_mut().update(status);
                 following.render();
                 if change != Change::None {

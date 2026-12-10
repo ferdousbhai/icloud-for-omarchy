@@ -244,7 +244,7 @@ impl Stored {
         };
         match loaded {
             Ok(stored) => Ok(stored),
-            Err(e) => {
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
                 eprintln!(
                     "icloud-sessiond: cannot read {}: {e}; moved it to {} and starting signed out",
                     path.display(),
@@ -255,6 +255,7 @@ impl Stored {
                 }
                 Err(e)
             }
+            Err(e) => Err(e),
         }
     }
 

@@ -61,7 +61,7 @@ impl Settings {
             folder_pane: int("folder_pane", d.folder_pane),
             note_pane: int("note_pane", d.note_pane),
             tree_pane: int("tree_pane", d.tree_pane),
-            zoom: saved["zoom"].as_f64().unwrap_or(d.zoom),
+            zoom: saved["zoom"].as_f64().filter(|z| z.is_finite()).unwrap_or(d.zoom),
             expanded: saved["expanded"]
                 .as_array()
                 .map(|folders| folders.iter().filter_map(|f| f.as_str().map(String::from)).collect())

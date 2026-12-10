@@ -26,7 +26,7 @@ class Packaging(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.work = Path(self.tmp.name)
+        self.work = Path(self.tmp.name).resolve()
         self.bin = self.work / "bin"
         self.bin.mkdir()
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
@@ -290,7 +290,7 @@ class Packaging(unittest.TestCase):
         self.assertEqual(workflow.count("--changed $BEFORE"), 1)
         # A run that skipped crates saves no cache, nor does a tag's.
         self.assertIn("if: steps.cache.outputs.cache-hit != 'true' && steps.said.outputs.everything == 'true' && github.ref_type != 'tag'", workflow)
-        install = re.search(r"pacman -Syu --noconfirm --needed ([^\n]*(?:\\\n[^\n]*)*)", workflow).group(1)
+        install = re.search(r"pacman -Syu --noconfirm --needed ([^\n\\]*(?:\\\n[^\n\\]*)*)", workflow).group(1)
         installed = set(install.replace("\\", " ").split())
         makedepends = subprocess.check_output(
             ["bash", "-c", 'source packaging/PKGBUILD; printf "%s\\n" "${makedepends[@]}"'], cwd=ROOT, text=True,
@@ -527,7 +527,7 @@ for arch in ("x86_64", "aarch64"):
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [line.split() for line in log.read_text().splitlines()]
         self.assertEqual(len(calls), 1)
-        self.assertEqual(Path(calls[0][1]), cache)
+        self.assertEqual(Path(calls[0][1]).resolve(), cache.resolve())
         self.assertTrue(cache.is_dir())
         self.assertEqual({call[2] for call in calls}, {"3"})
         self.assertEqual({tuple(call[3:]) for call in calls}, {("0", "0")})
@@ -558,10 +558,10 @@ for arch in ("x86_64", "aarch64"):
         result = subprocess.run([
             *NAMESPACE, "bash", "-euc", r'''
                 chmod 755 "$1"
-                mkdir "$2"
-                trap 'chown -R 0:0 "$2"' EXIT
-                chown 1000:1000 "$2"
-                setpriv --reuid 1000 --regid 1000 --clear-groups "$3" x86_64 "$2"
+                mkdir "$2" "$1/tmp"
+                trap 'chown -R 0:0 "$2" "$1/tmp"' EXIT
+                chown 1000:1000 "$2" "$1/tmp"
+                TMPDIR="$1/tmp" setpriv --reuid 1000 --regid 1000 --clear-groups "$3" x86_64 "$2"
             ''', "ownership-test", str(self.work), str(self.work / "output"), str(root / "bin/build-packages"),
         ], env=self.env, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -160,13 +160,6 @@ impl<'t> Uploader<'t> {
             .pointer("/response/status")
             .and_then(Value::as_i64)
             .unwrap_or(200);
-        let ids = (
-            result.get("cplAsset").and_then(Value::as_str).map(str::to_owned),
-            result.get("cplMaster").and_then(Value::as_str).map(str::to_owned),
-        );
-        let (Some(asset_id), Some(master_id)) = ids else {
-            return Err(Error::Other(format!("putAsset gave no record names (status {status})")));
-        };
         if status >= 400 && status != DUPLICATE {
             let msg = result
                 .pointer("/response/errorMessage")
@@ -180,6 +173,13 @@ impl<'t> Uploader<'t> {
                 _ => Error::http(status as u16, format!("putAsset: {msg}")),
             });
         }
+        let ids = (
+            result.get("cplAsset").and_then(Value::as_str).map(str::to_owned),
+            result.get("cplMaster").and_then(Value::as_str).map(str::to_owned),
+        );
+        let (Some(asset_id), Some(master_id)) = ids else {
+            return Err(Error::Other(format!("putAsset gave no record names (status {status})")));
+        };
         Ok(Uploaded {
             asset_id,
             master_id,

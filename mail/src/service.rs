@@ -207,7 +207,7 @@ fn has_flag(v: &Value, flag: &str) -> bool {
 /// nothing on this computer.
 #[derive(Default)]
 pub struct Mail {
-    session: Mutex<Option<Session>>,
+    transport: icloud_app::SessionTransport,
     own: Mutex<Option<Vec<Address>>>,
     /// The mailboxes' full paths by their ids in the query service.
     mailboxes: Mutex<Option<HashMap<String, String>>>,
@@ -316,18 +316,32 @@ impl Mail {
         Self::default()
     }
 
-    /// The session, connected on first use: `SignInRequired` when nobody is signed in.
-    fn session(&self) -> Result<Session> {
-        let mut slot = self.session.lock().unwrap_or_else(|p| p.into_inner());
-        if slot.is_none() {
-            *slot = Some(Session::connect()?);
+    /// Drops the cached session, sender identities, and mailbox map (e.g. after sign-out or account switch).
+    pub fn reset(&self) {
+        self.transport.reset();
+        *self.own.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.mailboxes.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    /// Runs `f` with the session, clearing cached account state on sign-in or daemon failure.
+    fn with_session<T>(&self, f: impl FnOnce(&Session) -> icloud_session::Result<T>) -> icloud_session::Result<T> {
+        let res = self.transport.with(f);
+        if matches!(
+            &res,
+            Err(icloud_session::Error::SignInRequired
+                | icloud_session::Error::KeyringUnavailable(_)
+                | icloud_session::Error::Service(_)
+                | icloud_session::Error::Daemon { .. }
+                | icloud_session::Error::Http { status: 401 | 421, .. })
+        ) {
+            self.reset();
         }
-        Ok(slot.clone().expect("just connected"))
+        res
     }
 
     /// The base URL of one of Apple's webservices (as `/validate` named it), without a trailing slash.
     fn webservice(&self, key: &str) -> Result<String> {
-        let services = self.session()?.webservices()?;
+        let services = self.with_session(|s| s.webservices())?;
         services
             .url(key)
             .map(|u| u.trim_end_matches('/').to_string())
@@ -343,8 +357,7 @@ impl Mail {
         let base = self.webservice("mccgateway")?;
         body["sessionHeaders"] = json!({ "folder": folder, "modseq": null, "threadmodseq": null, "condstore": 1, "qresync": 1, "threadmode": 1 });
         let reply = self
-            .session()?
-            .post_json(&format!("{base}/mailws2/v1/{path}"), &body)
+            .with_session(|s| s.post_json(&format!("{base}/mailws2/v1/{path}"), &body))
             .map_err(|e| refused(e, path))?;
         let parsed: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
         if !parsed.is_object() {
@@ -358,8 +371,7 @@ impl Mail {
     fn query(&self, path: &str, query: Value) -> Result<Vec<Value>> {
         let base = self.webservice("mccgateway")?;
         let reply = self
-            .session()?
-            .post_json(&format!("{base}/mailws2/v1/{path}"), &query)
+            .with_session(|s| s.post_json(&format!("{base}/mailws2/v1/{path}"), &query))
             .map_err(|e| refused(e, path))?;
         let parsed: Value = serde_json::from_slice(&reply.body).unwrap_or(Value::Null);
         parsed["domainObjects"]
@@ -370,7 +382,7 @@ impl Mail {
 
     /// The mailboxes' full paths by their ids in the query service (`geqs/query`, domain `mailbox`).
     fn mailboxes(&self) -> Result<HashMap<String, String>> {
-        if let Some(known) = self.mailboxes.lock().unwrap().clone() {
+        if let Some(known) = self.mailboxes.lock().unwrap_or_else(|p| p.into_inner()).clone() {
             return Ok(known);
         }
         let list = self.query(
@@ -385,7 +397,7 @@ impl Mail {
             .iter()
             .filter_map(|m| Some((m["identifier"].as_str()?.to_string(), m["name"].as_str()?.to_string())))
             .collect();
-        *self.mailboxes.lock().unwrap() = Some(known.clone());
+        *self.mailboxes.lock().unwrap_or_else(|p| p.into_inner()) = Some(known.clone());
         Ok(known)
     }
 
@@ -507,16 +519,17 @@ impl Mail {
     /// primary address on each of its domains, active aliases and custom-domain addresses; those
     /// that can send, else the primary one at icloud.com.
     fn load_identities(&self) -> Result<Vec<Address>> {
-        if let Some(own) = self.own.lock().unwrap().clone() {
+        if let Some(own) = self.own.lock().unwrap_or_else(|p| p.into_inner()).clone() {
             return Ok(own);
         }
         let full_name = icloud_session::status()?.full_name.unwrap_or_default();
         let base = self.webservice("mcc")?;
-        let session = self.session()?;
-        let dsid = session.dsid();
-        let url = format!("{base}/cc/mail/v1/account/{dsid}/preference/web/all?userEntryPoint=%2Fmail%2Fload");
-        let reply = session
-            .get(&url)
+        let reply = self
+            .with_session(|s| {
+                let dsid = s.dsid();
+                let url = format!("{base}/cc/mail/v1/account/{dsid}/preference/web/all?userEntryPoint=%2Fmail%2Fload");
+                s.get(&url)
+            })
             .map_err(|e| refused(e, "reading your Mail settings"))?;
         let data: Value = serde_json::from_slice(&reply.body).map_err(|_| unexpected("preference/web/all"))?;
         own_addresses(&data["account"], &full_name)
@@ -525,7 +538,7 @@ impl Mail {
                 if own.is_empty() {
                     return Err(unavailable("this account has no address iCloud Mail sends from"));
                 }
-                *self.own.lock().unwrap() = Some(own.clone());
+                *self.own.lock().unwrap_or_else(|p| p.into_inner()) = Some(own.clone());
                 Ok(own)
             })
     }
@@ -661,7 +674,7 @@ impl Mail {
             "to": list(&req.to),
             "cc": list(&req.cc),
             "bcc": list(&req.bcc),
-            "subject": req.subject,
+            "subject": req.subject.replace(['\r', '\n'], " "),
             "textBody": req.text,
             "htmlBody": html.map_or_else(|| text_html(&req.text), str::to_string),
             "attachments": [],
@@ -893,7 +906,7 @@ impl Mail {
     }
 
     fn get_bytes(&self, url: &str) -> Result<Download> {
-        match self.session()?.get(url) {
+        match self.with_session(|s| s.get(url)) {
             Ok(reply) => Ok(Download {
                 bytes: reply.body,
                 content_type: None,
@@ -927,8 +940,7 @@ impl Mail {
             .and_then(|()| file.flush())
             .map_err(icloud_session::Error::Io)?;
         let reply = self
-            .session()?
-            .post_file(url.as_str(), "application/octet-stream", file.path())
+            .with_session(|s| s.post_file(url.as_str(), "application/octet-stream", file.path()))
             .map_err(|e| refused(e, &format!("uploading {}", a.filename)))?;
         drop(file);
         let data: Value = serde_json::from_slice(&reply.body).map_err(|_| unexpected("message/part"))?;
@@ -1425,7 +1437,7 @@ impl Mail {
     pub fn raw_message(&self, id: &str) -> Result<Vec<u8>> {
         let (_, m) = self.message_ref(id)?;
         let base = self.webservice("mccgateway")?;
-        let dsid = self.session()?.dsid().to_string();
+        let dsid = self.with_session(|s| Ok(s.dsid().to_string()))?;
         let mut url = url::Url::parse(&format!("{base}/mailws2/v1/message/download"))
             .map_err(|_| unexpected("message/download"))?;
         url.query_pairs_mut()

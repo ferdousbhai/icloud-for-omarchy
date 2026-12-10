@@ -707,8 +707,9 @@ fn safe_filename(name: &str) -> String {
             !c.is_control() && !matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
         })
         .collect();
-    let s = match cleaned.trim() {
-        "" | "." | ".." => return "photo".into(),
+    let trimmed = cleaned.trim().trim_start_matches('.');
+    let s = match trimmed {
+        "" => return "photo".into(),
         s => s,
     };
     let (stem, ext) = match split_name(s) {

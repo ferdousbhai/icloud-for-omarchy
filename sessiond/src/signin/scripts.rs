@@ -142,6 +142,7 @@ const AUTOFILL_JS: &str = r##"
     }
     if (shown(password) && !password.value && passwordTries < 2) {
       passwordTries++;
+      lastClick = Date.now();
       if (shown(account) && !account.value) set(account, ID);
       set(password, PW);
       post("password filled, submitted with " + submit(password));

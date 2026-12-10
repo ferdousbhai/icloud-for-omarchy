@@ -53,14 +53,19 @@ impl Draft {
             Clock::new(9, 0, 0, 0)
         }
         .unwrap_or_default();
+        let (end_date, end_time) = if start.hour() == 23 {
+            (on.tomorrow().unwrap_or(on), Clock::constant(0, 0, 0, 0))
+        } else {
+            (on, start.wrapping_add(1.hour()))
+        };
         Draft {
             title: String::new(),
             calendar_id: calendar_id.to_owned(),
             all_day: false,
             start_day: day(on),
             start_clock: clock(start),
-            end_day: day(on),
-            end_clock: clock(start.wrapping_add(1.hour())),
+            end_day: day(end_date),
+            end_clock: clock(end_time),
             location: String::new(),
             notes: String::new(),
         }
@@ -528,7 +533,9 @@ fn save(
             Ok(Err(e)) => {
                 if matches!(
                     e,
-                    icloud_calendar::Error::Session(icloud_session::Error::SignInRequired)
+                    icloud_calendar::Error::Session(
+                        icloud_session::Error::SignInRequired | icloud_session::Error::Http { status: 401 | 421, .. }
+                    )
                 ) {
                     window.failed(&e);
                 }

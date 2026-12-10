@@ -604,6 +604,7 @@ impl Window {
             cache
                 .lists
                 .iter()
+                .filter(|l| !l.group)
                 .map(|l| (l.id.clone(), l.name.clone(), l.owner.is_some())),
         );
         for (id, name, theirs) in entries {

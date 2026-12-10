@@ -65,16 +65,12 @@ pub fn copy_to_clipboard(path: &Path) -> Result<&'static str, String> {
         .args(["--type", mime])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("could not run {copier}: {e}"))?;
-    child
-        .stdin
-        .take()
-        .expect("piped stdin")
-        .write_all(&bytes)
-        .map_err(|e| e.to_string())?;
+    let write_res = child.stdin.take().expect("piped stdin").write_all(&bytes);
     let status = child.wait().map_err(|e| e.to_string())?;
+    write_res.map_err(|e| e.to_string())?;
     if status.success() {
         Ok(mime)
     } else {

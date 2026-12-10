@@ -903,7 +903,7 @@ impl App {
                 self.viewer.refresh_info(self);
             }
             (job, Err(err)) => {
-                let wanted = job != Job::Thumb
+                let wanted = job == Job::Original
                     && (self.want_open.borrow_mut().remove(&e.id) | self.want_toast.borrow_mut().remove(&e.id));
                 if err.is_sign_in() || wanted || job == Job::Medium {
                     self.fail(&tr("Download failed"), &err);

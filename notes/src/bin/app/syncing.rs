@@ -275,7 +275,10 @@ impl Ui {
     fn started(self: &Rc<Self>, kind: Kind, started: Started) {
         self.last_sync.set(Some(Instant::now()));
         match started {
-            Started::Nothing => self.freshening.set(false),
+            Started::Nothing => {
+                self.freshening.set(false);
+                self.show_note_header();
+            }
             Started::Ended(runs) => self.ran(vec![runs]),
             Started::Waiting => {
                 self.waiting_run.set(Some(kind));

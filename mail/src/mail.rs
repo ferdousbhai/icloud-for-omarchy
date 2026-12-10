@@ -84,7 +84,7 @@ pub fn list(ctx: &Ctx, a: &ListArgs) -> Outcome {
         let page = (want - threads.len()).min(200) as u32;
         let (more, older) = thread_page(ctx, a, before, page)?;
         threads.extend(more);
-        if !a.paging.all || threads.len() >= want || older.is_none() {
+        if !a.paging.all || threads.len() >= want || older.is_none() || (before.is_some() && older >= before) {
             break older;
         }
         before = older;
@@ -804,7 +804,7 @@ fn write_stdout(bytes: &[u8]) -> Result<(), CliError> {
 
 /// The sender's filename, reduced to a plain, visible file name.
 fn safe_attachment_name(filename: Option<&str>, id: &str) -> String {
-    let base = filename
+    let mut base = filename
         .and_then(|n| Path::new(n).file_name())
         .map(|n| {
             n.to_string_lossy()
@@ -812,9 +812,24 @@ fn safe_attachment_name(filename: Option<&str>, id: &str) -> String {
                 .map(|c| if c.is_control() { '_' } else { c })
                 .collect::<String>()
         })
-        .map(|n| n.trim_start_matches('.').trim().to_string())
+        .map(|n| n.trim().trim_start_matches('.').to_string())
         .unwrap_or_default();
-    if base.is_empty() { format!("{id}.bin") } else { base }
+    while base.len() > 200 {
+        base.pop();
+    }
+    if base.is_empty() {
+        let mut fallback = format!("{id}.bin");
+        if fallback.len() > 200 {
+            let mut end = 200 - 4;
+            while !id.is_char_boundary(end) {
+                end -= 1;
+            }
+            fallback = format!("{}.bin", &id[..end]);
+        }
+        fallback
+    } else {
+        base
+    }
 }
 
 /// `-o` names a directory to save into rather than a file.

@@ -100,14 +100,21 @@ pub fn left_error(what: &str, left: &Left) -> CliError {
 
 /// Puts the [`MARKER`] in `folder`, if the folder is there and lacks one.
 pub fn hold(folder: &Path) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
     if !folder.is_dir() {
         return Ok(());
     }
     let marker = folder.join(MARKER);
-    if marker.exists() {
-        return Ok(());
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&marker)
+    {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
     }
-    fs::write(marker, b"")
 }
 
 /// Takes the [`MARKER`] out of `folder`.

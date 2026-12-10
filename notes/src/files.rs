@@ -50,25 +50,27 @@ pub fn os_error_text(e: &std::io::Error) -> String {
 /// mode read drops them), a byte order mark picks the encoding and goes
 /// too, and each byte that is not UTF-8 becomes one U+FFFD.
 pub fn decode(bytes: &[u8]) -> String {
-    let bytes: Vec<u8> = bytes.iter().copied().filter(|&b| b != b'\r').collect();
     let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|pair| unit(*pair)).collect();
-        String::from_utf16_lossy(&units)
+        String::from_utf16_lossy(&units).replace('\r', "")
     };
     let utf32 = |rest: &[u8], scalar: fn([u8; 4]) -> u32| {
-        let chars = rest.as_chunks::<4>().0.iter().map(|four| scalar(*four));
-        chars
-            .map(|c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER))
+        rest.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|four| char::from_u32(scalar(*four)).unwrap_or(char::REPLACEMENT_CHARACTER))
+            .filter(|&c| c != '\r')
             .collect()
     };
-    match bytes.as_slice() {
+    match bytes {
         [0xff, 0xfe, 0, 0, rest @ ..] => return utf32(rest, u32::from_le_bytes),
         [0, 0, 0xfe, 0xff, rest @ ..] => return utf32(rest, u32::from_be_bytes),
         [0xff, 0xfe, rest @ ..] => return utf16(rest, u16::from_le_bytes),
         [0xfe, 0xff, rest @ ..] => return utf16(rest, u16::from_be_bytes),
         _ => {}
     }
-    utf8(&bytes)
+    let clean: Vec<u8> = bytes.iter().copied().filter(|&b| b != b'\r').collect();
+    utf8(&clean)
 }
 
 /// UTF-8 bytes as text: without a leading byte order mark, and each byte
@@ -351,5 +353,15 @@ mod tests {
     fn a_path_is_cleaned_by_name() {
         assert_eq!(absolute_clean(Path::new("/a/b/../c/./d")), Path::new("/a/c/d"));
         assert!(absolute_clean(Path::new("x")).is_absolute());
+    }
+
+    #[test]
+    fn utf16_containing_0x0d_bytes_decodes_without_misalignment() {
+        // UTF-16LE BOM + "č\r\nok" where 'č' (U+010D) and '\r' (U+000D) both contain 0x0d bytes.
+        let mut bytes = vec![0xff, 0xfe];
+        for unit in "č\r\nok".encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode(&bytes), "č\nok");
     }
 }

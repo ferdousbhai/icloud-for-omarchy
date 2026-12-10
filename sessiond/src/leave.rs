@@ -126,14 +126,23 @@ pub fn check(apps: Vec<App>) -> Result<Response, CliError> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| CliError::new("error", EXIT_ERROR, "no home directory ($HOME)"))?;
-    let apps = if apps.is_empty() { App::ALL.to_vec() } else { apps };
+    let mut apps = if apps.is_empty() { App::ALL.to_vec() } else { apps };
+    apps.sort();
+    apps.dedup();
     let mut out = Vec::new();
     let mut ready = 0;
     for app in apps {
         let folder = app.folder(&home);
         let mut v = json!({ "app": app.word(), "name": app.name(), "folder": folder });
         let state = match leave::left(app.bin()) {
-            Ok(Some(_)) | Err(_) => "left",
+            Ok(Some(_)) => "left",
+            Err(e) => {
+                return Err(CliError::new(
+                    "io",
+                    EXIT_ERROR,
+                    format!("{}: cannot read left-icloud record: {e}", app.name()),
+                ));
+            }
             Ok(None) => match app.not_in_use(&home) {
                 Some("not installed") => "not_installed",
                 Some(_) => "not_used",
@@ -169,7 +178,14 @@ pub fn run(mode: Mode, apps: Vec<App>, yes: bool) -> Result<Response, CliError> 
     let mut todo = Vec::new();
     for app in apps {
         let why = match leave::left(app.bin()) {
-            Ok(Some(_)) | Err(_) => Some("left iCloud already"),
+            Ok(Some(_)) => Some("left iCloud already"),
+            Err(e) => {
+                return Err(CliError::new(
+                    "io",
+                    EXIT_ERROR,
+                    format!("{}: cannot read left-icloud record: {e}", app.name()),
+                ));
+            }
             Ok(None) => app.not_in_use(&home),
         };
         match why {
@@ -197,10 +213,11 @@ pub fn run(mode: Mode, apps: Vec<App>, yes: bool) -> Result<Response, CliError> 
     }
 
     // Omacloud first, for every folder: nothing changes until all are ready
+    let folders_by_app: Vec<(App, PathBuf)> = todo.iter().map(|&app| (app, app.folder(&home))).collect();
     let mut problems: Vec<(App, CliError)> = Vec::new();
-    for &app in &todo {
-        if let Err(e) = leave::omacloud_ready(&app.folder(&home)) {
-            problems.push((app, e));
+    for (app, folder) in &folders_by_app {
+        if let Err(e) = leave::omacloud_ready(folder) {
+            problems.push((*app, e));
         }
     }
     if let Some((_, first)) = problems.first() {
@@ -214,6 +231,7 @@ pub fn run(mode: Mode, apps: Vec<App>, yes: bool) -> Result<Response, CliError> 
                 .join("; "),
         );
         let mut hints: Vec<String> = problems.iter().filter_map(|(_, e)| e.hint.clone()).collect();
+        hints.sort();
         hints.dedup();
         if !hints.is_empty() {
             e = e.hint(format!("{}; nothing left iCloud", hints.join("; ")));
@@ -223,7 +241,7 @@ pub fn run(mode: Mode, apps: Vec<App>, yes: bool) -> Result<Response, CliError> 
 
     let names: Vec<&str> = todo.iter().map(|a| a.name()).collect();
     let list = names.join(", ");
-    let folders: Vec<String> = todo.iter().map(|a| a.folder(&home).display().to_string()).collect();
+    let folders: Vec<String> = folders_by_app.iter().map(|(_, f)| f.display().to_string()).collect();
     leave::confirm(
         mode,
         yes,
