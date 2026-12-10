@@ -20,6 +20,7 @@ use crate::apple::{self, ValidateError};
 use crate::cookies::{self, Cookie};
 use crate::crash;
 use crate::files::{self, Account, FindMyJar, Paths, Pending, SessionSecret, Stored};
+use crate::notify;
 use crate::old_profile;
 use crate::secrets::{self, Kind, Password, SecretStore};
 use zeroize::Zeroizing;
@@ -51,6 +52,9 @@ pub struct Config {
     /// After a `/validate` that got no answer, hand out the session as it is
     /// for this long before trying Apple again (1 minute).
     validate_retry: Duration,
+    /// How far ahead of `expires_at` to warn or silently renew with a stored
+    /// password (3 days).
+    renew_before: Duration,
 }
 
 fn env_secs(name: &str, default: u64) -> Duration {
@@ -71,6 +75,7 @@ impl Config {
             validate_max_age: env_secs("ICLOUD_SESSIOND_VALIDATE_SECS", 10 * 60),
             handout_max_age: env_secs("ICLOUD_SESSIOND_HANDOUT_SECS", 6 * 3600),
             validate_retry: env_secs("ICLOUD_SESSIOND_RETRY_SECS", 60),
+            renew_before: env_secs("ICLOUD_SESSIOND_RENEW_SECS", notify::WARN_BEFORE_SECS),
         }
     }
 }
@@ -191,6 +196,10 @@ struct Attempt {
     finished: Instant,
     /// Apple answered 2xx (a 421/401 forgets the account instead).
     ok: bool,
+    /// Whether a failed attempt was an offline/DNS error (for log deduplication).
+    offline: bool,
+    /// Consecutive failed attempts on this generation.
+    failures: u32,
     generation: u64,
 }
 
@@ -302,6 +311,15 @@ enum LoginWhy {
     NoJar,
 }
 
+/// What asked for an automatic main-session renewal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RenewWhy {
+    /// `expires_at` is within `renew_before` (proactive, while still signed in).
+    Expiring,
+    /// `/validate` returned 421/401 (reactive, right after signing out).
+    Ended,
+}
+
 struct State {
     account: Option<Account>,
     /// `account.json` names an account whose cookies the keyring would not
@@ -326,6 +344,8 @@ struct State {
     /// last look (start, sign-in, `SetPassword`, `ForgetPassword`, a login).
     password_stored: bool,
     find_my_block: Option<LoginBlock>,
+    /// Why automatic main-session renewal is holding off.
+    session_renew_block: Option<LoginBlock>,
     find_my_last_login: Option<LoginAttempt>,
     /// The last Find My sign-in that worked, and its password's fingerprint.
     find_my_last_ok: Option<(Instant, u64)>,
@@ -343,6 +363,9 @@ struct State {
     /// be kept (a `SignOutReason`), as `sign-out-reason` keeps it; empty once signed in, and before anyone
     /// ever was.
     sign_out_reason: String,
+    /// Highest `(captured_at, stage)` checked/sent for desktop notifications
+    /// in this process (backed on disk by `notified.json`).
+    notified: Option<(String, notify::Stage)>,
 }
 
 /// A write of the account (`account.json` and its keyring item), taken
@@ -409,7 +432,9 @@ pub struct Daemon {
     /// `Session()` that handed out a jar due for one), on its own thread so
     /// a slow Apple never holds up a caller or the idle exit.
     refreshing: AtomicBool,
-    /// Sign-in windows running (a sign-in and a hidden Find My one can
+    /// A background main-session renewal with the stored password is running.
+    renewing: AtomicBool,
+    /// Sign-in windows running (a sign-in and a hidden autofill one can
     /// overlap); the idle exit waits for them.
     windows: AtomicUsize,
     /// The open sign-in window, with the `signin_seq` that opened it.
@@ -418,6 +443,12 @@ pub struct Daemon {
     /// `find_my_login_lock`), with the account `generation` it was opened
     /// for, so a SignOut closes it too.
     autofill_child: Mutex<Option<(u64, Child)>>,
+    /// The hidden main-session renewal autofill window (one at a time, under
+    /// `find_my_login_lock`), with the `signin_seq` it was opened for, so a
+    /// SignOut or manual SignIn closes it too.
+    renew_child: Mutex<Option<(u64, Child)>>,
+    /// Serializes desktop notification checks and writes to `notified.json`.
+    notify_lock: Mutex<()>,
     /// The keyring holding the Apple ID password (opt-in).
     secrets: Box<dyn SecretStore>,
     /// One Find My one-factor sign-in at a time; a waiter shares its answer.
@@ -440,6 +471,9 @@ pub struct Daemon {
     /// tick reads the account it stored, so the properties that need its
     /// jars (`FindMyAuthorized`, `ExpiresAt`) say what it holds.
     followed: AtomicBool,
+    /// True once this daemon owns the D-Bus name (guards background renewal
+    /// and notifications so a losing racing daemon never starts them).
+    owned: AtomicBool,
 }
 
 /// Counts a method call as in flight while it is answered.
@@ -700,12 +734,14 @@ impl Daemon {
             clients: HashSet::new(),
             password_stored: false,
             find_my_block: None,
+            session_renew_block: None,
             find_my_last_login: None,
             find_my_last_ok: None,
             save_seq: 0,
             follows: 0,
             keyring_failed: None,
             sign_out_reason,
+            notified: None,
         };
         let props = state.props();
         Arc::new(Daemon {
@@ -716,9 +752,12 @@ impl Daemon {
             published: Mutex::new(props),
             conn: OnceLock::new(),
             refreshing: AtomicBool::new(false),
+            renewing: AtomicBool::new(false),
             windows: AtomicUsize::new(0),
             signin_child: Mutex::new(None),
             autofill_child: Mutex::new(None),
+            renew_child: Mutex::new(None),
+            notify_lock: Mutex::new(()),
             secrets,
             find_my_login_lock: Mutex::new(()),
             fingerprint_key: RandomState::new(),
@@ -727,6 +766,7 @@ impl Daemon {
             in_flight: AtomicUsize::new(0),
             pings_seen: AtomicU64::new(0),
             followed: AtomicBool::new(false),
+            owned: AtomicBool::new(false),
         })
     }
 
@@ -768,11 +808,15 @@ impl Daemon {
             me.look_for_password();
             let _ = looked.send(());
             me.announce(false);
+            if me.owned.load(Ordering::SeqCst) {
+                me.check_expiry_and_renew();
+            }
         });
         let _ = keyring_looked.recv_timeout(KEYRING_LOOK_WAIT);
         if !take_name(&conn)? {
             return Err(zbus::Error::NameTaken);
         }
+        self.owned.store(true, Ordering::SeqCst);
         // A restarted daemon may differ from the one watchers last heard
         // from: announce every property once.
         self.announce(true);
@@ -780,6 +824,7 @@ impl Daemon {
         // Validate on start if the stored jar is due (`validated_at` is
         // kept in account.json, so a restart alone does not make it due).
         self.refresh_in_background();
+        self.check_expiry_and_renew();
 
         self.tick_until_idle();
         Ok(())
@@ -1092,7 +1137,7 @@ impl Daemon {
     /// It holds the [`Change`] throughout, so a sign-in or sign-out
     /// meanwhile, of this daemon or another, writes after it, and a result
     /// for an account replaced meanwhile is dropped.
-    fn retry_keyring(&self) -> Result<(), ServiceError> {
+    fn retry_keyring(self: &Arc<Daemon>) -> Result<(), ServiceError> {
         if lock(&self.state).unread.is_none() {
             return Ok(());
         }
@@ -1122,15 +1167,20 @@ impl Daemon {
         if st.generation != generation || st.unread.is_none() {
             return Ok(());
         }
+        let unread_cap = st
+            .unread
+            .as_ref()
+            .map(|u| u.stored.captured_at.clone())
+            .unwrap_or_default();
         match result {
             Ok(loaded) => {
                 // Signed in again: no reason it was signed out is kept (a
                 // crash can leave one, written before `account.json` went,
                 // or not yet removed after a sign-in wrote it).
-                let (account, reason) = match loaded {
-                    Loaded::Nobody => (None, None),
-                    Loaded::Account(account) => (Some(*account), Some("")),
-                    Loaded::SignedOut(reason) => (None, Some(reason)),
+                let (account, reason, ended_reason) = match loaded {
+                    Loaded::Nobody => (None, None, None),
+                    Loaded::Account(account) => (Some(*account), Some(""), None),
+                    Loaded::SignedOut(reason) => (None, Some(reason), Some(reason)),
                 };
                 written.secret = account.as_ref().map(Account::secret);
                 if account.is_some() {
@@ -1154,6 +1204,11 @@ impl Daemon {
                     self.look_for_password();
                 }
                 self.announce(false);
+                if let Some(reason) = ended_reason
+                    && self.owned.load(Ordering::SeqCst)
+                {
+                    self.notify_ended(unread_cap, reason);
+                }
                 Ok(())
             }
             Err(unread) => {
@@ -1390,11 +1445,12 @@ impl Daemon {
     // ---------------------------------------------------------- validate
 
     /// Calls `/validate` unless the session is already fresh enough, then
-    /// merges rotated cookies and new webservices. A 421/401 signs out.
-    fn ensure_fresh(&self, fresh: Fresh) -> Result<(), Refresh> {
+    /// merges rotated cookies and new webservices. A 421/401 signs out (and
+    /// silently renews in the background when a password is stored).
+    fn ensure_fresh(self: &Arc<Daemon>, fresh: Fresh) -> Result<(), Refresh> {
         let arrived = Instant::now();
         let _one = lock(&self.validate_lock);
-        let (cookie, params, dsid, generation) = {
+        let (cookie, params, dsid, apple_id, token_expiry, captured_at, generation) = {
             let st = lock(&self.state);
             let generation = st.generation;
             let Some(a) = &st.account else {
@@ -1418,6 +1474,9 @@ impl Daemon {
                 a.cookie_header(time::now_secs()),
                 a.client_params.clone(),
                 a.dsid.clone(),
+                a.apple_id.clone(),
+                cookies::token_expiry(&a.cookies),
+                a.captured_at.clone(),
                 generation,
             )
         };
@@ -1438,28 +1497,60 @@ impl Daemon {
         // (Every change of `account` bumps the generation, so the same
         // generation still holds the account that was validated.)
         let same = st.generation == generation;
+        let prev_fail = st.last_attempt.filter(|at| at.generation == generation && !at.ok);
         if same {
+            let (ok, offline, failures) = match &result {
+                Ok(_) => (true, false, 0),
+                Err(ValidateError::Offline(_)) => (false, true, prev_fail.map_or(1, |p| p.failures.saturating_add(1))),
+                Err(_) => (false, false, prev_fail.map_or(1, |p| p.failures.saturating_add(1))),
+            };
             st.last_attempt = Some(Attempt {
                 finished: Instant::now(),
-                ok: result.is_ok(),
+                ok,
+                offline,
+                failures,
                 generation,
             });
         }
         let mut save = None;
         let mut validated = None;
+        let mut on_signed_out = None;
         let outcome = match result {
             Ok(v) => {
+                if same && let Some(prev) = prev_fail.filter(|p| p.failures > 1) {
+                    eprintln!(
+                        "icloud-sessiond: /validate succeeded again after {} failed attempt(s)",
+                        prev.failures
+                    );
+                }
                 if let Some(a) = st.account.as_ref().filter(|_| same) {
                     validated = Some(((a.dsid.clone(), a.captured_at.clone()), v));
                 }
                 Ok(())
             }
-            Err(ValidateError::SignedOut) => {
+            Err(ValidateError::SignedOut(why)) => {
                 if same {
-                    eprintln!("icloud-sessiond: Apple ended the session; signed out");
+                    let expiry_note = describe_token_expiry(token_expiry, time::now_secs());
+                    eprintln!("icloud-sessiond: Apple ended the session ({why}; {expiry_note}); signed out");
+                    let waiting = matches!(st.session_renew_block, Some(LoginBlock::Until(t)) if Instant::now() < t);
+                    let renew_target = if st.password_stored && !st.signing_in && !waiting {
+                        Some((st.signin_seq, apple_id, dsid))
+                    } else {
+                        None
+                    };
+                    let notify_now = renew_target.is_none() && !st.signing_in;
                     save = Some(self.forget(&mut st, SESSION_ENDED, false));
+                    if renew_target.is_some() || notify_now {
+                        on_signed_out = Some((renew_target, captured_at));
+                    }
                 }
                 Err(Refresh::SignedOut)
+            }
+            Err(ValidateError::Offline(msg)) => {
+                if !same || prev_fail.is_none_or(|p| !p.offline) {
+                    eprintln!("icloud-sessiond: {msg}");
+                }
+                Err(Refresh::Failed)
             }
             Err(ValidateError::Failed(msg)) => {
                 eprintln!("icloud-sessiond: {msg}");
@@ -1486,6 +1577,15 @@ impl Daemon {
             );
         }
         self.announce(false);
+        if outcome.is_ok() {
+            self.check_expiry_and_renew();
+        } else if let Some((renew_target, cap)) = on_signed_out {
+            if let Some((seq, apple_id, dsid)) = renew_target {
+                self.renew_session_in_background(seq, apple_id, dsid, cap, RenewWhy::Ended, None);
+            } else {
+                self.notify_ended(cap, SESSION_ENDED);
+            }
+        }
         outcome
     }
 
@@ -1544,7 +1644,7 @@ impl Daemon {
 
     /// `MergeCookies()`, and `MergeCookiesFor()` with the `dsid` the
     /// cookies belong to.
-    fn merge_cookies(&self, dsid: Option<&str>, set_cookies: &[String]) -> Result<(), ServiceError> {
+    fn merge_cookies(self: &Arc<Daemon>, dsid: Option<&str>, set_cookies: &[String]) -> Result<(), ServiceError> {
         self.merge_into(dsid, set_cookies, |a| Some(&mut a.cookies))
     }
 
@@ -1557,7 +1657,7 @@ impl Daemon {
     /// after a follow, merging by name keeps the other daemon's cookies,
     /// but a later sign-in's jar must not get an earlier one's.
     fn merge_into(
-        &self,
+        self: &Arc<Daemon>,
         dsid: Option<&str>,
         set_cookies: &[String],
         jar: impl Fn(&mut Account) -> Option<&mut Vec<Cookie>>,
@@ -1587,7 +1687,11 @@ impl Daemon {
     /// it is made again on the account followed, read from the keyring,
     /// if that one is accepted too (a few times at most). Whether an
     /// accepted account was held.
-    fn apply_following(&self, same: impl Fn(&Account) -> bool, apply: impl Fn(&mut Account) -> bool) -> bool {
+    fn apply_following(
+        self: &Arc<Daemon>,
+        same: impl Fn(&Account) -> bool,
+        apply: impl Fn(&mut Account) -> bool,
+    ) -> bool {
         for _ in 0..3 {
             if self.retry_keyring().is_err() {
                 return false;
@@ -1615,7 +1719,7 @@ impl Daemon {
     /// nothing. A `/validate` that finishes after the report arrived counts
     /// as the confirmation, so a burst of reports costs one round trip.
     /// Returns whether the account is still signed in.
-    fn report_sign_in_required(&self) -> Result<bool, ServiceError> {
+    fn report_sign_in_required(self: &Arc<Daemon>) -> Result<bool, ServiceError> {
         self.retry_keyring()?;
         Ok(match self.ensure_fresh(Fresh::Confirm) {
             Ok(()) | Err(Refresh::Failed) => lock(&self.state).account.is_some(),
@@ -1625,7 +1729,7 @@ impl Daemon {
 
     /// `FindMySession()`: the Find My jar's cookie header and client params.
     /// With no jar, and a password stored, signs in to Find My first.
-    fn find_my_session(&self) -> Result<FindMyReply, ServiceError> {
+    fn find_my_session(self: &Arc<Daemon>) -> Result<FindMyReply, ServiceError> {
         self.retry_keyring()?;
         let held = |st: &State| -> Result<Option<FindMyReply>, ServiceError> {
             let a = st.account.as_ref().ok_or_else(|| st.sign_in_required())?;
@@ -1644,14 +1748,18 @@ impl Daemon {
     }
 
     /// `MergeFindMyCookies()`: `Set-Cookie`s a client got from Find My.
-    fn merge_find_my_cookies(&self, dsid: Option<&str>, set_cookies: &[String]) -> Result<(), ServiceError> {
+    fn merge_find_my_cookies(
+        self: &Arc<Daemon>,
+        dsid: Option<&str>,
+        set_cookies: &[String],
+    ) -> Result<(), ServiceError> {
         self.merge_into(dsid, set_cookies, |a| a.find_my.as_mut().map(|f| &mut f.cookies))
     }
 
     /// A client got HTTP 450 from Find My: its session is spent. Forgets
     /// the Find My jar, then signs in to Find My again if a password is
     /// stored. Returns whether a new jar is held (the client retries once).
-    fn report_find_my_auth_required(&self) -> Result<bool, ServiceError> {
+    fn report_find_my_auth_required(self: &Arc<Daemon>) -> Result<bool, ServiceError> {
         self.retry_keyring()?;
         Ok(self.auto_find_my_login(LoginWhy::Reported))
     }
@@ -1692,7 +1800,13 @@ impl Daemon {
     /// starts with the main jar's cookies ([`Daemon::window_cookies`]), but
     /// what it prints is kept apart: the main jar is not touched. Records the attempt and what
     /// it means for the next one. Call under `find_my_login_lock`.
-    fn find_my_login(&self, generation: u64, apple_id: &str, dsid: &str, password: &str) -> Result<(), LoginError> {
+    fn find_my_login(
+        self: &Arc<Daemon>,
+        generation: u64,
+        apple_id: &str,
+        dsid: &str,
+        password: &str,
+    ) -> Result<(), LoginError> {
         let fingerprint = self.fingerprint(apple_id, password);
         // Apple's own sign-in page, filled in as a password manager would
         // (a plain-password accountLogin answers 421 now). The page's Find
@@ -1712,9 +1826,13 @@ impl Daemon {
         match &result {
             Ok(_) => {
                 st.find_my_block = None;
+                st.session_renew_block = None;
                 st.find_my_last_ok = Some((finished, fingerprint));
             }
-            Err(LoginError::Rejected) => st.find_my_block = Some(LoginBlock::Password(fingerprint)),
+            Err(LoginError::Rejected) => {
+                st.find_my_block = Some(LoginBlock::Password(fingerprint));
+                st.session_renew_block = Some(LoginBlock::Password(fingerprint));
+            }
             // A SignOut closed the window: that says nothing about Apple.
             Err(LoginError::Failed(_)) if st.generation != generation => {}
             Err(LoginError::Failed(_)) => {
@@ -1751,7 +1869,7 @@ impl Daemon {
     /// forgets the jar a client got 450 with first; `NoJar` does nothing
     /// if a jar is held by now. Concurrent callers share one attempt.
     /// Returns whether a Find My jar is held afterwards.
-    fn auto_find_my_login(&self, why: LoginWhy) -> bool {
+    fn auto_find_my_login(self: &Arc<Daemon>, why: LoginWhy) -> bool {
         let arrived = Instant::now();
         let _one = lock(&self.find_my_login_lock);
         let mut save = None;
@@ -1837,7 +1955,7 @@ impl Daemon {
     /// the jar if that works, and stores the password in the keyring for
     /// the signed-in Apple ID unless Apple refused it: a sign-in that
     /// failed for another reason is reported, with the password stored.
-    fn set_password(&self, password: Password) -> Result<(), ServiceError> {
+    fn set_password(self: &Arc<Daemon>, password: Password) -> Result<(), ServiceError> {
         if password.is_empty() {
             return Err(ServiceError::Failed("the password is empty".into()));
         }
@@ -1867,13 +1985,15 @@ impl Daemon {
         self.secrets
             .set(&apple_id, &password)
             .map_err(|e| ServiceError::Failed(format!("storing the password in the keyring failed: {e}")))?;
-        eprintln!("icloud-sessiond: stored the Find My password for {apple_id} in the keyring");
+        eprintln!("icloud-sessiond: stored the Apple ID password for {apple_id} in the keyring");
         let mut st = lock(&self.state);
         if st.generation == generation {
             st.password_stored = true;
+            st.session_renew_block = None;
         }
         drop(st);
         self.announce(false);
+        self.check_expiry_and_renew();
         match login_failure {
             None => Ok(()),
             Some(m) => Err(ServiceError::Failed(format!(
@@ -1891,6 +2011,7 @@ impl Daemon {
         let mut st = lock(&self.state);
         st.password_stored = false;
         st.find_my_block = None;
+        st.session_renew_block = None;
         drop(st);
         self.announce(false);
         Ok(())
@@ -1912,15 +2033,20 @@ impl Daemon {
     /// Opens the sign-in window (`find`: on Find My, to authorize it)
     /// unless one is open. The outcome arrives as property changes.
     fn sign_in(self: &Arc<Daemon>, find: bool) {
-        let seq = {
+        let (seq, cancelled_renew) = {
+            let mut renew = (!find).then(|| lock(&self.renew_child));
             let mut st = lock(&self.state);
             if st.signing_in {
                 return;
             }
             st.signing_in = true;
             st.signin_seq += 1;
-            st.signin_seq
+            let cancelled = renew.as_mut().and_then(|slot| slot.take().map(|(_, c)| c));
+            (st.signin_seq, cancelled)
         };
+        if let Some(child) = cancelled_renew {
+            kill(child);
+        }
         self.announce(false);
         let me = self.clone();
         thread::spawn(move || {
@@ -1968,12 +2094,9 @@ impl Daemon {
         });
     }
 
-    /// The cookies a sign-in window starts with (`--cookies`), as its first
-    /// line of stdin: the device trust from the keyring, so Apple can skip
-    /// 2FA, and the account's jar, so a window opened while signed in (Find
-    /// My's, say) is signed in already. Its browser keeps the session in
-    /// memory only, so nothing else carries over from one window to the next.
-    fn window_cookies(&self) -> Zeroizing<String> {
+    /// The device-trust cookies stored in the keyring, unless a sign-out
+    /// removal or cut-off change is still pending.
+    fn stored_trust_cookies(&self) -> Vec<Cookie> {
         // A removal still owed, or a change cut off that the keyring kept
         // from being settled: what the keyring holds may be a signed-out
         // account's trust, which no window gets.
@@ -1983,14 +2106,24 @@ impl Daemon {
         } else {
             self.read_trust()
         };
-        let mut jar = match trust {
+        match trust {
             Ok(trust) => trust.map(|t| t.cookies).unwrap_or_default(),
             Err(e) => {
                 eprintln!("icloud-sessiond: reading the device trust from the keyring: {e}");
                 Vec::new()
             }
-        };
-        if let Some(account) = lock(&self.state).account.as_ref() {
+        }
+    }
+
+    /// The cookies a sign-in window starts with (`--cookies`), as its first
+    /// line of stdin: the device trust from the keyring, so Apple can skip
+    /// 2FA, and (when `include_session` is true, i.e. Find My) the account's
+    /// jar, so Find My opens already signed in. Main-session sign-in and
+    /// renewal pass `include_session = false` so `www.icloud.com` asks for a
+    /// fresh sign-in instead of capturing the old expiring token back.
+    fn window_cookies(&self, include_session: bool) -> Zeroizing<String> {
+        let mut jar = self.stored_trust_cookies();
+        if include_session && let Some(account) = lock(&self.state).account.as_ref() {
             jar.extend(account.cookies.iter().cloned());
         }
         let mut line = Zeroizing::new(serde_json::to_string(&jar).expect("cookies serialize"));
@@ -2069,50 +2202,463 @@ impl Daemon {
         Ok((status, out, failure.filter(|_| !status.success())))
     }
 
-    /// Runs the sign-in window hidden in `--find --autofill` mode: it signs
-    /// in on Apple's own page with the stored password (showing itself only
-    /// if Apple asks for more, like a 2FA code) and prints the jar once Find
-    /// My answers. The password reaches it only on its stdin. A SignOut
-    /// meanwhile (the account's `generation` gone) closes it.
-    fn autofill_find_my(&self, generation: u64, apple_id: &str, password: &str) -> Result<FindMyCapture, LoginError> {
+    /// Shared hidden `--autofill --cookies` window launcher used by both Find
+    /// My (`--find`) and main-session renewal. Credentials reach stdin only and
+    /// are zeroized immediately after writing.
+    #[allow(clippy::too_many_arguments)]
+    fn run_autofill_window(
+        &self,
+        slot: &Mutex<Option<(u64, Child)>>,
+        key: u64,
+        current: impl FnOnce(&State) -> u64,
+        args: &[&str],
+        include_session: bool,
+        apple_id: &str,
+        password: &str,
+        crash_target: Option<&str>,
+        label: &str,
+    ) -> Result<Vec<u8>, LoginError> {
         let bin = &self.cfg.signin_bin;
         let failed = |m: String| LoginError::Failed(m);
-        let cookies = self.window_cookies();
-        let slot = &self.autofill_child;
-        let args = ["--find", "--autofill", "--cookies"];
-        let (mut stdin, output, window) = self.spawn_window(slot, generation, |st| st.generation, &args)?;
+        let cookies = self.window_cookies(include_session);
+        let (mut stdin, output, window) = self.spawn_window(slot, key, current, args)?;
         {
             let mut input = Zeroizing::new(format!("{}{apple_id}\n{password}\n", *cookies));
             let written = stdin.write_all(input.as_bytes());
             zeroize::Zeroize::zeroize(&mut *input);
             drop(stdin);
             if let Err(e) = written {
-                kill(take_window(slot, generation)?);
+                kill(take_window(slot, key)?);
                 return Err(failed(format!("giving the sign-in window the password: {e}")));
             }
         }
-        let (status, out, failure) = self.finish_window(slot, generation, output, window)?;
-        crash::point("captured", "autofill");
+        let (status, out, failure) = self.finish_window(slot, key, output, window)?;
+        if let Some(target) = crash_target {
+            crash::point("captured", target);
+        }
         if failure.as_deref() == Some(PASSWORD_REJECTED) {
             return Err(LoginError::Rejected);
         }
         if !status.success() {
             return Err(failed(format!(
-                "the Find My sign-in did not finish ({} exited with {status})",
+                "{label} did not finish ({} exited with {status})",
                 bin.display()
             )));
         }
-        find_my_capture(&out).map_err(failed)
+        Ok(out)
+    }
+
+    /// Runs the sign-in window hidden in `--find --autofill` mode: it signs
+    /// in on Apple's own page with the stored password (showing itself only
+    /// if Apple asks for more, like a 2FA code) and prints the jar once Find
+    /// My answers. The password reaches it only on its stdin. A SignOut
+    /// meanwhile (the account's `generation` gone) closes it.
+    fn autofill_find_my(&self, generation: u64, apple_id: &str, password: &str) -> Result<FindMyCapture, LoginError> {
+        let out = self.run_autofill_window(
+            &self.autofill_child,
+            generation,
+            |st| st.generation,
+            &["--find", "--autofill", "--cookies"],
+            true,
+            apple_id,
+            password,
+            Some("autofill"),
+            "the Find My sign-in",
+        )?;
+        find_my_capture(&out).map_err(LoginError::Failed)
+    }
+
+    /// Runs the sign-in window hidden in `--autofill --cookies` mode for the
+    /// main session, starting with ONLY the stored device trust so Apple
+    /// issues a fresh session token (and skips 2FA when trusted). Shows itself
+    /// only if Apple asks for more. A `SignOut` or manual `SignIn` meanwhile
+    /// (`signin_seq` moved on) closes it.
+    fn autofill_session(&self, seq: u64, apple_id: &str, password: &str) -> Result<Capture, LoginError> {
+        let out = self.run_autofill_window(
+            &self.renew_child,
+            seq,
+            |st| st.signin_seq,
+            &["--autofill", "--cookies"],
+            false,
+            apple_id,
+            password,
+            None,
+            "the session renewal",
+        )?;
+        parse_capture(&out).map_err(LoginError::Failed)
+    }
+
+    /// Validates a main-session window capture with Apple and builds the
+    /// [`Account`] and its device trust cookies. If `expected_dsid` is set
+    /// (automatic renewal), refuses a capture for another Apple ID.
+    fn validate_capture(
+        &self,
+        capture: Capture,
+        expected_dsid: Option<&str>,
+    ) -> Result<(Account, Vec<Cookie>), String> {
+        let trust = capture.trust();
+        let (mut jar, params) = capture.into_parts();
+        if jar.is_empty() {
+            return Err("the sign-in window captured no icloud.com cookies".into());
+        }
+        let now = time::now_secs();
+        let v = apple::validate(
+            &self.agent,
+            &self.cfg.setup_url,
+            &cookies::header(&jar, now),
+            &params,
+            None,
+        )
+        .map_err(|e| match e {
+            ValidateError::SignedOut(why) => format!("Apple did not accept the captured session ({why})"),
+            ValidateError::Offline(m) | ValidateError::Failed(m) => m,
+        })?;
+        if let Some(expected) = expected_dsid
+            && v.dsid != expected
+        {
+            return Err(format!(
+                "session renewal signed in as another Apple ID (dsid {}, expected {expected}); not kept",
+                v.dsid
+            ));
+        }
+        cookies::merge_set_cookies(&mut jar, &v.set_cookies, now);
+        let account = Account {
+            apple_id: v.apple_id,
+            dsid: v.dsid,
+            full_name: v.full_name,
+            cookies: jar,
+            client_params: params,
+            webservices: v.webservices,
+            validated_at: now,
+            captured_at: time::rfc3339_millis(time::now_ms()),
+            find_my: None,
+        };
+        Ok((account, trust))
+    }
+
+    /// Checks whether the signed-in session is within `renew_before` of
+    /// expiring: with a stored password (and not blocked), silently renews in
+    /// the background; otherwise sends a desktop notification once per stage.
+    fn check_expiry_and_renew(self: &Arc<Daemon>) {
+        enum Action {
+            None,
+            Renew {
+                seq: u64,
+                apple_id: String,
+                dsid: String,
+                captured_at: String,
+                stage: notify::Stage,
+                left: u64,
+            },
+            Notify {
+                captured_at: String,
+                stage: notify::Stage,
+                left: u64,
+            },
+        }
+        let action = {
+            let st = lock(&self.state);
+            let Some(a) = st.account.as_ref() else {
+                return;
+            };
+            let expires_at = cookies::token_expiry(&a.cookies);
+            let Some((stage, left)) =
+                notify::expiring_stage(expires_at, time::now_secs(), whole_secs(self.cfg.renew_before))
+            else {
+                return;
+            };
+            if st.signing_in {
+                Action::None
+            } else {
+                let blocked = matches!(st.session_renew_block, Some(LoginBlock::Password(_)))
+                    || matches!(st.session_renew_block, Some(LoginBlock::Until(t)) if Instant::now() < t);
+                if st.password_stored && !blocked {
+                    Action::Renew {
+                        seq: st.signin_seq,
+                        apple_id: a.apple_id.clone(),
+                        dsid: a.dsid.clone(),
+                        captured_at: a.captured_at.clone(),
+                        stage,
+                        left,
+                    }
+                } else if !self.renewing.load(Ordering::SeqCst) {
+                    Action::Notify {
+                        captured_at: a.captured_at.clone(),
+                        stage,
+                        left,
+                    }
+                } else {
+                    Action::None
+                }
+            }
+        };
+        match action {
+            Action::None => {}
+            Action::Renew {
+                seq,
+                apple_id,
+                dsid,
+                captured_at,
+                stage,
+                left,
+            } => self.renew_session_in_background(
+                seq,
+                apple_id,
+                dsid,
+                captured_at,
+                RenewWhy::Expiring,
+                Some((stage, left)),
+            ),
+            Action::Notify {
+                captured_at,
+                stage,
+                left,
+            } => self.notify_expiring(captured_at, stage, left),
+        }
+    }
+
+    /// Runs [`Daemon::renew_session`] on its own thread unless one is already
+    /// running.
+    fn renew_session_in_background(
+        self: &Arc<Daemon>,
+        seq: u64,
+        apple_id: String,
+        dsid: String,
+        captured_at: String,
+        why: RenewWhy,
+        expiring: Option<(notify::Stage, u64)>,
+    ) {
+        if self.renewing.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = self.clone();
+        thread::spawn(move || {
+            me.renew_session(seq, &apple_id, &dsid, &captured_at, why, expiring);
+            let mut st = lock(&me.state);
+            st.last_activity = Instant::now();
+            drop(st);
+            me.renewing.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Silently renews the main session using the stored keyring password and
+    /// device trust. Serialized with Find My autofill (`find_my_login_lock`).
+    /// Falls back to a desktop notification if renewal fails (never if
+    /// cancelled by `SignOut` or manual `SignIn`).
+    fn renew_session(
+        self: &Arc<Daemon>,
+        seq: u64,
+        apple_id: &str,
+        dsid: &str,
+        captured_at: &str,
+        why: RenewWhy,
+        expiring: Option<(notify::Stage, u64)>,
+    ) {
+        let _one = lock(&self.find_my_login_lock);
+        {
+            let st = lock(&self.state);
+            if st.signin_seq != seq || st.signing_in {
+                return;
+            }
+            if why == RenewWhy::Expiring {
+                let Some(a) = st.account.as_ref() else {
+                    return;
+                };
+                if a.dsid != dsid {
+                    return;
+                }
+                let expires_at = cookies::token_expiry(&a.cookies);
+                if notify::expiring_stage(expires_at, time::now_secs(), whole_secs(self.cfg.renew_before)).is_none() {
+                    return;
+                }
+            } else if st.account.is_some() {
+                return;
+            }
+            if matches!(st.session_renew_block, Some(LoginBlock::Until(t)) if Instant::now() < t) {
+                drop(st);
+                self.notify_after_failed_renewal(seq, captured_at, why, expiring);
+                return;
+            }
+        }
+        let password: Password = match self.secrets.get(apple_id) {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                let mut st = lock(&self.state);
+                if st.signin_seq == seq {
+                    st.password_stored = false;
+                }
+                drop(st);
+                self.announce(false);
+                self.notify_after_failed_renewal(seq, captured_at, why, expiring);
+                return;
+            }
+            Err(e) => {
+                eprintln!("icloud-sessiond: reading the stored password for session renewal: {e}");
+                let mut st = lock(&self.state);
+                if st.signin_seq == seq {
+                    st.session_renew_block = Some(LoginBlock::Until(Instant::now() + self.cfg.validate_retry));
+                }
+                drop(st);
+                self.notify_after_failed_renewal(seq, captured_at, why, expiring);
+                return;
+            }
+        };
+        let fingerprint = self.fingerprint(apple_id, &password);
+        if matches!(lock(&self.state).session_renew_block, Some(LoginBlock::Password(f)) if f == fingerprint) {
+            drop(password);
+            self.notify_after_failed_renewal(seq, captured_at, why, expiring);
+            return;
+        }
+        self.settle();
+        let why_label = match why {
+            RenewWhy::Expiring => "expiring soon",
+            RenewWhy::Ended => "session ended",
+        };
+        eprintln!("icloud-sessiond: renewing the iCloud session with the stored password ({why_label})");
+        let capture = self.autofill_session(seq, apple_id, &password);
+        drop(password);
+        let result: Result<u64, LoginError> = capture.and_then(|capture| {
+            let (account, trust) = self.validate_capture(capture, Some(dsid)).map_err(LoginError::Failed)?;
+            let new_expires_at = cookies::token_expiry(&account.cookies);
+            self.store_signed_in_account(seq, account, &trust)
+                .map_err(|e| match e {
+                    NotKept::Closed(m) | NotKept::Failed(m) => LoginError::Failed(m),
+                })?;
+            Ok(new_expires_at)
+        });
+        match result {
+            Ok(new_expires_at) => {
+                eprintln!("icloud-sessiond: renewed the iCloud session with the stored password");
+                if new_expires_at > 0
+                    && new_expires_at.saturating_sub(time::now_secs()) <= whole_secs(self.cfg.renew_before)
+                {
+                    let mut st = lock(&self.state);
+                    if st.signin_seq == seq {
+                        st.session_renew_block = Some(LoginBlock::Until(Instant::now() + self.cfg.validate_retry));
+                    }
+                }
+                self.look_for_password();
+                self.announce(false);
+            }
+            Err(LoginError::Rejected) => {
+                eprintln!(
+                    "icloud-sessiond: Apple refused the stored password during session renewal; \
+                     not trying it again until it changes (icloud auth password add)"
+                );
+                let mut st = lock(&self.state);
+                if st.signin_seq == seq {
+                    st.session_renew_block = Some(LoginBlock::Password(fingerprint));
+                    st.find_my_block = Some(LoginBlock::Password(fingerprint));
+                }
+                drop(st);
+                self.notify_after_failed_renewal(seq, captured_at, why, expiring);
+            }
+            Err(LoginError::Failed(m)) => {
+                let cancelled = {
+                    let mut st = lock(&self.state);
+                    if st.signin_seq != seq {
+                        true
+                    } else {
+                        st.session_renew_block = Some(LoginBlock::Until(Instant::now() + self.cfg.validate_retry));
+                        false
+                    }
+                };
+                if cancelled {
+                    eprintln!("icloud-sessiond: session renewal cancelled");
+                } else {
+                    eprintln!("icloud-sessiond: session renewal failed: {m}");
+                    self.notify_after_failed_renewal(seq, captured_at, why, expiring);
+                }
+            }
+        }
+    }
+
+    /// Sends the appropriate fallback notification when automatic renewal did
+    /// not succeed (and was not cancelled by `SignOut` or manual `SignIn`).
+    fn notify_after_failed_renewal(
+        self: &Arc<Daemon>,
+        seq: u64,
+        captured_at: &str,
+        why: RenewWhy,
+        expiring: Option<(notify::Stage, u64)>,
+    ) {
+        let (cancelled, signed_out, reason) = {
+            let st = lock(&self.state);
+            let cancelled = st.signin_seq != seq || st.signing_in;
+            let signed_out = st.account.is_none() && st.unread.is_none();
+            (cancelled, signed_out, st.sign_out_reason.clone())
+        };
+        if cancelled {
+            return;
+        }
+        if signed_out || why == RenewWhy::Ended {
+            let reason = if reason.is_empty() { SESSION_ENDED } else { &reason };
+            self.notify_ended(captured_at.to_string(), reason);
+        } else if let Some((stage, left)) = expiring {
+            self.notify_expiring(captured_at.to_string(), stage, left);
+        }
+    }
+
+    fn notify_expiring(self: &Arc<Daemon>, captured_at: String, stage: notify::Stage, left: u64) {
+        let (headline, body) = notify::expiring_text(left);
+        self.send_notification(captured_at, stage, headline, body);
+    }
+
+    fn notify_ended(self: &Arc<Daemon>, captured_at: String, reason: &str) {
+        let (headline, body) = notify::ended_text(reason);
+        self.send_notification(captured_at, notify::Stage::Ended, headline, body);
+    }
+
+    fn send_notification(
+        self: &Arc<Daemon>,
+        captured_at: String,
+        stage: notify::Stage,
+        headline: String,
+        body: String,
+    ) {
+        {
+            let mut st = lock(&self.state);
+            if st
+                .notified
+                .as_ref()
+                .is_some_and(|(cap, s)| cap == &captured_at && *s >= stage)
+            {
+                return;
+            }
+            st.notified = Some((captured_at.clone(), stage));
+        }
+        let me = self.clone();
+        let busy = Busy::new(self);
+        thread::spawn(move || {
+            let _busy = busy;
+            let _guard = lock(&me.notify_lock);
+            let still_applies = {
+                let st = lock(&me.state);
+                match stage {
+                    notify::Stage::Expiring3d | notify::Stage::Expiring1d => {
+                        st.account.as_ref().is_some_and(|a| a.captured_at == captured_at) && !st.signing_in
+                    }
+                    notify::Stage::Ended => {
+                        st.account.is_none()
+                            && st.unread.is_none()
+                            && st.sign_out_reason != SIGNED_OUT
+                            && !st.signing_in
+                    }
+                }
+            };
+            if still_applies {
+                notify::send_once(&me.cfg.paths.notified, &captured_at, stage, &headline, &body);
+            }
+        });
     }
 
     /// Runs the sign-in window, validates what it captured, stores it.
     /// With `find` the window authorizes Find My (`--find`), and what it
     /// captures is kept as the Find My jar instead (see [`FindMyJar`]).
-    fn run_sign_in(&self, seq: u64, find: bool) -> Result<(), NotKept> {
+    fn run_sign_in(self: &Arc<Daemon>, seq: u64, find: bool) -> Result<(), NotKept> {
         let bin = &self.cfg.signin_bin;
-        let cancelled = || NotKept::from(WindowError::Cancelled);
         self.settle();
-        let cookies = self.window_cookies();
+        let cookies = self.window_cookies(find);
         let slot = &self.signin_child;
         let args: &[&str] = if find { &["--find", "--cookies"] } else { &["--cookies"] };
         let (mut stdin, output, window) = self.spawn_window(slot, seq, |st| st.signin_seq, args)?;
@@ -2138,37 +2684,15 @@ impl Daemon {
             return Ok(self.store_find_my(seq, capture)?);
         }
         let capture = parse_capture(&out)?;
-        let trust = capture.trust();
-        let (mut jar, params) = capture.into_parts();
-        if jar.is_empty() {
-            return Err(NotKept::Failed(
-                "the sign-in window captured no icloud.com cookies".into(),
-            ));
-        }
-        let now = time::now_secs();
-        let v = apple::validate(
-            &self.agent,
-            &self.cfg.setup_url,
-            &cookies::header(&jar, now),
-            &params,
-            None,
-        )
-        .map_err(|e| match e {
-            ValidateError::SignedOut => "Apple did not accept the captured session".to_string(),
-            ValidateError::Failed(m) => m,
-        })?;
-        cookies::merge_set_cookies(&mut jar, &v.set_cookies, now);
-        let mut account = Account {
-            apple_id: v.apple_id,
-            dsid: v.dsid,
-            full_name: v.full_name,
-            cookies: jar,
-            client_params: params,
-            webservices: v.webservices,
-            validated_at: now,
-            captured_at: time::rfc3339_millis(time::now_ms()),
-            find_my: None,
-        };
+        let (account, trust) = self.validate_capture(capture, None)?;
+        self.store_signed_in_account(seq, account, &trust)
+    }
+
+    /// Stores a validated sign-in (from either a manual sign-in window or
+    /// silent renewal) into the keyring and `account.json`, preserving any
+    /// Find My jar for the same account and updating device trust.
+    fn store_signed_in_account(&self, seq: u64, mut account: Account, trust: &[Cookie]) -> Result<(), NotKept> {
+        let cancelled = || NotKept::from(WindowError::Cancelled);
         // The keyring write is serialized with every other (`written`, then
         // `state`), so no older jar's write lands after this one. Under the
         // `Change` until `account.json` is written too.
@@ -2257,7 +2781,7 @@ impl Daemon {
         if cleared {
             self.clear_removal_pending();
             if !trust.is_empty()
-                && let Err(e) = self.set_trust(&account.apple_id, Some(&account.dsid), &trust)
+                && let Err(e) = self.set_trust(&account.apple_id, Some(&account.dsid), trust)
             {
                 eprintln!("icloud-sessiond: storing the device trust in the keyring: {e}");
             }
@@ -2284,10 +2808,13 @@ impl Daemon {
         st.unread = None;
         st.generation += 1;
         st.sign_out_reason.clear();
+        st.session_renew_block = None;
+        st.notified = None;
         let save = self.save_account(&mut st);
         drop(st);
         drop(written);
         self.write_under(&change, save);
+        notify::clear(&self.cfg.paths.notified);
         Ok(())
     }
 
@@ -2295,7 +2822,7 @@ impl Daemon {
     /// not validated (Apple's `/validate` refuses a one-factor session),
     /// and the main jar and its generation are left alone. The account
     /// it names (see [`find_my_capture`]) must be the signed-in one.
-    fn store_find_my(&self, seq: u64, (jar, params, dsid, trust): FindMyCapture) -> Result<(), String> {
+    fn store_find_my(self: &Arc<Daemon>, seq: u64, (jar, params, dsid, trust): FindMyCapture) -> Result<(), String> {
         let account_dsid = {
             let st = lock(&self.state);
             if st.signin_seq != seq {
@@ -2357,27 +2884,34 @@ impl Daemon {
         // Taken first: the account signed out is the one stored now, even
         // if another daemon stored it.
         let change = self.change();
-        let save = {
+        let (save, killed) = {
             let mut slot = lock(&self.signin_child);
-            if let Some((_, child)) = slot.take() {
-                kill(child);
-            }
             let mut autofill = lock(&self.autofill_child);
-            if let Some((_, child)) = autofill.take() {
-                kill(child);
-            }
+            let mut renew = lock(&self.renew_child);
             let mut st = lock(&self.state);
+            let killed = [
+                slot.take().map(|(_, c)| c),
+                autofill.take().map(|(_, c)| c),
+                renew.take().map(|(_, c)| c),
+            ];
             st.signin_seq += 1;
             st.signing_in = false;
+            st.session_renew_block = None;
+            st.notified = None;
             st.last_activity = Instant::now();
-            (st.account.is_some() || st.unread.is_some()).then(|| self.forget(&mut st, SIGNED_OUT, true))
+            let save = (st.account.is_some() || st.unread.is_some()).then(|| self.forget(&mut st, SIGNED_OUT, true));
+            (save, killed)
         };
+        for child in killed.into_iter().flatten() {
+            kill(child);
+        }
         match save {
             Some(save) => self.write_under(&change, save),
             // Already signed out: whatever session the keyring still holds
             // goes (a removal an earlier SignOut owed is tried again).
             None => self.remove_signed_out_under(&change),
         }
+        notify::clear(&self.cfg.paths.notified);
         drop(change);
         {
             // An old profile's trust too, before the start-up's move could
@@ -2460,27 +2994,32 @@ impl Daemon {
                 })
                 .collect();
 
-            let heartbeat = {
+            let (heartbeat, check_expiry) = {
                 let mut st = lock(&self.state);
                 for name in &gone {
                     st.clients.remove(name);
                 }
                 let idle = st.clients.is_empty()
                     && !st.signing_in
+                    && !self.renewing.load(Ordering::SeqCst)
                     && self.windows.load(Ordering::SeqCst) == 0
                     && st.last_activity.elapsed() >= self.cfg.idle;
                 if !idle {
-                    st.account.is_some() && st.last_call.elapsed() < ACTIVE_WINDOW
+                    let has_account = st.account.is_some();
+                    (has_account && st.last_call.elapsed() < ACTIVE_WINDOW, has_account)
                 } else {
                     drop(st);
                     if self.wind_down() {
                         return;
                     }
-                    false
+                    (false, false)
                 }
             };
             if heartbeat {
                 self.refresh_in_background();
+            }
+            if check_expiry {
+                self.check_expiry_and_renew();
             }
         }
     }
@@ -2527,7 +3066,11 @@ impl Daemon {
         // on if the name is still free, else let it finish storing what it
         // captures. An autofill window's result is stored by the call that
         // opened it, after the window closes.
-        let window_open = || lock(&self.state).signing_in || self.windows.load(Ordering::SeqCst) > 0;
+        let window_open = || {
+            lock(&self.state).signing_in
+                || self.renewing.load(Ordering::SeqCst)
+                || self.windows.load(Ordering::SeqCst) > 0
+        };
         if window_open() {
             if take_name(conn).unwrap_or(false) {
                 return false;
@@ -2702,6 +3245,20 @@ fn spawn_error(bin: &Path, e: &std::io::Error) -> String {
         )
     } else {
         format!("running {}: {e}", bin.display())
+    }
+}
+
+/// Human-readable token-expiry diagnostic for the journal when Apple ends a
+/// session (never logs cookie values).
+fn describe_token_expiry(expires_at: u64, now: u64) -> String {
+    if expires_at == 0 {
+        return "session-only token (no expiry)".into();
+    }
+    let at = time::rfc3339(expires_at as i64);
+    if expires_at <= now {
+        format!("token expired {}s ago at {at}", now - expires_at)
+    } else {
+        format!("token had {}s left until {at}", expires_at - now)
     }
 }
 
@@ -2984,9 +3541,19 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    use super::{bounded_output, display_vars, read_at_most, window_failure};
+    use super::{bounded_output, describe_token_expiry, display_vars, read_at_most, window_failure};
     use std::process::Command;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn token_expiry_diagnostic_covers_session_only_expired_and_future() {
+        let now = 1_800_000_000;
+        assert_eq!(describe_token_expiry(0, now), "session-only token (no expiry)");
+        let past = describe_token_expiry(now - 90, now);
+        assert!(past.starts_with("token expired 90s ago at "), "{past}");
+        let future = describe_token_expiry(now + 120, now);
+        assert!(future.starts_with("token had 120s left until "), "{future}");
+    }
 
     fn sh(script: &str) -> Command {
         let mut sh = Command::new("sh");

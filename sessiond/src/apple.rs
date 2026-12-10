@@ -56,10 +56,11 @@ pub struct Validated {
 
 #[derive(Debug)]
 pub enum ValidateError {
-    /// 421/401, or a 200 that still wants a 2FA challenge.
-    SignedOut,
-    /// Anything else: no route to Apple, a slow answer, another status, an
-    /// unexpected body.
+    /// 421/401, or a 200 that still wants a 2FA challenge, with why (no secrets).
+    SignedOut(String),
+    /// The name did not resolve or nothing answered the connect: no network.
+    Offline(String),
+    /// Anything else: a slow answer, another status, an unexpected body.
     Failed(String),
 }
 
@@ -122,7 +123,9 @@ pub fn validate(
         .header("Accept", "application/json")
         .send_empty();
     let response = match result {
-        Ok(response) if matches!(response.status().as_u16(), 401 | 421) => return Err(ValidateError::SignedOut),
+        Ok(response) if matches!(response.status().as_u16(), 401 | 421) => {
+            return Err(ValidateError::SignedOut(format!("HTTP {}", response.status().as_u16())));
+        }
         Ok(response) if !(200..300).contains(&response.status().as_u16()) => {
             return Err(failed(format!(
                 "/validate answered HTTP {}",
@@ -133,7 +136,9 @@ pub fn validate(
         // The name did not resolve or nothing answered the connect: no
         // network, rather than a slow or broken Apple.
         Err(e) if icloud_session::is_offline(&e) => {
-            return Err(failed(format!("Apple unreachable, offline? /validate: {e}")));
+            return Err(ValidateError::Offline(format!(
+                "Apple unreachable, offline? /validate: {e}"
+            )));
         }
         Err(e) => return Err(failed(format!("/validate: {e}"))),
     };
@@ -156,7 +161,7 @@ pub fn validate(
         return Err(failed("unexpected /validate response (missing dsInfo)".into()));
     };
     if hsa_challenge_pending(&body) {
-        return Err(ValidateError::SignedOut);
+        return Err(ValidateError::SignedOut("HTTP 200 (hsaChallengeRequired)".into()));
     }
     let text = |k: &str| ds_info.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
     let (Some(dsid), Some(apple_id)) = (text("dsid"), text("appleId")) else {

@@ -10,7 +10,7 @@ if ! command -v icloud >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "Opening Apple's sign-in window. Sign in there; this goes on once the window closes."
+echo "Opening Apple's sign-in window. Sign in with your Apple ID and password (Keep me signed in); this goes on once the window closes."
 echo
 if icloud auth sign-in; then
   exit 0

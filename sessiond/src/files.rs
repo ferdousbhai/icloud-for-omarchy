@@ -43,6 +43,9 @@ pub struct Paths {
     /// `$XDG_STATE_HOME/icloud-session/sign-out-reason`: why the account was
     /// last signed out (`SignOutReason`); removed by a sign-in.
     pub sign_out_reason: PathBuf,
+    /// `$XDG_STATE_HOME/icloud-session/notified.json`: the highest expiry or
+    /// sign-out desktop notification sent for the current sign-in.
+    pub notified: PathBuf,
     /// `$XDG_DATA_HOME/icloud-session/webkit`: the WebKit profile older
     /// sign-in windows kept, deleted at start (the window keeps none now)
     pub webkit_data: PathBuf,
@@ -72,6 +75,7 @@ impl Paths {
             change_pending: state.join("session-change-pending"),
             change_lock: state.join("change.lock"),
             sign_out_reason: state.join("sign-out-reason"),
+            notified: state.join("notified.json"),
             webkit_data: xdg("XDG_DATA_HOME", ".local/share").join("webkit"),
             webkit_cache: xdg("XDG_CACHE_HOME", ".cache").join("webkit"),
         }

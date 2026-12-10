@@ -15,21 +15,44 @@ pub const HANDLER: &str = "icloudSessionTrace";
 /// What [`AUTOFILL_JS`] reports when Apple refuses the password.
 pub const PASSWORD_REJECTED_MESSAGE: &str = "autofill: password rejected";
 
-/// Ticks "Keep me signed in" in Apple's sign-in frame, so the session is
-/// the long (extended) one and a later sign-in can skip 2FA, as icloud-md's
-/// `keepMeSignedInWatcher` does. Best effort.
+/// Ticks "Keep me signed in" in Apple's sign-in frame (so the session lasts
+/// ~30 days and a later sign-in can skip 2FA) and hides "Sign in with iPhone"
+/// (`#swp`, which never offers "Keep me signed in" and only issues a session-only
+/// cookie that expires in hours). Best effort.
 const KEEP_SIGNED_IN_JS: &str = r#"
 (() => {
   if (location.hostname !== __FORM_HOST__) return;
+  const style = () => {
+    if (document.getElementById('icloud-session-hide-swp')) return;
+    const parent = document.head || document.documentElement;
+    if (!parent) return;
+    const el = document.createElement('style');
+    el.id = 'icloud-session-hide-swp';
+    el.textContent = '#swp, [class*="button-wrapper--passkey"] { display: none !important; }';
+    parent.appendChild(el);
+  };
+  const hide = (el) => {
+    const target = el.closest('[class*="button-wrapper--passkey"]') || el;
+    target.style.setProperty('display', 'none', 'important');
+  };
   const tick = () => {
+    style();
+    for (const el of document.querySelectorAll('#swp, [class*="button-wrapper--passkey"]')) hide(el);
+    for (const btn of document.querySelectorAll('button, [role=button]')) {
+      if (/sign in with iphone/i.test(btn.textContent || '')) hide(btn);
+    }
+    const remember = document.getElementById('remember-me');
+    if (remember && remember.type === 'checkbox' && !remember.checked) remember.click();
     for (const label of document.querySelectorAll('label')) {
-      if (!/keep me signed in/i.test(label.textContent || '')) continue;
+      if (!/keep me signed in|stay signed in/i.test(label.textContent || '')) continue;
       const box = label.control || label.querySelector('input[type=checkbox]') ||
         (label.htmlFor && document.getElementById(label.htmlFor));
       if (box && box.type === 'checkbox' && !box.checked) box.click();
     }
   };
-  setInterval(tick, 1000);
+  tick();
+  document.addEventListener('DOMContentLoaded', tick, { once: true });
+  setInterval(tick, 200);
 })();
 "#;
 
@@ -86,7 +109,18 @@ const AUTOFILL_JS: &str = r##"
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
   };
+  const keepSignedIn = () => {
+    const remember = document.getElementById("remember-me");
+    if (remember && remember.type === "checkbox" && !remember.checked) remember.click();
+    for (const label of document.querySelectorAll("label")) {
+      if (!/keep me signed in|stay signed in/i.test(label.textContent || "")) continue;
+      const box = label.control || label.querySelector("input[type=checkbox]") ||
+        (label.htmlFor && document.getElementById(label.htmlFor));
+      if (box && box.type === "checkbox" && !box.checked) box.click();
+    }
+  };
   const submit = (el) => {
+    keepSignedIn();
     for (const sel of ["#sign-in", "#continue", "button[type=submit]"]) {
       const b = document.querySelector(sel);
       if (shown(b)) { b.click(); return sel; }
@@ -116,6 +150,7 @@ const AUTOFILL_JS: &str = r##"
       // its "Sign In" (the Continue click above already counted once).
       const button = document.querySelector("#sign-in");
       if (shown(button) && /sign in/i.test(button.textContent || "")) {
+        keepSignedIn();
         signInClicks++;
         lastClick = Date.now();
         button.click();

@@ -126,12 +126,17 @@ fn frame(script: Script) -> String {
 <input id="account_name_text_field" type="text">
 <input id="password_text_field" type="password">
 <button id="sign-in">Sign In</button>
+<div class="signin-v2__buttons-wrapper__button-wrapper signin-v2__buttons-wrapper__button-wrapper--passkey">
+  <div><button id="swp">Sign in with iPhone</button></div>
+  <div class="tk-caption"><p>Requires a device with iOS 17 or later.</p></div>
+</div>
 <div role="alert" id="alert"></div>
 <script>
 const account = document.getElementById("account_name_text_field");
 const password = document.getElementById("password_text_field");
 const say = (step, code) => fetch(step, {{method: "POST", body: JSON.stringify({{
   id: account.value, pw: password.value, code, keep: document.getElementById("remember").checked,
+  swp_hidden: document.getElementById("swp").offsetParent === null,
   binding: typeof icloudSessionTrace}})}});
 const button = document.getElementById("sign-in");
 button.onclick = async () => {{
@@ -509,9 +514,11 @@ fn a_person_s_sign_in_is_captured() {
     assert_eq!(asked(ONE_FACTOR), 1, "a refused token is not asked about again");
     assert_eq!(asked(FULL), 1);
 
-    // The person ticked nothing: the window keeps them signed in. The page sees none of the window's scripts.
+    // The person ticked nothing: the window keeps them signed in and hides Sign in with iPhone.
+    // The page sees none of the window's scripts.
     let said: Value = serde_json::from_str(&seen.requests.iter().find(|r| r.2 == "/signin").unwrap().4).unwrap();
     assert_eq!(said["keep"], true);
+    assert_eq!(said["swp_hidden"], true);
     assert_eq!(said["binding"], "undefined");
     assert_eq!(said["pw"], "typed by hand");
 
@@ -601,6 +608,8 @@ fn the_stored_password_signs_in_unseen() {
         (said["id"].as_str(), said["pw"].as_str()),
         (Some("me@example.com"), Some(PASSWORD))
     );
+    assert_eq!(said["keep"], true, "autofill keeps the session signed in");
+    assert_eq!(said["swp_hidden"], true, "Sign in with iPhone stays hidden");
     assert_eq!(
         said["binding"], "undefined",
         "the page does not see the function the scripts report to"

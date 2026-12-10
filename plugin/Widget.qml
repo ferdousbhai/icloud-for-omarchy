@@ -76,6 +76,8 @@ BarWidget {
   function readEnded(reader) { if (reader.again) { reader.again = false; Qt.callLater(function() { reader.running = true }) } }
   // iCloud Drive syncs every half minute: a last sync older than this, in seconds, is one still under way.
   readonly property int driveBehind: 120
+  // Warn in the bar when a 30-day sign-in is within this many seconds of running out (3 days).
+  readonly property int warnBefore: 3 * 86400
 
   // The time, in Unix seconds, as of the last thing that happened here: a file read, an answer, the card opening.
   property real now: Date.now() / 1000
@@ -195,12 +197,19 @@ BarWidget {
     }
     root.arm()
   }
-  // One timer, set for the moment the sign-in runs out, so that the bar says so then.
+  // One timer, set for the next boundary where the bar changes: entering the 3-day warning window,
+  // stepping down a day inside it, or running out.
   function arm() {
     root.tick()
-    var left = root.session.known && root.session.signedIn ? root.session.expiresAt - root.now : 0
-    if (left > 0) {
-      expiry.interval = Math.min(left * 1000 + 1000, 2000000000)
+    var left = root.session.known && root.session.signedIn && root.session.expiresAt > 0
+      ? root.session.expiresAt - root.now : 0
+    if (left > root.warnBefore) {
+      expiry.interval = Math.min((left - root.warnBefore) * 1000 + 1000, 2000000000)
+      expiry.restart()
+    } else if (left > 0) {
+      const days = Math.ceil(left / 86400)
+      const wait = left - (days - 1) * 86400
+      expiry.interval = Math.min(Math.max(wait, 0) * 1000 + 1000, 2000000000)
       expiry.restart()
     } else {
       expiry.stop()
@@ -235,13 +244,19 @@ BarWidget {
     id: expiry
     onTriggered: root.arm()
   }
-  // unknown, in, signing, again (to be made again: ended, or run out), out (nobody signed in).
+  // unknown, in, soon (within 3 days of running out), signing, again (to be made again: ended, or run out),
+  // out (nobody signed in).
   readonly property string signIn: {
     if (!session.known) return "unknown"
     if (session.signingIn) return "signing"
-    if (session.signedIn) return session.expiresAt > 0 && session.expiresAt <= now ? "again" : "in"
+    if (session.signedIn) {
+      if (session.expiresAt > 0 && session.expiresAt <= now) return "again"
+      if (session.expiresAt > 0 && session.expiresAt - now <= warnBefore) return "soon"
+      return "in"
+    }
     return session.ended ? "again" : "out"
   }
+  readonly property bool signedInOk: signIn === "in" || signIn === "soon"
 
   // ---- Reminders --------------------------------------------------------------------------------------------
 
@@ -565,7 +580,7 @@ BarWidget {
   }
   function wantThumbs() {
     if (!root.thumbsRead) return
-    if (root.signIn !== "in" || !root.has("icloud-photos") || !root.photos.asked || !root.photos.answered || root.photos.left) return
+    if (!root.signedInOk || !root.has("icloud-photos") || !root.photos.asked || !root.photos.answered || root.photos.left) return
     root.tick()
     if (root.thumbing !== "" || root.now - root.thumbsAt < root.thumbsEvery) return
     var wanted = []
@@ -708,21 +723,25 @@ BarWidget {
   // ---- how it all stands ------------------------------------------------------------------------------------
 
   // none: nothing is installed. out: nobody has signed in. unknown: the sign-in could not be asked.
-  // again: the sign-in has to be made again. due: reminders are due today. well: neither.
+  // again: the sign-in has to be made again. soon: the sign-in expires within 3 days. due: reminders are due
+  // today. well: none of those.
   readonly property string standing: !any ? "none"
     : signIn === "again" ? "again"
+    : signIn === "soon" ? "soon"
     : due > 0 ? "due"
     : signIn === "out" ? "out"
     : signIn === "unknown" ? "unknown"
     : "well"
-  readonly property bool lit: standing === "again" || standing === "due"
+  readonly property bool lit: standing === "again" || standing === "soon" || standing === "due"
   readonly property bool quiet: standing === "none" || standing === "out" || standing === "unknown"
 
   // The card's one line under its title, and the bar's tooltip: the sign-in first, when it wants something.
   readonly property string summary: {
     if (!any) return strings.t("summary.none")
     var dueWords = due > 0 ? strings.tn("reminders.due", due).arg(Commons.I18n.formatNumber(due)) : ""
+    var soonDays = signIn === "soon" ? Math.max(1, Math.ceil((session.expiresAt - now) / 86400)) : 0
     var first = signIn === "again" ? strings.t("summary.again")
+      : signIn === "soon" ? strings.tn("summary.soon", soonDays).arg(Commons.I18n.formatNumber(soonDays))
       : signIn === "out" ? strings.t("summary.out")
       : signIn === "unknown" ? strings.t("summary.unknown")
       : signIn === "signing" ? strings.t("summary.signing")
@@ -753,12 +772,12 @@ BarWidget {
     }
     row("reminders", true, remindersKnown ? "green" : "red", remindersKnown ? "" : strings.t("reminders.stopped"), "", fact("fact.reminders", openReminders))
     // Calendar asks iCloud each time and keeps only its notifier's file: with the sign-in it works.
-    row("calendar", true, signIn === "in" ? "green" : "", "", "", "")
+    row("calendar", true, signedInOk ? "green" : "", "", "", "")
     row("drive", !drive.left, driveDot, driveWords, driveNote, drive.asked ? fact("fact.drive", drive.held) : "")
     row("photos", !photos.left, !photos.asked ? "" : !photos.answered ? "red" : photos.synced > 0 ? "green" : "yellow", photosWords, "", photos.asked ? fact("fact.photos", photos.held) : "")
     row("notes", !notes.left, notesDot, notesWords, "", notes.asked ? fact("fact.notes", notes.held) : "")
     // Find My keeps nothing in step: with the sign-in it works.
-    row("findmy", true, signIn === "in" ? "green" : "", "", "", findmy.total > 0 ? fact("fact.findmy", findmy.total) : "")
+    row("findmy", true, signedInOk ? "green" : "", "", "", findmy.total > 0 ? fact("fact.findmy", findmy.total) : "")
     return out
   }
   // What the apps keep on this computer is the owner's while the sign-in stands: with nobody signed in, or a
@@ -774,7 +793,7 @@ BarWidget {
     return out
   }
   readonly property var photoTiles: shows && has("icloud-photos") && photos.asked && !photos.left ? recentPhotos : []
-  readonly property bool offersSignIn: has("icloud") && (signIn === "again" || signIn === "out")
+  readonly property bool offersSignIn: has("icloud") && (signIn === "again" || signIn === "soon" || signIn === "out")
 
   // ---- the card ---------------------------------------------------------------------------------------------
 

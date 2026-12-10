@@ -33,19 +33,23 @@ winding down, in the middle of a change (see [Files](#files)).
 
 - Sign-in: `SignIn()` runs `icloud-session-signin`, a window showing
   `https://www.icloud.com/`: Apple's own page, so every 2FA flavour and
-  "Trust this browser" work. The window is the system's browser, started
-  for this alone (see [The sign-in window](#the-sign-in-window)): a private
-  window, so the session is in memory only; the
-  device trust any window leaves (icloud.com's `X-APPLE-WEBAUTH-HSA-TRUST`, the
-  sign-in frame's `DES…` cookies) is kept in the keyring and handed to the
-  next window with the account's jar, on its stdin (`--cookies`), so a
-  later sign-in usually needs no 2FA. Once the jar holds a session token, the
-  window makes its own `/validate` call from the page (the default build
-  numbers and a clientId it generates); when that answers with `dsInfo`
-  and no pending `hsaChallengeRequired` (icloud-md's rule), the window
-  prints the icloud.com cookies (with expiry) and those client params as
-  JSON and exits. The daemon validates the capture and stores it.
-  `ICLOUD_SESSION_SIGNIN_TRACE=1` logs the page's form fields (never
+  "Trust this browser" work. The window hides Apple's "Sign in with iPhone"
+  passkey option (which never offers "Keep me signed in" and only yields a
+  few-hour session cookie) and ticks "Keep me signed in" automatically. The
+  window is the system's browser, started for this alone (see [The sign-in
+  window](#the-sign-in-window)): a private window, so the session is in memory
+  only; the device trust any window leaves (icloud.com's
+  `X-APPLE-WEBAUTH-HSA-TRUST`, the sign-in frame's `DES…` cookies) is kept in
+  the keyring and handed to the next sign-in window on its stdin (`--cookies`)
+  without the old session token (so signing in again while signed in gets a
+  fresh 30-day session, usually without 2FA; Find My windows also get the
+  account's jar so `www.icloud.com/find` opens already signed in). Once the
+  jar holds a session token, the window makes its own `/validate` call from
+  the page (the default build numbers and a clientId it generates); when that
+  answers with `dsInfo` and no pending `hsaChallengeRequired` (icloud-md's
+  rule), the window prints the icloud.com cookies (with expiry) and those
+  client params as JSON and exits. The daemon validates the capture and stores
+  it. `ICLOUD_SESSION_SIGNIN_TRACE=1` logs the page's form fields (never
   values) and requests to stderr.
 - Find My: Apple's `findme` service answers HTTP 450 (pyicloud's
   `FIND_MY_REAUTH_REQUIRED`, empty body) to a normal signed-in session:
@@ -86,11 +90,22 @@ winding down, in the middle of a change (see [Files](#files)).
   a failed attempt share its answer. An answer that names another dsid
   than the account's counts as no answer: nothing of it is kept.
 - Expiry is the captured X-APPLE-WEBAUTH-TOKEN cookie's own expiry,
-  updated when Apple rotates it.
-- Signing out: 421/401 on `/validate` signs out. A client's 421/401
-  on a data endpoint only triggers `ReportSignInRequired()`, which runs a
-  `/validate` to confirm first, so one stray 401 does not sign every app out.
-  Reports that arrive while a `/validate` is running share its answer.
+  updated when Apple rotates it. Within 3 days of `expires_at` (configurable
+  in tests with `ICLOUD_SESSIOND_RENEW_SECS`), `icloud-sessiond` either
+  silently renews the session in the background (when the Apple ID password is
+  stored in the keyring; see [Automatic renewal and Find My
+  re-authorization](#automatic-find-my-re-authorization)) or sends desktop
+  notifications through `omarchy-notification-send` (3 days before expiry,
+  within 1 day of expiry, and on unexpected sign-out — never on `SignOut()`).
+  Clicking a notification runs `icloud auth sign-in --no-wait`.
+- Signing out: 421/401 on `/validate` signs out (logging the HTTP status and
+  the local token's expiry delta, and deduplicating repeated offline DNS/connect
+  errors until Apple answers again). When a password is stored, the daemon
+  attempts one hidden renewal in the background right away (falling back to a
+  desktop notification if renewal fails). A client's 421/401 on a data endpoint
+  only triggers `ReportSignInRequired()`, which runs a `/validate` to confirm
+  first, so one stray 401 does not sign every app out. Reports that arrive
+  while a `/validate` is running share its answer.
 
 ## Library
 
@@ -306,6 +321,7 @@ the codes: `error` (a failure the daemon reported), `io`, `http`; `usage`; not s
 | `$XDG_STATE_HOME/icloud-session/session-change-pending` (0600) | daemon | Present while a sign-in or sign-out is between its keyring writes and its `account.json` write: for a sign-in, the `account.json` it is writing; for a sign-out, `forget_trust` (empty when Apple ended the session). A daemon killed there leaves it, and the next start, or a sign-in before its window opens, finishes or undoes the change (see below); until then no window is given the stored trust. |
 | `$XDG_STATE_HOME/icloud-session/change.lock` (0600, empty) | daemon | `flock`ed while the account is written to or removed from the keyring and `account.json`, or read from them, so a daemon starting while another (winding down, without the bus name) finishes a sign-in waits for it rather than reading half of it. A daemon that finds `account.json` changed since it last read or wrote it (checked at each change and every tick) follows it: what the other daemon stored is the account now, read from the keyring at the next tick. Never removed. |
 | `$XDG_STATE_HOME/icloud-session/sign-out-reason` (0600) | daemon | `SignOutReason` as text, written at a sign-out, removed by a sign-in; absent before anyone ever signed in. |
+| `$XDG_STATE_HOME/icloud-session/notified.json` (0600) | daemon | `{captured_at, stage}` of the highest expiry/sign-out desktop notification sent for the current sign-in (no secrets), so idle-exits and restarts never repeat a warning; removed on a fresh sign-in or explicit `SignOut()`. |
 | Secret Service (keyring), default collection | daemon | The device trust: one item labelled `iCloud device trust (icloud-session): <apple id>`, attributes `application=icloud-session`, `kind=trust`, its secret JSON `{dsid, cookies}`: the account it is the trust of, and the cookies "Trust this browser" left (`X-APPLE-WEBAUTH-HSA-TRUST`, idmsa.apple.com's `DES…`), handed to the next sign-in window. A window's own trust replaces it; a sign-in whose window captured none keeps it only if it is the same account's (another Apple ID's goes: it would not help, and costs a 2FA prompt at most). A bare cookie list from an older daemon is the trust of the account signed in when it is read, and named when kept. Kept when Apple ends the session or a password is forgotten; removed by `SignOut()`. |
 | `$XDG_DATA_HOME/icloud-session/webkit/`, `$XDG_CACHE_HOME/icloud-session/webkit/` | sign-in windows up to v0.9.4 | their WebKit profile, the web session in plaintext (`cookies.sqlite`). The window keeps none now; the daemon deletes both at start. |
 | `$XDG_RUNTIME_DIR/icloud-session-signin-<pid>-<n>/` (0700) | sign-in window, while it is open | The browser's profile for this one window (`profile/`) and an empty configuration directory (`config/`). The window is a private one, so no cookie, password or page is written here: the profile holds the browser's own bookkeeping and one setting, which lets Apple's sign-in frame keep its cookies. Removed when the window ends; one a killed window left is removed by the next window (and by the end of the login session, with the rest of the runtime directory). |
@@ -378,10 +394,14 @@ the failure.
 
 ## Automatic Find My re-authorization
 
-Opt-in. Find My asks for the Apple ID password again every so often
-(HTTP 450). By default an app then shows a banner and the user types the
-password into the `AuthorizeFindMy()` window. With the password stored,
-the daemon does that step itself:
+Opt-in. Storing the Apple ID password in the keyring lets `icloud-sessiond`
+both renew the main ~30-day web session automatically (starting 3 days before
+`expires_at`, or immediately if `/validate` answers 421/401 after being
+offline across day 30) and re-authorize Find My when it asks for the password
+again (HTTP 450). By default neither runs automatically: an app shows a banner
+(and the bar widget / desktop notifications warn 3 days before expiry) and the
+user signs in through the window. With the password stored, the daemon handles
+both itself:
 
 ```console
 $ icloud auth password add                       # asks without echo (or reads stdin)
@@ -436,6 +456,17 @@ retried after a minute. Either way the apps fall back to the banner and
 fields, buttons and requests (never values) on stderr, to see why an
 autofill stalls.
 
+Main-session renewal runs the same hidden autofill window without `--find`
+(`icloud-session-signin --autofill --cookies`), starting with only the stored
+device trust (so `www.icloud.com` issues a fresh 30-day session rather than
+reusing the expiring token, and skips 2FA while the browser remains trusted;
+if Apple asks for a 2FA code, the window shows itself after 40 s). On success
+the fresh session replaces the expiring one (keeping Find My's jar intact for
+the same account); if Apple refuses the password (`password_rejected`), both
+automatic session renewal and automatic Find My sign-in stop until the stored
+password changes, and a desktop notification is sent. `SignOut()` or a manual
+`SignIn()` cancels any renewal in flight.
+
 The trade-off: any process running as you can read keyring items while
 the keyring is unlocked (as with every Secret Service secret), so a
 program that can do that can read your Apple ID password. The password
@@ -466,7 +497,7 @@ never yields and `watch_forever` returns at once.
 | `ICLOUD_SESSION_BROWSER` | sign-in window | the first of `chromium`, `google-chrome-stable`, `brave`, `brave-origin`, `microsoft-edge-stable` on `PATH`; a command or a path names another browser of the Chromium family |
 | `ICLOUD_SESSION_SETUP_URL` | daemon (tests) | `https://setup.icloud.com` |
 | `ICLOUD_SESSION_TEST_SECRET_FILE` | daemon (tests only) | unset: the Secret Service. Set: a JSON file stands in for the keyring |
-| `ICLOUD_SESSIOND_IDLE_SECS`, `ICLOUD_SESSIOND_VALIDATE_SECS`, `ICLOUD_SESSIOND_HANDOUT_SECS`, `ICLOUD_SESSIOND_RETRY_SECS` | daemon (tests) | 300, 600, 21600, 60 |
+| `ICLOUD_SESSIOND_IDLE_SECS`, `ICLOUD_SESSIOND_VALIDATE_SECS`, `ICLOUD_SESSIOND_HANDOUT_SECS`, `ICLOUD_SESSIOND_RETRY_SECS`, `ICLOUD_SESSIOND_RENEW_SECS` | daemon (tests) | 300, 600, 21600, 60, 259200 |
 | `ICLOUD_SESSIOND_CRASH_AT`, `ICLOUD_SESSIOND_PAUSE_AT` | daemon, debug builds only (tests) | unset: kill or hold the daemon at a named step (`sessiond/src/crash.rs`); release builds read neither |
 
 ## The sign-in window

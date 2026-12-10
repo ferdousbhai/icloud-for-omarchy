@@ -283,6 +283,7 @@ struct Opts<'a> {
     validate_secs: f64,
     handout_secs: f64,
     retry_secs: f64,
+    renew_secs: Option<f64>,
     seed: bool,
     /// The daemon's stderr goes to a file, for [`Env::log`], rather than
     /// to the test's.
@@ -303,6 +304,7 @@ impl Default for Opts<'_> {
             validate_secs: 600.0,
             handout_secs: 6.0 * 3600.0,
             retry_secs: 60.0,
+            renew_secs: None,
             seed: true,
             log: false,
             exec: DAEMON,
@@ -330,9 +332,19 @@ impl Env {
     fn start(opts: Opts<'_>) -> Env {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        for d in ["home", "state", "data", "cache", "config", "services"] {
+        for d in ["home", "state", "data", "cache", "config", "services", "bin"] {
             fs::create_dir_all(root.join(d)).unwrap();
         }
+        // Stub omarchy-notification-send so tests never pop desktop notifications
+        // and can assert exactly what the daemon notified.
+        write_script(
+            &root.join("bin"),
+            "omarchy-notification-send",
+            &format!(
+                r#"printf '%s\t' "$@" >> '{log}'; printf '\n' >> '{log}'"#,
+                log = root.join("notifications.log").display()
+            ),
+        );
         let exec = if opts.crash {
             write_script(
                 root,
@@ -387,11 +399,17 @@ exec '{DAEMON}' "$@""#,
         } else {
             Stdio::inherit()
         };
-        let mut bus = Command::new("dbus-daemon")
+        let path = format!(
+            "{}:{}",
+            root.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut bus_cmd = Command::new("dbus-daemon");
+        bus_cmd
             .arg(format!("--config-file={}", root.join("bus.conf").display()))
             .args(["--nofork", "--print-address=1"])
             .env_clear()
-            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("PATH", path)
             .env("HOME", root.join("home"))
             .env("XDG_STATE_HOME", root.join("state"))
             .env("XDG_DATA_HOME", root.join("data"))
@@ -408,9 +426,11 @@ exec '{DAEMON}' "$@""#,
             // Never the real Secret Service: a file in the temp dir.
             .env("ICLOUD_SESSION_TEST_SECRET_FILE", root.join("secrets.json"))
             .stdout(Stdio::piped())
-            .stderr(stderr)
-            .spawn()
-            .expect("dbus-daemon runs");
+            .stderr(stderr);
+        if let Some(renew_secs) = opts.renew_secs {
+            bus_cmd.env("ICLOUD_SESSIOND_RENEW_SECS", renew_secs.to_string());
+        }
+        let mut bus = bus_cmd.spawn().expect("dbus-daemon runs");
         let mut line = String::new();
         BufReader::new(bus.stdout.take().unwrap()).read_line(&mut line).unwrap();
         let address = line.trim().to_string();
@@ -521,6 +541,38 @@ exec '{DAEMON}' "$@""#,
     /// What the daemon wrote to stderr (with `Opts::log`).
     fn log(&self) -> String {
         fs::read_to_string(self.root().join("daemon.log")).unwrap_or_default()
+    }
+
+    /// Desktop notifications recorded by the stub `omarchy-notification-send`.
+    fn notifications(&self) -> Vec<String> {
+        fs::read_to_string(self.root().join("notifications.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Updates the seeded account's `X-APPLE-WEBAUTH-TOKEN` expiry (before start).
+    fn seed_token_expiry(&self, expires: u64) {
+        let mut account = self.account().unwrap();
+        for c in account["cookies"].as_array_mut().unwrap() {
+            if c["name"] == "X-APPLE-WEBAUTH-TOKEN" {
+                c["expires"] = json!(expires);
+            }
+        }
+        fs::write(self.account_path(), account.to_string()).unwrap();
+    }
+
+    /// Puts a device-trust item in the test keyring.
+    fn store_trust(&self, cookies: Value) {
+        let mut items: Vec<Value> = self.all_secrets().as_array().unwrap().clone();
+        items.retain(|i| i["attributes"]["kind"] != "trust");
+        items.push(json!({
+            "label": "iCloud device trust (icloud-session): someone@example.com",
+            "attributes": {"application": "icloud-session", "kind": "trust"},
+            "secret": json!({"dsid": DSID, "cookies": cookies}).to_string(),
+        }));
+        fs::write(self.secrets_path(), Value::Array(items).to_string()).unwrap();
     }
 
     /// Replaces the test keyring's session item's secret, as a keyring
@@ -1573,11 +1625,25 @@ EOF"#,
     assert_eq!(trust_names(&env), ["DES6a1b2c", "X-APPLE-WEBAUTH-HSA-TRUST"]);
     assert!(env.secrets().as_array().unwrap().is_empty(), "no password item");
 
-    // The next window starts with them, and the account's jar.
+    // A second main sign-in starts with only the device trust (not the old
+    // session token, so signing in again while signed in gets a fresh token).
     icloud_session::sign_in_on(&conn).unwrap();
     watch.window_opened();
     watch.window_closed();
     let given = given_cookies(dir.path(), 1);
+    assert_eq!(cookie_named(&given, "DES6a1b2c").unwrap()["domain"], "idmsa.apple.com");
+    assert_eq!(
+        cookie_named(&given, "X-APPLE-WEBAUTH-HSA-TRUST").unwrap()["value"],
+        "hsa"
+    );
+    assert!(cookie_named(&given, "X-APPLE-WEBAUTH-TOKEN").is_none());
+    assert!(cookie_named(&given, "myacinfo").is_none());
+
+    // A Find My window starts with both the device trust and the account's jar.
+    icloud_session::authorize_find_my_on(&conn).unwrap();
+    watch.window_opened();
+    watch.window_closed();
+    let given = given_cookies(dir.path(), 2);
     assert_eq!(cookie_named(&given, "DES6a1b2c").unwrap()["domain"], "idmsa.apple.com");
     assert_eq!(
         cookie_named(&given, "X-APPLE-WEBAUTH-HSA-TRUST").unwrap()["value"],
@@ -5797,4 +5863,398 @@ fn dry_runs_change_nothing_and_a_delete_needs_yes() {
     assert_eq!(env.cli_status()["find_my_password_stored"], true);
     let data = env.cli_data(&["auth", "password", "delete", "--yes"]);
     assert_eq!(data["find_my_password_stored"], false, "{data}");
+}
+
+// ------------------------- diagnostics, notifications, silent session renewal
+
+/// Fake sign-in window handling both `--autofill --cookies` (main-session
+/// renewal) and `--cookies` (manual sign-in), verifying the cookie jar and
+/// credential hygiene for each run.
+struct RenewalWindow {
+    dir: tempfile::TempDir,
+    bin: String,
+}
+
+impl RenewalWindow {
+    fn new() -> RenewalWindow {
+        let dir = tempfile::tempdir().unwrap();
+        let exp = now() + 30 * 86400;
+        let trust_exp = now() + 86400;
+        let bin = write_script(
+            dir.path(),
+            "signin",
+            &format!(
+                r#"d='{d}'
+n=$(($(cat "$d/count" 2>/dev/null || echo 0) + 1)); echo $n > "$d/count"
+echo "$*" > "$d/args-$n"
+IFS= read -r jar || {{ echo "no cookies on stdin" >> "$d/bad"; exit 1; }}
+printf '%s\n' "$jar" > "$d/jar-$n"
+if [ "$*" = "--autofill --cookies" ]; then
+  echo $$ > "$d/renew-pid"
+  IFS= read -r id || {{ echo "no Apple ID on stdin" >> "$d/bad"; exit 1; }}
+  IFS= read -r pw || {{ echo "no password on stdin" >> "$d/bad"; exit 1; }}
+  rest=$(cat)
+  [ "$id" = someone@example.com ] || {{ echo "Apple ID: $id" >> "$d/bad"; exit 1; }}
+  [ -z "$rest" ] || {{ echo "extra stdin: $rest" >> "$d/bad"; exit 1; }}
+  case "$*" in *"$pw"*) echo "password in argv" >> "$d/bad"; exit 1 ;; esac
+  env | grep -qF -- "$pw" && {{ echo "password in env" >> "$d/bad"; exit 1; }}
+  while [ -e "$d/hold-renew" ]; do sleep 0.02; done
+  [ -e "$d/fail" ] && exit 1
+  if [ "$pw" != "$(cat "$d/good")" ]; then
+    echo 'icloud-session-signin: autofill: password rejected' >&2
+    echo '{{"ok":false,"error":{{"code":"password_rejected","message":"wrong password"}}}}' >&2
+    exit 1
+  fi
+  cat <<EOF
+{{"cookies":[{{"name":"X-APPLE-WEBAUTH-USER","value":"\"v=1:s=0:d={DSID}\"","domain":".icloud.com","path":"/","expires":null}},{{"name":"X-APPLE-WEBAUTH-TOKEN","value":"renewed$n","domain":".icloud.com","path":"/","expires":{exp}}}],"trust":[{{"name":"DES0trust","value":"fresh-trust","domain":"idmsa.apple.com","path":"/","expires":{trust_exp}}}],"clientId":"renew-client-$n"}}
+EOF
+elif [ "$*" = "--cookies" ]; then
+  cat > /dev/null
+  cat <<EOF
+{{"cookies":[{{"name":"X-APPLE-WEBAUTH-USER","value":"\"v=1:s=0:d={DSID}\"","domain":".icloud.com","path":"/","expires":null}},{{"name":"X-APPLE-WEBAUTH-TOKEN","value":"manual$n","domain":".icloud.com","path":"/","expires":{exp}}}],"trust":[{{"name":"DES0trust","value":"manual-trust","domain":"idmsa.apple.com","path":"/","expires":{trust_exp}}}],"clientId":"manual-client-$n"}}
+EOF
+else
+  echo "unexpected args: $*" >> "$d/bad"
+  exit 1
+fi"#,
+                d = dir.path().display()
+            ),
+        );
+        let w = RenewalWindow { dir, bin };
+        w.set_good(PASSWORD);
+        w
+    }
+
+    fn set_good(&self, pw: &str) {
+        fs::write(self.dir.path().join("good"), pw).unwrap();
+    }
+
+    fn hold_renew(&self, hold: bool) {
+        let p = self.dir.path().join("hold-renew");
+        if hold {
+            fs::write(p, "").unwrap();
+        } else {
+            let _ = fs::remove_file(p);
+        }
+    }
+
+    fn runs(&self) -> usize {
+        if let Ok(bad) = fs::read_to_string(self.dir.path().join("bad")) {
+            panic!("renewal window misused: {bad}");
+        }
+        fs::read_to_string(self.dir.path().join("count")).map_or(0, |s| s.trim().parse().unwrap())
+    }
+
+    fn jar(&self, run: usize) -> Value {
+        let s = fs::read_to_string(self.dir.path().join(format!("jar-{run}"))).unwrap();
+        serde_json::from_str(s.trim()).unwrap()
+    }
+}
+
+#[test]
+fn apple_ending_session_logs_status_and_expiry_and_notifies_once_while_sign_out_does_not() {
+    let ended = Arc::new(AtomicBool::new(true));
+    let ended2 = ended.clone();
+    let server = Server::start(move |s, n, base| match s.path() {
+        VALIDATE if ended2.load(Ordering::SeqCst) => signed_out(),
+        VALIDATE => validate_ok(n, base),
+        _ => Reply::json(404, json!({})),
+    });
+    let w = RenewalWindow::new();
+    let env = Env::start(Opts {
+        setup_url: &server.url,
+        signin: Some(&w.bin),
+        log: true,
+        ..Default::default()
+    });
+    // Token already expired 2 minutes ago; skip startup validate so we trigger cleanly.
+    env.seed_token_expiry(now() - 120);
+    env.seed_validated_at(now());
+    let conn = env.conn();
+    assert!(!call::<bool>(&conn, "ReportSignInRequired").unwrap());
+
+    // Diagnostic journal line records HTTP status and local token expiry delta.
+    let log = env.log();
+    assert!(log.contains("HTTP 421"), "{log}");
+    assert!(log.contains("token expired ") && log.contains("ago at "), "{log}");
+
+    // One critical desktop notification with --exec icloud auth sign-in --no-wait.
+    wait_until("signed-out notification", Duration::from_secs(5), || {
+        !env.notifications().is_empty()
+    });
+    let notes = env.notifications();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("-u\tcritical\t"), "{notes:?}");
+    assert!(notes[0].contains("iCloud signed out"), "{notes:?}");
+    assert!(
+        notes[0].contains("--exec\ticloud\tauth\tsign-in\t--no-wait"),
+        "{notes:?}"
+    );
+
+    // Sign back in (clears notified.json), then explicitly SignOut(): no notification.
+    ended.store(false, Ordering::SeqCst);
+    let watch = changes(&conn);
+    icloud_session::sign_in_on(&conn).unwrap();
+    watch.window_opened();
+    assert!(watch.window_closed().signed_in);
+    assert!(!env.root().join("state/icloud-session/notified.json").exists());
+
+    icloud_session::sign_out_on(&conn).unwrap();
+    watch.until("SignedIn false", |s| !s.signed_in);
+    thread::sleep(Duration::from_millis(250));
+    assert_eq!(env.notifications().len(), 1, "explicit SignOut must not notify");
+}
+
+#[test]
+fn offline_validate_failures_are_deduplicated_until_apple_answers_again() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let url = format!("http://{addr}");
+
+    let env = Env::start(Opts {
+        setup_url: &url,
+        retry_secs: 0.05,
+        log: true,
+        ..Default::default()
+    });
+    env.seed_validated_at(now());
+    let conn = env.conn();
+
+    // Three failed /validate attempts while offline log the error only once.
+    for _ in 0..3 {
+        assert!(call::<bool>(&conn, "ReportSignInRequired").unwrap());
+    }
+    let log = env.log();
+    let offline_lines = log
+        .lines()
+        .filter(|l| l.contains("Apple unreachable, offline?"))
+        .count();
+    assert_eq!(offline_lines, 1, "expected 1 deduplicated offline log line:\n{log}");
+
+    // Once Apple answers again, the daemon logs recovery with the suppressed count.
+    let srv = Arc::new(tiny_http::Server::http(addr).unwrap());
+    let srv2 = srv.clone();
+    let base = url.clone();
+    thread::spawn(move || {
+        if let Ok(mut req) = srv2.recv() {
+            let mut body = Vec::new();
+            let _ = req.as_reader().read_to_end(&mut body);
+            let reply = validate_ok(1, &base);
+            let mut resp = tiny_http::Response::from_string(reply.body).with_status_code(reply.status);
+            for c in reply.set_cookies {
+                resp.add_header(tiny_http::Header::from_bytes("Set-Cookie", c).unwrap());
+            }
+            let _ = req.respond(resp);
+        }
+    });
+    assert!(call::<bool>(&conn, "ReportSignInRequired").unwrap());
+    let log = env.log();
+    assert!(
+        log.contains("/validate succeeded again after 3 failed attempt(s)"),
+        "{log}"
+    );
+}
+
+#[test]
+fn expiring_session_notifies_at_three_days_and_one_day_once_across_restarts() {
+    let server = apple();
+    let w = RenewalWindow::new();
+    let env = Env::start(Opts {
+        setup_url: &server.url,
+        signin: Some(&w.bin),
+        idle_secs: 2.0,
+        ..Default::default()
+    });
+    // 2 days + 1 hour left: inside the 3-day window, outside the 1-day window.
+    env.seed_token_expiry(now() + 2 * 86400 + 3600);
+    env.seed_validated_at(now());
+    let conn = env.conn();
+    assert!(prop::<bool>(&conn, "SignedIn"));
+
+    wait_until("3-day notification", Duration::from_secs(5), || {
+        !env.notifications().is_empty()
+    });
+    let notes = env.notifications();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("-u\tnormal\t"), "{notes:?}");
+    assert!(notes[0].contains("iCloud sign-in expires in 3 days"), "{notes:?}");
+
+    // Restarting the daemon does not repeat the 3-day notification.
+    env.kill_daemon(&conn);
+    let conn = env.conn();
+    assert!(prop::<bool>(&conn, "SignedIn"));
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(env.notifications().len(), 1, "must not repeat across restart");
+
+    // Moving inside the 1-day window triggers the final warning once.
+    let one_hour = vec!["X-APPLE-WEBAUTH-TOKEN=soon1d; Domain=.icloud.com; Path=/; Max-Age=3600".to_string()];
+    zbus::block_on(conn.call_method(
+        Some(BUS_NAME),
+        OBJECT_PATH,
+        Some(INTERFACE),
+        "MergeCookies",
+        &(one_hour,),
+    ))
+    .unwrap();
+    wait_until("1-day notification", Duration::from_secs(5), || {
+        env.notifications().len() >= 2
+    });
+    let notes = env.notifications();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[1].contains("iCloud sign-in expires today"), "{notes:?}");
+
+    // Fresh sign-in clears notified.json.
+    let watch = changes(&conn);
+    icloud_session::sign_in_on(&conn).unwrap();
+    watch.window_opened();
+    assert!(watch.window_closed().signed_in);
+    assert!(!env.root().join("state/icloud-session/notified.json").exists());
+}
+
+#[test]
+fn expiring_session_renews_silently_with_stored_password_and_trust_only() {
+    let server = Server::start(|s, n, base| match s.path() {
+        VALIDATE => validate_ok(n, base),
+        _ => Reply::json(404, json!({})),
+    });
+    let w = RenewalWindow::new();
+    let env = Env::start(Opts {
+        setup_url: &server.url,
+        signin: Some(&w.bin),
+        idle_secs: 2.0,
+        ..Default::default()
+    });
+    env.seed_token_expiry(now() + 2 * 86400);
+    env.seed_validated_at(now());
+    env.seed_stale_find_my();
+    env.store_trust(json!([
+        {"name": "DES0trust", "value": "trusted", "domain": "idmsa.apple.com", "path": "/", "expires": now() + 86400}
+    ]));
+    env.store_password(PASSWORD);
+
+    let conn = env.conn();
+    wait_until("silent proactive renewal", Duration::from_secs(10), || {
+        prop::<u64>(&conn, "ExpiresAt") >= now() + 25 * 86400
+    });
+    assert_eq!(w.runs(), 1, "renewed once without looping");
+    let jar = w.jar(1);
+    assert!(
+        cookie_named(&jar, "DES0trust").is_some(),
+        "renewal window must receive device trust: {jar}"
+    );
+    assert!(
+        cookie_named(&jar, "X-APPLE-WEBAUTH-TOKEN").is_none(),
+        "renewal window must not receive the old expiring token: {jar}"
+    );
+    // Find My jar preserved for the same account, and zero desktop notifications.
+    assert!(prop::<bool>(&conn, "FindMyAuthorized"));
+    thread::sleep(Duration::from_millis(300));
+    assert!(env.notifications().is_empty(), "{:?}", env.notifications());
+}
+
+#[test]
+fn ended_session_renews_silently_with_stored_password_and_wrong_password_blocks_and_notifies() {
+    let reject_before = Arc::new(AtomicBool::new(false));
+    let reject_all = reject_before.clone();
+    let server = Server::start(move |s, n, base| match s.path() {
+        VALIDATE => {
+            let cookie = s.header("Cookie").unwrap_or_default();
+            if reject_all.load(Ordering::SeqCst) || cookie.contains("X-APPLE-WEBAUTH-TOKEN=original") {
+                signed_out()
+            } else {
+                validate_ok(n, base)
+            }
+        }
+        _ => Reply::json(404, json!({})),
+    });
+    let w = RenewalWindow::new();
+    let env = Env::start(Opts {
+        setup_url: &server.url,
+        signin: Some(&w.bin),
+        idle_secs: 2.0,
+        ..Default::default()
+    });
+    env.seed_validated_at(now());
+    env.store_trust(json!([
+        {"name": "DES0trust", "value": "trusted", "domain": "idmsa.apple.com", "path": "/", "expires": now() + 86400}
+    ]));
+    env.store_password(PASSWORD);
+
+    let conn = env.conn();
+    wait_keyring_look(&conn, true);
+
+    // Apple ends the original session: reactive renewal silently recovers SignedIn = true.
+    let watch = changes(&conn);
+    assert!(!call::<bool>(&conn, "ReportSignInRequired").unwrap());
+    let recovered = watch.until("reactive renewal signed in again", |s| {
+        s.signed_in && s.expires_at.is_some_and(|e| e >= now() + 25 * 86400)
+    });
+    assert!(recovered.signed_in);
+    assert_eq!(w.runs(), 1);
+    assert!(env.notifications().is_empty(), "silent recovery must not notify");
+
+    // Password changed on Apple's side: next 421 hits password_rejected, blocks retries, and notifies once.
+    w.set_good("changed-on-apple");
+    reject_before.store(true, Ordering::SeqCst);
+    assert!(!call::<bool>(&conn, "ReportSignInRequired").unwrap());
+    wait_until(
+        "signed-out notification after wrong password",
+        Duration::from_secs(5),
+        || !env.notifications().is_empty(),
+    );
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(w.runs(), 2, "must not retry rejected password");
+    assert_eq!(env.notifications().len(), 1);
+    assert!(env.notifications()[0].contains("iCloud signed out"));
+    assert!(!prop::<bool>(&conn, "SignedIn"));
+}
+
+#[test]
+fn sign_out_and_manual_sign_in_cancel_background_session_renewal() {
+    let server = apple();
+
+    // Case 1: SignOut cancels an in-flight proactive renewal and sends no notification.
+    let w = RenewalWindow::new();
+    w.hold_renew(true);
+    let env = Env::start(Opts {
+        setup_url: &server.url,
+        signin: Some(&w.bin),
+        ..Default::default()
+    });
+    env.seed_token_expiry(now() + 2 * 86400);
+    env.seed_validated_at(now());
+    env.store_password(PASSWORD);
+    let conn = env.conn();
+    assert!(prop::<bool>(&conn, "SignedIn"));
+    let _pid = window_pid(&w.dir.path().join("renew-pid"));
+    icloud_session::sign_out_on(&conn).unwrap();
+    w.hold_renew(false);
+    thread::sleep(Duration::from_millis(400));
+    assert!(!prop::<bool>(&conn, "SignedIn"));
+    assert!(env.notifications().is_empty(), "{:?}", env.notifications());
+
+    // Case 2: Manual SignIn cancels an in-flight proactive renewal and stores the manual capture.
+    let w2 = RenewalWindow::new();
+    w2.hold_renew(true);
+    let env2 = Env::start(Opts {
+        setup_url: &server.url,
+        signin: Some(&w2.bin),
+        ..Default::default()
+    });
+    env2.seed_token_expiry(now() + 2 * 86400);
+    env2.seed_validated_at(now());
+    env2.store_password(PASSWORD);
+    let conn2 = env2.conn();
+    assert!(prop::<bool>(&conn2, "SignedIn"));
+    let _pid2 = window_pid(&w2.dir.path().join("renew-pid"));
+    let watch2 = changes(&conn2);
+    icloud_session::sign_in_on(&conn2).unwrap();
+    watch2.window_opened();
+    let done = watch2.window_closed();
+    assert!(done.signed_in);
+    assert!(done.expires_at.unwrap() >= now() + 25 * 86400);
+    w2.hold_renew(false);
+    thread::sleep(Duration::from_millis(300));
+    assert!(env2.notifications().is_empty(), "{:?}", env2.notifications());
 }

@@ -10,6 +10,7 @@ pub mod crash;
 pub mod daemon;
 pub mod files;
 pub mod leave;
+pub mod notify;
 mod old_profile;
 pub mod secrets;
 pub mod signin;

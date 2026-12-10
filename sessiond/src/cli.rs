@@ -71,19 +71,20 @@ enum Command {
     /// The daemon validates first when older than 6 hours, and in the background when older than 10 minutes.
     /// Fails with sign_in_required when Apple no longer accepts the sign-in.
     Validate,
-    /// The Apple ID password kept in the keyring, with which Find My re-authorizes by itself
+    /// The Apple ID password kept in the keyring, for automatic session renewal and Find My
     #[command(subcommand)]
     Password(PasswordCommand),
 }
 
 #[derive(Subcommand, Debug)]
 enum PasswordCommand {
-    /// Store the Apple ID password in the keyring, so Find My re-authorizes by itself
+    /// Store the Apple ID password in the keyring for automatic session renewal and Find My
     ///
     /// The password is checked with a Find My sign-in first and not stored when Apple refuses it
     /// (password_rejected). When the check fails for another reason (Apple unreachable, say) it is stored anyway
-    /// and the failure reported. It is read from the terminal without echo, or from stdin when that is not a
-    /// terminal, e.g. from a password manager:
+    /// and the failure reported. Once stored, icloud-sessiond silently renews the main session before its 30-day
+    /// expiry (using the trusted browser) and re-authorizes Find My on 450. It is read from the terminal without
+    /// echo, or from stdin when that is not a terminal, e.g. from a password manager:
     ///
     ///     bw get password "Apple ID" | icloud auth password add
     ///     op read "op://Private/Apple ID/password" | icloud auth password add
@@ -251,7 +252,7 @@ pub fn run(cli: Cli, _mode: Mode) -> Outcome {
                 _mode,
                 "icloud auth password delete",
                 yes,
-                "Remove the stored Apple ID password from the keyring? Find My will ask for it again.",
+                "Remove the stored Apple ID password from the keyring? Session renewal and Find My will ask for it again.",
             )?;
             call_daemon("ForgetPassword", &())
                 .and_then(|()| icloud_session::status())
@@ -376,7 +377,7 @@ fn status_lines(s: &Status) -> Vec<String> {
             "Find My: not authorized (icloud auth sign-in --find-my)".into()
         });
         lines.push(if s.find_my_password_stored {
-            "Password: stored in the keyring (Find My re-authorizes itself)".into()
+            "Password: stored in the keyring (renews the session and Find My automatically)".into()
         } else {
             "Password: not stored".into()
         });
@@ -394,7 +395,7 @@ fn status_lines(s: &Status) -> Vec<String> {
 
 // ------------------------------------------------------------ commands
 
-const WINDOW_NOTE: &str = "icloud auth: finish in the \"Sign in to iCloud\" window (it may be on another workspace)";
+const WINDOW_NOTE: &str = "icloud auth: sign in with your Apple ID and password in the \"Sign in to iCloud\" window (it may be on another workspace)";
 
 /// Opens the window (unless one is open) and returns the status at once.
 fn open_now(open: fn() -> Result<(), Error>) -> Outcome {
@@ -538,8 +539,8 @@ fn set_password() -> Outcome {
     Ok(status_response(
         &s,
         Some(&format!(
-            "Apple accepted the password; stored in the keyring for {apple_id}. Find My now \
-             re-authorizes itself (`icloud auth password delete` to undo)."
+            "Apple accepted the password; stored in the keyring for {apple_id}. The session and Find My now \
+             renew automatically (`icloud auth password delete` to undo)."
         )),
     ))
 }

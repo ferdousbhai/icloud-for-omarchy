@@ -9,6 +9,7 @@
   "ago.days": { "one": "%1 day ago", "other": "%1 days ago" },
   "summary.none": "not installed",
   "summary.again": "sign in again",
+  "summary.soon": { "one": "sign-in expires in %1 day", "other": "sign-in expires in %1 days" },
   "summary.out": "not signed in",
   "summary.unknown": "sign-in unknown",
   "summary.signing": "signing in",

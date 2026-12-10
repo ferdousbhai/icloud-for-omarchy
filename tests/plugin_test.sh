@@ -462,9 +462,15 @@ say session '{"signed_in":false,"signing_in":false,"expires_at":0,"signed_out":f
 shows 5 'out dim | iCloud: not signed in'
 say session '{"signed_in":false,"signing_in":true,"expires_at":0,"signed_out":false}'
 shows 5 'well | iCloud: signing in'
-# One that runs out in three seconds: the bar says so when it does, with nothing written.
-say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$(($(now) + 3)),\"signed_out\":false}"
+# Entering the 3-day warning window: lights the bar and offers Sign in while keeping apps green.
+say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$(($(now) + 3 * 86400 + 3)),\"signed_out\":false}"
 shows 5 'well | iCloud: signed in'
+shows 8 'soon lit | iCloud: sign-in expires in 3 days'
+open_card
+reads 5 'iCloud | SIGN-IN EXPIRES IN 3 DAYS | Notes | (green) | 97 notes | Sign in'
+# One that runs out in three seconds: warns at once, then flips to sign in again with nothing written.
+say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$(($(now) + 3)),\"signed_out\":false}"
+shows 5 'soon lit | iCloud: sign-in expires in 1 day'
 shows 8 'again lit | iCloud: sign in again'
 say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$in_a_month,\"signed_out\":false}"
 shows 5 'well | iCloud: signed in'
@@ -543,6 +549,9 @@ say reminders '{"due":2,"titles":["Call Dana","Water the plants"]}'
 say session '{"signed_in":false,"signing_in":false,"expires_at":0,"signed_out":true}'
 shows 5 'again lit [2] | iCloud: sign in again · 2 reminders'
 reads 5 'iCloud | SIGN IN AGAIN · 2 REMINDERS | Call Dana | Water the plants | Reminders | (red) | Notes | (red) | Sign in'
+say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$(($(now) + 2 * 86400 - 60)),\"signed_out\":false}"
+shows 5 'soon lit [2] | iCloud: sign-in expires in 2 days · 2 reminders'
+reads 5 'iCloud | SIGN-IN EXPIRES IN 2 DAYS · 2 REMINDERS | Call Dana | Water the plants | Reminders | (green) | Notes | (green) | 97 notes | Sign in'
 say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$in_a_month,\"signed_out\":false}"
 shows 5 'due lit [2] | iCloud: 2 reminders due today'
 # A timer that stopped: its last line is two seconds from old, and nothing more is written. The reminders are

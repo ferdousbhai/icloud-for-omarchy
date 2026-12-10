@@ -1853,7 +1853,7 @@ effect: read; needs the sign-in.
 
 #### `icloud auth password add`
 
-Store the Apple ID password in the keyring, so Find My re-authorizes by itself
+Store the Apple ID password in the keyring for automatic session renewal and Find My
 
 effect: write; needs the sign-in; --dry-run: native.
 
