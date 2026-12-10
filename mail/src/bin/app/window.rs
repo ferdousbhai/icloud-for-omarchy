@@ -80,14 +80,13 @@ impl View {
         }
     }
 
-    /// Nerd Font glyphs, as Cloudmail drew them: omui bundles no inbox, archive or sent icon.
-    fn glyph(self) -> &'static str {
+    fn icon(self) -> &'static str {
         match self {
-            View::Inbox => "\u{f01c}",
-            View::Archive => "\u{f187}",
-            View::Sent => "\u{f1d8}",
-            View::All => "\u{f0e0}",
-            View::Drafts => "\u{f044}",
+            View::Inbox => icons::name::INBOX,
+            View::Archive => icons::name::ARCHIVE,
+            View::Sent => icons::name::SEND,
+            View::All => icons::name::MAIL,
+            View::Drafts => icons::name::EDIT,
         }
     }
 }
@@ -1556,15 +1555,13 @@ fn set_row_unread(row: &gtk::ListBoxRow, unread: bool) {
     }
 }
 
-/// A mailbox's row in the sidebar: its glyph, its name and, for the Inbox, its count.
+/// A mailbox's row in the sidebar: its icon, its name and, for the Inbox, its count.
 fn box_row(view: View) -> (gtk::ListBoxRow, gtk::Label) {
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    let glyph = gtk::Label::builder()
-        .label(view.glyph())
-        .css_classes(["glyph"])
-        .accessible_role(gtk::AccessibleRole::Presentation)
-        .build();
-    content.append(&glyph);
+    let icon = omui::icon(view.icon());
+    icon.add_css_class("mailbox-icon");
+    icon.set_margin_end(10);
+    content.append(&icon);
     let name = gtk::Label::builder()
         .xalign(0.0)
         .hexpand(true)
@@ -1588,17 +1585,6 @@ fn box_row(view: View) -> (gtk::ListBoxRow, gtk::Label) {
         }
     });
     (row, count)
-}
-
-/// A header bar's text button with a Nerd Font glyph, for the actions omui has no icon for.
-fn glyph_button(glyph: &str, tooltip: &'static str) -> gtk::Button {
-    // The glyph is a child, not the button's label, which GTK would make its name.
-    let button = gtk::Button::builder()
-        .child(&gtk::Label::builder().label(glyph).css_classes(["glyph"]).build())
-        .css_classes(["header-action", "glyph"])
-        .build();
-    tooltip_of(&button, tooltip);
-    button
 }
 
 fn tip_button(icon: &str, tooltip: &'static str) -> gtk::Button {
@@ -1703,11 +1689,11 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
     back_to_list.set_visible(false);
     reader_header.pack_start(&back_to_list);
     let actions = Actions {
-        reply: glyph_button("\u{f112}", "Reply (r)"),
-        reply_all: glyph_button("\u{f122}", "Reply All (a)"),
-        forward: glyph_button("\u{f064}", "Forward (f)"),
-        archive: glyph_button("\u{f187}", "Archive (e)"),
-        inbox: glyph_button("\u{f01c}", "Move to Inbox (i)"),
+        reply: tip_button(icons::name::REPLY, "Reply (r)"),
+        reply_all: tip_button(icons::name::REPLY_ALL, "Reply All (a)"),
+        forward: tip_button(icons::name::MAIL_FORWARD, "Forward (f)"),
+        archive: tip_button(icons::name::ARCHIVE, "Archive (e)"),
+        inbox: tip_button(icons::name::INBOX, "Move to Inbox (i)"),
         delete: tip_button(icons::name::DELETE, "Delete (#)"),
         unread: tip_button(icons::name::MAIL, "Mark as Unread or Read (u)"),
         images: tip_button(icons::name::IMAGE, "Load Remote Images (L)"),
@@ -1969,15 +1955,11 @@ pub fn shortcuts(window: &impl IsA<gtk::Window>, typed_into: bool) {
     .install(window, typed_into);
 }
 
-/// Over omui's stylesheet: the conversations' rows, the glyphs omui has no icon for, the composer's files. Colours
-/// are omui's @om_* tokens and corners its --om-radius, so every rule follows the Omarchy theme.
+/// Over omui's stylesheet: the mailboxes' icons, the conversations' rows, the composer's files. Colours are omui's
+/// @om_* tokens and corners its --om-radius, so every rule follows the Omarchy theme.
 pub const CSS: &str = "\
-.glyph { font-family: \"JetBrainsMono Nerd Font\", \"Symbols Nerd Font\", monospace; }
-label.glyph { min-width: 16px; margin-right: 10px; }
-label.glyph:dir(rtl) { margin-right: 0; margin-left: 10px; }
-button.glyph { font-size: 1.1em; }
-.sidebar-row .glyph { color: @om_dim_text; }
-.sidebar-row:selected .glyph { color: @om_accent; }
+.sidebar-row .mailbox-icon { color: @om_dim_text; }
+.sidebar-row:selected .mailbox-icon { color: @om_accent; }
 .keys-hint { padding: 6px 16px 10px; }
 .mail-search { margin: 6px 12px 6px; }
 .threadlist > row {

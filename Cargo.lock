@@ -1672,8 +1672,8 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
 name = "omui"
-version = "0.6.3"
-source = "git+https://github.com/ferdousbhai/omui?rev=54aaf9cde3ef1d77dc2e959d1c3c09acdb77fd37#54aaf9cde3ef1d77dc2e959d1c3c09acdb77fd37"
+version = "0.7.1"
+source = "git+https://github.com/ferdousbhai/omui?rev=b9aef53c9ae26f8fe44e30f346a55b1f4aef9e84#b9aef53c9ae26f8fe44e30f346a55b1f4aef9e84"
 dependencies = [
  "gdk4-wayland",
  "glib-build-tools",

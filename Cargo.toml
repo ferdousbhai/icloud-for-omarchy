@@ -31,9 +31,9 @@ icloud-session = { path = "session" }
 # app/ui/ (their windows). Internal.
 icloud-app = { path = "app" }
 icloud-app-ui = { path = "app/ui" }
-# The look, the Omarchy theme, the icons and the widgets of the windows
-# (Photos, Find My and Reminders). None of them loads libadwaita.
-omui = { git = "https://github.com/ferdousbhai/omui", rev = "54aaf9cde3ef1d77dc2e959d1c3c09acdb77fd37" } # v0.6.3
+# The look, the Omarchy theme, the icons and the widgets of the windows, and
+# the runner of their QA scripts (bin/qa). None of them loads libadwaita.
+omui = { git = "https://github.com/ferdousbhai/omui", rev = "b9aef53c9ae26f8fe44e30f346a55b1f4aef9e84" } # v0.7.1
 async-channel = "2"
 base64 = "0.23"
 clap = { version = "4", features = ["derive"] }

@@ -98,7 +98,6 @@ mod tests {
         // The window's buttons are given their tooltips in English, translated as they are bound.
         icloud_app_ui::catalog_check(env!("CARGO_MANIFEST_DIR"))
             .function("tip_button", 1, false)
-            .function("glyph_button", 1, false)
             .assert_ok();
     }
 
