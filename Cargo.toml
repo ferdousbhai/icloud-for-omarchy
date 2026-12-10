@@ -48,15 +48,15 @@ libc = "0.2"
 # The system SQLite (the sqlite package), linked through pkg-config.
 rusqlite = "0.43"
 rustix = "1"
-# The TLS of every request (ureq's) and of the apps' push channel: rustls on ring.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# The TLS of every request (ureq's) and of the apps' push channel: rustls on aws-lc-rs.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
 tiny_http = "0.12"
-# On rustls with the provider icloud-session hands it (`tls`) and Mozilla's roots.
-ureq = { version = "3.6", default-features = false, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
+# On rustls (aws-lc-rs, ureq 3.6's default) with Mozilla's roots and gzip.
+ureq = { version = "3.6", default-features = false, features = ["gzip", "rustls"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }

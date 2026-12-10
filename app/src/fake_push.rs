@@ -10,8 +10,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
 use base64::Engine;
-use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
 use tungstenite::Message;
 use tungstenite::protocol::{Role, WebSocket};
 
@@ -145,8 +145,8 @@ fn verifies(public_key: &[u8], nonce: &[u8], signature: &[u8]) -> bool {
 
 fn socket(mut stream: TcpStream, hex: &str, headers: &HashMap<String, String>, state: &Mutex<State>) {
     let key = headers.get("sec-websocket-key").cloned().unwrap_or_default();
-    let accept = base64::engine::general_purpose::STANDARD.encode(ring::digest::digest(
-        &ring::digest::SHA1_FOR_LEGACY_USE_ONLY,
+    let accept = base64::engine::general_purpose::STANDARD.encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY,
         format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
     ));
     let _ = write!(

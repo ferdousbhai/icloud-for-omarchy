@@ -4,8 +4,8 @@
 //! `BatchRegisterReq` of the push registry, and the functions that sign) and checked against Apple on
 //! 2026-12-06, when a connection, its token, the JWT and a registration were accepted as written here.
 
-use ring::rand::{SecureRandom, SystemRandom};
-use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 
 // ---------- protocol buffers ----------
 
@@ -115,12 +115,12 @@ pub struct Signed {
 
 impl Key {
     pub fn new() -> Result<Key, String> {
-        let rng = SystemRandom::new();
-        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
-            .map_err(|_| "could not make a key".to_string())?;
-        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-            .map_err(|_| "could not read the key made".to_string())?;
-        Ok(Key { pair, rng })
+        let pair =
+            EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).map_err(|_| "could not make a key".to_string())?;
+        Ok(Key {
+            pair,
+            rng: SystemRandom::new(),
+        })
     }
 
     /// A nonce for `purpose` at `ms` (Unix milliseconds), signed. The nonce is a version byte (0, or 1 with a
@@ -336,7 +336,7 @@ pub fn registered(body: &[u8]) -> Option<(u64, Option<u64>)> {
 
 /// SHA-1 of a topic's name: how a push names its topic.
 pub fn topic_hash(name: &str) -> Vec<u8> {
-    ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, name.as_bytes())
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, name.as_bytes())
         .as_ref()
         .to_vec()
 }
@@ -344,7 +344,7 @@ pub fn topic_hash(name: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
+    use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
 
     #[test]
     fn a_signature_verifies_and_the_nonces_are_laid_out_as_icloud_com_lays_them() {

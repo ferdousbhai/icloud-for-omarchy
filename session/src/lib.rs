@@ -1282,11 +1282,10 @@ pub fn is_offline(e: &ureq::Error) -> bool {
     }
 }
 
-/// rustls on ring, with Mozilla's roots: the TLS of every request here, of the daemon's to Apple (`apple.rs`) and of
-/// the apps' push channel. rustls 0.23.48 deprecates its ring provider, which has no post-quantum key exchange.
-#[allow(deprecated)]
+/// rustls on aws-lc-rs, with Mozilla's roots: the TLS of every request here, of the daemon's to Apple (`apple.rs`) and
+/// of the apps' push channel.
 pub fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
 }
 
 /// ureq's TLS on [`tls_provider`].
