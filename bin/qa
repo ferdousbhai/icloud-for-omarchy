@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Drives the windows through their QA scripts, each app's dev/qa/*.jsonl: omui's scripted QA (feature `qa`, its
-# protocol in omui's README), on a broadway display of the run's own, with a private HOME and XDG directories, no
-# session bus, and the app's stand-in data: the repository's fake iCloud for Photos, Find My, Reminders, Mail, Contacts and Calendar, a
-# seeded scratch vault and the stub engine for Notes. No window opens anywhere visible, and nothing of the desktop
-# or the account it is run from is read. bin/check runs it; it builds nothing itself:
+# protocol in omui's README), each script run by omui's own dev/qa.sh, the one beside the omui Cargo.lock pins (a
+# broadway display of the run's own, a private HOME and XDG directories, no session bus), on the app's stand-in data:
+# the repository's fake iCloud for Photos, Find My, Reminders, Mail, Contacts and Calendar, a seeded scratch vault and
+# the stub engine for Notes. No window opens anywhere visible, and nothing of the desktop or the account it is run
+# from is read. bin/check runs it; it builds nothing itself:
 #
 #   cargo build -p icloud-notes -p icloud-notes-sync -p icloud-photos -p icloud-findmy -p icloud-reminders \
 #     -p icloud-mail -p icloud-contacts -p icloud-calendar --bins --examples \
@@ -18,7 +19,8 @@
 # target/qa/<app>/, the app's working directory. A script <name>.args beside it holds the arguments the window's
 # binary is started with, one a line (`open` and an item's id: what `icloud-<app> open ID` hands it).
 # Several apps (or scripts) named, or none, run side by side (one for every two processors), each in a run of its own
-# on a display of its own; what each printed follows in the order they were named.
+# on a display of its own (omui's runner picks one nothing else holds); what each printed follows in the order they
+# were named.
 #   QA_TIMEOUT=120   seconds before one script's run is stopped
 #   QA_VERBOSE=1     the commands and answers, and the app's output, of a script that passed too
 #
@@ -31,11 +33,19 @@ target=$(realpath -m -- "${CARGO_TARGET_DIR:-target}")
 apps=("$@")
 (( ${#apps[@]} )) || apps=(notes photos findmy reminders mail contacts calendar)
 command -v gtk4-broadwayd >/dev/null || { echo "qa: gtk4-broadwayd (gtk4) is required" >&2; exit 1; }
+# omui's runner, found once and handed to the runs side by side: the host's packages alone, which the build fetched.
+if [[ -z ${ICLOUD_QA_OMUI:-} ]]; then
+  cargo=${CARGO:-$(command -v cargo || echo "$HOME/.cargo/bin/cargo")}
+  omui=$("$cargo" metadata --manifest-path "$repo/Cargo.toml" --locked --format-version 1 \
+      --filter-platform "$("$cargo" -vV | sed -n 's/^host: //p')" |
+    python3 -I -c 'import json, sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "omui"))')
+  export ICLOUD_QA_OMUI=${omui%/*}/dev/qa.sh
+fi
+[[ -x $ICLOUD_QA_OMUI ]] || { echo "qa: omui's dev/qa.sh is not at $ICLOUD_QA_OMUI" >&2; exit 1; }
 
 root=""
-broadway_pid=""
 fake_pid=""
-app_pid=""
+qa_pid=""
 runs=()
 stop() { # stop PID...: only the processes this script started
   local pid
@@ -49,7 +59,7 @@ stop() { # stop PID...: only the processes this script started
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
-  stop "${runs[@]}" "$app_pid" "$fake_pid" "$broadway_pid"
+  stop "${runs[@]}" "$qa_pid" "$fake_pid"
   [[ -z $root || $root != /tmp/icloud-qa.* ]] || rm -rf -- "$root"
   exit "$status"
 }
@@ -110,7 +120,8 @@ start_stand_in() {
   esac
 }
 
-# One script: a fresh scratch home, display and stand-in, the app driven to its end, and all of it stopped again.
+# One script: a fresh scratch root and stand-in, the app driven to its end by omui's runner on a display of its own,
+# and all of it stopped again.
 # WebKit, which draws Mail's messages, runs its web process in a bubblewrap sandbox, and aborts where user namespaces
 # are not handed out (a container, as CI's). The scripts show only the stand-in's own mail, so there they run it
 # without that sandbox; the app itself never does.
@@ -118,35 +129,22 @@ webkit=()
 bwrap --unshare-user --ro-bind / / true 2>/dev/null || webkit=(WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1)
 
 run() {
-  local app=$1 script=$2 display port status=0 args=()
+  local app=$1 script=$2 status=0 args=()
   [[ ! -f ${script%.jsonl}.args ]] || mapfile -t args < "${script%.jsonl}.args"
+  # The root omui's runner makes the app's home and XDG directories in (OMUI_QA_ROOT): the stand-in's files are put
+  # in it first, and what the app left is read from it once it ends.
   root=$(mktemp -d /tmp/icloud-qa.XXXXXX)
-  mkdir -p "$root"/{home,config,state,data,cache,runtime}
-  chmod 700 "$root/runtime"
-  # A display number and input port of this run's own (QA_DISPLAY: the one the run that started this one gave it);
-  # broadwayd listens on 127.0.0.1 alone, where the app sends the script's key presses as broadway's web page would.
-  display=${QA_DISPLAY:-$(( 100 + ($$ + RANDOM) % 800 ))}
-  port=$(( 8080 + display ))
-  XDG_RUNTIME_DIR=$root/runtime gtk4-broadwayd --address 127.0.0.1 --port "$port" ":$display" \
-    > "$root/broadwayd.log" 2>&1 &
-  broadway_pid=$!
-  for _ in {1..100}; do
-    [[ -S $root/runtime/broadway$((display + 1)).socket ]] && break
-    kill -0 "$broadway_pid" 2>/dev/null || { cat "$root/broadwayd.log" >&2; return 1; }
-    sleep 0.05
-  done
   start_stand_in "$app" || return 1
   local shots=$target/qa/$app
   mkdir -p "$shots"
-  # In the background and waited for, so that a signal runs the trap; `timeout` stops the app with it.
-  (cd "$shots" && exec env -u WAYLAND_DISPLAY -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u GTK_THEME \
-    HOME="$root/home" XDG_CONFIG_HOME="$root/config" XDG_STATE_HOME="$root/state" XDG_DATA_HOME="$root/data" \
-    XDG_CACHE_HOME="$root/cache" XDG_RUNTIME_DIR="$root/runtime" LC_ALL=C.UTF-8 TZ=UTC "${stand_in[@]}" "${webkit[@]}" \
-    GDK_BACKEND=broadway BROADWAY_DISPLAY=":$display" OMUI_QA=1 OMUI_QA_INPUT="127.0.0.1:$port" OMUI_QA_FD=3 \
-    timeout "${QA_TIMEOUT:-120}" "$target/debug/icloud-$app-app" "${args[@]}" < "$script" 3> "$root/answers" > "$root/app.log" 2>&1) &
-  app_pid=$!
-  wait "$app_pid" || status=$?
-  app_pid=""
+  # In the background and waited for, so that a signal runs the trap; omui's runner stops the app and its display.
+  # It prints each command beside its answer, and the app's output: kept, and shown below when the run failed.
+  env -C "$shots" LC_ALL=C.UTF-8 TZ=UTC "${stand_in[@]}" "${webkit[@]}" OMUI_QA_ROOT="$root" \
+    OMUI_QA_TIMEOUT="${QA_TIMEOUT:-120}" "$ICLOUD_QA_OMUI" "$target/debug/icloud-$app-app" "$script" "${args[@]}" \
+    > "$root/app.log" 2>&1 &
+  qa_pid=$!
+  wait "$qa_pid" || status=$?
+  qa_pid=""
   # What the app left once it ended, for a script that ends it as a person would (`close`, then a command that
   # never answers): <script>.after, run with the scratch root and the fake's log, must pass too.
   if (( status == 0 )) && [[ -f ${script%.jsonl}.after ]]; then
@@ -154,11 +152,7 @@ run() {
     (( status == 0 )) || echo "qa: $app/${script##*/}: its .after check failed" >&2
   fi
   if (( status != 0 || ${QA_VERBOSE:-0} )); then
-    # Each command beside its answer; the failure that ended the run comes last.
-    grep -Ev '^[[:space:]]*(#|$)' "$script" | awk -v answers="$root/answers" '
-      { if ((getline answer < answers) > 0) { print "> " $0; print "< " answer } else { print "> " $0 " (not run)" } }
-      END { while ((getline answer < answers) > 0) print "< " answer }' >&2
-    echo "--- the app's output:" >&2
+    # The app's output, then each command beside its answer; the failure that ended the run comes last.
     cat "$root/app.log" >&2
     [[ ! -s $root/broadwayd.log ]] || { echo "--- the display's:" >&2; cat "$root/broadwayd.log" >&2; }
   fi
@@ -167,26 +161,24 @@ run() {
   else
     echo "qa: $app/${script##*/}: failed with status $status" >&2
   fi
-  stop "$fake_pid" "$broadway_pid"
-  fake_pid="" broadway_pid=""
+  stop "$fake_pid"
+  fake_pid=""
   rm -rf -- "$root"
   root=""
   return "$status"
 }
 
 failed=0
-# More than one: a run of this script for each, side by side. They share nothing but the display numbers, which are
-# handed out here, one apart: two picked by chance could be the same, and one app's key presses reach the other's.
-# A run is an app and its display, so as many at once as there are pairs of processors: a window kept waiting for
-# one answers late, and a script's next key then finds it not ready.
+# More than one: a run of this script for each, side by side, sharing nothing. A run is an app and its display, so
+# as many at once as there are pairs of processors: a window kept waiting for one answers late, and a script's next
+# key then finds it not ready.
 if (( ${#apps[@]} > 1 )); then
   root=$(mktemp -d /tmp/icloud-qa.XXXXXX)
-  first=$(( 100 + ($$ + RANDOM) % 800 ))
   beside=$(( $(nproc) / 2 ))
   (( beside )) || beside=1
   for i in "${!apps[@]}"; do
     while (( $(jobs -rp | wc -l) >= beside )); do wait -n || true; done
-    QA_DISPLAY=$(( first + i )) "$repo/bin/qa" "${apps[i]}" > "$root/$i" 2>&1 &
+    "$repo/bin/qa" "${apps[i]}" > "$root/$i" 2>&1 &
     runs+=($!)
   done
   for i in "${!apps[@]}"; do

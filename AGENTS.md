@@ -184,7 +184,7 @@ Cargo workspace (`Cargo.toml`):
   for) Recall, then the one iCloud sign-in. No repository or signing logic of its own. Cloudmail, Cloud Calendar and
   Cloud Contacts are not part of it: Cloudmail has no iCloud Mail any more, and `icloud calendar` and `icloud
   contacts` replace the other two.
-- `bin/` — `build`, `check` (with `check-changed`, its `.rules` and `.cases`, and `test-check-changed`: what `--changed` runs), `qa` (the windows' QA scripts, headless), `check-shared-support` (vendored copies shared with sibling repos; this repo holds the canonical checker and its test, `tests/test_shared_support.py`; see `SHARED_SUPPORT.md`), `build-packages <arch>` (native Arch build), `arch-run` (disposable CI/verification chroot), `collect-packages`,
+- `bin/` — `build`, `check` (with `check-changed`, its `.rules` and `.cases`, and `test-check-changed`: what `--changed` runs), `qa` (the windows' QA scripts, headless, each run by the dev/qa.sh of the omui `Cargo.lock` pins, with the app's stand-in), `check-shared-support` (vendored copies shared with sibling repos; this repo holds the canonical checker and its test, `tests/test_shared_support.py`; see `SHARED_SUPPORT.md`), `build-packages <arch>` (native Arch build), `arch-run` (disposable CI/verification chroot), `collect-packages`,
   `make-installers`, `release`, `verify-release`, `dev-install`/`dev-uninstall` (puts a release
   sessiond in `~/.local/bin` with a user D-Bus activation file).
 - `manifest.json`, `plugin/` — the bar widget, an Omarchy shell plugin (Quickshell QML) installed from this
