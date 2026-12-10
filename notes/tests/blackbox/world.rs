@@ -6,7 +6,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -619,8 +619,11 @@ impl Cmd<'_> {
         });
         let started = Instant::now();
         let mut child = command.spawn().expect("the binary starts");
-        if let Some(text) = self.stdin {
-            child.stdin.take().unwrap().write_all(&text).unwrap();
+        if let Some(text) = self.stdin
+            && let Err(err) = child.stdin.take().unwrap().write_all(&text)
+            && err.kind() != ErrorKind::BrokenPipe
+        {
+            panic!("writing stdin to child failed: {err}");
         }
         let drain = |mut pipe: Box<dyn Read + Send>| {
             thread::spawn(move || {
