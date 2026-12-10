@@ -65,10 +65,14 @@ zbus = { version = "6", default-features = false, features = ["default-rt", "pro
 lto = "thin"
 strip = true
 
-# Debug builds are what the tests run. Dependencies are optimised there, as
-# the tests spend their time in them (gzip, JSON, the Markdown parser), and
-# carry no debug info, which was most of every test binary's link. A crate
-# of this workspace builds as before.
+# Debug builds are what the tests run. Line tables keep full file:line panic
+# backtraces while cutting debug info size and link time substantially.
+# Dependencies are optimised there, as the tests spend their time in them
+# (gzip, JSON, the Markdown parser), and carry no debug info, which was most
+# of every test binary's link.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
 debug = false

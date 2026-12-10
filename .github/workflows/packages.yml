@@ -39,14 +39,14 @@ jobs:
           key: cargo-downloads-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             cargo-downloads-${{ matrix.arch }}-
-      # Compiled dependencies, so a release rebuilds only this repository's crates. Cargo
-      # recompiles whatever a newer rustc or a changed Cargo.lock invalidates; a stale cache only
-      # costs time. Each run saves under its own key; the newest restores.
-      - name: Cache compiled crates
-        uses: actions/cache@v6
+      # Compiled dependencies, so a release rebuilds only this repository's crates. Keyed on Cargo.lock alone
+      # (not github.run_id) and trimmed of workspace outputs before saving so releases do not evict check.yml's cache.
+      - name: Restore compiled crates
+        uses: actions/cache/restore@v6
+        id: target-cache
         with:
           path: dist/target-${{ matrix.arch }}
-          key: cargo-target-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          key: cargo-target-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             cargo-target-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}-
             cargo-target-${{ matrix.arch }}-
@@ -56,6 +56,21 @@ jobs:
           sudo apt-get install -y arch-install-scripts zstd
       - name: Build and test packages
         run: sudo bin/arch-run bin/build-packages '${{ matrix.arch }}' /output
+      - name: Trim workspace outputs before saving cache
+        if: steps.target-cache.outputs.cache-hit != 'true'
+        run: |
+          t="dist/target-${{ matrix.arch }}"
+          sudo rm -rf "$t/debug/incremental" "$t/release/incremental" "$t/debug/examples" "$t/qa" \
+            "$t"/debug/icloud* "$t"/release/icloud* \
+            "$t"/debug/.fingerprint/icloud* "$t"/release/.fingerprint/icloud* \
+            "$t"/debug/deps/*icloud* "$t"/release/deps/*icloud*
+          sudo find "$t/debug/deps" -maxdepth 1 -type f -executable ! -name '*.so' -delete 2>/dev/null || true
+      - name: Save compiled crates
+        uses: actions/cache/save@v6
+        if: steps.target-cache.outputs.cache-hit != 'true'
+        with:
+          path: dist/target-${{ matrix.arch }}
+          key: ${{ steps.target-cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v7
         with:
           name: icloud-${{ matrix.arch }}

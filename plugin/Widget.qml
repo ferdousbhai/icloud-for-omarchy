@@ -55,7 +55,7 @@ BarWidget {
   // A round of thumbnails is fetched no sooner than this many seconds after the last one.
   readonly property int thumbsEvery: 600
   // How long the line under the reminders says what a box did, with its Undo, in milliseconds.
-  readonly property int receiptFor: 6000
+  property int receiptFor: 6000
   // The most a status command may print, or a status file hold, and still be read.
   readonly property int answerLength: 65536
   // What `head` passes on of an answer or a file: one byte past the most read, so that one too long is still

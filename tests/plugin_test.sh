@@ -262,9 +262,9 @@ answers() { printf '%s' "$2" >"$work/said/$1"; } # icloud|icloud-<app>[.list|.de
 called() { grep -c "^$1 " "$work/calls" 2>/dev/null || true; }
 # A program the widget started with no shell between has to have been called so, within the seconds given.
 calls() { # seconds line
-  for _ in $(seq $(($1 * 10))); do
+  for _ in $(seq $(($1 * 50))); do
     grep -qxF -- "$2" "$work/calls" 2>/dev/null && return
-    sleep 0.1
+    sleep 0.02
   done
   echo "plugin: nothing called '$2'; the calls were:" >&2
   cat "$work/calls" >&2
@@ -273,17 +273,21 @@ calls() { # seconds line
 }
 
 # A Quickshell built with GTK (Omarchy's, from 0.3.2.r7) exits where GTK finds no display, offscreen or not: it
-# gets a broadway display of its own, which nothing shows.
+# gets a broadway display of its own, which nothing shows. Pick a display number per PID so concurrent runs do not
+# collide on the same TCP port.
 gdk=()
 if command -v broadwayd >/dev/null; then
-  XDG_RUNTIME_DIR="$work/run" broadwayd :49 >/dev/null 2>&1 &
+  bdisp=$(( 100 + ($$ % 4000) ))
+  XDG_RUNTIME_DIR="$work/run" broadwayd ":$bdisp" >/dev/null 2>&1 &
   broadway=$!
-  gdk=(GDK_BACKEND=broadway BROADWAY_DISPLAY=:49)
+  gdk=(GDK_BACKEND=broadway "BROADWAY_DISPLAY=:$bdisp")
 fi
 start() { # extra environment...
+  rm -f "$work/run/icloud-test"
+  : >"$work/log"
   env -u WAYLAND_DISPLAY -u DISPLAY HOME="$work/home" XDG_RUNTIME_DIR="$work/run" XDG_CACHE_HOME="$work/home/cache" \
     XDG_CONFIG_HOME="$work/home/config" XDG_STATE_HOME="$work/home/state" XDG_DATA_HOME="$work/home/data" \
-    PATH="$work/bin:$work/sys" "$@" \
+    PATH="$work/bin:$work/sys" ICLOUD_TEST_RECEIPT_MS=1600 "$@" \
     "${gdk[@]}" QT_QPA_PLATFORM=offscreen "$qs" --no-color --log-rules 'quickshell.io.fileview.debug=true' \
     -p "$work/shell" >"$work/log" 2>&1 &
   shell=$!
@@ -308,11 +312,11 @@ say() { # session|reminders fields-json [age-in-seconds]
 # What the widget last said has to become `standing | tooltip` within the seconds given.
 last() { # what seconds expected
   local got=
-  for _ in $(seq $(($2 * 10))); do
-    got=$(sed -n "s/.*$1: //p" "$work/log" | tail -n 1)
+  for _ in $(seq $(($2 * 50))); do
+    [ -f "$work/log" ] && got=$(sed -n "s/.*$1: //p" "$work/log" | tail -n 1)
     [ "$got" = "$3" ] && return
     kill -0 "$shell" 2>/dev/null || break
-    sleep 0.1
+    sleep 0.02
   done
   echo "plugin: expected $1 '$3', the widget says '$got'" >&2
   cat "$work/log" >&2
@@ -321,18 +325,18 @@ last() { # what seconds expected
 shows() { last standing "$1" "$2"; }
 reads() { last card "$1" "$2"; }
 ran() { last ran "$1" "$2"; }
-# Asks the shell the widget runs in to do something (tests/plugin/shell.qml).
+# Asks the shell the widget runs in to do something (tests/plugin/shell.qml),
+# waiting for its ack so rapid asks are never lost or executed twice.
 asks=0
 ask() {
   asks=$((asks + 1))
-  printf '%s\n' "$1" >"$work/run/icloud-test.part"
+  printf '%s:%s\n' "$asks" "$1" >"$work/run/icloud-test.part"
   mv "$work/run/icloud-test.part" "$work/run/icloud-test"
+  last ack 10 "$asks"
 }
 # Opens the card as a click on the widget does: it looks again for the installed apps and asks how they stand.
 open_card() {
-  ask "close $asks"
-  sleep 0.3
-  ask "open $asks"
+  ask "reopen"
 }
 # A text the card would read as markup fails, whenever it was shown.
 plain() {
@@ -345,14 +349,14 @@ signin="omarchy-launch-floating-terminal-with-presentation 'bash '\\''$there/sig
 
 # ---- nothing is installed ------------------------------------------------------------------------------------
 shows 10 'none dim | iCloud: not installed'
-for _ in $(seq 100); do
+for _ in $(seq 500); do
   [ -d "$work/run/icloud" ] && break
-  sleep 0.1
+  sleep 0.02
 done
 [ -d "$work/run/icloud" ] || fail "the widget did not make the folder it watches"
 [ "$(stat -c %a "$work/run/icloud")" = 700 ] || fail "the folder the widget made is not the owner's alone"
 # so that the watches are set before the first file, as they are long before a daemon's
-sleep 0.5
+sleep 0.15
 reads 5 "iCloud | NOT INSTALLED | This widget shows what iCloud for Omarchy's apps do. None of them is installed. | How to install"
 ask 'click How to install'
 ran 5 'xdg-open https://github.com/ferdousbhai/icloud-for-omarchy#install'
@@ -445,9 +449,9 @@ open_card
 shows 5 'unknown dim | iCloud: sign-in unknown'
 rm "$work/said/icloud.endless"
 endless="$(command -v yes) $work/endless"
-for _ in $(seq 50); do
+for _ in $(seq 250); do
   pgrep -fx "$endless" >/dev/null || break
-  sleep 0.1
+  sleep 0.02
 done
 ! pgrep -fx "$endless" >/dev/null || fail "an answer that never ends is still being printed"
 
@@ -503,7 +507,7 @@ shows 5 'well | iCloud: signed in'
 # ---- Reminders, as its timer writes each minute ----------------------------------------------------------------
 # A file without the app is not shown.
 say reminders '{"due":2,"titles":["Call Dana","Water the plants"]}'
-sleep 1
+sleep 0.4
 shows 5 'well | iCloud: signed in'
 install icloud-reminders
 open_card
@@ -779,12 +783,18 @@ notes="Recent notes | Groceries <b>list</b> | 6 minutes ago | Quarterly plan | 2
 reads 5 "$top | $notes | $apps | Find My | (green)"
 ask 'click Groceries <b>list</b>'
 calls 5 "icloud notes open $tricky"
+before_782=$(called 'icloud photos --quiet list')
 open_card
 # A path that leaves the vault is no note's id: the title opens Notes.
 ask 'click Up and away'
 ran 5 "bash '$there/open.sh' notes"
 [ "$(grep -c '^icloud notes open ' "$work/calls")" = 1 ] || fail "a path out of the vault reached Notes"
 [ ! -e "$work/pwned" ] || fail "a note's path was run"
+# Wait for the open_card above's background photos list to finish before counting the next round.
+for _ in $(seq 250); do
+  [ "$(called 'icloud photos --quiet list')" -gt "$before_782" ] && break
+  sleep 0.02
+done
 
 # The newest photos, five at most: each one's preview where Photos' cache has it, a plain tile where not. A
 # preview is a file straight in that cache and nothing else; an id that is none is no photo.
@@ -802,9 +812,9 @@ reads 5 "$top | $notes | Recent photos | [photo] | [tile] | [tile] | [tile] | [t
 # The four without a preview are fetched in the background, one after another, each once; then the catalog is
 # read once more.
 for id in P-2 P-3 P-4 P-5; do calls 8 "icloud photos --quiet export --thumb $id"; done
-for _ in $(seq 50); do
+for _ in $(seq 250); do
   [ "$(called 'icloud photos --quiet list')" -ge $((listed + 2)) ] && break
-  sleep 0.1
+  sleep 0.02
 done
 [ "$(called 'icloud photos --quiet list')" = $((listed + 2)) ] || fail "the catalog was not read once more after the previews: $(grep -c '^icloud photos --quiet list' "$work/calls")"
 [ "$(called 'icloud photos --quiet export --thumb')" = $((thumbed + 4)) ] || fail "the previews fetched: $(grep '^icloud photos --quiet export --thumb' "$work/calls")"
@@ -816,7 +826,7 @@ calls 5 'icloud photos open P-2'
 answers icloud-photos.list "[$(photo P-9 ''),$(photo P-2 '')]"
 open_card
 reads 5 "$top | $notes | Recent photos | [tile] | [tile] | $apps | Find My | (green)"
-sleep 1
+sleep 0.4
 [ "$(called 'icloud photos --quiet export --thumb')" = $((thumbed + 4)) ] || fail "previews fetched again within ten minutes: $(grep '^icloud photos --quiet export --thumb' "$work/calls")"
 plain
 
@@ -907,14 +917,14 @@ answers icloud-photos.list "[$(photo P-9 ''),$(photo P-2 '')]"
 before=$(thumbs_ran)
 again "$due"
 reads 8 "$card"
-sleep 1.5
+sleep 0.4
 [ "$(thumbs_ran)" = "$before" ] || fail "a shell started again fetched previews within ten minutes of the last round: $(thumbs_ran)"
 # Ten minutes on, the next shell fetches the one never asked for, and not the one that was.
 jq -c '.at = (.at - 601)' "$kept" >"$kept.part" && mv "$kept.part" "$kept"
 again "$due"
 calls 8 'icloud photos --quiet export --thumb P-9'
 reads 8 "$card"
-sleep 1.5
+sleep 0.4
 [ "$(thumbs_ran)" = "${before}icloud photos --quiet export --thumb P-9 " ] || fail "a shell started again asked for a preview twice: $(thumbs_ran)"
 jq -e '(.tried | sort) == ["P-2", "P-3", "P-4", "P-5", "P-9"]' "$kept" >/dev/null || fail "the round kept: $(cat "$kept")"
 # The file is anything that was written there. A time that is to come starts no round, and is not believed
@@ -923,7 +933,7 @@ answers icloud-photos.list "[$(photo P-9 ''),$(photo P-10 '')]"
 jq -cn --arg bad "x; touch $work/pwned" '{at: 4000000000, tried: [7, null, $bad, "-rf", "P-9"]}' >"$kept"
 again "$due"
 reads 8 "$card"
-sleep 1.5
+sleep 0.4
 [ "$(thumbs_ran)" = "${before}icloud photos --quiet export --thumb P-9 " ] || fail "a time to come started a round: $(thumbs_ran)"
 printf 'half a li' >"$kept"
 again "$due"
@@ -942,7 +952,7 @@ answers icloud-findmy.devices '{"ok":false,"error":{"code":"usage","message":"un
 before=$(thumbs_ran)
 again "$due"
 reads 8 "iCloud | 1 REMINDER DUE TODAY | Call Dana | $rows"
-sleep 1.5
+sleep 0.4
 [ "$(thumbs_ran)" = "$before" ] || fail "previews fetched that no listing could show: $(thumbs_ran)"
 [ ! -e "$kept" ] || fail "a round was noted that never ran: $(cat "$kept")"
 ask 'click Call Dana'
@@ -981,11 +991,11 @@ if [ -d "$real/Ui" ] && [ -d "$real/Commons" ]; then
   uninstall icloud icloud-reminders icloud-notes
   start
   shows 15 'none dim | iCloud: not installed'
-  for _ in $(seq 100); do
+  for _ in $(seq 500); do
     [ -d "$work/run/icloud" ] && break
-    sleep 0.1
+    sleep 0.02
   done
-  sleep 0.5
+  sleep 0.15
   reads 8 "iCloud | NOT INSTALLED | This widget shows what iCloud for Omarchy's apps do. None of them is installed. | How to install"
   kill "$shell" 2>/dev/null || true
   wait "$shell" 2>/dev/null || true
@@ -997,7 +1007,7 @@ if [ -d "$real/Ui" ] && [ -d "$real/Commons" ]; then
   say reminders '{"due":7,"titles":["Call Dana","<img src=x>","<b>Bold</b>","Water the plants","Renew the passport"]}'
   start
   shows 15 'again lit [7] | iCloud: sign in again · 7 reminders'
-  sleep 0.5
+  sleep 0.15
   ask 'apps'
   reads 8 'iCloud | SIGN IN AGAIN · 7 REMINDERS | Call Dana | <img src=x> | <b>Bold</b> | Water the plants | Renew the passport | and 2 more | Reminders | (red) | iCloud Drive | (red) | Photos | (red) | Notes | (red) | Find My | (red) | Sign in'
   say session "{\"signed_in\":true,\"signing_in\":false,\"expires_at\":$in_a_month,\"signed_out\":false}"

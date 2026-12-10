@@ -100,10 +100,15 @@ fi
 
 # Notes' black-box suite (notes/tests/blackbox/) is one of icloud-notes' tests, and fails without a binary to drive:
 # whenever that crate is tested, `icloud` (whose `icloud notes` it drives), the window and the real engine behind the
-# stub one are built first and named.
+# stub one are built first and named. In a full run, build `--workspace --bins --tests` in one unified feature graph
+# so `cargo test --workspace` does not recompile the whole workspace with dev-dependency features immediately after.
 if selected notes; then
   step "icloud, Notes' window and its engine, for the black-box suite"
-  cargo build --locked -p icloud -p icloud-notes -p icloud-notes-sync --bins
+  if [[ $CHANGED_RUN == everything ]]; then
+    cargo build --locked --workspace --bins --tests
+  else
+    cargo build --locked -p icloud -p icloud-notes -p icloud-notes-sync --bins
+  fi
   ICLOUD_BIN="$(realpath -m "${CARGO_TARGET_DIR:-target}")/debug/icloud"
   export ICLOUD_BIN
 fi
@@ -125,37 +130,41 @@ fi
 # the PKGBUILD's check() leave out. After the black-box suite, whose binary is built without it. Notes' window runs
 # on the real engine behind the stub one, so its build is of both.
 apps=() build=() features=()
+if selected qa-mail; then apps+=(mail) build+=(-p icloud-mail) features+=(icloud-mail/qa); else skipped+=(qa-mail); fi
+if selected qa-photos; then apps+=(photos) build+=(-p icloud-photos) features+=(icloud-photos/qa); else skipped+=(qa-photos); fi
 if selected qa-notes; then
   apps+=(notes) build+=(-p icloud-notes -p icloud-notes-sync) features+=(icloud-notes/qa)
 else
   skipped+=(qa-notes)
 fi
-if selected qa-photos; then apps+=(photos) build+=(-p icloud-photos) features+=(icloud-photos/qa); else skipped+=(qa-photos); fi
-if selected qa-findmy; then apps+=(findmy) build+=(-p icloud-findmy) features+=(icloud-findmy/qa); else skipped+=(qa-findmy); fi
+if selected qa-contacts; then apps+=(contacts) build+=(-p icloud-contacts) features+=(icloud-contacts/qa); else skipped+=(qa-contacts); fi
+if selected qa-calendar; then apps+=(calendar) build+=(-p icloud-calendar) features+=(icloud-calendar/qa); else skipped+=(qa-calendar); fi
 if selected qa-reminders; then
   apps+=(reminders) build+=(-p icloud-reminders) features+=(icloud-reminders/qa)
 else
   skipped+=(qa-reminders)
 fi
-if selected qa-mail; then apps+=(mail) build+=(-p icloud-mail) features+=(icloud-mail/qa); else skipped+=(qa-mail); fi
-if selected qa-contacts; then apps+=(contacts) build+=(-p icloud-contacts) features+=(icloud-contacts/qa); else skipped+=(qa-contacts); fi
-if selected qa-calendar; then apps+=(calendar) build+=(-p icloud-calendar) features+=(icloud-calendar/qa); else skipped+=(qa-calendar); fi
+if selected qa-findmy; then apps+=(findmy) build+=(-p icloud-findmy) features+=(icloud-findmy/qa); else skipped+=(qa-findmy); fi
 if ((${#apps[@]})); then
   step "the windows' QA scripts (bin/qa ${apps[*]})"
   cargo build --locked "${build[@]}" --bins --examples --features "$(IFS=,; echo "${features[*]}")"
   bin/qa "${apps[@]}"
 fi
 
+# Run the independent script checks (installers, packaging, bar widget) side by side,
+# printing each one's output in order once it finishes.
+script_names=()
+script_cmds=()
 if selected installer; then
-  step "the installers (tests/install_test.sh)"
-  tests/install_test.sh
+  script_names+=("the installers (tests/install_test.sh)")
+  script_cmds+=("tests/install_test.sh")
 else
   skipped+=(installer)
 fi
 
 if selected packaging; then
-  step "packaging and release (tests/packaging_test.py)"
-  python3 tests/packaging_test.py
+  script_names+=("packaging and release (tests/packaging_test.py)")
+  script_cmds+=("python3 tests/packaging_test.py")
 else
   skipped+=(packaging)
 fi
@@ -163,15 +172,52 @@ fi
 # The bar widget (manifest.json, plugin/), in a Quickshell of its own on made-up status files. It needs quickshell,
 # which a machine that only builds the apps may lack: there it is said and left out, but never in CI.
 if selected plugin; then
-  step "the bar widget (tests/plugin_test.sh)"
   if command -v qs >/dev/null || command -v quickshell >/dev/null || [[ -n ${CI:-} ]]; then
-    tests/plugin_test.sh
+    script_names+=("the bar widget (tests/plugin_test.sh)")
+    script_cmds+=("tests/plugin_test.sh")
   else
+    step "the bar widget (tests/plugin_test.sh)"
     echo "not run: quickshell is not installed"
     skipped+=(plugin)
   fi
 else
   skipped+=(plugin)
+fi
+
+if ((${#script_cmds[@]} == 1)); then
+  step "${script_names[0]}"
+  # shellcheck disable=SC2086
+  ${script_cmds[0]}
+elif ((${#script_cmds[@]} > 1)); then
+  script_tmp=$(mktemp -d)
+  script_pids=()
+  cleanup_scripts() {
+    local p
+    for p in "${script_pids[@]}"; do
+      kill "$p" 2>/dev/null || true
+    done
+    rm -rf -- "$script_tmp"
+  }
+  trap cleanup_scripts EXIT INT TERM
+  for i in "${!script_cmds[@]}"; do
+    # shellcheck disable=SC2086
+    ${script_cmds[i]} >"$script_tmp/$i.log" 2>&1 &
+    script_pids+=($!)
+  done
+  script_failed=0
+  for i in "${!script_cmds[@]}"; do
+    step "${script_names[i]}"
+    if wait "${script_pids[i]}"; then
+      cat "$script_tmp/$i.log"
+    else
+      script_failed=1
+      cat "$script_tmp/$i.log" >&2
+    fi
+  done
+  script_pids=()
+  trap - EXIT INT TERM
+  rm -rf -- "$script_tmp"
+  ((script_failed == 0)) || exit 1
 fi
 
 if ((${#skipped[@]})); then

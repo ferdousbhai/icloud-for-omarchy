@@ -31,7 +31,7 @@ cd "$(dirname "$0")/.."
 repo=$PWD
 target=$(realpath -m -- "${CARGO_TARGET_DIR:-target}")
 apps=("$@")
-(( ${#apps[@]} )) || apps=(notes photos findmy reminders mail contacts calendar)
+(( ${#apps[@]} )) || apps=(mail photos notes contacts calendar reminders findmy)
 command -v gtk4-broadwayd >/dev/null || { echo "qa: gtk4-broadwayd (gtk4) is required" >&2; exit 1; }
 # omui's runner, found once and handed to the runs side by side: the host's packages alone, which the build fetched.
 if [[ -z ${ICLOUD_QA_OMUI:-} ]]; then
@@ -79,7 +79,7 @@ put() {
 fake() { # fake EXAMPLE ARGS... -- BANNER: a fake Apple server, which prints BANNER and its URL once it listens
   local example=$1 banner=${*: -1} url=""
   : > "$root/fake.log" # there to read before the server has opened it
-  "$target/debug/examples/$example" "${@:2:$#-3}" > "$root/fake.log" 2>&1 &
+  LC_ALL=C.UTF-8 TZ=UTC "$target/debug/examples/$example" "${@:2:$#-3}" > "$root/fake.log" 2>&1 &
   fake_pid=$!
   for _ in {1..100}; do
     url=$(sed -n "s/^$banner//p" "$root/fake.log")
@@ -126,7 +126,14 @@ start_stand_in() {
 # are not handed out (a container, as CI's). The scripts show only the stand-in's own mail, so there they run it
 # without that sandbox; the app itself never does.
 webkit=()
-bwrap --unshare-user --ro-bind / / true 2>/dev/null || webkit=(WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1)
+if [[ -z ${ICLOUD_QA_WEBKIT_NO_SANDBOX:-} ]]; then
+  if bwrap --unshare-user --ro-bind / / true 2>/dev/null; then
+    export ICLOUD_QA_WEBKIT_NO_SANDBOX=0
+  else
+    export ICLOUD_QA_WEBKIT_NO_SANDBOX=1
+  fi
+fi
+(( ICLOUD_QA_WEBKIT_NO_SANDBOX )) && webkit=(WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1)
 
 run() {
   local app=$1 script=$2 status=0 args=()
@@ -169,35 +176,42 @@ run() {
 }
 
 failed=0
-# More than one: a run of this script for each, side by side, sharing nothing. A run is an app and its display, so
-# as many at once as there are pairs of processors: a window kept waiting for one answers late, and a script's next
-# key then finds it not ready.
-if (( ${#apps[@]} > 1 )); then
+jobs_list=()
+for arg in "${apps[@]}"; do
+  if [[ -f $arg ]]; then
+    jobs_list+=("$arg")
+  else
+    [[ -x $target/debug/icloud-$arg-app ]] || { echo "qa: build first (see bin/qa's header)" >&2; exit 1; }
+    matched=("$repo/$arg"/dev/qa/*.jsonl)
+    for script in "${matched[@]}"; do
+      [[ -e $script ]] || { echo "qa: $arg has no dev/qa/*.jsonl" >&2; exit 1; }
+      jobs_list+=("${script#"$repo/"}")
+    done
+  fi
+done
+
+# More than one script: run each in a subprocess side by side, sharing nothing
+# (every script writes distinct shot names in target/qa/<app>/ and has its own
+# scratch root, fake server, and Broadway display).
+if (( ${#jobs_list[@]} > 1 )); then
   root=$(mktemp -d /tmp/icloud-qa.XXXXXX)
-  beside=$(( $(nproc) / 2 ))
-  (( beside )) || beside=1
-  for i in "${!apps[@]}"; do
+  beside=${QA_JOBS:-$(( $(nproc) / 2 ))}
+  (( beside >= 1 )) || beside=1
+  for i in "${!jobs_list[@]}"; do
     while (( $(jobs -rp | wc -l) >= beside )); do wait -n || true; done
-    "$repo/bin/qa" "${apps[i]}" > "$root/$i" 2>&1 &
+    "$repo/bin/qa" "${jobs_list[i]}" > "$root/$i" 2>&1 &
     runs+=($!)
   done
-  for i in "${!apps[@]}"; do
+  for i in "${!jobs_list[@]}"; do
     if wait "${runs[i]}"; then cat "$root/$i"; else failed=1; cat "$root/$i" >&2; fi
   done
   runs=()
   exit "$failed"
 fi
-for app in "${apps[@]}"; do
-  # An app's scripts, or one script named by its path (notes/dev/qa/lists.jsonl).
-  scripts=("$repo/$app"/dev/qa/*.jsonl)
-  if [[ -f $app ]]; then
-    scripts=("$(realpath -- "$app")")
-    app=${app%%/*}
-  fi
-  [[ -x $target/debug/icloud-$app-app ]] || { echo "qa: build first (see bin/qa's header)" >&2; exit 1; }
-  for script in "${scripts[@]}"; do
-    [[ -e $script ]] || { echo "qa: $app has no dev/qa/*.jsonl" >&2; exit 1; }
-    run "$app" "$script" || failed=1
-  done
-done
+
+script=$(realpath -- "${jobs_list[0]}")
+rel=${script#"$repo/"}
+app=${rel%%/*}
+[[ -x $target/debug/icloud-$app-app ]] || { echo "qa: build first (see bin/qa's header)" >&2; exit 1; }
+run "$app" "$script" || failed=1
 exit "$failed"

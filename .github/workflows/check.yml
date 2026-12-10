@@ -116,7 +116,7 @@ jobs:
         run: |
           useradd -m builder
           chown -R builder:builder .
-          as_builder=(runuser -u builder -- env CI=true HOME=/home/builder CARGO_HOME="$PWD/dist/cargo-check")
+          as_builder=(runuser -u builder -- env CI=true HOME=/home/builder CARGO_HOME="$PWD/dist/cargo-check" CARGO_INCREMENTAL=0)
           if [[ $CACHE_HIT != true ]]; then
             "${as_builder[@]}" cargo metadata --no-deps --format-version 1 --locked \
               | python3 -c 'import json, sys; print(*(p["name"] for p in json.load(sys.stdin)["packages"]), sep="\n")' \
@@ -143,6 +143,18 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           [[ $(tail -n 1 /tmp/check.log 2>/dev/null) != 'All checks passed.' ]] || echo "everything=true" >> "$GITHUB_OUTPUT"
+      # Strip workspace crates, test/example binaries, incremental artifacts and QA shots before saving
+      # so the cache keeps only compiled third-party dependencies (~300 MB instead of ~2.5 GB).
+      - name: Trim workspace build outputs before saving cache
+        if: steps.cache.outputs.cache-hit != 'true' && steps.said.outputs.everything == 'true' && github.ref_type != 'tag'
+        shell: bash
+        run: |
+          as_builder=(runuser -u builder -- env HOME=/home/builder CARGO_HOME="$PWD/dist/cargo-check")
+          "${as_builder[@]}" cargo metadata --no-deps --format-version 1 --locked \
+            | python3 -c 'import json, sys; print(*(p["name"] for p in json.load(sys.stdin)["packages"]), sep="\n")' \
+            | sed 's/^/-p\n/' | "${as_builder[@]}" xargs cargo clean --locked \
+            || true
+          rm -rf target/debug/incremental target/debug/examples target/qa
       # Saved by a run that built everything alone: one that skipped crates would save a cache without them, for
       # every later run to find and build them anew. And not for a tag, whose cache no other run may read.
       - name: Save Cargo's downloads and the compiled crates

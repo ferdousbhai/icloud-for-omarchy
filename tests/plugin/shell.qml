@@ -27,6 +27,7 @@ ShellRoot {
   Widget {
     id: widget
     bar: Quickshell.env("ICLOUD_TEST_BAR") === "1" ? bar : null
+    receiptFor: Quickshell.env("ICLOUD_TEST_RECEIPT_MS") !== "" ? Number(Quickshell.env("ICLOUD_TEST_RECEIPT_MS")) : 6000
     // its button, after what it watches and runs
     readonly property var button: {
       for (let i = 0; i < children.length; i++) if (children[i].tooltipText !== undefined) return children[i]
@@ -101,12 +102,13 @@ ShellRoot {
   onCardChanged: console.log("card: " + card)
   // Here, not in the widget, which has no timer that repeats.
   Timer {
-    interval: 100
+    interval: 20
     repeat: true
     running: true
     onTriggered: shell.card = shell.texts(widget.panel, []).join(" | ")
   }
 
+  property string lastSeq: ""
   FileView {
     id: asked
     path: Quickshell.env("XDG_RUNTIME_DIR") + "/icloud-test"
@@ -114,8 +116,15 @@ ShellRoot {
     printErrors: false
     onFileChanged: reload()
     onLoaded: {
-      var what = asked.text().trim()
-      if (what.indexOf("open") === 0) widget.popupOpen = true
+      var raw = asked.text().trim()
+      var sep = raw.indexOf(":")
+      if (sep < 0) return
+      var seq = raw.slice(0, sep)
+      if (seq === shell.lastSeq) return
+      shell.lastSeq = seq
+      var what = raw.slice(sep + 1)
+      if (what.indexOf("reopen") === 0) { widget.popupOpen = false; widget.popupOpen = true }
+      else if (what.indexOf("open") === 0) widget.popupOpen = true
       else if (what.indexOf("close") === 0) widget.popupOpen = false
       else if (what.indexOf("apps") === 0) widget.askApps()
       else if (what.indexOf("click ") === 0 && !shell.click(widget.panel, what.slice(6))) console.log("ran: nothing reads " + what.slice(6))
@@ -126,6 +135,7 @@ ShellRoot {
         if (photos[nth]) photos[nth].clicked(null)
         else console.log("ran: no photo " + what.slice(6))
       }
+      console.log("ack: " + seq)
     }
   }
 }
