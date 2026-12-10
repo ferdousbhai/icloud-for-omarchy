@@ -112,7 +112,7 @@ winding down, in the middle of a change (see [Files](#files)).
 ```toml
 [dependencies]
 # Not on crates.io yet: pin a suite tag (or a commit with `rev`).
-icloud-session = { git = "https://github.com/ferdousbhai/icloud-for-omarchy", tag = "v0.19.0" }
+icloud-session = { git = "https://github.com/ferdousbhai/icloud-for-omarchy", tag = "v0.20.0" }
 ```
 
 ```rust
@@ -622,7 +622,7 @@ The iCloud apps pull the package in as a dependency from the signed
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.18.0/install.sh &&
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.20.0/install.sh &&
   echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f" icloud'
 ```
 

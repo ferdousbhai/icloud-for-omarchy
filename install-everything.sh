@@ -34,7 +34,7 @@ product() {
 }
 # --- products ---
 product icloud 'iCloud for Omarchy' 'Apple Notes, Reminders, Calendar, Photos, Find My, Mail and Contacts as native apps and iCloud Drive as a synced folder, on one iCloud sign in' icloud \
-  https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.18.0/install.sh \
+  https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.20.0/install.sh \
   60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61 \
   ''
 product recall 'Recall' 'Search your documents, screenshots, photos, recordings and code by meaning, locally' recall \
