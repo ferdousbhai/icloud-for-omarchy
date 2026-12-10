@@ -110,8 +110,8 @@ orders from different code paths, which the engine used to reproduce.)
 The engine takes the lock icloud-notes holds (`src/cmd/lock.rs`): clone,
 pull, push, sync and restore take an exclusive flock on
 `$XDG_RUNTIME_DIR/icloud-notes-<FNV-1a 64 of the vault's canonical path>.lock`
-(beside the vault without a runtime directory), the path icloud-notes'
-`NotesBackend::lockPath()` computes too. Non-blocking: another run or a
+(beside the vault without a runtime directory), the path `icloud-notes`'
+`notes/src/lock.rs` (`lock_path_for`, via `Vault::lock_path`) computes too. Non-blocking: another run or a
 background sync is waited for (`--wait SECS`, 30 by default), the Notes
 window, which holds it while open, not at all; busy is `vault_busy`, exit 1.
 status, history, diff, push --dry-run and vault-info only read and take no
@@ -133,8 +133,8 @@ network error. A move the push refused because the note changed in iCloud
 since the last pull ("changed remotely since the last pull") is pushed
 after the pull, which merged that change into the moved file: the push
 runs again, and its entries take the refused move's place in the push
-half, so a note renamed here and edited elsewhere is settled in one sync
-(it took two up to 0.11.1). A second run that fails leaves the first
+half, so a note renamed here and edited elsewhere is settled in one sync.
+A second run that fails leaves the first
 run's entries in the half, with its error. A `push` by itself still
 refuses it. Its data holds both results plus vault-info's answer, a
 failed half's error included (no separate error object); the process exits
@@ -274,8 +274,7 @@ window closes, so a killed run is ordinary.
   is now, under the name a removed file in that directory had
   (`cmd::remove_left_files`). Left there, such a file would carry the id of
   a note tracked elsewhere: a copy, which push creates as a note of its
-  own (up to 0.11.1 a note edited on the phone after a pull cut short wrote
-  it came back as a second note with its older text). A file edited since,
+  own. A file edited since,
   frontmatter included, is left alone and the note written beside it; push
   then creates that file as a note of its own, so neither text is lost.
   A pull that ends well removes the base copies (and sent copies, below)
@@ -295,8 +294,7 @@ window closes, so a killed run is ordinary.
   iCloud doesn't have (or has in Recently Deleted) is pushed as a new
   note, except in a file a pull cut short wrote for a note deleted on
   another device since, untouched: that file is removed, as a remote
-  deletion removes a clean file (up to 0.11.1 the deleted note came back
-  as a new one), and so is every other untouched copy of it. A file edited since (`cmd::left_untouched`, above), or put back
+  deletion removes a clean file, and so is every other untouched copy of it. A file edited since (`cmd::left_untouched`, above), or put back
   from a backup after the note was deleted from here, is pushed as before.
   A pull removes such a file too, without asking iCloud, from a directory
   no folder has any more (the folder deleted or renamed, or the share
@@ -305,8 +303,8 @@ window closes, so a killed run is ordinary.
   next push to make a folder of in the account's own notes
   (`pull::remove_left_in_stale_dirs`). Such a file edited here since, in
   the directory of a share gone, is someone else's note with edits made
-  here, and is treated as a tracked one is when its share goes ("A note
-  that is gone from iCloud", below): kept, its id listed in `unshared`,
+  here, and is treated as a tracked one is when its share goes ("Notes
+  removed from iCloud", below): kept, its id listed in `unshared`,
   never uploaded.
 - A pull that lays out a folder new to the vault (or a folder's new name)
   first lists the directories it is about to make in state.json's
@@ -359,7 +357,6 @@ window closes, so a killed run is ordinary.
   after the download left; only one of the asset's size is fetched to
   compare), is taken for the attachment instead, so that no second copy is
   left beside it.
-  Up to 0.11.1 a clone into a directory with such a file replaced it.
 
 - A run killed mid-write leaves a temporary file: the engine's own
   `.<pid>.<n>.tmp` beside a note, the state or a base copy, and
@@ -372,8 +369,7 @@ window closes, so a killed run is ordinary.
   `attachments/`, the state directory, `base/`, each record's `history/`
   directory and its `epochs/`, and `.icloud-md/` (a migration's state
   write or tombstone cut short; the 3 → 4 backup is taken after clearing
-  it). Up to 0.11.1 those in `history/` and `.icloud-md/` stayed for good.
-  Only regular files with
+  it). Only regular files with
   exactly those names: the pid and the counter plain decimal numbers with
   no leading zero, the pid one Linux can hand out; a download's name only
   in `attachments/`; never a `.syncthing.*.tmp`. The names carry nothing
@@ -421,9 +417,7 @@ window closes, so a killed run is ordinary.
   merges the two, fetching the attachment under the name it has. A pull
   that meets the note before the next push does (`icloud notes sync --only pull`)
   takes each announced attachment the note now names at its file the same
-  way (`push::announced_attachments`); up to 0.11.1 it downloaded it beside
-  that file (`name 2.ext`) and merged the second link into the note's file
-  as a conflict. An
+  way (`push::announced_attachments`). An
   engine without this reads such an entry as a create of a note it
   already tracks at that file, and does nothing with it.
   `pendingCreates` is a top-level key an engine without it keeps and
@@ -487,16 +481,13 @@ for more than text edits). The engine:
   the old directory moves along, one already there (the folder's directory
   renamed here) is taken, a name held by another file there gives a free
   one (the links in the file and the base copy follow it), and a changed
-  attachment is downloaded there. Up to 0.11.1 it was downloaded into the
-  old directory, which made a folder directory renamed here again, so the
-  push made the new one a second folder instead of renaming the first.
+  attachment is downloaded there.
 - A folder renamed (or moved) in iCloud has its whole directory renamed by
   the pull, `attachments/` and all, and every tracked note and attachment
   file under it is tracked at its new path (`pull::rename_folder_dirs`,
   `retarget_tracked_paths`). What nothing tracks goes along: a file put
   in `attachments/` to be attached, or what a pull cut short left there.
-  Moved note by note, as up to 0.11.1, any such file kept the old
-  directory, which the next push made a folder again. The new directory is
+  The new directory is
   announced in `pendingDirs` first (a push sends nothing until a pull has
   finished), and a pull after one cut short in between finds the files at
   the new paths and tracks them there. When the new directory is already
@@ -514,8 +505,7 @@ for more than text edits). The engine:
   so a file a file-sync tool delivers between the look and the rename is
   not replaced either. The links (in the file and the base copy) follow
   before the attachment file moves, so a pull cut short after the move
-  finds the file by the name the note links; up to 0.11.1 the next pull
-  took the other file of the old name for the attachment. A run cut short
+  finds the file by the name the note links. A run cut short
   between the two, the free name taken since, has the links follow the
   next free name from the one they hold. A push's sent copy
   (`base/.<recordName>.sent`, below) is kept, its links following too.
@@ -525,8 +515,7 @@ for more than text edits). The engine:
   does not make a folder's directory again (one of this account's own,
   not the default folder) when it is gone at its old path and at the one
   the layout gives it now, so the push deletes the folder or sends the
-  rename. Up to 0.11.1 the pull made it again, empty: the deleted folder
-  stayed in iCloud, and a renamed one became a new folder beside the old.
+  rename.
   Nor does anything else the pull does for the notes that were in it: a
   note whose file is gone with the directory is not moved to the folder's
   new name when it was renamed in iCloud (no directory is made for a file
@@ -559,7 +548,7 @@ tests/cmd_push_folder_delete.rs, tests/crash_points.rs
   the share is gone (revoked since the last pull), so its records are
   none, nothing is created in it (`Refusal::CreateInGoneShare`, a
   conflict), and the pull that follows settles its notes; the push itself
-  goes on (up to 0.11.1 it failed).
+  goes on.
 - A copy is not the note. A missing note is paired with the one untracked
   file of its name only when that file doesn't carry another tracked note's
   id: such a file is that note's copy, and taking it for the missing note
@@ -576,7 +565,7 @@ Tests: tests/cmd_push_guards.rs, tests/cmd_push_attach.rs
 (`a_removal_whose_lookup_answered_an_error_is_refused`),
 tests/cmd_local_delete.rs (`push_refuses_a_delete_whose_lookup_answered_an_error`).
 
-### A note that is gone from iCloud
+### Notes removed from iCloud
 
 A tracked note that iCloud lists as deleted (or that a listing from scratch
 no longer has), and a note whose owner stopped sharing it, are both gone
@@ -585,9 +574,7 @@ for this account (`cmd::pull::handle_remote_deletion`):
 - The note's file is removed when its text is still the last synced one
   (the base copy). The file is the tracked one or, when that is missing, the
   untracked file that carries the note's id: where the note was renamed or
-  moved to here without a push since. Up to 0.11.1 such a renamed file was
-  left, with an id nothing tracked, and the next push created it: a note
-  deleted on the phone came back as a new one. Its attachments are taken
+  moved to here without a push since. Its attachments are taken
   from beside that file (when the files carrying its id are all in one
   directory, its folder's directory renamed here, say), so they go with it
   rather than stay there tracked by nothing.
@@ -595,9 +582,7 @@ for this account (`cmd::pull::handle_remote_deletion`):
   note it loses its `apple-note-id` and the next push creates it as a new
   note, edits and all (as before).
 - Of a note no longer shared, an unedited file is removed like a deleted
-  note's (up to 0.11.1 it was left in place, and the next push uploaded it,
-  with a new folder named after the sharer's record id, into the user's own
-  notes: someone else's note, after they took access away). An edited file
+  note's. An edited file
   is kept with its id, and state.json lists the id under `unshared`. Push
   leaves an untracked file that carries a listed id alone, warns ("is your
   edited copy of a note that is no longer shared with you, so it is not
@@ -639,11 +624,9 @@ Tests: tests/cmd_push_guards.rs
 ### A tracked note this build can no longer decode
 
 A tracked note whose text arrives in a form the decoder can't read
-(`UnsyncableReason::Undecodable`) is still a note in iCloud. Up to 0.11.1 a
-pull stopped tracking it and left its file in place (icloud-md 0.6.2 does the
-same); the file carries the note's `apple-note-id`, which push then finds
-tracked by nothing, so the next push created it as a new note: a second copy,
-with the older text, of a note that was still there. Now the note stays
+(`UnsyncableReason::Undecodable`) is still a note in iCloud. Unlike
+icloud-md 0.6.2 (which stopped tracking it and left its file carrying
+`apple-note-id` for the next push to recreate as a duplicate), the note stays
 tracked: its file and base copy are left as they are, its entry takes the
 record's change tag and a read-only reason (vault-info's `readOnlyReason`),
 and pull warns. An edit made here is refused by push (the live record is not
@@ -707,8 +690,7 @@ Notes (icloud-md 0.6.2 refuses most of these, some forever):
   same push (no "re-run push"); a move's edits go up right after the move;
   a rename within a folder sends nothing to iCloud. In a filename-title
   vault a merged file takes the note's title in iCloud as its name, as a
-  pull renames the file of a note retitled elsewhere (up to 0.11.1 a note
-  retitled in iCloud and edited here kept its old file name for good).
+  pull renames the file of a note retitled elsewhere.
 - A note with attachments can be edited: the link pull wrote for each file
   attachment stands for it, as an embed marker does. Changing or moving
   the link is still refused. Moving such a note to another folder takes
@@ -737,7 +719,7 @@ tests/vault_folders.rs, tests/doc_embed_push.rs.
 
 ### New notes listed without their text
 
-Found in review (2026-09-29). In icloud-md 0.6.2's `pull` a note new to the
+In icloud-md 0.6.2's `pull` a note new to the
 vault that the private `changes/zone` walk delivers without
 `TextDataEncrypted` is counted in `skippedNewUnsyncable` and skipped, while
 the new `syncToken` is still saved - so it is never added until it changes
@@ -763,7 +745,7 @@ zone, carrying its old token.) The engine handles it in
 
 `clone` had the same gap (such a note counted in `skippedUndecodable` and the
 listing's `syncToken` saved past it, so a later `pull` does not see it
-unless it changes). Since 0.1.2 the engine closes it the same way, with the
+unless it changes). The engine closes it the same way, with the
 same helper (nothing is tracked yet, so every live private Note without text
 is looked up):
 
@@ -900,9 +882,9 @@ nothing of the file but its metadata and sends nothing for it:
 - `cmd::push::resolve_new_attachments` turns each into a `NewAttachment`
   or a refusal (`PrepareRefusal::NewAttachment`,
   `Refusal::CreateNewAttachment`). The file must be a regular file named
-  directly in `attachments/` (`vault::attachments::resolve_new_attachment_file`:
-  no `..`, no deeper path, no symbolic link, and the directory itself
-  resolving inside the vault, the test the app's preview applies),
+  directly in `attachments/` (`vault::attachments::resolve_new_attachment_file`
+  disallows `..`, subdirectories, and symlinks, and requires the directory
+  itself to resolve inside the vault, matching the app's preview check),
   non-empty and at most 100 MB (`MAX_NEW_ATTACHMENT_BYTES`), not an
   attachment of this or another note already, linked once, and linked
   exactly as pull would link it (`attachment_link_spellings`), since that
@@ -1048,12 +1030,12 @@ skip attachment handling for a note with no embeds at all, which left the
 file and the entry of a note's last attachment behind; it now runs
 whenever the note still tracks an attachment or a table.
 
-The Notes app guards the other end (`notes/src/notesbackend.cpp`
-`removedAttachments`, `saveWarning`): text that drops the link of an
+The Notes app guards the other end (`notes/src/backend.rs`
+`removed_attachments`, `save_warning`): text that drops the link of an
 attachment the note lists is never autosaved; Ctrl+S asks "Save anyway?"
 with "This removes the attachment NAME from this note on all your
 devices.". `icloud notes edit` refuses such text without `--yes`
-(`usage`), as does `detach`.
+(`usage`), as does `icloud notes attachment delete`.
 
 Not measured against a real account: that an update carrying only
 `Deleted` (no other field) is accepted for these two record types (Apple's

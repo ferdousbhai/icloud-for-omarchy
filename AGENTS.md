@@ -1,6 +1,6 @@
 # icloud-for-omarchy
 
-Native iCloud apps for Omarchy/Arch — Notes, Photos, Find My, Reminders, Mail, Contacts, Calendar, iCloud Drive — sharing one
+Native iCloud apps for Omarchy/Arch (Notes, Photos, Find My, Reminders, Mail, Contacts, Calendar, and iCloud Drive) sharing one
 Apple web sign-in held by the `icloud-sessiond` D-Bus daemon. One scriptable command, `icloud <app> <verb>`
 (`cli/`), drives every app with no toolkit; the windows of Notes, Photos, Find My, Reminders, Mail, Contacts and
 Calendar are separate GTK programs it opens (`icloud <app> open`); iCloud Drive is a synced folder.
@@ -26,7 +26,7 @@ Cargo workspace (`Cargo.toml`):
   builds `icloud-sessiond` and `icloud-session-signin` (`src/bin/`). `tests/<app>.rs` run the built `icloud`
   against each app's fake (`#[path]` to the app's fakes and support files); `tests/links.rs` holds it to no GTK,
   libadwaita or web engine. Nothing in it but mounting: an app's commands live in its own crate.
-- `session/` — `icloud-session` client crate (`lib.rs`, `cli.rs`): talks to the daemon over
+- `session/`: `icloud-session` client crate (`lib.rs`, `cli.rs`), which talks to the daemon over
   D-Bus. Published separately to crates.io when needed; the crates in this workspace use it.
 - `sessiond/` — `icloud-sessiond`, a library: the daemon (`daemon.rs`), Apple auth (`apple.rs`), keyring
   (`secrets.rs`), cookies, `icloud auth` and `icloud skill` (`cli.rs`, `agent_skill.rs`), `icloud leave`
@@ -108,11 +108,8 @@ Cargo workspace (`Cargo.toml`):
   due-time notifications (`data/`, `notify.rs`; `watch.rs` is `icloud reminders watch`, the same moment as JSON lines for a program, to the second, which syncs the cache when iCloud's push says the reminders changed and writes nothing to iCloud), `shown.rs` is `list` and `show` (the reminders the cache holds, or the files' once the reminders left iCloud, read only, with the ids `open` takes), and `folder.rs` keeps the reminders as Markdown
   checklists in `~/Documents/Reminders` for what only carries files (Syncthing to a phone), from
   the same timer with no command to turn it on: read its header before changing how lines are matched to
-  reminders or what a file may delete. It was away from 2026-10-13 to 2026-11-13 as the iCloud half of
-  Cloud Tasks; do not add a second provider beside iCloud here; another service may only be
-  imported from. A Contacts window was here from 2026-11-13 to 2026-11-18 and became
-  [Cloud Contacts](https://github.com/ferdousbhai/cloud-contacts) (iCloud and Google together). Its iCloud
-  half is back as `contacts/`, a command line (below).
+  reminders or what a file may delete. Do not add a second provider beside iCloud here; another service may only be
+  imported from.
 - `drive/` — `icloud-drive` (the package is the service alone): keeps `~/iCloud Drive` in sync both ways. No window: a library
   (`remote.rs` the Drive web API behind a trait, `plan.rs` the pure sync rules, `engine.rs`,
   `state.rs`, `local.rs`; `shown.rs` the files as `list` and `show` give them, from the folder and the last listing of
@@ -125,9 +122,7 @@ Cargo workspace (`Cargo.toml`):
 - `mail/`, `calendar/`, `contacts/` — `icloud mail`, `icloud calendar`, `icloud contacts`: iCloud Mail, Calendar and
   Contacts from the command line, for the owner and for an agent that works through a shell. A library each,
   mounted by `icloud`, and each has a window of its own as a separate package (below; Calendar's with a timer).
-  They are the iCloud halves of Cloudmail 0.9.0, Cloud
-  Calendar 0.5.0 and Cloud Contacts 0.5.5, moved here on 2026-12-06 when those products stopped mixing iCloud with
-  Google and HEY: do not add a second provider, an account to link or a merge across services to them.
+  They speak to iCloud alone: do not add a second provider, an account to link, or a merge across services.
   Each reaches icloud.com's own web service through `icloud_session::Session` (the file that speaks to it has a
   header saying where every request shape comes from: read it before changing a request), prints the shared
   contract, says what it showed where `GHOST_SOURCES` asks, and has `open ID`, which checks the id and shows it in
@@ -142,8 +137,8 @@ Cargo workspace (`Cargo.toml`):
     `examples/fake_contacts.rs` is the fake; `cli/tests/contacts_model.rs` is the random-edit suite (`--deep`). The window is
     `icloud-contacts-app` (`src/bin/app/`, behind the default `ui` feature, which `icloud` turns off), built like
     Reminders' (`open [ID]`, `app.show-contact`, `dev/qa/`, `tests/window.rs`), packaged as `icloud-contacts`; it
-    calls the library in process (`Service`, `Cache`, `vcard`), never `icloud`. It is Cloud Contacts 0.5.5's window
-    with Google, linked accounts and the mirror taken out; it has no `dev/preview.sh` (its pictures are QA shots).
+    calls the library in process (`Service`, `Cache`, `vcard`), never `icloud`. It has no `dev/preview.sh` (its
+    pictures are QA shots).
   - `calendar/` — `icloud.rs` (the `calendar` web service: reads, add, change, delete; its header says how established
     each request is, the change least of all), `ids.rs` (an event is `<pGuid>/<guid>`, an occurrence
     `<pGuid>/<guid>~<start>`), `types.rs`, `time.rs` (days, times and lengths as typed, in this computer's zone, never
@@ -165,25 +160,21 @@ Cargo workspace (`Cargo.toml`):
     The window, the icloud-mail package, is `icloud-mail-app` (`src/bin/app/`: `window.rs` the mailboxes, list and
     reading pane, `page.rs` a conversation as the page WebKitGTK shows, scripts off, its markup cleaned by ammonia and
     pictures from the web blocked until L, `compose.rs` the writing window), built like Photos', Find My's and
-    Reminders' (feature `ui`, omui, `open [ID]` and nothing else, `app.show-mail` for a second launch), the last
-    Cloudmail GTK window (cloudmail-gtk 0.9.0) brought over for iCloud alone: it calls the library's `Mail` in its own
-    process for everything, never `icloud` and never a second implementation of the web service. Only what the
-    library does: no flags, no folders of the user's, no Junk or Trash, and no Screener, People or linked accounts
-    of Cloudmail's. `examples/fake_mail.rs` is the fake its QA scripts run on (made-up mail only).
+    Reminders' (feature `ui`, omui, `open [ID]` and nothing else, `app.show-mail` for a second launch): it calls the
+    library's `Mail` in its own process for everything, never `icloud` and never a second implementation of the web
+    service. It matches only what the library supports, omitting flags, custom folders, Junk, Trash, and linked
+    accounts. `examples/fake_mail.rs` is the fake its QA scripts run on (made-up mail only).
 - `packaging/PKGBUILD` — one split recipe for all nine packages (`icloud`: the command, the daemon, the sign-in
   window, Mail's, Calendar's and Contacts' docs, providing and replacing icloud-session, which `install.sh` removes
   first; `icloud-notes`, `icloud-photos`, `icloud-findmy`, `icloud-reminders`, `icloud-mail`, `icloud-contacts`,
   `icloud-calendar`: each a window, its desktop entry and units, depending on `icloud`; `icloud-drive`: the service;
-  `icloud-contacts` is again the name of the Contacts window, which 0.17.0's icloud replaced: nothing may replace or
-  conflict with it now), built and tested together. Each package ends with
+  nothing may replace or conflict with `icloud-contacts`), built and tested together. Each package ends with
   `_check_links`, which refuses a binary linking a library the package does not name there, or needing a glibc above
   `_glibc_ceiling`: one build is installed on every Omarchy ring, where the libraries are older than the builder's, so
   a new library is named only if its soname is the same on all of them (never OpenSSL, Qt or libadwaita) and the
   package's `depends` bring it. `install.sh` — the signed-repo installer. `install-everything.sh` — iCloud on
   Omarchy in one run, a release file like `install.sh`: it runs the pinned installers of this suite and (when asked
-  for) Recall, then the one iCloud sign-in. No repository or signing logic of its own. Cloudmail, Cloud Calendar and
-  Cloud Contacts are not part of it: Cloudmail has no iCloud Mail any more, and `icloud calendar` and `icloud
-  contacts` replace the other two.
+  for) Recall, then the one iCloud sign-in. No repository or signing logic of its own.
 - `bin/` — `build`, `check` (with `check-changed`, its `.rules` and `.cases`, and `test-check-changed`: what `--changed` runs), `qa` (the windows' QA scripts, headless, each run by the dev/qa.sh of the omui `Cargo.lock` pins, with the app's stand-in), `check-shared-support` (vendored copies shared with sibling repos; this repo holds the canonical checker and its test, `tests/test_shared_support.py`; see `SHARED_SUPPORT.md`), `build-packages <arch>` (native Arch build), `arch-run` (disposable CI/verification chroot), `collect-packages`,
   `make-installers`, `release`, `verify-release`, `dev-install`/`dev-uninstall` (puts a release
   sessiond in `~/.local/bin` with a user D-Bus activation file).
@@ -202,7 +193,7 @@ Cargo workspace (`Cargo.toml`):
   on stand-ins (`tests/plugin/`) and made-up data, then on the Omarchy shell's own components where there is one;
   `tests/plugin/preview.sh` draws a picture of it the same way; `preview.png` at the root is that picture, the one
   the README shows and the plugin marketplace reads (a file, never a link; made-up data only).
-- `tests/` — installer tests (`install_test.sh`, stubbed pacman in a user namespace),
+- `tests/`: installer tests (`install_test.sh`, stubbed pacman in a user namespace),
   `packaging_test.py`, and the pinned hash of `add_signed_repo`.
 
 ## Commands
@@ -218,7 +209,7 @@ cargo fmt --all               # max_width = 120 (rustfmt.toml)
 bin/build-packages "$(uname -m)" # native Arch packages; no Docker
 ```
 
-Build deps: rust, sqlite, gtk4, libshumate (findmy). Run deps beside them: a Chromium-family browser, whichever the
+Build deps: rust, sqlite, gtk4, libshumate (findmy), webkitgtk-6.0 (mail). Run deps beside them: a Chromium-family browser, whichever the
 owner has (the sign-in window; an optional dependency of the package, never a required one, which would install a
 browser the owner removed; its tests in `sessiond/tests/signin.rs` drive the same one, and say so and pass where
 there is none, as in CI and the package build). Notes' window tests run gtk4's `gtk4-broadwayd`. GitHub's Ubuntu runners use `bin/arch-run` with `arch-install-scripts` to build
@@ -286,7 +277,7 @@ sibling repositories' own, byte for byte; `tests/check_changed_test.py` holds th
   Versions must increase (`bin/release` refuses otherwise); historical per-app tags remain untouched.
   crates.io publication is a separate explicit `cargo publish --locked -p icloud-session`.
 - The installer pins `add_signed_repo` in `tests/add_signed_repo.sha256`; update the hash
-  deliberately when changing the function. Ghost has removed its old copy.
+  deliberately when changing the function.
 - No page pipes a download into a shell. The install command in the READMEs and the skill downloads one release's
   `install.sh`, checks its SHA-256, then runs it; `tests/install_test.sh` holds every page to this tree's `install.sh`.
   Nor does an installer, in a comment or in what it prints (the same test); for another project it prints the

@@ -7,8 +7,8 @@ shared boundary.
 
 Application UI is shared another way: the look, the Omarchy theme, the icons
 and the common widgets are [omui](https://github.com/ferdousbhai/omui), a crate
-an app builds in from a git `rev` in its `Cargo.toml` (here, the Photos, Find My
-and Reminders windows). Nothing of omui is copied here, so the checker below has no part in
+an app builds in from a git `rev` in its `Cargo.toml` (here, all seven windows: Notes,
+Photos, Find My, Reminders, Mail, Contacts and Calendar). Nothing of omui is copied here, so the checker below has no part in
 it. The byte copies that remain are the files in the table below.
 
 | Canonical implementation | Copies |
@@ -28,7 +28,7 @@ by hand when they change.
 `bin/check-shared-support` is itself identical in all three repositories; its
 canonical copy is in icloud-for-omarchy. `bin/check` runs it before product checks.
 It reads files only, compares available sibling copies byte for byte, and checks
-canonical SHA-256 digests in each product’s scoped `shared-support.json`.
+canonical SHA-256 digests in each product's scoped `shared-support.json`.
 Thus a standalone checkout still detects unrecorded local edits. Normal checks
 cover only the current product's shared groups. Missing sibling checkouts are
 reported without failing; a missing shared file within an available checkout
@@ -62,10 +62,3 @@ Checker code drift is reported as `Checker sync mismatch`; support file drift
 is reported separately as a product source copy/digest mismatch.
 `icloud-for-omarchy/tests/test_shared_support.py` tests drift detection, standalone
 checks, missing files and digest recording using disposable fixture checkouts.
-
-Cloud Tasks, which shared Python support files, was retired on 2026-11-14 for
-`icloud-reminders` in icloud-for-omarchy. Cloud Contacts was retired the same
-day and came back on 2026-11-18 as a Rust app that shows iCloud and Google
-contacts side by side; it shared `agent_skill.rs` again. Cloud Calendar and Cloud Contacts
-were retired on 2026-12-06 for `icloud calendar` and `icloud contacts`; the push hook,
-which only they shared with icloud-for-omarchy, is no longer a shared file.

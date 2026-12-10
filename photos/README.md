@@ -24,14 +24,9 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f" icloud-photos'
 ```
 
-Root downloads the installer to a file of its own, checks it is the file this
-page was written for (its SHA-256), and runs that same file, so nothing
-unchecked runs as root, and nothing can change it in between. Updates then
-arrive with `omarchy update`. The installer is [`install.sh`](../install.sh)
-at the root of this repository, told to install just this app. It also
-installs an Omarchy `pre-refresh-pacman` hook so `omarchy refresh pacman`
-keeps the repository. See the root [README](../README.md#install) for
-uninstalling.
+Updates arrive with `omarchy update`; see the root
+[README](../README.md#install) for how [`install.sh`](../install.sh) works
+and how to uninstall.
 
 To build and run from source instead (needs gtk4 and Rust, and
 the icloud-sessiond daemon installed, as [session/](../session/README.md)
@@ -242,7 +237,7 @@ item says it was verified live, it has not been run against a real account:
   deleted): unverified, as the lookup has only been checked for masters.
   Only a clear answer counts; on an unclear one the delete fails as it did
   before the check was asked.
-- **Adding to an album** (`upload --album`, command line only):
+- **Adding to an album** (`add --album`, command line only):
   `records/modify` creating a `CPLContainerRelation` named
   `<asset>-IN-<album>`, the shape the album listing returns. Verified live:
   on 2026-09-30 an upload with `--album` landed in that album on a real
@@ -272,8 +267,8 @@ which serves 120 generated photos in three albums and keeps a change log so
 deletes and uploads come back through incremental sync:
 
 ```bash
-cargo run --example fake_cloudkit -- --port 8765            # add --signed-out to test the banner
-ICLOUD_SESSION_MOCK=1 ICLOUD_SESSION_MOCK_URL=http://127.0.0.1:8765 cargo run --bin icloud-photos-app
+cargo run -p icloud-photos --example fake_cloudkit -- --port 8765  # add --signed-out to test the banner
+ICLOUD_SESSION_MOCK=1 ICLOUD_SESSION_MOCK_URL=http://127.0.0.1:8765 cargo run -p icloud-photos --bin icloud-photos-app
 ```
 
 The command line works the same way, and `--data-dir` keeps it away from

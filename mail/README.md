@@ -77,7 +77,7 @@ icloud mail list --mailbox all               # the three together (inbox, archiv
 icloud mail search ferry tickets                    # words, in the Inbox, the Archive and Sent
 icloud mail search --from ann@example.com --date last_30_days --attachment pdfs --in archive
 icloud mail show THREAD                      # every message of a thread; never marks it read
-icloud mail show THREAD --html --mark-read   # with the original markup; and mark it read
+icloud mail show THREAD --html               # with the original HTML bodies as well as the text
 icloud mail edit THREAD... --read              # or --unread; --mailbox archive|inbox moves them
 icloud mail delete THREAD... --yes           # to iCloud Mail's Trash (kept there 30 days)
 icloud mail draft add --to ann@example.com --subject "Ferry" -m "Two for the 9:10."
@@ -112,7 +112,7 @@ too). At a terminal with none of them, `$VISUAL` or `$EDITOR` opens. Messages wr
 |---|---|
 | `list` | `--mailbox inbox\|archive\|sent\|all` (inbox), `-n, --limit N` (25; iCloud gives at most 200), `--page-token T`, `--all`, `--before MS`, `--since MS`, `--unread` |
 | `search [WORDS...]` | `--from WHO`, `--to WHO`, `--subject WORDS`, `--exact PHRASE`, `--any WORDS`, `--none WORDS`, `--date last_7_days\|last_30_days\|last_90_days\|YEAR`, `--since MS`, `--before MS`, `--in inbox\|archive\|sent`, `--attachment any\|images\|pdfs\|calendar_invites\|documents\|spreadsheets\|presentations\|media\|zip_files`, `-n, --limit N`, `--page-token T`, `--all` |
-| `show ID` | `--html`, `--mark-read` |
+| `show ID` | `--html` |
 | `edit ID...` | `--read`, `--unread`, `--mailbox archive\|inbox`, `--dry-run` |
 | `delete ID...` | `-y, --yes`, `--dry-run` |
 | `send` | `--to` (required), `--cc`, `--bcc`, `--from ADDRESS`, `-s, --subject` (required), `-m, --message`, `--message-file`, `--attach FILE` (repeat), `--dry-run`, `-y, --yes` |
@@ -153,19 +153,19 @@ lines in text mode. A command given several IDs that failed for some of them pri
 
 | Command | `data` | `--ids-only` |
 |---|---|---|
-| `list` | `[thread]`; `meta: {folder, next_before?, next_page_token?}` (pass `next_page_token` as `--page-token` for the next page) | threads |
+| `list` | `[thread]`; `meta: {mailbox, next_page_token?}` (pass `next_page_token` as `--page-token` for the next page) | threads |
 | `search` | `[thread]`; `meta: {query, refinements?, notes?}` | threads |
 | `show` | `{thread, messages: [message]}` | messages |
-| `thread archive\|unarchive\|unread\|markread\|delete`, `draft delete` | `{done: [id], failed: [{id, error: {code, message}}]}` | those done |
+| `edit`, `delete`, `draft delete` | `{done: [id], failed: [{id, error: {code, message}}]}` | those done |
 | `send`, `reply`, `forward`, `draft send` | `{thread_id}`: the thread a reply went into, `null` for a new message | that thread |
-| `compose --dry-run`, `reply --dry-run` | `{dry_run: true, request: {from?, to, cc, bcc, subject, text, reply_to_message_id?, attachments?: [{filename, mime_type, size}]}}` | none |
+| `send --dry-run`, `reply --dry-run`, `forward --dry-run` | `{dry_run: true, request: {from?, to, cc, bcc, subject, text, reply_to_message_id?, attachments?: [{filename, mime_type, size}]}}` (`draft send --dry-run`: `{dry_run: true, draft}`) | none |
 | `draft add`, `draft show`, `draft edit` | `draft` | the draft |
 | `draft list` | `[draft]`, each with `snippet` (its first words) in place of `text` | drafts |
 | `attachment list` | `[{message_id, attachment}]` | attachments |
 | `attachment export` | `{id, path, size, content_type}`; with `-o -` the bytes alone on stdout | the attachment |
-| `raw -o FILE` | `{id, path, size}`; without `-o FILE` the message alone on stdout | the message |
+| `export -o FILE` | `{id, path, size}`; without `-o FILE` the message alone on stdout | the message |
 | `address list` | `[{name, email}]` | addresses |
-| `open` | `{id, url, opened: true}` | the ID |
+| `open` | none: the Mail window takes this process's place; without `icloud-mail`, `{id \| null, url, opened: true}` | the ID |
 
 `--count` gives how many of those there are.
 
@@ -227,7 +227,7 @@ are those you ask for: `attachment export` and `export -o`.
   automatic replies and the other settings; restoring from the Trash, emptying it, and deleting for good.
 - A draft that shows a picture in its text cannot be changed here (`usage`): change it in iCloud Mail. One of two
   drafts answering the same thread cannot be deleted alone (`usage`): iCloud moves a conversation's drafts together.
-- A list is at most 200 threads a mailbox a request (page with `--before`), `draft list` the newest 50
+- A list is at most 200 threads a mailbox a request (page with `--page-token` or `--before`), `draft list` the newest 50
   drafts. Attachments are 14 MB in all a message. A file or message above 64 MB is not downloaded.
 - A search narrowed by several refinements, `--none` or `--attachment` looks at the newest 200 threads each request
   finds in a mailbox.
@@ -247,5 +247,3 @@ are those you ask for: `attachment export` and `export -o`.
 - Still arriving: nothing is planned beyond the above.
 - The web service is Apple's own and not documented: a change on Apple's side can break a command until it is
   followed here.
-
-Ported from the iCloud Mail half of [Cloudmail](https://github.com/ferdousbhai/cloud-mail) 0.9.0.

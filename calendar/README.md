@@ -25,8 +25,8 @@ with omui's widgets, in Omarchy's current theme and language, and links no libad
   and after it the time, short ("9a", or "9:00" where the language's clock runs to 24 hours), left out when
   the days are narrow; in a week, a day or the agenda its time, title, place and calendar. A month's day shows
   three events and "+N more", which goes to that day, as its number does. The view is kept for the next start.
-- **The sidebar**: a search, the calendars, each with its colour and a box that shows or hides its events (kept
-  for the next start; a lock marks one that takes no events), and a month to pick a day from. A narrow window
+- The sidebar holds a search field, the calendars (each with its colour and a box that shows or hides its events,
+  kept for the next start; a lock marks one that takes no events), and a month to pick a day from. A narrow window
   hides it; the header's first button brings it back.
 - **Search** looks at every event from a year back to a year ahead with each word in its title, place or
   notes, what is ahead first, as `icloud calendar search` does. Escape ends it.
@@ -140,7 +140,7 @@ too (`dent` finds "Dentist"); no words find every event. It looks from one year 
 what is still ahead first, the soonest first, then the past, the latest first. `--limit` is 1 to 500, 20
 unless given. `--calendar` takes a calendar's ID or its name.
 
-### event delete
+### delete
 
 Asks before it deletes, at a terminal. Where nobody can be asked (piped, or any of the JSON modes) it refuses
 with `usage` unless `--yes` is given.
@@ -282,30 +282,30 @@ only counts (`--count`) adds nothing.
 
 What icloud.com's Calendar does and this tool does not:
 
-- **Repeating events are read-only.** They are listed, searched and shown, occurrence by occurrence, with how
-  they repeat. None can be added, changed or deleted, neither one occurrence nor the series: how icloud.com
-  changes a whole series is not established, so it is not attempted (`read_only`).
-- **Invitations.** Who was invited and what they answered is shown. Nobody can be invited, an invitation
+- Repeating events are read-only: they are listed, searched and shown occurrence by occurrence with how they
+  repeat, but none can be added, changed or deleted (neither one occurrence nor the series), because how
+  icloud.com changes a whole series is not established (`read_only`).
+- Invitations: who was invited and what they answered is shown, but nobody can be invited, an invitation
   cannot be answered, and invitations waiting for an answer are not listed.
-- **Alarms.** An event's alarms are shown. None can be set or changed, and an event added here has none. A
+- Alarms: an event's alarms are shown, none can be set or changed, and an event added here has none. A
   change made here sends the event's alarms and invitees back as they came.
-- **Other fields.** An event's link is shown but cannot be set. Attachments, travel time and whether it shows
-  as busy are neither shown nor set. An event cannot be moved to another calendar.
-- **Time zones.** An event added here is written in this computer's time zone, and one whose time is changed
+- Other fields: an event's link is shown but cannot be set. Attachments, travel time and whether it shows
+  as busy are neither shown nor set, and an event cannot be moved to another calendar.
+- Time zones: an event added here is written in this computer's time zone, and one whose time is changed
   here is rewritten in it; a zone cannot be chosen.
-- **Calendars** are listed only: none can be made, renamed, recoloured, shared, subscribed to or deleted.
-- **One event on the web.** Without the window, `open` opens iCloud Calendar's page, not the event:
-  icloud.com has no address for one event.
-- **Search** reads every event of its window and matches the words here, so a long window is a large read,
+- Calendars are listed only: none can be made, renamed, recoloured, shared, subscribed to or deleted.
+- Without the window, `open` opens iCloud Calendar's web page, not the single event: icloud.com has no address
+  for one event.
+- Search reads every event of its window and matches the words here, so a long window is a large read,
   ten years is the most, and attendees are not searched.
-- **The window and the notifications** have the same limits: no repeating event, invitation, alert, calendar
+- The window and the notifications have the same limits: no repeating event, invitation, alert, calendar
   or move to another calendar can be changed there either. Notifications follow the alerts the event has in
   iCloud, but an alert more than a week before its event is not shown, nor one changed elsewhere less than an
   hour before its moment if it was read before the change; a notification cannot be snoozed, and an alert's
   sound or email is not reproduced. The
   window has no time grid to drag events on, no year view, and shows nothing offline. The bar widget's card
   has a row for Calendar, and names no event.
-- **Changing an event** is the least established request here (one old client is its only source), and what
+- Changing an event is the least established request here (one old client is its only source), and what
   an answer of icloud.com looks like is known from other clients' code and a few answers seen. A shape this
   version cannot read is `bad_response`, not a guess.
 

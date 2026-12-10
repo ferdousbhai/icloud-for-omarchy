@@ -21,9 +21,9 @@ It is not a command of its own. The package installs it off PATH, at
 `/usr/lib/icloud-notes/icloud-notes-sync`, and the Notes window, its
 background sync and the `icloud notes` command run it (`icloud notes sync [--only pull|push]`,
 `sync --only push --dry-run`, `clone`, `history [--records]`, `diff`,
-`revert`; see [docs/CLI.md](../docs/CLI.md)). Up to notes-sync-v0.2.0 it
-was a package of its own, `icloud-notes-sync`; icloud-notes now replaces
-it, and the engine is released with icloud-notes, not on its own.
+`revert`; see [docs/CLI.md](../docs/CLI.md)). It ships inside the `icloud-notes`
+package (which replaces the older standalone `icloud-notes-sync` package) and is
+not released on its own.
 
 Run directly, for development or debugging, it takes these commands (from a
 checkout, `cargo run -q -p icloud-notes-sync -- <command>`, or the
@@ -126,7 +126,7 @@ whether anyone is signed in, and skips when not. Every sync (`sync` or
 use `icloud notes` (see [docs/CLI.md](../docs/CLI.md)).
 
 The app finds the engine at `$ICLOUD_NOTES_SYNC_BIN` when that is set (the
-Qt tests point it at a stub; point it at `target/debug/icloud-notes-sync`
+Notes tests point it at a stub; point it at `target/debug/icloud-notes-sync`
 to run the app against a development build), else at
 `/usr/lib/icloud-notes/icloud-notes-sync`, else as `icloud-notes-sync` on
 PATH.

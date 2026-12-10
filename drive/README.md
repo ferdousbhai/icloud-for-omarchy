@@ -14,12 +14,13 @@ icloud drive status     # on or off, the last sync, problems, what is not synced
 icloud drive sync       # sync once now (--dry-run says what it would do)
 icloud drive stop       # turn it off; the folder and its files stay
 icloud drive leave      # hand the folder to Omacloud for good (below)
-icloud drive list [FOLDER] [--recursive] [--query WORDS] [--limit N]
+icloud drive list [FOLDER] [--recursive] [--limit N]
+icloud drive search WORDS [--in FOLDER] [--limit N]
 icloud drive show Docs/Plan.pdf   # size, kind, modified, downloaded or in iCloud only, where it is here
 icloud drive open Docs/Plan.pdf   # in your program for it, that one file downloaded first if it is not here
 ```
 
-`list` and `show` read the folder and the last listing of iCloud the sync
+`list`, `search` and `show` read the folder and the last listing of iCloud the sync
 kept: no network, and nothing is changed. A file is named by its path below
 the folder, which is what `show` and `open` take. What is in iCloud and not
 here (not downloaded yet, or left out by the sync, as a package is) is
@@ -34,29 +35,29 @@ After that it syncs every half minute while you are signed in.
 
 ## What happens when
 
-- **A file changes on one side:** the other side gets it. A file edited
+- When a file changes on one side, the other side gets it. A file edited
   here replaces the one in iCloud in place, so its history and sharing stay.
-- **It changes on both sides:** both are kept. Yours is renamed
+- When it changes on both sides, both are kept. Yours is renamed
   `name (conflicted copy <computer> <date>).ext` and uploaded; iCloud's
   version takes the name. Two versions with the same content are one file,
   whatever their dates.
-- **A file is removed in iCloud:** it goes to the desktop's trash here.
-- **A file is removed here:** it goes to Recently Deleted in iCloud, where
+- A file removed in iCloud goes to the desktop's trash here.
+- A file removed here goes to Recently Deleted in iCloud, where
   it stays for 30 days. Nothing is ever deleted for good.
-- **One side removes a file the other side edited:** the edit wins and the
+- When one side removes a file the other side edited, the edit wins and the
   file comes back.
-- **A rename or a move:** the same rename or move on the other side; the
-  file is not sent again. One that iCloud or the folder refuses (a name
-  iCloud does not take, say) is left as it is on both sides and listed by
-  `icloud drive status` with the reason; everything else goes on syncing,
-  and each sync tries the move again. A move that fails because there is
-  no network or no sign-in stops the sync, which starts over later.
-- **Many removals at once** (more than 20 and more than a quarter of what
-  is in sync, or a folder emptied of everything): the sync stops and says so
-  in `icloud drive status`. Look with
+- A rename or a move is replayed on the other side without sending the file
+  again. One that iCloud or the folder refuses (a name iCloud does not take,
+  say) is left as it is on both sides and listed by `icloud drive status`
+  with the reason; everything else goes on syncing, and each sync tries the
+  move again. A move that fails because there is no network or no sign-in
+  stops the sync, which starts over later.
+- Many removals at once (more than 20 and more than a quarter of what
+  is in sync, or a folder emptied of everything) stop the sync and are
+  reported in `icloud drive status`. Look with
   `icloud drive sync --dry-run`, then allow them once with
   `icloud drive sync --yes`.
-- **The folder itself is missing** (an unmounted disk, say): nothing is
+- If the folder itself is missing (an unmounted disk, say), nothing is
   synced, so its absence is never read as everything having been deleted.
 
 ## Leaving iCloud for Omacloud
@@ -68,7 +69,7 @@ for good on this computer, so the files are kept once:
 
 1. Omacloud must be installed (from <https://omacloud.computer>),
    set up (`omacloud init`) and syncing the folder:
-   `omacloud folders add ~/iCloud Drive`. Until `leave` finishes, Omacloud
+   `omacloud folders add ~/iCloud\ Drive`. Until `leave` finishes, Omacloud
    leaves the folder alone, since each sync of this app puts an empty
    `.nosync` file in it (hidden, so iCloud never gets it). Or name a new or
    empty folder inside one Omacloud already syncs with `--to`

@@ -45,12 +45,8 @@ line of `GHOST_SOURCES` records. What is not written as an id is a `usage`
 error and an id nothing has is `not_found`; both exit 1 and open nothing.
 `icloud open <app>:<id>` is the same with the app in the one argument.
 
-Mail, Calendar and Contacts are command lines with a window each: the iCloud halves of
-Cloudmail, Cloud Calendar and Cloud Contacts, which showed iCloud beside
-Google and HEY, moved here so that one set of commands reaches everything in
-iCloud. Nothing of the other services came with them: no accounts to link,
-no merged lists. Each has its reference in its own README
-([mail](../mail/README.md), [calendar](../calendar/README.md),
+Mail, Calendar and Contacts have a window each and speak to iCloud alone (no linked accounts or merged lists).
+Each has its reference in its own README ([mail](../mail/README.md), [calendar](../calendar/README.md),
 [contacts](../contacts/README.md)), with what it cannot do under Limits.
 
 ## The grammar
@@ -97,12 +93,12 @@ wherever the thing it names exists:
 
 An app keeps a verb of its own only for an act no shared verb names:
 `mail send`, `mail reply`, `mail forward`, `mail draft send`; `notes resolve`, `recover`,
-`revert`, `history`, `diff`, `clone`; `photos undelete`, `copy`,
+`revert`, `history`, `diff`, `clone`; `photos previews`, `undelete`, `copy`,
 `wallpaper`, `config`, `prune`; `findmy locate`, `sound`, `lost-mode`,
 `history`, `prune`; `drive start`, `stop`; `auth sign-in`, `sign-out`,
 `validate`; and `leave` in each app that can leave iCloud for Omacloud.
-Commands a timer or a service runs (`notes background`, `reminders
-background`, `drive run`) are hidden from `--help` and listed by `icloud
+Commands a timer or a service runs (`calendar background`, `notes background`,
+`reminders background`, `drive run`) are hidden from `--help` and listed by `icloud
 schema` with `"hidden": true`; they are not for people.
 
 **Flags.** The same name means the same thing everywhere it appears:
@@ -119,10 +115,9 @@ schema` with `"hidden": true`; they are not for people.
 `meta.next_page_token` is absent on the last page. A token is opaque: pass
 it back unchanged with the same command and options.
 
-**Sending mail is like deleting.** `mail send`, `mail reply`, `mail forward` and `mail draft
-send` need `--yes` (or a yes at a terminal), as a `delete` does: an agent
-drafts (`mail draft add`) unless the person asked for the message to be
-sent, and passes `--yes` only then.
+Sending mail follows the same confirmation rule as deleting: `mail send`, `mail reply`, `mail forward` and `mail draft
+send` need `--yes` (or a yes at a terminal). An agent drafts (`mail draft add`) unless the person asked for the
+message to be sent, and passes `--yes` only then.
 
 **Ids.** Every id a command prints is taken by `show`, `open` and the other
 verbs of its app. `icloud open <app>:<id>` opens any of them: the app's name,
@@ -220,97 +215,95 @@ In `GHOST_SOURCES` a line's `app` was the program (`"icloud-notes"`) and its `id
 
 ## The audit: GUI feature → command
 
-"Added" marks a gap this audit found and filled; everything else already
-existed. The GUI code audited: the Notes window of the time (Qt/QML, since
-replaced by `notes/src/bin/app/`), `photos/src/ui/`, `findmy/src/bin/app/`, and the
-sign-in flows in `sessiond/src/signin/` and `sessiond/src/daemon.rs`. The commands are written as they are
-now, after the move to `icloud` ([Old commands](#old-commands) has the names they had).
+Every action in each window mapped to the `icloud` command that performs it
+(`notes/src/bin/app/`, `photos/src/ui/`, `findmy/src/bin/app/`,
+`reminders/src/bin/app/`, `mail/src/bin/app/`, `calendar/src/bin/app/`,
+`contacts/src/bin/app/`, and `sessiond/src/`).
 
 ### Notes (`notes/src`)
 
-Notes had no command line beyond the background timer's sync. All of it is
-new, in the notes crate's library: see
+Notes' commands live in the `notes` crate's library: see
 [Why Notes' commands live in the notes crate](#why-notes-commands-live-in-the-notes-crate).
 
-| In the window | Command | |
-|---|---|---|
-| Folder list with recursive note counts | `icloud notes folder list` | added |
-| Note list: title, preview, date, badges (new, conflict, read-only, ...) | `icloud notes list [--folder F] [--flag FLAG] [--limit N]` | added |
-| Search box (text matches; the window adds Recall's related notes, not the CLI, and reads only the first 2000 notes, where the CLI reads them all) | `icloud notes search QUERY` | added |
-| Open a note: text, attachments, read-only reason | `icloud notes show NOTE [--raw]` | added |
-| The window at one note | `icloud notes open PATH` (the note's path in the vault with its `.md`, as `list` gives it: the window opens, or the one open on the vault comes forward, with that note open) | added |
-| Edit (saves on its own) | `icloud notes edit NOTE --body/--file/--stdin [--append]` | added |
-| Ctrl+S past a save warning (conflict markers, duplicate id) | `icloud notes edit ... --force` | added |
-| Ctrl+S past "This removes the attachment NAME from this note on all your devices." (an attachment's link deleted from the text; autosave never writes that) | `icloud notes edit ... --yes`, `icloud notes attachment delete NOTE FILE --yes` | added |
-| Bold, italic, link buttons | `edit` (they only insert Markdown) | added |
-| Checklist toggle (Ctrl+Enter) | `icloud notes edit NOTE --toggle LINE` | added |
-| Attach a file to the open note (the paperclip button, a file dropped on the note, or a copied file or picture pasted into it) | `icloud notes attachment add NOTE FILE` | added |
-| New note (Ctrl+N) | `icloud notes add TITLE [--folder F] [--body ...]` | added |
-| Rename (edit the title line) | `icloud notes edit NOTE --title TITLE` | added |
-| Delete note (to the trash) | `icloud notes delete NOTE --yes` | added |
-| (not in the window) move a note to another folder | `icloud notes edit NOTE --folder FOLDER` | added |
-| Export PDF | `icloud notes export NOTE` | added |
-| New folder / Rename folder… / Delete folder… | `icloud notes folder add`, `folder edit`, `folder delete --yes` | added |
-| Conflict picker: per change, All from this computer, All from iCloud, Keep both | `icloud notes resolve NOTE --choices local,remote,both,...` / `--keep local\|remote\|both` | added |
-| Conflict: Edit as text | `show --raw`, then `edit --force` | added |
-| Unreadable markers: Remove the markers / Use the last synced version | `icloud notes recover NOTE --strip` / `--synced` | added |
-| Automatic sync (launch, focus, every minute: `icloud-notes-sync background`, the timer's step) | `icloud notes sync` (push, then pull, in one engine run) | added |
-| (not in the window) pull or push only | `icloud notes sync --only pull` / `icloud notes sync --only push` | added (the engine's `pull` existed) |
-| Sync status, then Sync now | `icloud notes sync --only push --dry-run`, then `icloud notes sync` | added |
-| The banner when most of the notes' files are gone: Show them, Delete them… (confirmed, keeping them by default) | `icloud notes sync --only push --dry-run`, then `icloud notes sync --yes` (or `sync --only push --yes`) | added |
-| Note history, diffs | `icloud notes history NOTE [--records]`, `icloud notes diff NOTE REF` | added (the engine's existed) |
-| Discard local edits (the History dialog points to a terminal) | `icloud notes revert NOTE --yes` | added (the engine's `restore`, which it runs, existed) |
-| Link your Apple Notes: Clone my notes | `icloud notes clone` | added |
-| (not in the window, on purpose) leave iCloud for Omacloud | `icloud notes leave --yes` | added |
-| Sign-in banner, days left, Sign in | `icloud notes status` (`signed_in`, `sign_in_days_left`), then `icloud auth sign-in` | added |
-| Sync log | each command's output; `sync`'s data carries `log` | added |
-| Background sync while closed | `icloud notes background` (the systemd timer, every minute: the engine's `background` step, the window's own while it is open: a sync when the last is 15 minutes old, or within a minute of a local change to push; see [notes/README.md](../notes/README.md#background-sync)) | existed |
-| Refresh | nothing: every command reads the disk afresh | n/a |
-| Merging unsaved editor text with a change on disk | nothing: a command writes whole under the lock, with no editor buffer | n/a |
-| Theme, fonts, pane sizes | presentation only | n/a |
+| In the window | Command |
+|---|---|
+| Folder list with recursive note counts | `icloud notes folder list` |
+| Note list: title, preview, date, badges (new, conflict, read-only, ...) | `icloud notes list [--folder F] [--flag FLAG] [--limit N]` |
+| Search box (text matches; the window adds Recall's related notes, not the CLI, and reads only the first 2000 notes, where the CLI reads them all) | `icloud notes search QUERY` |
+| Open a note: text, attachments, read-only reason | `icloud notes show NOTE [--raw]` |
+| The window at one note | `icloud notes open PATH` (the note's path in the vault with its `.md`, as `list` gives it: the window opens, or the one open on the vault comes forward, with that note open) |
+| Edit (saves on its own) | `icloud notes edit NOTE --body/--file/--stdin [--append]` |
+| Ctrl+S past a save warning (conflict markers, duplicate id) | `icloud notes edit ... --force` |
+| Ctrl+S past "This removes the attachment NAME from this note on all your devices." (an attachment's link deleted from the text; autosave never writes that) | `icloud notes edit ... --yes`, `icloud notes attachment delete NOTE FILE --yes` |
+| Bold, italic, link buttons | `edit` (they only insert Markdown) |
+| Checklist toggle (Ctrl+Enter) | `icloud notes edit NOTE --toggle LINE` |
+| Attach a file to the open note (the paperclip button, a file dropped on the note, or a copied file or picture pasted into it) | `icloud notes attachment add NOTE FILE` |
+| New note (Ctrl+N) | `icloud notes add TITLE [--folder F] [--body ...]` |
+| Rename (edit the title line) | `icloud notes edit NOTE --title TITLE` |
+| Delete note (to the trash) | `icloud notes delete NOTE --yes` |
+| (not in the window) move a note to another folder | `icloud notes edit NOTE --folder FOLDER` |
+| Export PDF | `icloud notes export NOTE` |
+| New folder / Rename folder… / Delete folder… | `icloud notes folder add`, `folder edit`, `folder delete --yes` |
+| Conflict picker: per change, All from this computer, All from iCloud, Keep both | `icloud notes resolve NOTE --choices local,remote,both,...` / `--keep local\|remote\|both` |
+| Conflict: Edit as text | `show --raw`, then `edit --force` |
+| Unreadable markers: Remove the markers / Use the last synced version | `icloud notes recover NOTE --strip` / `--synced` |
+| Automatic sync (launch, focus, every minute: `icloud-notes-sync background`, the timer's step) | `icloud notes sync` (push, then pull, in one engine run) |
+| (not in the window) pull or push only | `icloud notes sync --only pull` / `icloud notes sync --only push` |
+| Sync status, then Sync now | `icloud notes sync --only push --dry-run`, then `icloud notes sync` |
+| The banner when most of the notes' files are gone: Show them, Delete them… (confirmed, keeping them by default) | `icloud notes sync --only push --dry-run`, then `icloud notes sync --yes` (or `sync --only push --yes`) |
+| Note history, diffs | `icloud notes history NOTE [--records]`, `icloud notes diff NOTE REF` |
+| Discard local edits (the History dialog points to a terminal) | `icloud notes revert NOTE --yes` |
+| Link your Apple Notes: Clone my notes | `icloud notes clone` |
+| (not in the window, on purpose) leave iCloud for Omacloud | `icloud notes leave --yes` |
+| Sign-in banner, days left, Sign in | `icloud notes status` (`signed_in`, `sign_in_days_left`), then `icloud auth sign-in` |
+| Sync log | each command's output; `sync`'s data carries `log` |
+| Background sync while closed | `icloud notes background` (the systemd timer, every minute: the engine's `background` step, the window's own while it is open: a sync when the last is 15 minutes old, or within a minute of a local change to push; see [notes/README.md](../notes/README.md#background-sync)) |
+| Refresh | nothing: every command reads the disk afresh |
+| Merging unsaved editor text with a change on disk | nothing: a command writes whole under the lock, with no editor buffer |
+| Theme, fonts, pane sizes | presentation only |
 
 ### Photos (`photos/src/ui`)
 
-| In the window | Command | |
-|---|---|---|
-| All Photos grid, by month; album sidebar | `icloud photos list [--album ID] [--since DATE] [--kind K] [--limit N]`, `icloud photos album list` | existed |
-| Search field (file names; with Recall, its matches by meaning among the cached thumbnails) | `icloud photos search [WORDS...] [--since DATE] [--before DATE] [--kind K] [--favorite] [--album ID\|NAME] [--near LAT,LON\|PLACE [--radius KM]] [--like WORDS] [--limit N]`: by what iCloud says of an item (title, caption, keywords, dates, kind, favourite, album, place: the command line only), and with `--like` by what its cached preview looks like, as Recall sees it | added |
-| (the grid fetches a thumbnail as it shows it) | `icloud photos previews [--limit N]`: fetch the previews the cache lacks, so that `search --like` covers every item | added |
-| Thumbnails | `icloud photos export --thumb ID [--out PATH]` | existed |
-| Viewer: large preview | `icloud photos export ID --medium [--out DIR]` | existed |
-| Viewer: info line | `icloud photos show ID` | existed |
-| Viewer: Download Original (Ctrl+S); the Saved toast's Show | `icloud photos export ID...` (prints the path) | existed |
-| Viewer: Open in Default App (Ctrl+O) | `icloud photos open ID [--medium]` | added |
-| Viewer: Delete (Del) | `icloud photos delete ID... --yes` | existed |
-| Undo on the Moved to Recently Deleted toast | `icloud photos undelete ID...` | added |
-| Viewer: Copy Image (Ctrl+C) | `icloud photos copy ID` (with `wl-copy`) | added |
-| Viewer: Set as Wallpaper | `icloud photos wallpaper ID` (with `omarchy-theme-bg-set`) | added |
-| Viewer: previous / next | the order of `list` | n/a |
-| Sync Now (Ctrl+R) | `icloud photos sync [--full]` | existed |
-| Upload… (Ctrl+U), Stop After This File | `icloud photos add FILE... [--album ID] [--no-sync]` (album, no-sync: command line only) | existed |
-| Preferences: library folder, download originals on demand / all | `icloud photos config [--library-dir DIR] [--download on-demand\|all]`; `export --all` | existed |
-| Sign-in banner | `icloud photos status` (exits 1 signed out), `icloud auth sign-in` | existed |
-| About | `icloud photos --version` | existed |
-| Cache trimming (automatic) | `icloud photos prune` | existed |
-| (no window action) | `icloud photos leave`: every original into the library folder, which Omacloud syncs, and iCloud is left; the window then only shows where the photos are, with Open Folder | added |
-| Favourites, editing, album management | not in the app either | n/a |
+| In the window | Command |
+|---|---|
+| All Photos grid, by month; album sidebar | `icloud photos list [--album ID] [--since DATE] [--kind K] [--limit N]`, `icloud photos album list` |
+| Search field (file names; with Recall, its matches by meaning among the cached thumbnails) | `icloud photos search [WORDS...] [--since DATE] [--before DATE] [--kind K] [--favorite] [--album ID\|NAME] [--near LAT,LON\|PLACE [--radius KM]] [--like WORDS] [--limit N]`: by what iCloud says of an item (title, caption, keywords, dates, kind, favourite, album, place: the command line only), and with `--like` by what its cached preview looks like, as Recall sees it |
+| (the grid fetches a thumbnail as it shows it) | `icloud photos previews [--limit N]`: fetch the previews the cache lacks, so that `search --like` covers every item |
+| Thumbnails | `icloud photos export --thumb ID [--out PATH]` |
+| Viewer: large preview | `icloud photos export ID --medium [--out DIR]` |
+| Viewer: info line | `icloud photos show ID` |
+| Viewer: Download Original (Ctrl+S); the Saved toast's Show | `icloud photos export ID...` (prints the path) |
+| Viewer: Open in Default App (Ctrl+O) | `icloud photos open ID [--medium]` |
+| Viewer: Delete (Del) | `icloud photos delete ID... --yes` |
+| Undo on the Moved to Recently Deleted toast | `icloud photos undelete ID...` |
+| Viewer: Copy Image (Ctrl+C) | `icloud photos copy ID` (with `wl-copy`) |
+| Viewer: Set as Wallpaper | `icloud photos wallpaper ID` (with `omarchy-theme-bg-set`) |
+| Viewer: previous / next | the order of `list` |
+| Sync Now (Ctrl+R) | `icloud photos sync [--full]` |
+| Upload… (Ctrl+U), Stop After This File | `icloud photos add FILE... [--album ID] [--no-sync]` (album, no-sync: command line only) |
+| Preferences: library folder, download originals on demand / all | `icloud photos config [--library-dir DIR] [--download on-demand\|all]`; `export --all` |
+| Sign-in banner | `icloud photos status` (exits 1 signed out), `icloud auth sign-in` |
+| About | `icloud photos --version` |
+| Cache trimming (automatic) | `icloud photos prune` |
+| (no window action) | `icloud photos leave`: every original into the library folder, which Omacloud syncs, and iCloud is left; the window then only shows where the photos are, with Open Folder |
+| Favourites, editing, album management | not in the app either |
 
 ### Find My (`findmy/src/bin/app`)
 
-| In the window | Command | |
-|---|---|---|
-| Device list: model, battery, online, Lost Mode | `icloud findmy list`; `icloud findmy list --cached` for the list as last heard, with no request to Apple | existed |
-| One device's details | `icloud findmy show NAME\|ID [--cached]` | added |
-| The window at one device | `icloud findmy open ID`: that device chosen in the list | added |
-| Map pins | `icloud findmy list --coords` | existed |
-| Refresh (Ctrl+R; every 60 s while shown) | `icloud findmy list --locate`; the cadence is the caller's | existed |
-| Select a device for a fresh fix | `icloud findmy locate NAME\|ID [--wait SECS]` | existed |
-| History trail on the map | `icloud findmy history NAME\|ID [--since 24h]` | existed |
-| Play Sound | `icloud findmy sound NAME\|ID --yes` | existed |
-| Lost Mode… (phone, message) | `icloud findmy lost-mode NAME\|ID --phone P --message M --yes` | existed |
-| Sign-in banner | `sign_in_required`, then `icloud auth sign-in` | existed |
-| Find My password banner (Enter Password) | `find_my_auth_required`, then `icloud auth sign-in --find-my` (or `icloud auth password add` once) | existed |
-| Old positions dropped after 30 days | `icloud findmy prune` | existed |
+| In the window | Command |
+|---|---|
+| Device list: model, battery, online, Lost Mode | `icloud findmy list`; `icloud findmy list --cached` for the list as last heard, with no request to Apple |
+| One device's details | `icloud findmy show NAME\|ID [--cached]` |
+| The window at one device | `icloud findmy open ID`: that device chosen in the list |
+| Map pins | `icloud findmy list --coords` |
+| Refresh (Ctrl+R; every 60 s while shown) | `icloud findmy list --locate`; the cadence is the caller's |
+| Select a device for a fresh fix | `icloud findmy locate NAME\|ID [--wait SECS]` |
+| History trail on the map | `icloud findmy history NAME\|ID [--since 24h]` |
+| Play Sound | `icloud findmy sound NAME\|ID --yes` |
+| Lost Mode… (phone, message) | `icloud findmy lost-mode NAME\|ID --phone P --message M --yes` |
+| Sign-in banner | `sign_in_required`, then `icloud auth sign-in` |
+| Find My password banner (Enter Password) | `find_my_auth_required`, then `icloud auth sign-in --find-my` (or `icloud auth password add` once) |
+| Old positions dropped after 30 days | `icloud findmy prune` |
 
 ### Reminders (`reminders/src/bin/app`)
 
@@ -368,14 +361,14 @@ theirs (`icloud contacts open`, `icloud calendar open`). What icloud.com's own M
 |---|---|
 | Mail: the Inbox, Archive and Sent lists | `icloud mail list`, `icloud mail list --mailbox archive`, `icloud mail list --mailbox sent`, `icloud mail list --mailbox inbox\|archive\|sent\|all` (`--limit N`, `--unread`, `--since MS`, `--before MS`) |
 | Mail: the search field and its refinements | `icloud mail search [WORDS...] [--from WHO] [--to WHO] [--subject WORDS] [--exact PHRASE] [--any WORDS] [--none WORDS] [--date last_7_days\|last_30_days\|last_90_days\|YEAR] [--in inbox\|archive\|sent] [--attachment KIND]` |
-| Mail: a conversation | `icloud mail show THREAD [--html] [--mark-read]` (it marks nothing read unless asked) |
+| Mail: a conversation | `icloud mail show THREAD [--html]` (never marks read; use `icloud mail edit THREAD --read`) |
 | Mail: mark read or unread, archive, move back to the Inbox, delete | `icloud mail edit THREAD... --read\|--unread`, `icloud mail edit THREAD... --mailbox archive\|inbox`, `icloud mail delete THREAD... --yes` (delete moves to the Trash) |
 | Mail: an attachment, a message's source | `icloud mail attachment list THREAD`, `icloud mail attachment export ATTACHMENT [-o FILE\|DIR/\|-]`, `icloud mail export MESSAGE [-o FILE]` |
 | Mail: Drafts | `icloud mail draft list`, `draft show ID`, `draft add [--to A] [--subject S] [-m TEXT] [--attach FILE] [--reply-to THREAD]`, `draft edit ID ...` (the draft gets a new id), `draft delete ID... --yes` |
 | Mail: Send (a new message, a reply, a draft) | `icloud mail send --to A --subject S [-m TEXT] [--attach FILE] --yes`, `icloud mail reply THREAD [-a] [-m TEXT] --yes`, `icloud mail draft send ID --yes`: a terminal asks first, anything else needs `--yes`; `--dry-run` prints what would be sent |
 | Mail: the addresses you send from | `icloud mail address list` |
 | New mail, for a program that reads a pipe | `icloud mail watch`: stays running and prints one JSON object a line for each Inbox thread as mail comes into it, woken by iCloud's push (every `--interval` seconds without it); `--since <unix ms>` starts from then. It only reads: nothing is marked read or saved |
-| (a card of a thread or a draft, in Ghost) | `icloud mail open ID` opens icloud.com's Mail in the browser |
+| (a card of a thread or a draft, in Ghost) | `icloud mail open ID` opens the Mail window at that thread or draft (or icloud.com's Mail in the browser when `icloud-mail` is not installed) |
 | Mail: Forward | `icloud mail forward THREAD --to A [-m TEXT] [--no-attachments] --yes` (the thread's latest message, its files sent again), or `icloud mail draft add --forward THREAD --to A` |
 | Mail: your own folders, Junk, the Trash, flags, formatted text, rules | not here (see the README's Limits) |
 | Calendar: the sidebar's calendars | `icloud calendar calendar list` |
@@ -386,13 +379,12 @@ theirs (`icloud contacts open`, `icloud calendar open`). What icloud.com's own M
 | Calendar: change an event | `icloud calendar edit ID [--title T] [--start WHEN] [--end WHEN] [--location T] [--notes T]` (not a repeating one: `read_only`) |
 | Calendar: Delete Event | `icloud calendar delete ID --yes` (asks on a terminal; not a repeating one) |
 | An event coming up, for a program that reads a pipe | `icloud calendar watch [--minutes-before M[,M...]]`: stays running and prints one JSON object a line as a timed event reaches the lead time (10 minutes by default), at that moment; `--since <unix ms>` also prints what was reached since then (a day back at most). It only reads: no notification, nothing saved |
-| (a card of an event, in Ghost) | `icloud calendar open ID` opens icloud.com's Calendar in the browser |
+| (a card of an event, in Ghost) | `icloud calendar open ID` opens the Calendar window at that event (or icloud.com's Calendar in the browser when `icloud-calendar` is not installed) |
 | Calendar: invitations, alarms, repeating events, calendars themselves | shown, not changed (see the README's Limits) |
 | Contacts: the list, and the search field | `icloud contacts list [QUERY]`, `icloud contacts search QUERY` (a name, nickname, company or email; digits match phone numbers) |
 | Contacts: one card | `icloud contacts show CONTACT` (an id, `me`, a name or a unique part of one, an email, a phone number) |
 | Contacts: New Contact | `icloud contacts add [--first N] [--last N] [--company N] [--phone [LABEL=]P] [--email [LABEL=]E] [--url [LABEL=]U] [--birthday D] [--notes T] [--is-company]` (also `--middle`, `--nickname`, `--job-title`, `--department`) |
 | Contacts: Edit | `icloud contacts edit CONTACT` with the same fields (an empty value removes one) and `--remove-phone`, `--remove-email`, `--remove-url`; `--address [LABEL=]STREET;CITY;STATE;POSTAL;COUNTRY` (repeatable, on `add` too) sets the street addresses, `--no-address` removes them |
-
 | Contacts: Delete | `icloud contacts delete CONTACT --yes` (asks on a terminal) |
 | Contacts: Export vCard | `icloud contacts export [CONTACT...] [-o FILE]` |
 | (the cache) | `icloud contacts sync` fetches every contact; `--cached` on a reading command reads the last fetch instead; `icloud contacts status` |
@@ -401,28 +393,28 @@ theirs (`icloud contacts open`, `icloud calendar open`). What icloud.com's own M
 
 ### Sign-in (`sessiond`)
 
-| In the window / daemon | Command | |
-|---|---|---|
-| State, expiry | `icloud auth status` (exits 1 signed out) | existed |
-| Sign in (Apple's page) | `icloud auth sign-in [--no-wait]` | `--no-wait` added |
-| Find My's password page | `icloud auth sign-in --find-my [--no-wait]` | `--no-wait` added |
-| Remember the password for Find My | `icloud auth password add` (a no-echo prompt, or stdin: `bw get password "Apple ID" \| icloud auth password add`, `op read "op://…/password" \| icloud auth password add`) | existed |
-| Forget it | `icloud auth password delete` | existed |
-| Sign out | `icloud auth sign-out` | existed |
-| Check the session with Apple | `icloud auth validate` | existed |
-| Agent skill for these tools | `icloud skill show`, `skill install`, `skill remove` | added |
-| Leave iCloud for Omacloud, every app at once | `icloud leave [notes] [reminders] [drive] [--yes]` | added |
+| In the window / daemon | Command |
+|---|---|
+| State, expiry | `icloud auth status` (exits 1 signed out) |
+| Sign in (Apple's page) | `icloud auth sign-in [--no-wait]` |
+| Find My's password page | `icloud auth sign-in --find-my [--no-wait]` |
+| Remember the password for Find My | `icloud auth password add` (a no-echo prompt, or stdin: `bw get password "Apple ID" \| icloud auth password add`, `op read "op://…/password" \| icloud auth password add`) |
+| Forget it | `icloud auth password delete` |
+| Sign out | `icloud auth sign-out` |
+| Check the session with Apple | `icloud auth validate` |
+| Agent skill for these tools | `icloud skill show`, `skill install`, `skill remove` |
+| Leave iCloud for Omacloud, every app at once | `icloud leave [notes] [reminders] [drive] [photos] [--yes]` |
 
 ### What cannot be a command
 
-- **Signing in.** Apple's sign-in page (password, two-factor code, "Trust
+- Signing in: Apple's sign-in page (password, two-factor code, "Trust
   this browser") runs in the sign-in window (the system's Chromium, Chrome, Brave or Edge), and a person types
   into it. `icloud auth sign-in` opens it and waits; nothing signs in
   headlessly. A sign-in with "Keep me signed in" lasts about 30 days.
-- **Find My's password page**, the same way, unless the password was stored
+- Find My's password page works the same way unless the password was stored
   once with `icloud auth password add`; after that the daemon answers
   it by itself.
-- **Unlocking a password manager** to pipe the password into
+- Unlocking a password manager to pipe the password into
   `icloud auth password add`: `bw unlock` asks on the terminal unless `BW_SESSION` is
   exported (1Password's `op` unlocks through its app).
 
@@ -501,14 +493,14 @@ and exits 1:
   and `error:{code, message, hint?}` (offline: `offline`) and the process
   exits 1. A change's `--push` puts the sync's result, with its `error`, in
   `data.sync`, and exits 1 when the sync failed. When both halves of a sync fail,
-  `error` is the one that matters most: one a person must act on (a
+  `error` picks the highest-priority failure: one a person must act on (a
   sign-in, a vault not set up, `left_icloud`), then one of a service
   unavailable, then not found, then usage, then any other.
 - the engine's `icloud-notes-sync sync`: a failed half is `{ok:false, exit_code, error}`
   inside `data` (`exit_code` is 0 or 1); the run exits 1 when either half
   failed.
-- `status` in `icloud auth`, `icloud photos`, `icloud notes` and
-  `icloud drive` prints the status and exits 1 when signed out.
+- `status` in `icloud auth`, `icloud photos`, `icloud notes`, `icloud drive` and
+  `icloud contacts` prints the status and exits 1 when signed out.
 
 ### Errors
 
@@ -713,7 +705,7 @@ they are: their edits are sent by the next sync that works.
 | Kind | Codes |
 |---|---|
 | other | `error` (also `open` when `xdg-open` is missing or fails), `io` (a file could not be read or written), `http` (a 4xx: the message carries iCloud Mail's own error), `cancelled` (a question answered no, or the editor failed); a command given several ids that failed for some of them (with data: `failed`) |
-| usage | `usage` (also an id of the wrong kind, an address that is not one of yours, nothing to send or change, a draft only iCloud Mail can change or delete, `send`, `reply`, `delete`, `draft send` or `draft delete` without `--yes` where nobody can be asked) |
+| usage | `usage` (also an id of the wrong kind, an address that is not one of yours, nothing to send or change, a draft only iCloud Mail can change or delete, `send`, `reply`, `forward`, `delete`, `draft send` or `draft delete` without `--yes` where nobody can be asked) |
 | a person acts | `sign_in_required`, `session_rejected` |
 | not found | `not_found` (the thread, message, draft or attachment is not there: moved, sent or deleted) |
 | unavailable | `offline`, `network`, `session_service`, `keyring_unavailable`, `bad_response`, `http` (a 5xx) |
@@ -782,13 +774,13 @@ $ icloud notes --ids-only list --flag conflict
 Work/Plan.md
 ```
 
-- **The lock.** Commands that change the vault or sync take the vault's
+- Commands that change the vault or sync take the vault's
   lock first, as the window and the background sync do. While the window is
   open it holds that lock, so they fail at once with `vault_busy`:
   make the change in the window, or quit it. A background sync holding it is
   waited for (30 s, or `--wait SECS`). Reading (`status`, `folder list`, `list`,
   `show`, `search`, and `history`, `diff`, `sync --only push --dry-run`) never needs it.
-- **Changes reach iCloud on their own**: with the window closed, the
+- Changes reach iCloud on their own: with the window closed, the
   background timer sends a change (a command's, or any program's edit of a
   file in the vault) within about a minute, once the file has not been
   written for 10 seconds; the open window syncs itself. `icloud notes
@@ -1100,7 +1092,7 @@ $ icloud drive --quiet sync --dry-run
   alone, so the files are never synced twice.
 - `leave` hands the folder to Omacloud for good on this computer. First
   Omacloud must be installed (from <https://omacloud.computer>),
-  set up (`omacloud init`) and syncing the folder (`omacloud folders add ~/iCloud Drive`),
+  set up (`omacloud init`) and syncing the folder (`omacloud folders add ~/iCloud\ Drive`),
   or `--to DIR` names a new or empty folder inside one Omacloud syncs, on the
   same disk, that the folder moves to. Then a last sync, the service turned
   off, the sync state kept aside in `~/.local/share/icloud-drive`, the
@@ -1330,7 +1322,7 @@ $ icloud mail list --quiet --limit 1
   id names the mailbox it was listed in, so the same conversation has
   another id in the Archive; a changed draft has a new id, which `draft
   edit` prints.
-- **Sending asks first.** `send`, `reply`, `forward` and `draft send` ask on a terminal and need `--yes` anywhere else;
+- Sending asks first: `send`, `reply`, `forward` and `draft send` ask on a terminal and need `--yes` anywhere else;
   `--dry-run` prints the request instead. An agent writes a draft (`draft
   add`, `draft add --reply-to THREAD`) and sends only when the person
   asked for it to be sent.
@@ -1346,7 +1338,7 @@ $ icloud mail list --quiet --limit 1
   and `meta.notes`.
 - A list is 25 threads unless `--limit` (200 at most a request);
   `--page-token` with `meta.next_page_token` is the next page, and `--all` follows them. `show`
-  marks nothing read without `--mark-read`.
+  never marks a thread read (`icloud mail edit ID --read` does).
 - `delete` and `draft delete` move to iCloud Mail's Trash; `edit` marks threads read or unread
   (`--read`, `--unread`) or moves them (`--mailbox archive|inbox`). A command
   given several ids prints `{done, failed}` and exits 1 when any failed.
@@ -1359,8 +1351,9 @@ $ icloud mail list --quiet --limit 1
   its last message came in Unix ms, `from` the sender. It starts from the
   newest mail there is, or from `--since`. A look that fails is said on
   stderr and tried again; signed out, it stops (`sign_in_required`).
-- `open ID` takes a thread's or a draft's id, checks how it is written,
-  asks iCloud nothing, and opens icloud.com's Mail with `xdg-open`.
+- `open [ID]` takes a thread's or a draft's id, checks how it is written,
+  asks iCloud nothing, and opens the Mail window (`icloud-mail`); without
+  that package it opens icloud.com's Mail with `xdg-open`.
 
 ### icloud calendar
 
@@ -1400,7 +1393,8 @@ $ icloud calendar list --quiet --days 2
   `id` the event, its start and the lead together. All-day events are not
   printed. A first read that fails ends it; a later one is a `warning:` on
   stderr and is tried again.
-- `open ID` checks how the id is written, asks iCloud nothing, and opens
+- `open [ID]` checks how the id is written, asks iCloud nothing, and opens
+  the Calendar window (`icloud-calendar`); without that package it opens
   icloud.com's Calendar with `xdg-open`.
 
 ### icloud contacts
@@ -1492,7 +1486,7 @@ deleted (`default_folder`) and holds no folder, and a note made without
 | `delete` | `{action:"delete", path, sync?}` |
 | `edit --toggle` | `{action:"toggle", path, line, text, sync?}` |
 | `attachment add` | `{action:"attach", path, file, link, sync?}` (`file`: the copy, a vault path under the note folder's `attachments/`, renamed `name 2.ext` when the name was taken; `link`: the line added at the end of the note, `![name](attachments/name)` for a PNG, JPEG, HEIC, TIFF, GIF or WebP and `[name](attachments/name)` for anything else. The next push uploads the file; `status` and `push --dry-run` show the note as `update` with `remark: "adds the attachment NAME"`. FILE is a regular, non-empty file of at most 100 MB) |
-| `attachment delete` | `{action:"detach", path, file, sync?}` (FILE is the attachment's file name, `name` in `show`'s `attachments`; `file`: its vault path under the note folder's `attachments/`. The link is taken out of the note's text, with its line when nothing else is on it; the next push removes the attachment in iCloud, on every device, and deletes the file here. `status` and `push --dry-run` show the note as `update` with `remark: "removes the attachment NAME"`. Needs `--yes` when nobody can be asked: `usage`. No attachment of that name: `not_found`. A read-only note: `read_only`. A file added by `attach` and never pushed is only unlinked: its copy stays in `attachments/`) |
+| `attachment delete` | `{action:"detach", path, file, sync?}` (FILE is the attachment's file name, `name` in `show`'s `attachments`; `file`: its vault path under the note folder's `attachments/`. The link is taken out of the note's text, with its line when nothing else is on it; the next push removes the attachment in iCloud, on every device, and deletes the file here. `status` and `push --dry-run` show the note as `update` with `remark: "removes the attachment NAME"`. Needs `--yes` when nobody can be asked: `usage`. No attachment of that name: `not_found`. A read-only note: `read_only`. A file added by `attachment add` and never pushed is only unlinked: its copy stays in `attachments/`) |
 | `resolve` | `{action:"resolve", path, choices, sync?}` |
 | `recover` | `{action:"recover", path, how, backup, message, sync?}` |
 | `export` | `{action:"export-pdf", path, pdf}` |
@@ -1546,7 +1540,7 @@ mode progress goes to stderr as `icloud-notes:progress:...` lines.
 | `status` | `{signed_in, sign_in_error, mock, catalog, catalog_exists, assets, albums, downloaded, last_sync, last_sync_unix, incremental_sync_ready, library_dir, cache_dir, settings, download_mode, left}`: `left` is `{at, folder}` once Photos left iCloud here, else null |
 | `sync` | `{mode:"full"\|"incremental", assets, removed, albums, fell_back}` |
 | `album list` | `[{id, name, count}]` |
-| `list` | `[{id, filename, created, created_unix, kind:"photo"\|"video"\|"live"\|"screenshot", size, width, height, local_path, live_path, thumb_path, favorite, duration, title, caption, keywords:[word], latitude, longitude}]`: `duration` a video's seconds, else null; `title` (the title Photos on a Mac gives) and `caption` null when there is none; `latitude` and `longitude` in degrees, null for an item that does not say where it was taken; `thumb_path` the item's preview in the cache, null until `thumb` or the window fetched it |
+| `list` | `[{id, filename, created, created_unix, kind:"photo"\|"video"\|"live"\|"screenshot", size, width, height, local_path, live_path, thumb_path, favorite, duration, title, caption, keywords:[word], latitude, longitude}]`: `duration` a video's seconds, else null; `title` (the title Photos on a Mac gives) and `caption` null when there is none; `latitude` and `longitude` in degrees, null for an item that does not say where it was taken; `thumb_path` the item's preview in the cache, null until `export --thumb`, `previews`, or the window fetched it |
 | `search` | `list`'s rows; with `--near` each also has `distance_km`, with `--like` its `score` (Recall's: higher is more like the words) |
 | `show` | a `list` row plus `{master_id, deleted, change_tag, original_type, live_type, medium_path, albums:[{id, name}]}` |
 | `export --thumb` | `{id, path, cache_path}` |
@@ -1559,7 +1553,6 @@ mode progress goes to stderr as `icloud-notes:progress:...` lines.
 | `delete` | `[{id, deleted, already, error?}]` |
 | `undelete` | `[{id, restored, already, error?}]` |
 | `prune` | `{removed}` |
-| `sign-in` | `{started, mock}` |
 | `config` | `{library_dir, download, file, saved}` |
 | `leave` | `{folder, left_at, downloaded, albums, omacloud_synced, already, warnings:[text]}`: `downloaded` items fetched now, `albums` album files written; `omacloud_synced` false when `omacloud sync` failed (its next sync takes the folder in) |
 
@@ -1592,6 +1585,7 @@ Its error codes are in the table under [Error codes](#error-codes).
 
 | Command | `data` |
 |---|---|
+| `status` | `{lists, reminders, completed, synced_at \| null, left_icloud, folder}` (`reminders`: the open ones) |
 | `list` | `[reminder]`; a reminder is `{id, title, list, due \| null, due_at \| null, all_day, priority \| null, flagged, tags:[name], notes, subtasks:[{id, title, done}], parent \| null, done}`: `list` the list's name, `due` a date or a date and time here (`2026-10-10`, `2026-10-10 17:30`), `due_at` that instant in Unix milliseconds (an all-day one's day start), `priority` `high`, `medium` or `low`, `parent` the id of the reminder it is a subtask of |
 | `show` | the reminder |
 | `search` | as `list` |
@@ -1610,7 +1604,7 @@ Its error codes are in the table under [Error codes](#error-codes).
 
 | Command | `data` |
 |---|---|
-| `list` | `[thread]`, newest first, with `meta: {folder, next_before?, next_page_token?}`; a thread is `{id, subject, folder:"inbox"\|"archive"\|"sent", snippet, from:{name, email} \| null, to_address, message_count, unread, has_attachments, last_at}`: `last_at` when its last message came, in Unix ms; `to_address` the address of yours it came to, null in a list |
+| `list` | `[thread]`, newest first, with `meta: {mailbox, next_page_token?}`; a thread is `{id, subject, folder:"inbox"\|"archive"\|"sent", snippet, from:{name, email} \| null, to_address, message_count, unread, has_attachments, last_at}`: `last_at` when its last message came, in Unix ms; `to_address` the address of yours it came to, null in a list |
 | `search` | `[thread]`, with `meta: {query, refinements?, notes?}` |
 | `show` | `{thread, messages:[message]}`; a message is `{id, thread_id, outgoing, from:{name, email}, to:[…], cc:[…], reply_to:[…], subject, date, text, has_html, message_id, attachments:[attachment]}` (`date` in Unix ms; with `--html`, `html` in place of `has_html`); an attachment is `{id, filename, mime_type, size, inline}` |
 | `edit`, `delete`, `draft delete` | `{done:[id], failed:[{id, error:{code, message}}]}`; exit 1 with the data when `failed` is not empty |
@@ -1619,10 +1613,10 @@ Its error codes are in the table under [Error codes](#error-codes).
 | `draft add`, `draft show`, `draft edit` | the draft: `{id, from, to:[{name, email}], cc, bcc, subject, text, thread_id \| null, attachments:[attachment], updated_at}`; a file just attached has an empty `id` until `draft show` |
 | `draft list` | `[draft]`, each with `snippet` in place of `text` |
 | `attachment list` | `[{message_id, attachment}]` |
-| `attachment save` | `{id, path, size, content_type}`; with `-o -` the bytes alone on stdout |
+| `attachment export` | `{id, path, size, content_type}`; with `-o -` the bytes alone on stdout |
 | `export -o FILE` | `{id, path, size}`; without `-o FILE` the message alone on stdout |
 | `address list` | `[{name, email}]` |
-| `open` | `{id, url, opened: true}` |
+| `open` | none: the Mail window takes this process's place; without `icloud-mail`, `{id \| null, url, opened: true}` |
 | `watch` | no envelope: one object a line (see [icloud mail](#icloud-mail)) |
 
 ### icloud calendar
@@ -1633,7 +1627,8 @@ Its error codes are in the table under [Error codes](#error-codes).
 | `list`, `search` | `[event]`; an event is `{id, calendar_id, calendar, color?, title, start, end, all_day, location?, notes?, recurring}`: `start` and `end` in RFC 3339 in this computer's zone, or `YYYY-MM-DD` with the end exclusive for an all-day one |
 | `show` | the event with `{repeat?, attendees:[{name?, email?, answer, organizer}], alarms:[{minutes_before, how?}], link?}`: `answer` is `accepted`, `declined`, `tentative` or `pending`, else iCloud's own word |
 | `add`, `edit`, `delete` | `{id}` |
-| `open` | `{id, url, opened: true}` |
+| `open` | none: the Calendar window takes this process's place; without `icloud-calendar`, `{id?, url, opened: true}` |
+| `background` | `{refreshed, refresh_error: code \| null, notified:[{id, title, start}]}` |
 | `watch` | no envelope: one object a line (see [icloud calendar](#icloud-calendar)) |
 
 ### icloud contacts
@@ -1647,7 +1642,7 @@ Its error codes are in the table under [Error codes](#error-codes).
 | `export` | `{action:"export", count, file?, vcard?}`: `vcard` (the text) when there is no `-o` |
 | `sync` | `{contacts, changed}` |
 | `status` | `{signed_in, contacts}`: `contacts` counts the cache; exit 1 with the data when signed out |
-| `open` | `{id, url, opened: true}` |
+| `open` | none: the Contacts window takes this process's place |
 
 ### Status files for the bar widget
 
@@ -1661,7 +1656,7 @@ are added, never renamed.
 | File | Written by | Shape |
 |---|---|---|
 | `session.json` | icloud-sessiond, as it starts and whenever one of these changes | `{signed_in, signing_in, expires_at, signed_out, at}`: `expires_at` in Unix seconds, 0 when unknown or signed out; `signed_out` is true when the sign-in ended without `icloud auth sign-out` (Apple ended the session, the keyring lost it), false before anyone signed in and after a sign-out that was asked for |
-| `reminders.json` | `icloud reminders background` (the timer, each minute) and `add`, `edit`, `delete` as they change one, on the default data directory only: a run with `--data-dir` writes none | `{due, titles, items, open, at}`: `due` counts the open reminders due by the end of today, the overdue ones among them; `titles` are the first 5 of them, soonest first, each one line of at most 80 characters; `items` are the same five as `{id, title}`, `id` the one `open`, `done` and `undone` take, left out where the reminder has none; `open` counts every open reminder. Also written once the reminders left iCloud, from the files: then no item has an id and there is no `open` |
+| `reminders.json` | `icloud reminders background` (the timer, each minute) and `add`, `edit`, `delete` as they change one, on the default data directory only: a run with `--data-dir` writes none | `{due, titles, items, open, at}`: `due` counts the open reminders due by the end of today, the overdue ones among them; `titles` are the first 5 of them, soonest first, each one line of at most 80 characters; `items` are the same five as `{id, title}`, `id` the one `open` and `edit` take, left out where the reminder has none; `open` counts every open reminder. Also written once the reminders left iCloud, from the files: then no item has an id and there is no `open` |
 
 A `reminders.json` older than five minutes is one whose timer stopped. There
 is none for Notes, Photos, Find My or iCloud Drive: the widget asks

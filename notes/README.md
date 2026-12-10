@@ -1,21 +1,20 @@
 # Notes (icloud-notes)
 
 Apple Notes for Omarchy. Your notes live as plain Markdown files in
-`~/Documents/Notes` — same folders as in Apple Notes — and sync
+`~/Documents/Notes` (the same folders as in Apple Notes) and sync
 both ways with iCloud. (`~/Documents` is your documents folder,
 `XDG_DOCUMENTS_DIR`, wherever that is.)
 
-**Upgrading from an earlier release:** the notes folder used to be
-`~/Documents/icloud-notes`. The first start after the update (the app,
-`icloud notes`, or the background sync) renames it to `~/Documents/Notes`
-in place, once; nothing is copied or downloaded again. An empty
-`~/Documents/Notes` is replaced. A `~/Documents/Notes` of your own (not a
-notes vault) stops the move: Notes keeps using `~/Documents/icloud-notes`
-and says so in a banner until you move that folder away and restart. If
-both are vaults, neither is touched: Notes uses `~/Documents/Notes` and
-logs a warning naming the old folder, for you to merge by hand. While a
-Notes window of the earlier release is still open, the move waits for a
-later start.
+If you are upgrading from an earlier release that used `~/Documents/icloud-notes`,
+the first start after the update (the app, `icloud notes`, or the background
+sync) renames it to `~/Documents/Notes` in place, once; nothing is copied or
+downloaded again. An empty `~/Documents/Notes` is replaced. A `~/Documents/Notes`
+of your own (not a notes vault) stops the move: Notes keeps using
+`~/Documents/icloud-notes` and says so in a banner until you move that folder
+away and restart. If both are vaults, neither is touched: Notes uses
+`~/Documents/Notes` and logs a warning naming the old folder, for you to merge
+by hand. While a Notes window of the earlier release is still open, the move
+waits for a later start.
 
 ## Requirements
 
@@ -44,8 +43,8 @@ Notes. It is installed off PATH, at
 the background sync and `icloud notes`; up to icloud-notes 0.5.0 it was a
 separate package, which this one now replaces. A build from source finds it
 through `ICLOUD_NOTES_SYNC_BIN` (e.g.
-`ICLOUD_NOTES_SYNC_BIN=$PWD/../target/debug/icloud-notes-sync` after
-`cargo build -p icloud-notes-sync`), else in `/usr/lib/icloud-notes`, else
+`ICLOUD_NOTES_SYNC_BIN=$PWD/target/debug/icloud-notes-sync` from the repository
+root after `cargo build -p icloud-notes-sync`), else in `/usr/lib/icloud-notes`, else
 on PATH.
 
 ## Sign-in
@@ -73,15 +72,10 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f" icloud-notes'
 ```
 
-Root downloads the installer to a file of its own, checks it is the file this
-page was written for (its SHA-256), and runs that same file, so nothing
-unchecked runs as root, and nothing can change it in between. Updates then
-arrive with `omarchy update`. The installer is [`install.sh`](../install.sh)
-at the root of this repository, told to install just this app. It also
-installs an Omarchy `pre-refresh-pacman` hook so `omarchy refresh pacman`
-keeps the repository, and replaces the `[icloud-notes]` repository
-earlier releases used. See the root [README](../README.md#install) for
-uninstalling.
+Updates arrive with `omarchy update`; see the root
+[README](../README.md#install) for how [`install.sh`](../install.sh) works
+(including migrating from the old `[icloud-notes]` repository) and how to
+uninstall.
 
 Uninstalling (`omarchy pkg drop icloud-notes`, and `icloud` if
 nothing else uses it) also removes the sync engine and the background-sync
@@ -239,9 +233,9 @@ Sync is automatic, like Notes:
   (recoverable for ~30 days). Small badges in the note list warn you:
   brand-new notes, unresolved conflicts, notes the push refused, and notes
   changed on another device.
-- **Sync status** (the toolbar's sync icon) shows what is pending — what
+- **Sync status** (the toolbar's sync icon) shows what is pending (what
   would be created, updated, moved, or deleted, plus anything refused and
-  why — with **Sync now** to sync at once instead of waiting. **Sync log**
+  why), with **Sync now** to sync at once instead of waiting. **Sync log**
   holds the details.
 - A sync never deletes most of your notes by itself. When more than three
   note files, and most of them, are gone from the folder (a folder moved,
@@ -402,13 +396,13 @@ you press Ctrl+S and confirm "Save anyway?". From a terminal, run
 `icloud notes attachment delete NOTE FILE --yes` (FILE is the attachment's name as
 `icloud notes show NOTE` lists it); `icloud notes edit` refuses text that
 drops an attachment's link unless you pass `--yes`. A link that is still
-there but changed or moved is refused by the push, as before.
+there but changed or moved is refused by the push.
 
 ### Syncing the vault with Syncthing
 
 The notes folder can be shared with another device (a phone, say) by
 [Syncthing](https://syncthing.net): a note edited there is pushed by the
-next sync here, like any other edit to its file. Two things to know:
+next sync here, like any other edit to its file.
 
 - When both sides change a note before Syncthing has carried it over,
   Syncthing keeps one version under the note's name and the other as a
@@ -437,9 +431,6 @@ next sync here, like any other edit to its file. Two things to know:
 
 ## Limitations
 
-- Packages are built for x86_64 only. The app itself would build on
-  Apple Silicon Omarchy; the release script just doesn't cross-build yet.
-
 - You can add an attachment to a note from here (files up to 100 MB), and
   remove one, but neither on a note someone else shared with you: do that
   in Apple Notes. An attachment can't be moved to another place in its
@@ -466,13 +457,13 @@ next sync here, like any other edit to its file. Two things to know:
   Both are in the folder's right-click menu, and plain `mv`/`rm`/`mkdir`
   work the same way.
 - Table edits mostly round-trip, but reordering rows/columns is
-  refused — the push preview will tell you.
+  refused; the push preview will tell you.
 - Changes from other devices arrive within about a minute while the
   window is active, and right away when you switch to it, open a note, or
-  start editing one (or press Pull). They don't arrive instantly like on
-  the Mac app. While the app is closed, [background sync](#background-sync)
-  catches up every 15 minutes, and sends edits made here within a minute,
-  as the open window does.
+  start editing one (or press **Sync now** in **Sync status**). They don't
+  arrive instantly like on the Mac app. While the app is closed,
+  [background sync](#background-sync) catches up every 15 minutes, and sends
+  edits made here within a minute, as the open window does.
 
 ## If something looks wrong
 
@@ -489,15 +480,9 @@ close Notes first.
 ## Credits
 
 The sync engine started as [icloud-md](https://github.com/coddingtonbear/icloud-md)
-by Adam Coddington, which Notes ran directly until icloud-notes-sync, first
-a Rust port of it, took over (and moved into this package); the engine has
-gone its own way since. The vault keeps the engine's state in
-`.icloud-notes/`. A vault from an older engine or from icloud-md keeps it in
-`.icloud-md/`: Notes reads it there, and its first sync moves it to
-`.icloud-notes/`, keeping a copy of the old directory as
-`.icloud-md.bak-<time>` in the notes folder (delete it once you're happy).
-After that, an older engine or icloud-md refuses the vault as written by a
-newer version.
+by Adam Coddington and has gone its own way since; see [NOTICE](../NOTICE) and
+[notes-sync/README.md](../notes-sync/README.md) for the vault state layout and
+migration from `.icloud-md/`.
 
 ## Releasing
 

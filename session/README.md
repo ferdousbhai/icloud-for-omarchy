@@ -1,8 +1,8 @@
 # The shared sign-in: `icloud auth`
 
 One iCloud web sign-in for every app on the machine. A small D-Bus user
-service owns the Apple account; Notes (through icloud-notes-sync), Find My and
-Photos use it instead of signing in themselves.
+service owns the Apple account; every iCloud app in this suite uses it
+instead of signing in itself.
 
 | crate | binary | role |
 |---|---|---|
@@ -17,8 +17,8 @@ All three binaries are in the icloud package, which replaces the icloud-session 
 Requirements: an Apple ID with Advanced Data Protection off and "Access
 iCloud Data on the Web" on. Runtime: a Chromium-family browser (the sign-in
 window: Chromium, Chrome, Brave, Brave Origin or Edge, see
-[The sign-in window](#the-sign-in-window)), a D-Bus session bus. No systemd unit, no Python, no Node, and no toolkit or
-web engine linked.
+[The sign-in window](#the-sign-in-window)) and a D-Bus session bus. It needs
+no systemd unit, Python, Node, GUI toolkit, or linked web engine.
 
 ## Design
 
@@ -31,7 +31,7 @@ owner there is no validate cache file, no truncated-read retries and no
 status polling; its one lock and its markers are for a daemon killed, or
 winding down, in the middle of a change (see [Files](#files)).
 
-- **Sign-in.** `SignIn()` runs `icloud-session-signin`, a window showing
+- Sign-in: `SignIn()` runs `icloud-session-signin`, a window showing
   `https://www.icloud.com/`: Apple's own page, so every 2FA flavour and
   "Trust this browser" work. The window is the system's browser, started
   for this alone (see [The sign-in window](#the-sign-in-window)): a private
@@ -47,7 +47,7 @@ winding down, in the middle of a change (see [Files](#files)).
   JSON and exits. The daemon validates the capture and stores it.
   `ICLOUD_SESSION_SIGNIN_TRACE=1` logs the page's form fields (never
   values) and requests to stderr.
-- **Find My.** Apple's `findme` service answers HTTP 450 (pyicloud's
+- Find My: Apple's `findme` service answers HTTP 450 (pyicloud's
   `FIND_MY_REAUTH_REQUIRED`, empty body) to a normal signed-in session:
   icloud.com asks for the password again on `www.icloud.com/find` first.
   `AuthorizeFindMy()` runs `icloud-session-signin --find`, which loads that
@@ -67,7 +67,7 @@ winding down, in the middle of a change (see [Files](#files)).
   `FindMySession()` for the `findme` host only. `FindMyAuthorized` is true
   while that jar exists and holds `X-APPLE-WEBAUTH-FMIP`; a client's 450
   (`ReportFindMyAuthRequired()`), a sign-out or another account forgets it.
-- **Heartbeat.** The time of the last successful `/validate` is kept in
+- Heartbeat: the time of the last successful `/validate` is kept in
   `account.json` (`validated_at`), so it outlives the daemon's idle exit.
   `/validate` runs on start and whenever a client called within the last
   15 minutes (the browser's own heartbeat is 14), each time only if the
@@ -85,9 +85,9 @@ winding down, in the middle of a change (see [Files](#files)).
   `/validate` is not tried again for a minute; callers that queued behind
   a failed attempt share its answer. An answer that names another dsid
   than the account's counts as no answer: nothing of it is kept.
-- **Expiry** is the captured X-APPLE-WEBAUTH-TOKEN cookie's own expiry,
+- Expiry is the captured X-APPLE-WEBAUTH-TOKEN cookie's own expiry,
   updated when Apple rotates it.
-- **Signing out.** 421/401 on `/validate` signs out. A client's 421/401
+- Signing out: 421/401 on `/validate` signs out. A client's 421/401
   on a data endpoint only triggers `ReportSignInRequired()`, which runs a
   `/validate` to confirm first, so one stray 401 does not sign every app out.
   Reports that arrive while a `/validate` is running share its answer.
@@ -97,7 +97,7 @@ winding down, in the middle of a change (see [Files](#files)).
 ```toml
 [dependencies]
 # Not on crates.io yet: pin a suite tag (or a commit with `rev`).
-icloud-session = { git = "https://github.com/ferdousbhai/icloud-for-omarchy", tag = "v0.10.1" }
+icloud-session = { git = "https://github.com/ferdousbhai/icloud-for-omarchy", tag = "v0.19.0" }
 ```
 
 ```rust
@@ -204,8 +204,9 @@ parsing):
   `sign_in_message(reason)`, `sign_in_required()`; and the shared mapping
   of this crate's `Error` (`session_failure(&e)`) and of an HTTP status
   (`http_failure(status, message)`: 401/421 that persists →
-  `session_rejected` exit 3, 5xx → `http` exit 5, other → `http` exit 1).
-  Every exit-5 error carries a hint.
+  `session_rejected` with `SIGN_IN_HINT`, 5xx → `http` with
+  `SERVICE_TROUBLE_HINT`, other → `http`, all exiting 1).
+  Every service-unavailable error carries a hint.
 
 ## D-Bus interface
 
@@ -239,9 +240,9 @@ object `/io/github/ferdousbhai/ICloudSession`.
 
 Property changes are announced with the standard
 `org.freedesktop.DBus.Properties.PropertiesChanged` signal, one signal per
-state change carrying every property that changed, so Qt (QtDBus) and GTK
-apps watch one signal for their sign-in banner. A newly started daemon
-announces every property once.
+state change carrying every property that changed, so apps watch one
+signal for their sign-in banner. A newly started daemon announces every
+property once.
 
 ```console
 $ busctl --user introspect io.github.ferdousbhai.ICloudSession /io/github/ferdousbhai/ICloudSession
@@ -389,20 +390,20 @@ $ op read "op://Private/Apple ID/password" | icloud auth password add  # from 1P
 $ icloud auth password delete                    # undo
 ```
 
-When stdin is not a terminal, `set-password` reads the password from it
+When stdin is not a terminal, `icloud auth password add` reads the password from it
 (one trailing newline dropped), so any password manager's CLI can pipe it
 in: the password never goes through argv, env or disk. `bw` needs an
 unlocked vault (`export BW_SESSION=$(bw unlock --raw)` first); `op`
 unlocks through the 1Password app's CLI integration.
 
-`set-password` checks the password with one Find My sign-in and stores it
+`icloud auth password add` checks the password with one Find My sign-in and stores it
 unless Apple refuses it; if the sign-in fails for another reason (Apple
 unreachable, the page changed) the password is stored anyway and the
 failure reported, since it says nothing about the password. It lives in the Secret Service's default
 collection (GNOME Keyring, unlocked at login) as `iCloud (icloud-session):
 <apple id>` with the attributes `application=icloud-session`,
-`apple-id=<apple id>`; nothing else is written to disk. `sign-out` keeps it (it is yours);
-`forget-password` removes it (and leaves the session's item alone), as does deleting the item in Seahorse
+`apple-id=<apple id>`; nothing else is written to disk. `icloud auth sign-out` keeps it (it is yours);
+`icloud auth password delete` removes it (and leaves the session's item alone), as does deleting the item in Seahorse
 (the daemon notices at its next start).
 
 When a client reports a 450, or asks `FindMySession()` with no Find My
@@ -488,12 +489,12 @@ owner removed.
 What it is held to, since the browser has the whole web session while it
 is open:
 
-- **A browser of its own.** Its profile is a new mode-700 directory under
+- A browser of its own: its profile is a new mode-700 directory under
   `$XDG_RUNTIME_DIR` (see [Files](#files)), never the owner's own
   profile, and its window is a private (incognito) one: the browser keeps a
   private window's cookies in memory and writes none of them. A browser
   that opens an ordinary window instead is not signed in with.
-- **No port.** The DevTools protocol runs on a pair of pipes only the
+- No port: the DevTools protocol runs on a pair of pipes only the
   window's process holds (`--remote-debugging-pipe`). The owner's flags
   file is not read (`chromium-flags.conf`, `chrome-flags.conf`,
   `brave-flags.conf`, `brave-origin-flags.conf`,
@@ -504,14 +505,14 @@ is open:
   the variables it takes flags from, a debugging port named before the
   window's own arguments is taken back, and a browser that listens on a TCP
   port all the same is not signed in with.
-- **Nothing secret in an argument, a file or the log.** The cookies and the
+- Nothing secret in an argument, a file or the log: the cookies and the
   password reach the window on stdin and the browser on the pipe. The
   scripts that fill Apple's form run in a world of their own, which the
   page's scripts cannot read. The log names pages without their query.
-- **Only Apple.** A page or frame that is not `https` on an Apple domain is
+- Only Apple: a page or frame that is not `https` on an Apple domain is
   not loaded; a link elsewhere that the person clicked opens in their own
   browser (`xdg-open`).
-- **It ends with its window.** Closing the window ends the sign-in. A
+- It ends with its window: closing the window ends the sign-in. A
   window the daemon kills (a sign-out) takes the browser with it, since the
   browser ends when its pipes close.
 
@@ -520,7 +521,7 @@ How it differs from the WebKit window, by design:
 - `navigator.webdriver` is `true` in the page: Chromium sets it for a
   browser driven over the DevTools pipe. The WebKit window left it `false`.
 - With `--autofill`, the unseen browser and the window shown after 40 s are
-  two browsers (see [Automatic Find My sign-in](#automatic-find-my-sign-in)).
+  two browsers (see [Automatic Find My re-authorization](#automatic-find-my-re-authorization)).
 - Chromium keeps no cookie for more than 400 days: a device trust with a
   later expiry comes back from a window with that one.
 - The window is the browser's app window, as Omarchy's web apps are: no title
@@ -538,7 +539,7 @@ private window InPrivate, so the window is asked for under both names.
 owner's to try before a release.** The tests drive the real browser, which
 draws no window, against a stand-in for Apple on loopback
 (`sessiond/tests/signin.rs`; they were written against Chromium and pass with
-Google Chrome 158, and have never run with Brave, Brave Origin or Edge, whose
+Google Chrome, and have never run with Brave, Brave Origin or Edge, whose
 launchers were read but not run: with one of those, a window that is not
 private or listens on a port is still refused, and nothing else is known): a landing page whose sign-in form is a frame
 of another site, a `/validate`, Find My. They prove the mechanism (what is

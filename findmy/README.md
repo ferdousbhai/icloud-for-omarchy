@@ -7,7 +7,7 @@ where each device has been, so the map can draw its trail.
 The iCloud sign-in comes from the
 [`icloud`](../session/README.md) package,
 which every iCloud app on the machine shares: after the first sign-in from
-any of them (Notes, Find My, Photos), Find My opens with no prompt.
+any of them, Find My opens with no prompt.
 
 ## Requirements
 
@@ -31,14 +31,9 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f" icloud-findmy'
 ```
 
-Root downloads the installer to a file of its own, checks it is the file this
-page was written for (its SHA-256), and runs that same file, so nothing
-unchecked runs as root, and nothing can change it in between. Updates then
-arrive with `omarchy update`. The installer is [`install.sh`](../install.sh)
-at the root of this repository, told to install just this app. It also
-installs an Omarchy `pre-refresh-pacman` hook so `omarchy refresh pacman`
-keeps the repository. See the root [README](../README.md#install) for
-uninstalling.
+Updates arrive with `omarchy update`; see the root
+[README](../README.md#install) for how [`install.sh`](../install.sh) works
+and how to uninstall.
 
 ## Using it
 
@@ -138,8 +133,8 @@ refresh, so the trail has something to show). `icloud-session`'s mock
 mode points every service at it:
 
 ```bash
-cargo run --example fake_findme &     # listens on 127.0.0.1:8765
-ICLOUD_SESSION_MOCK=1 XDG_DATA_HOME=/tmp/findmy-dev cargo run
+cargo run -p icloud-findmy --example fake_findme &     # listens on 127.0.0.1:8765
+ICLOUD_SESSION_MOCK=1 XDG_DATA_HOME=/tmp/findmy-dev cargo run -p icloud-findmy --bin icloud-findmy-app
 ```
 
 (`ICLOUD_SESSION_MOCK_URL` moves the fake elsewhere; `XDG_DATA_HOME`
@@ -149,7 +144,7 @@ Sound and Lost Mode request instead of acting, and lists them at
 `GET /fake/actions`:
 
 ```bash
-ICLOUD_SESSION_MOCK=1 cargo run -- play-sound "Test's iPhone" --yes --data-dir /tmp/findmy-dev
+ICLOUD_SESSION_MOCK=1 cargo run -p icloud -- findmy sound "Test's iPhone" --yes --data-dir /tmp/findmy-dev
 curl -s http://127.0.0.1:8765/fake/actions
 ```
 

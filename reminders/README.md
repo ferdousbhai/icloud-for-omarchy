@@ -30,13 +30,10 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f" icloud-reminders'
 ```
 
-Root downloads the installer to a file of its own, checks it is the file this
-page was written for (its SHA-256), and runs that same file, so nothing
-unchecked runs as root, and nothing can change it in between. The installer
-is [`install.sh`](../install.sh), told to install
-just this app. Updates arrive
-with `omarchy update`. It also starts the notification timer (below) at
-once; otherwise it starts at your next login.
+Updates arrive with `omarchy update`; see the root
+[README](../README.md#install) for how [`install.sh`](../install.sh) works
+and how to uninstall. The installer also starts the notification timer
+(below) at once; otherwise it starts at your next login.
 
 ## Using it
 

@@ -19,8 +19,7 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
   echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f" icloud-contacts'
 ```
 
-Root downloads the installer to a file of its own, checks it is the file this page was written for (its SHA-256),
-and runs that same file, so nothing unchecked runs as root. Updates arrive with `omarchy update`. Launch
+Updates arrive with `omarchy update`; see the root [README](../README.md#install) for how the installer works and how to uninstall. Launch
 **Contacts** from the app launcher (Super + Space), or run `icloud contacts open`.
 
 ## The window
@@ -137,9 +136,6 @@ export is written only where you say.
   agent waits for.
 - The web service is Apple's own and not documented: a change on Apple's side can break a command until it is
   followed here.
-
-Ported from the iCloud half of [Cloud Contacts](https://github.com/ferdousbhai/cloud-contacts) 0.5.5, its window
-included.
 
 ## Working on it
 

@@ -7,27 +7,27 @@ one Apple sign-in, published as one signed pacman repository.
 
 <sub>Screenshots use demo data.</sub>
 
-- **Notes**: your Apple Notes as a folder of Markdown files, synced both
+- Notes: your Apple Notes as a folder of Markdown files, synced both
   ways. Edit, rename, move or delete them in the app, in Neovim or Obsidian,
   or with `mv` and `rm`, and iCloud follows.
-- **Photos**: browse, download, upload and delete (with undo) your iCloud
+- Photos: browse, download, upload and delete (with undo) your iCloud
   Photos, copy one or make it your wallpaper.
-- **Find My**: your devices on a map, with play sound, Lost Mode and a
+- Find My: your devices on a map, with play sound, Lost Mode and a
   location trail.
-- **Reminders**: your lists and reminders, completed with a click, a
+- Reminders: your lists and reminders, completed with a click, a
   desktop notification when one falls due, window open or not, and every
   list as a Markdown checklist in `~/Documents/Reminders` that an editor,
   an agent or Syncthing can change.
-- **Mail**: your iCloud Mail, mailboxes, conversations and a reading pane,
-  kept by keys (`j`/`k`, `e` archive, `r` reply, `c` compose, `/` search),
+- Mail: your iCloud Mail, mailboxes, conversations and a reading pane,
+  driven by keys (`j`/`k`, `e` archive, `r` reply, `c` compose, `/` search),
   with pictures from the web blocked until you ask for them.
-- **Contacts**: search your contacts, open a card, add, edit and delete
+- Contacts: search your contacts, open a card, add, edit and delete
   one, and export them as vCard.
-- **Calendar**: your iCloud calendars by day, week, month or a two-week
+- Calendar: your iCloud calendars by day, week, month or a two-week
   agenda, events added, changed and deleted, each calendar shown or hidden,
   and a desktop notification at each of an event's alerts, window open or
   not.
-- **iCloud Drive**: `~/iCloud Drive`, a folder kept in sync both ways. No
+- iCloud Drive: `~/iCloud Drive`, a folder kept in sync both ways. No
   app: use your file manager.
 - One command, `icloud <app> <verb>`, does every window action from the terminal, with JSON output for scripts
   and AI agents: `icloud --help`, and [docs/CLI.md](docs/CLI.md) for all of it.
@@ -86,21 +86,21 @@ line says the same: the sign-in when it needs you, and how many reminders
 are due today (the overdue ones among them). Under it, each part only when
 there is something for it:
 
-- **The first five reminders due.** A click on a title opens that reminder
+- The first five reminders due: clicking a title opens that reminder
   in Reminders. The box before it completes it: the row goes at once, and
   for a few seconds a line says so with **Undo**; if iCloud could not be
-  told, the row is back and the line says that.
-- **Devices**, as Find My last heard of them, with how long ago that was:
+  told, the row returns and the line says that.
+- Devices, as Find My last heard of them, with how long ago that was:
   each one's name, whether it was online, and its battery, marked when it
   is under 20% and not charging. Five at most, then how many more. A click
   opens Find My at that device. The card wakes no device and asks Apple
   nothing: open Find My for a fresh look.
-- **Recent notes**: the three changed last, by title, with how long ago. A
+- Recent notes: the three changed last, by title, with how long ago. A
   click opens Notes at that note.
-- **Recent photos**: the five newest, as small pictures. A click opens one
+- Recent photos: the five newest, as small pictures. A click opens one
   in your image viewer. A photo whose preview is not on this computer yet
   is a plain tile until it has been fetched.
-- **A row for each app that is installed** (Reminders, Calendar, iCloud Drive, Photos,
+- A row for each app that is installed (Reminders, Calendar, iCloud Drive, Photos,
   Notes, Find My): a click opens the app, or for iCloud Drive its folder. A
   dot at the end of a row is the app's health: green working as it should,
   with what it holds beside it (12 open, 90 files, 1563 items, 99 notes, 4
@@ -114,8 +114,8 @@ there is something for it:
 window from a terminal; until then the card shows no device, note or photo.
 
 The card shows titles of reminders and notes, names of devices and previews
-of photos, and nothing else of yours: no note's text, no place, no file
-name. It never asks for a password. It changes one thing, a reminder you
+of photos, and nothing else of yours (not note text, locations, or file
+names). It never asks for a password. It changes one thing, a reminder you
 tick, and makes two kinds of network request: that tick (and its undo), and
 the preview of a newest photo that is not on this computer yet (each photo
 once, a round of them no more often than every ten minutes, and only while
@@ -127,15 +127,13 @@ omarchy plugin update ferdousbhai.icloud                                        
 omarchy plugin remove ferdousbhai.icloud                                            # remove it
 ```
 
-After an update the bar may keep running the previous version: the Omarchy shell (up to at least 4.6.0rc2) re-creates an updated plugin from code it loaded earlier ([omacom/omarchy#21053](https://github.com/omacom/omarchy/issues/21053)). If it looks or behaves unchanged, run `omarchy restart shell` once; turning the plugin off and on is not enough.
+After an update the bar may keep running the previous version: the Omarchy shell can re-create an updated plugin from code it loaded earlier ([omacom/omarchy#21053](https://github.com/omacom/omarchy/issues/21053)). If it looks or behaves unchanged, run `omarchy restart shell` once; turning the plugin off and on is not enough.
 
-The widget only shows what the apps do: install the icloud package and at least one app
-first, as [Install](#install) says; it runs the `icloud` command, so the packages of earlier releases, which had a
-command for each app, show nothing. It reads two small files the
+The widget only shows what the apps do: install the `icloud` package and at least one app
+first, as [Install](#install) says. It reads two small files the
 apps leave in `$XDG_RUNTIME_DIR/icloud/` and watches them, with no timer:
 `session.json`, written by the sign-in daemon whenever the sign-in changes,
-and `reminders.json`, written by Reminders' timer each minute (both from
-version 0.15.0 on; with older packages the reminders are not counted).
+and `reminders.json`, written by Reminders' timer each minute.
 It runs `icloud auth status --quiet` once as it starts, and each time
 the card opens `icloud drive --quiet status`, `icloud photos --quiet
 status`, `icloud notes --quiet status`, `icloud findmy list --quiet
@@ -158,24 +156,11 @@ needs the short name instead, and a launcher that pinned or ranked the old deskt
 entry sees the new one as new. The commands of earlier releases, `icloud-photos list` and the like, are gone:
 [docs/CLI.md](docs/CLI.md#old-commands) has each one's new form.
 
-## Calendar, Mail and the rest of iCloud
+## What is not covered
 
-iCloud Mail, Calendar and Contacts are here as command-line tools, on the
-same sign-in as the apps, and Mail as a window too:
-
-- **iCloud Mail**: [`icloud mail`](mail/README.md) reads the inbox and the
-  other mailboxes, searches, drafts, replies, sends, and files mail; the Mail
-  window (icloud-mail) does the same with the keyboard.
-- **iCloud Calendar**: [`icloud calendar`](calendar/README.md) lists the
-  calendars and their events, finds and shows one, and adds, changes and
-  deletes events.
-- **iCloud Contacts**: [`icloud contacts`](contacts/README.md) lists,
-  searches, shows, adds, edits, deletes and exports contacts, and opens
-  the Contacts window.
-
-They came from Cloudmail, Cloud Calendar and Cloud Contacts, which showed
-iCloud next to Google and HEY; here each speaks to iCloud alone. Each
-tool's README has a Limits section that says what it does not do.
+Each app speaks to iCloud alone (no linked Google or other accounts); each
+app's README lists what it does not cover under Limits ([Mail](mail/README.md#limits),
+[Calendar](calendar/README.md#limits), [Contacts](contacts/README.md#limits)).
 
 Messages, Phone and Maps are not covered. iMessage and phone calls need an
 Apple device: iCloud has no web service for them. Apple Maps' saved places
@@ -205,22 +190,21 @@ opens in a window from `icloud auth sign-in`.
 
 ## Is this safe?
 
-- **You sign in on Apple's own page**, password and two-factor code
+- You sign in on Apple's own page, password and two-factor code
   included, in a window opened by `icloud auth sign-in`. The apps never
   see your password.
-- **What's kept** is the session cookies, in your system keyring (the
+- What's kept is the session cookies, in your system keyring (the
   Secret Service, e.g. GNOME Keyring). Only who is signed in and when the
   session was last checked are in a file,
   `~/.local/state/icloud-session/account.json`, readable only by you.
-- **Your password is stored only if you choose to**, for Find My, which asks
+- Your password is stored only if you choose to, for Find My, which asks
   for it again from time to time: `icloud auth password add` puts it in
-  your system keyring (the Secret Service, e.g. GNOME Keyring), and
-  `icloud auth password delete` removes it.
-- **The apps talk only to Apple**, plus OpenStreetMap for Find My's map
+  your system keyring, and `icloud auth password delete` removes it.
+- The apps talk only to Apple, plus OpenStreetMap for Find My's map
   tiles.
-- **Notes and Photos deletes are recoverable**: a note or photo you
-  delete goes to Recently Deleted in iCloud (about 30 days).
-- **It's all open source**, and the packages are signed with a key whose
+- A note or photo you delete goes to Recently Deleted in iCloud
+  (recoverable for about 30 days).
+- Everything is open source, and the packages are signed with a key whose
   fingerprint is pinned in [install.sh](install.sh).
 
 ## Install
@@ -258,7 +242,7 @@ on Omarchy, otherwise in one `pacman -Syu`). Last, it installs the
 Re-running it is safe, and brings apps that were already installed up to
 the repository's version. Updates then arrive with `omarchy update`.
 
-In the app launcher they are Notes, Photos, Find My, Reminders and Contacts; searching "iCloud" finds them all. Photos saves originals straight into
+In the app launcher they are Notes, Photos, Find My, Reminders, Mail, Contacts and Calendar; searching "iCloud" finds them all. Photos saves originals straight into
 `~/Pictures/<year>/<month>/`; after updating from a version that used
 `~/Pictures/icloud-photos/`, its first start moves that folder's contents
 up into `~/Pictures/` ([details](photos/README.md#your-files)).
@@ -301,15 +285,10 @@ Machines set up from earlier Notes releases, which had a repository of
 their own (`[icloud-notes]`), are migrated: once `[icloud-for-omarchy]` is
 added, the script removes `/etc/pacman.d/icloud-notes.conf`, its `Include`
 line and its Omarchy hook.
-The icloud package `replaces` icloud-session, so the next `omarchy update` swaps it for icloud; the script removes it itself before it installs, since pacman, asked nothing, would refuse the swap.
-icloud-contacts is the Contacts window again: one left by releases 0.11 to 0.12 is brought up to date with the
-rest, and on a machine whose 0.17.0 icloud took it away, the installer or `install-contacts.sh` puts it back.
-The icloud-notes-sync package of earlier releases needs nothing from the
-script: icloud-notes now carries the engine and `replaces` it, so the next
-`omarchy update` swaps it out.
+The `icloud` package `replaces` `icloud-session` (the script removes it before installing so non-interactive pacman does not refuse the swap), and `icloud-notes` `replaces` the old `icloud-notes-sync` package.
 
-Every release also carries `install-everything.sh` (above) and one installer per app, `install-notes.sh`,
-`install-photos.sh`, `install-findmy.sh`, `install-drive.sh`, `install-reminders.sh`, `install-mail.sh` and `install-contacts.sh`: install.sh with its default
+Every release also carries `install-everything.sh` (above) and one installer per app: `install-notes.sh`,
+`install-photos.sh`, `install-findmy.sh`, `install-drive.sh`, `install-reminders.sh`, `install-mail.sh`, `install-contacts.sh` and `install-calendar.sh` — `install.sh` with its default
 set to that one app, generated by `bin/make-installers`. The website (not
 in this repository) redirects
 `https://ferdousbhai.com/icloud-<app>/install.sh` to that app's installer
@@ -353,7 +332,7 @@ the move. icloud-notes' release tags `v0.1.0`...`v0.3.8` are here as
 
 ## Development
 
-Needs `rust`, `sqlite`, `gtk4` and `libshumate` (findmy); the sign-in
+Needs `rust`, `sqlite`, `gtk4`, `libshumate` (findmy) and `webkitgtk-6.0` (mail); the sign-in
 window is the system's Chromium-family browser (Chromium, Chrome, Brave, Brave Origin or Edge, the first found). The apps talk to the icloud-sessiond
 daemon over D-Bus; for development without the package, `bin/dev-install`
 puts a release build of it in `~/.local/bin` with a user D-Bus activation
@@ -432,12 +411,7 @@ CI caches downloads in `dist/cargo-<arch>/` and compiled crates in
 test debug symbols and incremental state; the chroot discards package downloads
 after installing build dependencies.
 
-The installer retains its pinned `add_signed_repo` hash as a regression
-check; iCloud installer changes are tested here. Ghost no longer carries
-this function. The installers of recall-for-omarchy, lastbook-for-omarchy,
-omacloud, cloud-mail, keep-going and messages-for-omarchy carry this same
-version (the same pinned hash); all but messages-for-omarchy still run
-their steps at top level rather than from `main`.
+The installer pins `add_signed_repo` in `tests/add_signed_repo.sha256` as a regression check; `tests/install_test.sh` verifies it across `install.sh` and every generated per-app installer.
 
 ### The signing key
 
