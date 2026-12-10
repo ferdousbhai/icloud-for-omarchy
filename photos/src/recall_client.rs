@@ -92,14 +92,46 @@ fn rank_at(
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SocketDir(PathBuf);
+
+    impl SocketDir {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let pid = std::process::id();
+            loop {
+                let name = format!("rc-{pid:x}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+                let mut dir = std::env::temp_dir().join(&name);
+                // Keep the socket path well below Unix sockaddr_un::sun_path (108 bytes on Linux).
+                if dir.join("s").as_os_str().as_encoded_bytes().len() > 100 {
+                    dir = PathBuf::from("/tmp").join(&name);
+                }
+                match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+                    Ok(()) => return Self(dir),
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(err) => panic!("create temp socket dir {}: {err}", dir.display()),
+                }
+            }
+        }
+
+        fn path(&self) -> PathBuf {
+            self.0.join("s")
+        }
+    }
+
+    impl Drop for SocketDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn optional_service_and_scoped_results() {
-        let socket = std::env::temp_dir().join(format!(
-            "recall-client-{}-{}.sock",
-            std::process::id(),
-            std::thread::current().name().unwrap_or("test").replace(':', "_")
-        ));
+        let dir = SocketDir::new();
+        let socket = dir.path();
         let records = vec![json!({"id":"current","text":"holiday"})];
         assert!(rank_at(&socket, "test", "travel", &records, 10).is_none());
         for reply in [
