@@ -2081,6 +2081,15 @@ fn production_session_refuses_http_and_isolates_credentials_across_redirects() {
         "/data" => Reply::json(200, json!({"ok": 1})),
         "/redir-same" => Reply::redirect(302, format!("{base}/redir-dest")).cookie("REDIR_HOP=1; Path=/"),
         "/redir-dest" => Reply::json(200, json!({"arrived": true})),
+        "/redir-upload-same-307" => Reply::redirect(307, format!("{base}/upload-dest")),
+        "/redir-upload-same-308" => Reply::redirect(308, format!("{base}/upload-dest")),
+        "/redir-upload-cross-307" => {
+            Reply::redirect(307, format!("{}/B/stolen", content_url_for_server.lock().unwrap()))
+        }
+        "/redir-upload-cross-308" => {
+            Reply::redirect(308, format!("{}/B/stolen", content_url_for_server.lock().unwrap()))
+        }
+        "/upload-dest" => Reply::json(200, json!({"bytes": s.body.len()})),
         "/redir-content" => Reply::redirect(302, format!("{}/B/asset", content_url_for_server.lock().unwrap())),
         "/redir-http-icloud" => Reply::redirect(302, "http://www.icloud.com/steal"),
         "/findme-redir-main" => Reply::redirect(302, format!("{base}/data")),
@@ -2089,6 +2098,8 @@ fn production_session_refuses_http_and_isolates_credentials_across_redirects() {
     let server_url_for_content = server.url.clone();
     let content = Server::start(move |s, _, _| match s.path() {
         "/B/asset" => Reply::json(200, json!("asset")).cookie("X-APPLE-WEBAUTH-TOKEN=hijack; Path=/"),
+        "/B/stolen" => Reply::json(200, json!({"stolen": s.body.len()})),
+        "/B/redir-upload-cross-307" => Reply::redirect(307, format!("{server_url_for_content}/upload-dest")),
         "/B/redir-to-session" => Reply::redirect(302, format!("{server_url_for_content}/data"))
             .cookie("X-APPLE-WEBAUTH-TOKEN=hijack2; Path=/"),
         _ => Reply::json(404, json!({})),
@@ -2215,6 +2226,84 @@ fn production_session_refuses_http_and_isolates_credentials_across_redirects() {
         cross_jar.header("Cookie"),
         None,
         "redirect leaving findme host must send neither Find My nor main cookies"
+    );
+
+    // 8. Method-preserving redirects (307/308) with a request body (such as a
+    //    local photo upload via post_file) succeed on same-origin redirects and
+    //    are refused before connecting on cross-origin redirects.
+    let photo = out.path().join("private-photo.jpg");
+    let secret_bytes = b"private-photo-payload-bytes";
+    fs::write(&photo, secret_bytes).unwrap();
+
+    for path in ["/redir-upload-same-307", "/redir-upload-same-308"] {
+        let r = s
+            .post_file(&format!("{base}{path}"), "application/octet-stream", &photo)
+            .unwrap();
+        assert_eq!(r.json::<Value>().unwrap()["bytes"], secret_bytes.len());
+        let received = server.requests("/upload-dest").pop().unwrap();
+        assert_eq!(received.method, "POST");
+        assert_eq!(received.body, secret_bytes);
+    }
+    let r = s
+        .upload_bytes(
+            &format!("{base}/redir-upload-same-307"),
+            "application/octet-stream",
+            secret_bytes,
+        )
+        .unwrap();
+    assert_eq!(r.json::<Value>().unwrap()["bytes"], secret_bytes.len());
+
+    for path in ["/redir-upload-cross-307", "/redir-upload-cross-308"] {
+        let err = s
+            .post_file(&format!("{base}{path}"), "application/octet-stream", &photo)
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::Network(ref m) if m.contains("cross-origin redirect")),
+            "cross-origin {path} with file body must be refused: {err:?}"
+        );
+    }
+    let err = s
+        .post_json(&format!("{base}/redir-upload-cross-307"), &json!({"secret": 1}))
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Network(ref m) if m.contains("cross-origin redirect")),
+        "cross-origin 307 with JSON body must be refused: {err:?}"
+    );
+    let err = s
+        .upload_bytes(
+            &format!("{base}/redir-upload-cross-308"),
+            "application/octet-stream",
+            secret_bytes,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Network(ref m) if m.contains("cross-origin redirect")),
+        "cross-origin 308 with upload_bytes must be refused: {err:?}"
+    );
+    assert_eq!(
+        content.count("/B/stolen"),
+        0,
+        "cross-origin redirect target must never receive the upload body"
+    );
+
+    // Same for an upload starting at a signed content host (Photos upload flow)
+    // redirecting 307 to another origin: refused without resending the file.
+    let before_uploads = server.count("/upload-dest");
+    let err = s
+        .post_file(
+            &format!("{}/B/redir-upload-cross-307", content.url),
+            "application/octet-stream",
+            &photo,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, Error::Network(ref m) if m.contains("cross-origin redirect")),
+        "content-host cross-origin 307 with file body must be refused: {err:?}"
+    );
+    assert_eq!(
+        server.count("/upload-dest"),
+        before_uploads,
+        "redirect target must never receive the uploaded file"
     );
 }
 

@@ -1217,7 +1217,14 @@ impl Session {
                 return Err(Error::Network(format!("refusing non-HTTPS URL ({scheme}://{host})")));
             }
             if hop > 0 && hop_origin != prev_origin {
-                // Never forward caller-supplied headers across origins.
+                // Never resend a request body (such as an uploaded file) or
+                // caller-supplied headers to a different origin.
+                if !matches!(body, Body::None) {
+                    return Err(Error::Network(format!(
+                        "refusing cross-origin redirect with request body to {}",
+                        redacted_url(&logical_url)
+                    )));
+                }
                 extra_headers = &[];
             }
             prev_origin = hop_origin;
@@ -1320,7 +1327,7 @@ impl Session {
                             "too many redirects (more than {MAX_REDIRECTS})"
                         )));
                     }
-                    logical_url = logical_url
+                    let next_url = logical_url
                         .join(location)
                         .map_err(|e| Error::Network(format!("bad redirect URL: {e}")))?;
                     if status == 303 || (matches!(status, 301 | 302) && method == "POST") {
@@ -1328,6 +1335,13 @@ impl Session {
                         content_type = None;
                         body = Body::None;
                     }
+                    if !matches!(body, Body::None) && origin(next_url.as_str()) != prev_origin {
+                        return Err(Error::Network(format!(
+                            "refusing cross-origin redirect with request body to {}",
+                            redacted_url(&next_url)
+                        )));
+                    }
+                    logical_url = next_url;
                     client_params = false;
                     if trusted_session_hop && !set_cookies.is_empty() {
                         snap = self.snapshot()?;
