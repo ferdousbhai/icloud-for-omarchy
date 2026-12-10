@@ -449,7 +449,7 @@ impl Fake {
                 let slow = zone.slow_assets.contains(&path);
                 drop(zone);
                 if slow {
-                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    std::thread::sleep(std::time::Duration::from_millis(150));
                 }
                 let response = match answer {
                     Ok(body) => tiny_http::Response::from_data(body),
@@ -627,6 +627,7 @@ fn run(fake: &Fake, place: &Place, command: &str, crash: &Crash) -> Output {
         .env_remove("ICLOUD_NOTES_SYNC_DETERMINISTIC")
         .env("ICLOUD_SESSION_MOCK", "1")
         .env("ICLOUD_SESSION_MOCK_URL", &fake.base)
+        .env("ICLOUD_NOTES_SYNC_NO_FSYNC", "1")
         .env("XDG_RUNTIME_DIR", &place.runtime)
         .env("HOME", place.runtime.join("home"));
     if let Some((point, n)) = &crash.at {
@@ -713,6 +714,8 @@ struct Expect {
     bodies: Vec<(String, String)>,
     /// (file, text): in the file, once.
     in_files: Vec<(String, String)>,
+    /// (file, text): file matches exact text after recovery.
+    exact_files: Vec<(String, String)>,
 }
 
 fn body_of(record: &Value) -> String {
@@ -758,6 +761,13 @@ fn check(fake: &Fake, place: &Place, expect: &Expect, label: &str) {
     assert_eq!(raw["generator"], icloud_notes_sync::GENERATOR, "{label}");
     assert!(raw.get("pendingCreates").is_none(), "{label}: {raw:#}");
     let state = read_clone_state(vault).unwrap().unwrap();
+    for (file, expected) in &expect.exact_files {
+        assert_eq!(
+            std::fs::read_to_string(vault.join(file)).unwrap(),
+            *expected,
+            "{label}: {file}"
+        );
+    }
 
     // Nothing created twice.
     let created_notes = zone.creates("Note");
@@ -927,6 +937,7 @@ fn check(fake: &Fake, place: &Place, expect: &Expect, label: &str) {
         .env_remove("ICLOUD_NOTES_SYNC_CASSETTE")
         .env("ICLOUD_SESSION_MOCK", "1")
         .env("ICLOUD_SESSION_MOCK_URL", &fake.base)
+        .env("ICLOUD_NOTES_SYNC_NO_FSYNC", "1")
         .env("XDG_RUNTIME_DIR", &place.runtime)
         .output()
         .unwrap();
@@ -1035,7 +1046,7 @@ fn crash_everywhere(start: &Start, command: &str, thens: &[Then]) {
         .collect();
     let failures: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let next = Mutex::new(0usize);
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).min(4);
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
@@ -1741,20 +1752,14 @@ fn a_pull_moving_the_photo_of_a_note_moved_here_cut_short_anywhere_is_finished_b
         zone.put(media);
         let photo_note = zone.live(PHOTO_NOTE).unwrap().clone();
         zone.put(photo_note);
-        crash_everywhere(&start, "pull", &[Then::Again, Then::Sync]);
         if let PhotoNoteMoved::FileMovedNameTaken = how {
             // The file that was in the way is still there, as it was.
-            let fake = Fake::start(start.zone.clone());
-            for (point, n) in distinct_sites(crash_sites(&fake, &Place::copy_of(&start.place), "pull")) {
-                let label = format!("{how:?}: pull killed at {point}:{n}");
-                let place = one_case_place(&start, "pull", &point, n, Then::Again, &label);
-                assert_eq!(
-                    std::fs::read_to_string(place.vault.join("Office/attachments").join(&photo_name)).unwrap(),
-                    "not the photo",
-                    "{label}"
-                );
-            }
+            start
+                .expect
+                .exact_files
+                .push((format!("Office/attachments/{photo_name}"), "not the photo".into()));
         }
+        crash_everywhere(&start, "pull", &[Then::Again, Then::Sync]);
     }
 }
 
@@ -1776,17 +1781,11 @@ fn a_pull_moving_a_photo_to_a_free_name_cut_short_anywhere_is_finished_by_the_ne
     photo_note["fields"]["Folder"]["value"] = reference.clone();
     photo_note["fields"]["Folders"]["value"] = json!([reference]);
     zone.put(photo_note);
+    start
+        .expect
+        .exact_files
+        .push((format!("Work/attachments/{photo_name}"), "not the photo".into()));
     crash_everywhere(&start, "pull", &[Then::Again, Then::Sync]);
-    let fake = Fake::start(start.zone.clone());
-    for (point, n) in distinct_sites(crash_sites(&fake, &Place::copy_of(&start.place), "pull")) {
-        let label = format!("pull killed at {point}:{n}");
-        let place = one_case_place(&start, "pull", &point, n, Then::Again, &label);
-        assert_eq!(
-            std::fs::read_to_string(place.vault.join("Work/attachments").join(&photo_name)).unwrap(),
-            "not the photo",
-            "{label}"
-        );
-    }
 }
 
 /// The photo note's folder `Work` renamed `Office` here, and the note
@@ -2703,10 +2702,12 @@ fn migration_cut_short_anywhere(version: u32) {
     let fake = Fake::start(start.zone.clone());
     let traced = Place::copy_of(&start.place);
     let sites = crash_sites(&fake, &traced, "push");
-    let migrating: Vec<(String, u64)> = sites
-        .into_iter()
-        .take_while(|(point, _)| point != crash::ICLOUD_MODIFY)
-        .collect();
+    let migrating: Vec<(String, u64)> = distinct_sites(
+        sites
+            .into_iter()
+            .take_while(|(point, _)| point != crash::ICLOUD_MODIFY)
+            .collect(),
+    );
     let mut failures = Vec::new();
     for (point, n) in &migrating {
         for then in [Then::Again, Then::Sync, Then::Pull] {

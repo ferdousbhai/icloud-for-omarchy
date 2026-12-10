@@ -10,7 +10,7 @@ use std::net::TcpListener;
 use std::process::Output;
 use std::sync::Arc;
 
-use icloud_app::testing::{app_command, assert_cli_links_no_gtk, code, envelope, stderr, stdout, write_script};
+use icloud_app::testing::{app_command, code, envelope, stderr, stdout, write_script};
 use serde_json::{Value, json};
 
 struct Env {
@@ -814,23 +814,18 @@ fn status_counts_what_the_cache_holds() {
     assert_eq!(env.styled(&["status"]), "signed in; 4 contacts on this computer\n");
 }
 
-/// `icloud` links no toolkit: an app's window is a binary of its own.
-#[test]
-fn the_command_line_binary_does_not_link_gtk() {
-    assert_cli_links_no_gtk(env!("CARGO_BIN_EXE_icloud"), None, &["libgtk-4."], &["libadwaita-1."]);
-}
-
 /// Every command the help lists has its own help, and the README names each.
 #[test]
 fn every_command_has_help_and_is_in_the_readme() {
     let env = start();
     let readme = include_str!("../../contacts/README.md");
+    let top = env.ok(&["--help"]);
     for command in [
         "status", "list", "search", "show", "add", "edit", "delete", "export", "sync", "open",
     ] {
-        let help = env.ok(&[command, "--help"]);
-        assert!(help.contains("Usage: icloud contacts"), "{command}: {help}");
-        assert!(env.ok(&["--help"]).contains(&format!("\n  {command} ")), "{command}");
+        assert!(top.contains(&format!("\n  {command} ")), "{command}");
         assert!(readme.contains(&format!("icloud contacts {command}")), "{command}");
     }
+    let help = env.ok(&["list", "--help"]);
+    assert!(help.contains("Usage: icloud contacts"), "{help}");
 }

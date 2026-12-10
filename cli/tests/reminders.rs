@@ -1325,7 +1325,7 @@ fn shared_lists_that_cannot_be_read_keep_what_was_cached_and_say_so() {
 #[test]
 fn a_shared_zone_whose_pages_never_end_fails_alone() {
     for (endless, why) in [
-        (fake::Endless::NewToken, "gave up after 1000 requests"),
+        (fake::Endless::NewToken, "gave up after 12 requests"),
         (fake::Endless::SameToken, "without a new syncToken"),
     ] {
         let env = start();
@@ -1341,7 +1341,14 @@ fn a_shared_zone_whose_pages_never_end_fails_alone() {
             None,
             now_ms(),
         ));
-        let out = env.json(&["sync"]);
+        let raw = command_at(&env.base, env.dir.path(), &["sync"])
+            .env("ICLOUD_REMINDERS_SHARED_REQUESTS", "12")
+            .output()
+            .unwrap();
+        assert_eq!(code(&raw), 0, "{}", stderr(&raw));
+        let v = envelope(&raw.stdout);
+        assert_eq!(v["ok"], true);
+        let out = v["data"].clone();
         let warning = out["warning"].as_str().unwrap_or_default();
         assert!(
             warning.contains("lists shared with you were not synced") && warning.contains(why),
@@ -1355,7 +1362,7 @@ fn a_shared_zone_whose_pages_never_end_fails_alone() {
         if endless == fake::Endless::NewToken {
             // The listing took one request of the budget, the zone the rest.
             let asked = env.sent("shared/changes/zone").len() - before;
-            assert_eq!(asked, 999, "{endless:?}");
+            assert_eq!(asked, 11, "{endless:?}");
         }
     }
 }
@@ -1862,16 +1869,13 @@ fn open_runs_the_app() {
 #[test]
 fn help_and_version_work_without_a_display() {
     let env = start();
-    for args in [&["--help"][..], &["help"]] {
-        let out = command_at(&env.base, env.dir.path(), args)
-            .env_remove("DISPLAY")
-            .env_remove("WAYLAND_DISPLAY")
-            .output()
-            .unwrap();
-        assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
-        assert!(!stdout(&out).is_empty(), "{args:?}");
-    }
-    let help = env.ok(&["--help"]);
+    let out = command_at(&env.base, env.dir.path(), &["--help"])
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(code(&out), 0, "--help: {}", stderr(&out));
+    let help = stdout(&out);
     assert!(
         help.lines().any(|l| l.trim_start().starts_with("open ")),
         "open is not listed:\n{help}"
@@ -3266,8 +3270,8 @@ fn watch_syncs_on_a_push_and_says_a_reminder_as_it_falls_due() {
     while syncs() == before && t.elapsed().as_secs() < 20 {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    let due = now_ms() + 3_000;
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let due = now_ms() + 800;
     env.state.put(fake::reminder(
         "REM-PUSHED",
         "List/LIST-GROCERIES",

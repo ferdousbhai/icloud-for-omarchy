@@ -126,7 +126,15 @@ impl<'a> Service<'a> {
 
         // Others' zones: `None` when they could not be listed.
         let mut shared_errors = Vec::new();
-        let (requests, records, time) = SHARED_BUDGET;
+        let (mut requests, records, time) = SHARED_BUDGET;
+        if icloud_session::mock_url().is_some()
+            && let Some(n) = std::env::var("ICLOUD_REMINDERS_SHARED_REQUESTS")
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|&n| n > 0)
+        {
+            requests = n;
+        }
         let budget = Budget::new(requests, records, time);
         let listed = match CloudKit::shared_zones(self.t, &budget) {
             Ok(zones) => Some(zones),

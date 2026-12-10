@@ -48,8 +48,10 @@ fn omacloud_bin() -> PathBuf {
 /// The record that an app left iCloud on this computer.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Left {
+    #[serde(default)]
     pub version: u32,
     /// When, in seconds since the epoch.
+    #[serde(default)]
     pub at: u64,
     /// The folder handed to Omacloud.
     pub folder: PathBuf,

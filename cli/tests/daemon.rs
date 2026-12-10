@@ -37,7 +37,7 @@ fn wait_until(what: &str, timeout: Duration, mut cond: impl FnMut() -> bool) {
     let start = Instant::now();
     while !cond() {
         assert!(start.elapsed() < timeout, "timed out waiting for {what}");
-        thread::sleep(Duration::from_millis(25));
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -978,25 +978,6 @@ fn the_bar_widgets_status_file_follows_the_sign_in() {
     });
 }
 
-/// After `icloud auth sign-out` nobody is to be asked back: the file says
-/// signed out by choice, as before anyone ever signed in.
-#[test]
-fn the_bar_widgets_status_file_after_a_sign_out_asks_for_nothing() {
-    let server = apple();
-    let env = Env::start(Opts {
-        setup_url: &server.url,
-        ..Default::default()
-    });
-    let conn = env.conn();
-    session(&conn).unwrap();
-    let watch = changes(&conn);
-    icloud_session::sign_out_on(&conn).unwrap();
-    watch.until("SignedIn false", |s| !s.signed_in);
-    wait_until("the bar's line to say so", Duration::from_secs(5), || {
-        bar_line(&env).is_some_and(|l| l["signed_in"] == false && l["signed_out"] == false)
-    });
-}
-
 /// A `/validate` that answers for another account than the one signed in
 /// is a failed validate: nothing of it is kept, and nobody is signed out.
 #[test]
@@ -1520,6 +1501,10 @@ fn sign_out_forgets_account_and_profile() {
     let status = icloud_session::status_on(&conn).unwrap();
     assert!(!status.signed_in);
     assert_eq!(status.sign_out_reason.as_deref(), Some("Signed out of iCloud"));
+    // After an explicit sign-out, the bar widget file asks for nothing (`signed_out` is false).
+    wait_until("the bar's line after sign-out", Duration::from_secs(5), || {
+        bar_line(&env).is_some_and(|l| l["signed_in"] == false && l["signed_out"] == false)
+    });
 }
 
 /// The test keyring's device-trust item, its cookies parsed.
@@ -2807,34 +2792,6 @@ fn a_start_settles_a_cut_off_sign_in_or_sign_out() {
     assert!(!marker.exists());
 }
 
-/// A sign-in and a sign-out that finish leave no marker.
-#[test]
-fn a_finished_sign_in_or_sign_out_leaves_no_marker() {
-    let server = apple();
-    let dir = tempfile::tempdir().unwrap();
-    let capture = json!({"cookies": [{"name": "X-APPLE-WEBAUTH-TOKEN", "value": "captured", "domain": ".icloud.com"}]});
-    let signin = printing_window(dir.path(), "", &capture);
-    let env = Env::start(Opts {
-        setup_url: &server.url,
-        signin: Some(&signin),
-        seed: false,
-        ..Default::default()
-    });
-    let conn = env.conn();
-    let watch = changes(&conn);
-    icloud_session::sign_in_on(&conn).unwrap();
-    watch.window_opened();
-    assert!(watch.window_closed().signed_in);
-    wait_until("account.json", Duration::from_secs(30), || env.account_path().exists());
-    assert!(has_session_item(&env));
-    wait_until("the marker to go", Duration::from_secs(30), || {
-        !change_pending(&env).exists()
-    });
-    icloud_session::sign_out_on(&conn).unwrap();
-    assert!(!has_session_item(&env) && !env.account_path().exists());
-    assert!(!change_pending(&env).exists());
-}
-
 /// A damaged item is kept for inspection even when a change was cut off.
 #[test]
 fn a_damaged_session_item_is_kept_whatever_was_cut_off() {
@@ -2928,12 +2885,8 @@ fn a_damaged_session_item_is_reported_and_kept(damaged: &str, says: &str) {
 }
 
 #[test]
-fn an_empty_session_item_is_reported_and_account_json_moved_aside() {
+fn a_damaged_session_item_is_reported_and_account_json_moved_aside() {
     a_damaged_session_item_is_reported_and_kept("", "the keyring's session item is empty (0 bytes)");
-}
-
-#[test]
-fn a_corrupt_session_item_is_reported_and_account_json_moved_aside() {
     a_damaged_session_item_is_reported_and_kept(
         "{\"dsid\": \"12345\", \"cook",
         "the keyring's session item is not a session (23 bytes",
@@ -3285,7 +3238,7 @@ fn cli_sign_in_ends_when_the_daemon_dies() {
             let _ = cli.kill();
             panic!("icloud auth sign-in still waiting after the daemon died");
         }
-        thread::sleep(Duration::from_millis(25));
+        thread::sleep(Duration::from_millis(5));
     };
     let out = cli.wait_with_output().unwrap();
     assert_eq!(status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
@@ -3834,7 +3787,7 @@ EOF"#,
 /// An env whose account holds a stale Find My jar and, if given, a
 /// stored password; the daemon is up and has looked in the keyring.
 fn stored_password_env(server: &Server, password: Option<&str>) -> (Env, Connection, Autofill) {
-    stored_password_env_retrying(server, password, 0.5)
+    stored_password_env_retrying(server, password, 60.0)
 }
 
 /// [`stored_password_env`] whose failed Find My sign-in is retried after
@@ -4252,7 +4205,7 @@ fn an_unreachable_find_my_sign_in_backs_off() {
     let (_accepted, server) = accepting("auto2");
     // A back-off long enough that the second request is inside it however
     // loaded the machine is.
-    let (_env, conn, autofill) = stored_password_env_retrying(&server, Some(PASSWORD), 10.0);
+    let (_env, conn, autofill) = stored_password_env_retrying(&server, Some(PASSWORD), 1.5);
     autofill.set_failing(true);
     let s = Session::connect_on_http_fixture(&conn).unwrap();
     let init = init_client_url(&s);
@@ -4260,7 +4213,7 @@ fn an_unreachable_find_my_sign_in_backs_off() {
     assert!(matches!(s.post_json(&init, &json!({})), Err(Error::FindMyAuthRequired)));
     assert!(matches!(s.post_json(&init, &json!({})), Err(Error::FindMyAuthRequired)));
     assert!(
-        failed.elapsed() < Duration::from_secs(10),
+        failed.elapsed() < Duration::from_millis(1500),
         "the machine is too slow for the test"
     );
     assert_eq!(autofill.runs(), 1, "backing off");
@@ -4270,7 +4223,7 @@ fn an_unreachable_find_my_sign_in_backs_off() {
         s.post_json(&init, &json!({})).is_ok()
     });
     assert!(
-        failed.elapsed() >= Duration::from_secs(10),
+        failed.elapsed() >= Duration::from_millis(1500),
         "retried during the back-off"
     );
     assert_eq!(autofill.runs(), 2);

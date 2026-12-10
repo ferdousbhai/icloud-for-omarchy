@@ -160,14 +160,19 @@ pub fn named(name: &str) -> Result<Found, Failure> {
         let _ = out.take(MOST).read_to_end(&mut answer);
         let _ = said.send(answer);
     });
-    let until = Instant::now() + PATIENCE;
+    let patience = icloud_session::mock_url()
+        .and_then(|_| std::env::var("ICLOUD_PHOTOS_PLACE_PATIENCE_MS").ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(PATIENCE);
+    let until = Instant::now() + patience;
     let stop = |child: &mut std::process::Child, why: String| {
         let _ = child.kill();
         let _ = child.wait();
         Err(Failure::Failed(why))
     };
-    let late = || format!("it did not answer within {} seconds", PATIENCE.as_secs());
-    let Ok(answer) = heard.recv_timeout(PATIENCE) else {
+    let late = || format!("it did not answer within {} seconds", patience.as_secs());
+    let Ok(answer) = heard.recv_timeout(patience) else {
         return stop(&mut child, late());
     };
     if answer.len() as u64 >= MOST {

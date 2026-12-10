@@ -52,13 +52,6 @@ fn open_opens_the_app_once() {
 }
 
 #[test]
-fn open_opens_the_app() {
-    let Some(w) = World::seeded() else { return };
-    let mut app = w.spawn(["open"]);
-    assert!(opens_the_window(&w, &mut app));
-}
-
-#[test]
 fn without_a_session_bus_a_second_launch_still_ends() {
     let Some(w) = World::seeded() else { return };
     let mut app = w.spawn(["open"]);

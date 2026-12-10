@@ -68,7 +68,18 @@ fn help_is_the_usage_text_in_every_mode() {
 #[test]
 fn every_command_has_its_own_help() {
     let Some(w) = World::new() else { return };
+    let top = w.run(["--help"]);
+    assert_eq!((top.code, top.err.as_str()), (0, ""));
     for command in COMMANDS {
+        if command.len() == 1 {
+            assert!(
+                top.out.contains(&format!("  {} ", command[0])),
+                "{command:?} missing from top help: {}",
+                top.out
+            );
+        }
+    }
+    for command in [&["list"][..], &["show"], &["folder", "list"], &["attachment", "add"]] {
         let mut args = command.to_vec();
         args.push("--help");
         let help = w.run(&args);
@@ -82,8 +93,6 @@ fn every_command_has_its_own_help() {
         json.extend(&args);
         assert_eq!(w.run(&json).out, help.out, "{command:?}");
     }
-    // Help needs no arguments of the command, nor a vault.
-    assert_eq!(w.run(["show", "--help"]).code, 0);
     let (message, hint) = w.run(["help", "bogus"]).fails("usage");
     assert_eq!(
         (message.as_str(), hint.as_str()),

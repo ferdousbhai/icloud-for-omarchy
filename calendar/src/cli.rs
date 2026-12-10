@@ -668,6 +668,12 @@ impl Ctx {
             })
             .transpose()?;
         // Woken by iCloud's push for Calendar, at each lead, and every --interval while there is no push.
+        let clock_offset = icloud_session::mock_url()
+            .and_then(|_| std::env::var("ICLOUD_CALENDAR_CLOCK_OFFSET_MS").ok())
+            .and_then(|s| s.parse::<i64>().ok())
+            .map(jiff::SignedDuration::from_millis)
+            .unwrap_or(jiff::SignedDuration::ZERO);
+        let now = move || Timestamp::now() + clock_offset;
         let mut waiter = Waiter::new(&[Topic::Calendar], std::time::Duration::from_secs(interval));
         watch::follow(
             |range| self.icloud.events(range),
@@ -677,12 +683,11 @@ impl Ctx {
             |next| {
                 let until = next.map(|t| {
                     std::time::Instant::now()
-                        + std::time::Duration::try_from(t.duration_since(Timestamp::now()))
-                            .unwrap_or(std::time::Duration::ZERO)
+                        + std::time::Duration::try_from(t.duration_since(now())).unwrap_or(std::time::Duration::ZERO)
                 });
                 waiter.wait(until)
             },
-            Timestamp::now,
+            now,
             |line| {
                 let mut stdout = std::io::stdout().lock();
                 let said = serde_json::to_string(line).unwrap_or_default();

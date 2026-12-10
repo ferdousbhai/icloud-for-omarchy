@@ -25,7 +25,7 @@ fn server() -> String {
             let kind = parts.next().unwrap_or_default().to_string();
             let mib: u64 = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
             if kind == "gzip" {
-                let mut gz = GzEncoder::new(Vec::new(), Compression::best());
+                let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
                 io::copy(&mut io::repeat(0).take(mib * MIB), &mut gz).unwrap();
                 let body = gz.finish().unwrap();
                 let header = "Content-Encoding: gzip".parse::<tiny_http::Header>().unwrap();

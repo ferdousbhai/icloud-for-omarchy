@@ -31,15 +31,14 @@ fn share(state: &fake::State, owner: &str, list: &str, name: &str, reminder: &st
 fn reminders_in_a_list_someone_shared_are_written_to_its_owner_s_zone() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let state = Arc::new(fake::State::seeded(now_ms(), 0));
-    let s = state.clone();
-    std::thread::spawn(move || fake::serve_with(listener, s));
-    // SAFETY: the only test of this binary, before any other thread of it
-    // reads the environment.
+    // SAFETY: set before spawning any threads in this single-test binary.
     unsafe {
         std::env::set_var("ICLOUD_SESSION_MOCK", "1");
         std::env::set_var("ICLOUD_SESSION_MOCK_URL", &base);
     }
+    let state = Arc::new(fake::State::seeded(now_ms(), 0));
+    let s = state.clone();
+    std::thread::spawn(move || fake::serve_with(listener, s));
     share(&state, "_OWNER", "FAMILY", "Family", "REM-BREAD");
     share(&state, "_VIEWER", "LOOK", "Look", "REM-LOOK");
     state.view_only("_VIEWER");

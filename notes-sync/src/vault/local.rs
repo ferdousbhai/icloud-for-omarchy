@@ -61,6 +61,14 @@ pub(crate) fn write_atomic(path: &Path, contents: &[u8], keep_permissions: bool)
         if keep_permissions && let Ok(meta) = std::fs::metadata(path) {
             file.set_permissions(meta.permissions())?;
         }
+        #[cfg(debug_assertions)]
+        {
+            static NO_FSYNC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if !*NO_FSYNC.get_or_init(|| std::env::var_os("ICLOUD_NOTES_SYNC_NO_FSYNC").is_some()) {
+                file.sync_all()?;
+            }
+        }
+        #[cfg(not(debug_assertions))]
         file.sync_all()?;
         crate::crash::point(crate::crash::TEMP_FILE);
         std::fs::rename(&tmp, path)

@@ -53,4 +53,3 @@ jiff.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 tiny_http.workspace = true
-jpeg-encoder.workspace = true

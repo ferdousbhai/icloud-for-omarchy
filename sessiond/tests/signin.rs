@@ -756,7 +756,7 @@ fn window_to_be_killed() {
     let site = apple.site();
     std::thread::spawn(move || {
         while apple.requests("www.", "/").is_empty() {
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(15));
         }
         std::fs::write(dir.join("loaded"), "").unwrap();
     });
@@ -806,7 +806,7 @@ fn a_killed_window_takes_its_browser_with_it() {
         let end = Instant::now() + Duration::from_secs(60);
         while !done() {
             assert!(Instant::now() < end, "{what}");
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(15));
         }
     };
     wait("the window never loaded its page", &|| {

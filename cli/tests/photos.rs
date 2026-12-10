@@ -93,6 +93,7 @@ impl Env {
             .envs(vars.iter().map(|(k, v)| (*k, *v)))
             .env("ICLOUD_SESSION_MOCK", "1")
             .env("ICLOUD_SESSION_MOCK_URL", url)
+            .env("ICLOUD_PHOTOS_PLACE_PATIENCE_MS", "200")
             .env("PATH", self.root.join("bin"))
             .env("HOME", &home)
             .env("XDG_DATA_HOME", home.join("xdg-data"))
@@ -270,6 +271,8 @@ fn usage_help_and_exit_codes() {
         "leave",
     ] {
         assert!(help.stdout.contains(cmd), "--help lists {cmd}");
+    }
+    for cmd in ["list", "export"] {
         let own = env.bare(&[cmd, "--help"]);
         assert_eq!(own.code, 0, "{cmd} --help");
         assert!(

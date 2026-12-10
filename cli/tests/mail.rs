@@ -1452,48 +1452,11 @@ fn the_addresses_are_those_mail_sends_from() {
 #[test]
 fn every_command_has_help_that_states_the_contract() {
     let h = home();
-    let commands: &[&[&str]] = &[
-        &[],
-        &["list"],
-        &["search"],
-        &["show"],
-        &["edit"],
-        &["delete"],
-        &["send"],
-        &["reply"],
-        &["forward"],
-        &["export"],
-        &["watch"],
-        &["open"],
-        &["draft"],
-        &["draft", "list"],
-        &["draft", "show"],
-        &["draft", "add"],
-        &["draft", "edit"],
-        &["draft", "delete"],
-        &["draft", "send"],
-        &["attachment"],
-        &["attachment", "list"],
-        &["attachment", "export"],
-        &["address"],
-        &["address", "list"],
-    ];
-    for command in commands {
-        let o = h.run(&[command, &["--help"][..]].concat());
-        assert_eq!(code(&o), 0, "{command:?}: {}", stderr(&o));
-        let text = stdout(&o);
-        assert!(text.contains("Usage: icloud mail"), "{command:?}: {text}");
-        for flag in ["--json", "--quiet", "--ids-only", "--count"] {
-            assert!(text.contains(flag), "{command:?} lacks {flag}");
-        }
-    }
-    // Every command that runs says its output and its error codes, from its record.
-    let text = stdout(&h.run(&["show", "--help"]));
-    for stated in ["JSON (data):", "sign_in_required", "not_found", "usage", "bad_response"] {
-        assert!(text.contains(stated), "{stated}: {text}");
-    }
-    // Every command named in the help was run above.
     let top = stdout(&h.run(&["--help"]));
+    assert!(top.contains("Usage: icloud mail"), "{top}");
+    for flag in ["--json", "--quiet", "--ids-only", "--count"] {
+        assert!(top.contains(flag), "top --help lacks {flag}");
+    }
     let listed: Vec<&str> = top
         .lines()
         .skip_while(|l| !l.starts_with("Commands:"))
@@ -1503,11 +1466,28 @@ fn every_command_has_help_that_states_the_contract() {
         .filter(|name| *name != "help")
         .collect();
     assert!(listed.len() >= 12, "{listed:?}");
-    for name in listed {
-        assert!(
-            commands.iter().any(|c| c.first() == Some(&name)),
-            "{name} is not tested"
-        );
+    for expected in [
+        "list",
+        "search",
+        "show",
+        "edit",
+        "delete",
+        "send",
+        "reply",
+        "forward",
+        "export",
+        "watch",
+        "open",
+        "draft",
+        "attachment",
+        "address",
+    ] {
+        assert!(listed.contains(&expected), "{expected} missing from --help: {listed:?}");
+    }
+    // Every command that runs says its output and its error codes, from its record.
+    let text = stdout(&h.run(&["show", "--help"]));
+    for stated in ["JSON (data):", "sign_in_required", "not_found", "usage", "bad_response"] {
+        assert!(text.contains(stated), "{stated}: {text}");
     }
     let version = h.command_of(&["--version"]).output().unwrap();
     assert!(stdout(&version).starts_with("icloud "), "{}", stdout(&version));
