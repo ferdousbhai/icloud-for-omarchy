@@ -2,9 +2,6 @@
 //! cuts count UTF-16 units, comparing "ignoring case" folds each character,
 //! and a digit is any decimal digit of the Basic Multilingual Plane.
 
-use icu_properties::CodePointMapData;
-use icu_properties::props::GeneralCategory;
-
 pub fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
@@ -60,9 +57,48 @@ pub fn folded_contains(haystack: &[char], needle: &[char]) -> bool {
     needle.is_empty() || haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// A decimal digit, in any script of the Basic Multilingual Plane.
+/// A decimal digit, in any script of the Basic Multilingual Plane (Unicode `Nd`).
 pub fn is_digit(c: char) -> bool {
-    (c as u32) <= 0xffff && CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::DecimalNumber
+    matches!(
+        c,
+        '\u{0030}'..='\u{0039}'
+            | '\u{0660}'..='\u{0669}'
+            | '\u{06f0}'..='\u{06f9}'
+            | '\u{07c0}'..='\u{07c9}'
+            | '\u{0966}'..='\u{096f}'
+            | '\u{09e6}'..='\u{09ef}'
+            | '\u{0a66}'..='\u{0a6f}'
+            | '\u{0ae6}'..='\u{0aef}'
+            | '\u{0b66}'..='\u{0b6f}'
+            | '\u{0be6}'..='\u{0bef}'
+            | '\u{0c66}'..='\u{0c6f}'
+            | '\u{0ce6}'..='\u{0cef}'
+            | '\u{0d66}'..='\u{0d6f}'
+            | '\u{0de6}'..='\u{0def}'
+            | '\u{0e50}'..='\u{0e59}'
+            | '\u{0ed0}'..='\u{0ed9}'
+            | '\u{0f20}'..='\u{0f29}'
+            | '\u{1040}'..='\u{1049}'
+            | '\u{1090}'..='\u{1099}'
+            | '\u{17e0}'..='\u{17e9}'
+            | '\u{1810}'..='\u{1819}'
+            | '\u{1946}'..='\u{194f}'
+            | '\u{19d0}'..='\u{19d9}'
+            | '\u{1a80}'..='\u{1a89}'
+            | '\u{1a90}'..='\u{1a99}'
+            | '\u{1b50}'..='\u{1b59}'
+            | '\u{1bb0}'..='\u{1bb9}'
+            | '\u{1c40}'..='\u{1c49}'
+            | '\u{1c50}'..='\u{1c59}'
+            | '\u{a620}'..='\u{a629}'
+            | '\u{a8d0}'..='\u{a8d9}'
+            | '\u{a900}'..='\u{a909}'
+            | '\u{a9d0}'..='\u{a9d9}'
+            | '\u{a9f0}'..='\u{a9f9}'
+            | '\u{aa50}'..='\u{aa59}'
+            | '\u{abf0}'..='\u{abf9}'
+            | '\u{ff10}'..='\u{ff19}'
+    )
 }
 
 /// A whole number as the app reads one from an argument: spaces around it

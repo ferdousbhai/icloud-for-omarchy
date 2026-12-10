@@ -21,7 +21,7 @@ required-features = ["ui"]
 # The library needs no GTK, so `cargo test --no-default-features` runs on a machine without the GTK stack.
 [features]
 default = ["ui"]
-ui = ["dep:icloud-app-ui", "dep:gtk", "dep:omui", "dep:libc"]
+ui = ["dep:icloud-app-ui", "dep:gtk", "dep:omui"]
 # The window driven by a script (bin/qa): omui's scripted QA, which a release build leaves out.
 qa = ["ui", "omui/qa", "icloud-app-ui/qa"]
 
@@ -36,13 +36,12 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 # The GTK 4 omui is built on; cargo resolves both to one gtk4.
 gtk = { workspace = true, optional = true }
 omui = { workspace = true, optional = true }
 # What the apps' windows share (app/ui/): only `icloud-calendar-app` uses it.
 icloud-app-ui = { workspace = true, optional = true }
-# The locale's first day of the week (glibc's nl_langinfo), as GtkCalendar reads it: only the window uses it.
-libc = { workspace = true, optional = true }
 
 [dev-dependencies]
 icloud-app = { workspace = true, features = ["testing"] }

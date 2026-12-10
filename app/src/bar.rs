@@ -31,9 +31,29 @@ pub fn dir() -> Option<PathBuf> {
 /// `text` as one line of at most [`LINE_CHARS`] characters: control
 /// characters (a line break among them) become spaces, runs of spaces one.
 pub fn line(text: &str) -> String {
-    let spaced: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let words: Vec<&str> = spaced.split_whitespace().collect();
-    words.join(" ").chars().take(LINE_CHARS).collect()
+    let mut out = String::with_capacity(text.len().min(LINE_CHARS));
+    let mut chars = 0;
+    let mut need_space = false;
+    for c in text.chars() {
+        if c.is_control() || c.is_whitespace() {
+            need_space = chars > 0;
+            continue;
+        }
+        if need_space {
+            if chars + 1 >= LINE_CHARS {
+                break;
+            }
+            out.push(' ');
+            chars += 1;
+            need_space = false;
+        }
+        if chars >= LINE_CHARS {
+            break;
+        }
+        out.push(c);
+        chars += 1;
+    }
+    out
 }
 
 /// Replaces `<name>.json` in the session's runtime directory with `fields`

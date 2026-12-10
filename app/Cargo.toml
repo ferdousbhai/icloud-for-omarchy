@@ -28,11 +28,10 @@ serde_json.workspace = true
 uuid.workspace = true
 # iCloud's push channel (`push`): a WebSocket over the TLS icloud-session's requests take (rustls on aws-lc-rs) with
 # Mozilla's roots, the connection's P-256 key on aws-lc-rs, the registry's request over icloud-session.
-aws-lc-rs = "1"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
 base64.workspace = true
 rustls.workspace = true
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-ureq.workspace = true
 webpki-roots = "1"
 
 [dev-dependencies]

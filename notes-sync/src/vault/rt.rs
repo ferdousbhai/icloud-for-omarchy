@@ -34,13 +34,31 @@ fn deterministic() -> bool {
     std::env::var(DETERMINISTIC_ENV).is_ok_and(|v| v == "1")
 }
 
+fn fill_random(buf: &mut [u8]) {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match rustix::rand::getrandom(&mut buf[filled..], rustix::rand::GetRandomFlags::empty()) {
+            Ok(n) => filled += n,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => panic!("getrandom failed: {e}"),
+        }
+    }
+}
+
 /// `crypto.randomUUID()`: lowercase, hyphenated, version 4.
 pub fn random_uuid() -> String {
     if deterministic() {
         let n = UUID_COUNTER.fetch_add(1, Ordering::SeqCst) + 1;
         return format!("00000000-0000-4000-8000-{n:012x}");
     }
-    uuid::Uuid::new_v4().hyphenated().to_string()
+    let mut b = [0u8; 16];
+    fill_random(&mut b);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
 }
 
 /// `crypto.randomBytes(k)`.
@@ -49,11 +67,8 @@ pub fn random_bytes(k: usize) -> Vec<u8> {
         let m = BYTES_COUNTER.fetch_add(1, Ordering::SeqCst) + 1;
         return (0..k).map(|j| ((m + j as u64) & 0xff) as u8).collect();
     }
-    let mut out = Vec::with_capacity(k);
-    while out.len() < k {
-        out.extend_from_slice(uuid::Uuid::new_v4().as_bytes());
-    }
-    out.truncate(k);
+    let mut out = vec![0u8; k];
+    fill_random(&mut out);
     out
 }
 

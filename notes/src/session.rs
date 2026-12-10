@@ -5,8 +5,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use icloud_session::{BUS_NAME, INTERFACE, OBJECT_PATH, Status};
-use zbus::Connection;
+use icloud_session::{Error, Status};
 
 /// Long enough for D-Bus activation to start the daemon.
 const READ_LIMIT: Duration = Duration::from_secs(10);
@@ -36,24 +35,10 @@ pub fn read() -> Option<Status> {
 /// it could not be asked, for the log.
 pub fn report_sign_in_required() -> Result<bool, String> {
     let report = || -> Result<bool, String> {
-        let bus =
-            zbus::block_on(Connection::session()).map_err(|_| "icloud-session: no D-Bus session bus".to_string())?;
-        let failed = |e: zbus::Error| {
-            let why = match e {
-                zbus::Error::MethodError(_, Some(message), _) => message,
-                other => other.to_string(),
-            };
-            format!("icloud-session ReportSignInRequired failed: {why}")
-        };
-        let reply = zbus::block_on(bus.call_method(
-            Some(BUS_NAME),
-            OBJECT_PATH,
-            Some(INTERFACE),
-            "ReportSignInRequired",
-            &(),
-        ))
-        .map_err(failed)?;
-        reply.body().deserialize::<bool>().map_err(failed)
+        icloud_session::report_sign_in_required().map_err(|e| match e {
+            Error::Daemon { message, .. } => format!("icloud-session ReportSignInRequired failed: {message}"),
+            other => format!("icloud-session ReportSignInRequired failed: {other}"),
+        })
     };
     within(REPORT_LIMIT, report)
         .unwrap_or_else(|| Err("icloud-session ReportSignInRequired failed: no answer in time".into()))

@@ -5,7 +5,8 @@
 //! naming it, never silently reset.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -33,7 +34,7 @@ pub fn lock(dir: &Path, name: &str) -> io::Result<Lock> {
         .truncate(false)
         .write(true)
         .open(dir.join(name))?;
-    rustix::fs::flock(&f, rustix::fs::FlockOperation::LockExclusive)?;
+    f.lock()?;
     Ok(Lock(f))
 }
 
@@ -68,15 +69,75 @@ pub fn write_json<T: Serialize>(path: &Path, v: &T) -> io::Result<()> {
     write_atomic(path, &serde_json::to_vec(v).expect("serializable"))
 }
 
-/// Replaces `path` with `bytes`: a new file beside it, synced, then renamed.
+/// Replaces `path` with `bytes`: a new 0600 file beside it, synced, then renamed.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path.parent().expect("a file in the data directory");
-    fs::create_dir_all(dir)?;
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => {
+            fs::create_dir_all(p)?;
+            p
+        }
+        Some(_) => Path::new("."),
+        None => return Err(io::Error::new(io::ErrorKind::InvalidInput, "path has no parent")),
+    };
     let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4().simple()));
-    let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    fs::rename(&tmp, path)
+    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let res = (|| {
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Renames `from` to `to` unless something is already at `to`: `Ok(false)` when `to` exists
+/// (and nothing was moved). Uses `renameat2(RENAME_NOREPLACE)`, falling back cleanly where
+/// the filesystem does not support it.
+pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<bool> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use rustix::io::Errno;
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(true),
+        Err(Errno::EXIST) => Ok(false),
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+            if fs::symlink_metadata(to).is_ok() {
+                return Ok(false);
+            }
+            if !fs::symlink_metadata(from)?.is_dir() {
+                match fs::hard_link(from, to) {
+                    Ok(()) => {
+                        fs::remove_file(from)?;
+                        return Ok(true);
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+                    Err(_) => {}
+                }
+            }
+            fs::rename(from, to)?;
+            Ok(true)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Whether two files hold the same bytes, streamed a block at a time (safe if either changes size).
+pub fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    let (mut a, mut b) = (File::open(a)?, File::open(b)?);
+    let (mut x, mut y) = (vec![0; 64 * 1024], vec![0; 64 * 1024]);
+    loop {
+        let n = a.read(&mut x)?;
+        if n == 0 {
+            return Ok(b.read(&mut y[..1])? == 0);
+        }
+        match b.read_exact(&mut y[..n]) {
+            Ok(()) if x[..n] == y[..n] => {}
+            Ok(()) => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 #[cfg(test)]

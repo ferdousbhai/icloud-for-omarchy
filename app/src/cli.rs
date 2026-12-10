@@ -69,6 +69,34 @@ fn become_app(name: &str, id: Option<&str>) -> CliError {
     other(format!("cannot open the app ({}: {err})", app.display()))
 }
 
+/// Whether the window's binary for `name` is installed (from env, package dir, beside this binary, or on `PATH`).
+pub fn window_installed(name: &str) -> bool {
+    let app = app_binary(name);
+    app.is_file()
+        || (app.components().count() == 1
+            && std::env::var_os("PATH")
+                .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&app).is_file())))
+}
+
+/// Opens a URL or path with the desktop's `xdg-open`, keeping stdout clean for CLI output.
+pub fn xdg_open(target: impl AsRef<std::ffi::OsStr>) -> Result<(), CliError> {
+    let target = target.as_ref();
+    let status = Command::new("xdg-open")
+        .arg(target)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| other(format!("could not run xdg-open: {e}")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(other(format!(
+            "xdg-open {} failed ({status})",
+            Path::new(target).display()
+        )))
+    }
+}
+
 pub fn usage(msg: impl Into<String>) -> CliError {
     CliError::new("usage", EXIT_ERROR, msg)
 }

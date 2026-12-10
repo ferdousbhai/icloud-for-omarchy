@@ -353,21 +353,7 @@ fn of_size(size: i64) -> impl Fn(&Path) -> bool {
 
 /// Whether two files hold the same bytes, read a block at a time.
 fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
-    use std::io::Read;
-    let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
-    let (mut x, mut y) = (vec![0; 1 << 16], vec![0; 1 << 16]);
-    loop {
-        let n = a.read(&mut x)?;
-        if n == 0 {
-            return Ok(b.read(&mut y[..1])? == 0);
-        }
-        match b.read_exact(&mut y[..n]) {
-            Ok(()) if x[..n] == y[..n] => {}
-            Ok(()) => return Ok(false),
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
-            Err(e) => return Err(e),
-        }
-    }
+    icloud_app::store::same_bytes(a, b)
 }
 
 /// Download `url_of(row)` to `dest`; on an expired URL, refresh `row` (and
@@ -600,18 +586,12 @@ fn settle(
     Err(Error::Other(format!("no free name for {}", dest.display())))
 }
 
-/// rename(2) that fails with `AlreadyExists` instead of replacing `to`:
-/// renameat2(RENAME_NOREPLACE), or link + unlink where the filesystem lacks it.
+/// rename(2) that fails with `AlreadyExists` instead of replacing `to`.
 pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    use rustix::io::Errno;
-    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        Ok(()) => Ok(()),
-        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
-            std::fs::hard_link(from, to)?;
-            std::fs::remove_file(from)
-        }
-        Err(e) => Err(e.into()),
+    if icloud_app::store::rename_no_replace(from, to)? {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "destination exists"))
     }
 }
 

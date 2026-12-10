@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rustix::fs::{CWD, RenameFlags, renameat_with};
-use serde_json::Value;
 
 use crate::files::{absolute_clean, canonical_or_clean, file_stamp};
 use crate::lock::{Taken, VaultLock, lock_path_for};
@@ -302,15 +301,10 @@ impl Vault {
     /// icloud-notes-sync's record names it, as the engine compares them.
     /// Omacloud syncs its files then, and nothing here syncs it with iCloud.
     pub fn left_icloud(&self) -> bool {
-        let Some(record) = icloud_app::leave::left_file("icloud-notes") else {
+        let Ok(Some(record)) = icloud_app::leave::left("icloud-notes") else {
             return false;
         };
-        let folder = fs::read(record)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .and_then(|record| Some(record.get("folder")?.as_str()?.to_string()))
-            .unwrap_or_default();
-        !folder.is_empty() && canonical_or_clean(Path::new(&folder)) == canonical_or_clean(self.path())
+        !record.folder.is_empty() && canonical_or_clean(Path::new(&record.folder)) == canonical_or_clean(self.path())
     }
 }
 

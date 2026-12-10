@@ -26,7 +26,6 @@ path = "src/bin/icloud-session-signin.rs"
 
 [dependencies]
 icloud-session = { workspace = true, features = ["clap"] }
-icloud-app.workspace = true
 # `icloud auth`, `icloud skill`, `icloud leave`: the sign-in daemon's commands, from its library.
 icloud-sessiond = { path = "../sessiond" }
 icloud-mail = { path = "../mail", default-features = false }

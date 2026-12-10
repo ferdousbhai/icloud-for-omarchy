@@ -9,7 +9,7 @@ use icloud_app::cli::{confirm, other, usage, warning};
 use icloud_app::page::Paging;
 use icloud_app::sources::{self, How, Item};
 use icloud_session::cli::EXIT_ERROR;
-use icloud_session::output::{self, CliError, Mode, Response, SERVICE_TROUBLE_HINT};
+use icloud_session::output::{CliError, Mode, Response, SERVICE_TROUBLE_HINT};
 use jiff::{SignedDuration, Timestamp, ToSpan};
 use serde_json::json;
 
@@ -289,7 +289,7 @@ type Outcome = Result<Response, CliError>;
 fn failure(e: Error) -> CliError {
     let message = e.to_string();
     match e {
-        Error::Session(e) => output::session_failure(&e),
+        Error::Session(e) => icloud_app::cli::session_failure(&e),
         Error::Usage(_) => usage(message),
         Error::NotFound(_) => CliError::new("not_found", EXIT_ERROR, message),
         Error::ReadOnly(_) => CliError::new("read_only", EXIT_ERROR, message),
@@ -701,18 +701,7 @@ impl Ctx {
 
 /// The desktop's program for an address (`xdg-open`), which says nothing on this command's stdout.
 fn xdg_open(url: &str) -> Result<(), CliError> {
-    let opener = "xdg-open";
-    let status = std::process::Command::new(opener)
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .status()
-        .map_err(|e| other(format!("could not run {opener}: {e}")))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(other(format!("{opener} {url} failed ({status})")))
-    }
+    icloud_app::cli::xdg_open(url)
 }
 
 /// The window, at `id` when given, in this process's place: returns only when it could not be started, with why.
@@ -726,11 +715,7 @@ fn window(id: Option<&str>) -> CliError {
 /// Whether the window's binary is there to run: the one `$ICLOUD_CALENDAR_APP` names, the package's, or one beside
 /// this command; else the web page is opened instead.
 fn window_installed() -> bool {
-    let app = icloud_app::cli::app_binary(WINDOW);
-    app.is_file()
-        || (app.components().count() == 1
-            && std::env::var_os("PATH")
-                .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&app).is_file())))
+    icloud_app::cli::window_installed(WINDOW)
 }
 
 /// `open`: see [`Command::Open`]. `window` runs the window in this process's place and `opener` is the desktop's

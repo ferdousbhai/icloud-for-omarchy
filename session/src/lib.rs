@@ -41,9 +41,10 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use futures_lite::{Stream, StreamExt};
+use futures_core::Stream;
 use zbus::{Connection, OwnedVariant};
 
 /// Well-known bus name of the daemon, on the session bus.
@@ -479,6 +480,16 @@ pub fn status_on(conn: &Connection) -> Result<Status> {
     read_status(conn)
 }
 
+/// Tells `icloud-sessiond` that iCloud refused the sign-in so it checks the
+/// session with Apple (signing everyone out if it is gone) and answers
+/// whether it still works. False in mock mode.
+pub fn report_sign_in_required() -> Result<bool> {
+    if mock_url().is_some() {
+        return Ok(false);
+    }
+    Ok(call(&session_bus()?, async |d| d.report_sign_in_required().await)?)
+}
+
 /// A blocking iterator yielding the new [`Status`] after every change.
 /// It also notices the daemon going away or being restarted, and then
 /// yields the status re-read from the new instance (D-Bus activation
@@ -537,7 +548,7 @@ pub fn watch_forever(mut f: impl FnMut(Status) -> bool) {
 /// [`watch`] on a given bus connection.
 pub fn watch_on(conn: &Connection) -> Result<Watch> {
     // Subscribe before reading, so no change falls between the two.
-    let events = zbus::block_on(async {
+    let (changes, owners) = zbus::block_on(async {
         let props = zbus::fdo::PropertiesProxy::builder(conn)
             .destination(BUS_NAME)
             .path(OBJECT_PATH)
@@ -547,17 +558,14 @@ pub fn watch_on(conn: &Connection) -> Result<Watch> {
         let changes = props.receive_properties_changed().await?;
         let dbus = zbus::fdo::DBusProxy::new(conn).await?;
         let owners = dbus.receive_name_owner_changed_with_args(&[(0, BUS_NAME)]).await?;
-        let owners = owners.map(|signal| match signal.args() {
-            Ok(args) if args.new_owner().is_some() => Event::OwnerAppeared,
-            _ => Event::OwnerGone,
-        });
-        Ok::<_, zbus::Error>(changes.map(Event::Changed).or(owners))
+        Ok::<_, zbus::Error>((changes, owners))
     })?;
     let props = read_props(conn)?;
     Ok(Watch {
         inner: Some(WatchInner {
             conn: conn.clone(),
-            events: Box::pin(events),
+            changes: Some(changes),
+            owners: Some(owners),
             last: status_from(&props),
             props,
         }),
@@ -582,10 +590,44 @@ enum Event {
 
 struct WatchInner {
     conn: Connection,
-    events: Pin<Box<dyn Stream<Item = Event> + Send>>,
+    changes: Option<zbus::fdo::PropertiesChangedStream>,
+    owners: Option<zbus::fdo::NameOwnerChangedStream>,
     /// The daemon's properties as last heard, and the status they make.
     props: HashMap<String, OwnedVariant>,
     last: Status,
+}
+
+impl WatchInner {
+    async fn next_event(&mut self) -> Option<Event> {
+        std::future::poll_fn(|cx| {
+            if let Some(changes) = self.changes.as_mut() {
+                match Pin::new(changes).poll_next(cx) {
+                    Poll::Ready(Some(sig)) => return Poll::Ready(Some(Event::Changed(sig))),
+                    Poll::Ready(None) => self.changes = None,
+                    Poll::Pending => {}
+                }
+            }
+            if let Some(owners) = self.owners.as_mut() {
+                match Pin::new(owners).poll_next(cx) {
+                    Poll::Ready(Some(sig)) => {
+                        let ev = match sig.args() {
+                            Ok(args) if args.new_owner().is_some() => Event::OwnerAppeared,
+                            _ => Event::OwnerGone,
+                        };
+                        return Poll::Ready(Some(ev));
+                    }
+                    Poll::Ready(None) => self.owners = None,
+                    Poll::Pending => {}
+                }
+            }
+            if self.changes.is_none() && self.owners.is_none() {
+                Poll::Ready(None)
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
+    }
 }
 
 impl Watch {
@@ -601,7 +643,7 @@ impl Iterator for Watch {
     fn next(&mut self) -> Option<Status> {
         let w = self.inner.as_mut()?;
         loop {
-            match zbus::block_on(w.events.next())? {
+            match zbus::block_on(w.next_event())? {
                 Event::OwnerAppeared => continue,
                 Event::OwnerGone => match read_props(&w.conn) {
                     Ok(fresh) => w.props = fresh,
@@ -1217,14 +1259,8 @@ impl Session {
                 return Err(Error::Network(format!("refusing non-HTTPS URL ({scheme}://{host})")));
             }
             if hop > 0 && hop_origin != prev_origin {
-                // Never resend a request body (such as an uploaded file) or
-                // caller-supplied headers to a different origin.
-                if !matches!(body, Body::None) {
-                    return Err(Error::Network(format!(
-                        "refusing cross-origin redirect with request body to {}",
-                        redacted_url(&logical_url)
-                    )));
-                }
+                // Never resend caller-supplied headers to a different origin
+                // (cross-origin redirects with a body are already refused below).
                 extra_headers = &[];
             }
             prev_origin = hop_origin;

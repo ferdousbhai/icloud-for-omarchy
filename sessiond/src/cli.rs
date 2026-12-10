@@ -16,7 +16,7 @@
 //! `status` while signed out prints its result and exits 1 too. Progress ("finish in the window", "checking the
 //! password") goes to stderr.
 
-use std::io::{IsTerminal, Read};
+use std::io::{BufRead, IsTerminal, Read, Write};
 
 use clap::Subcommand;
 use icloud_session::cli::EXIT_ERROR;
@@ -550,15 +550,39 @@ fn set_password() -> Outcome {
 /// it is asked whenever stdin is a terminal, in every output mode.
 fn read_password(apple_id: &str) -> Result<Secret, String> {
     if std::io::stdin().is_terminal() {
-        let p = rpassword::prompt_password(format!("Apple ID password for {apple_id}: "))
-            .map_err(|e| format!("reading the password: {e}"))?;
-        return Ok(Zeroizing::new(p));
+        return prompt_password(&format!("Apple ID password for {apple_id}: "))
+            .map_err(|e| format!("reading the password: {e}"));
     }
     let mut p = Zeroizing::new(String::new());
     std::io::stdin()
         .read_to_string(&mut p)
         .map_err(|e| format!("reading the password from stdin: {e}"))?;
     Ok(strip_newline(p))
+}
+
+fn prompt_password(prompt: &str) -> std::io::Result<Secret> {
+    use rustix::termios::{self, LocalModes, OptionalActions};
+    struct EchoGuard {
+        orig: termios::Termios,
+    }
+    impl Drop for EchoGuard {
+        fn drop(&mut self) {
+            let _ = termios::tcsetattr(std::io::stdin(), OptionalActions::Now, &self.orig);
+        }
+    }
+    let stdin = std::io::stdin();
+    let orig = termios::tcgetattr(&stdin)?;
+    let mut no_echo = orig.clone();
+    no_echo.local_modes.remove(LocalModes::ECHO);
+    no_echo.local_modes.insert(LocalModes::ECHONL);
+    termios::tcsetattr(&stdin, OptionalActions::Now, &no_echo)?;
+    let _guard = EchoGuard { orig };
+    let mut stderr = std::io::stderr();
+    stderr.write_all(prompt.as_bytes())?;
+    stderr.flush()?;
+    let mut line = Zeroizing::new(String::new());
+    stdin.lock().read_line(&mut line)?;
+    Ok(strip_newline(line))
 }
 
 fn strip_newline(mut s: Secret) -> Secret {

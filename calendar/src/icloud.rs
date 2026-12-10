@@ -263,21 +263,9 @@ fn repeats(e: &Value) -> bool {
     e["recurrence"].as_str().is_some_and(|r| !r.is_empty()) || e["recurrenceMaster"] == json!(true)
 }
 
-fn upper_uuid() -> std::io::Result<String> {
-    // A version-4 GUID from the kernel's random bytes, upper-case like Apple's own.
-    let mut b = [0u8; 16];
-    std::io::Read::read_exact(&mut std::fs::File::open("/dev/urandom")?, &mut b)?;
-    b[6] = b[6] & 0x0f | 0x40;
-    b[8] = b[8] & 0x3f | 0x80;
-    let hex: String = b.iter().map(|x| format!("{x:02X}")).collect();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    ))
+fn upper_uuid() -> String {
+    // A version-4 GUID, upper-case like Apple's own.
+    uuid::Uuid::new_v4().hyphenated().to_string().to_uppercase()
 }
 
 fn percent(s: &str) -> String {
@@ -587,8 +575,7 @@ impl ICloud {
             )));
         }
         let ctag = self.ctag(pguid)?;
-        let guid =
-            upper_uuid().map_err(|e| Error::Other(format!("can't read /dev/urandom for a new event ID: {e}")))?;
+        let guid = upper_uuid();
         let now = apple_date(local.1.to_datetime(Timestamp::now()));
         let mut ev = json!({
             "title": event.title, "icon": 0, "pGuid": pguid, "guid": guid,
@@ -764,7 +751,7 @@ mod tests {
 
     #[test]
     fn new_event_guids_are_random_v4() {
-        let (a, b) = (upper_uuid().unwrap(), upper_uuid().unwrap());
+        let (a, b) = (upper_uuid(), upper_uuid());
         let parts: Vec<&str> = a.split('-').collect();
         assert_eq!(
             parts.iter().map(|p| p.len()).collect::<Vec<_>>(),

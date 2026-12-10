@@ -58,7 +58,6 @@ pub const RECHECK: Duration = Duration::from_secs(15 * 60);
 const HOST: &str = "websocket.push.apple.com";
 const REGISTRY: &str =
     "https://gatewayws.icloud.com/pds/WebObjects/pushregistry.woa/webBatchRegister/batchRegisterToken";
-const REGISTRY_PATH: &str = "/pds/WebObjects/pushregistry.woa/webBatchRegister/batchRegisterToken";
 /// The registry's headers, as icloud.com sends them.
 const REGISTRY_HEADERS: [(&str, &str); 4] = [
     ("x-protocol-version", "1"),
@@ -472,39 +471,15 @@ fn register(
             qualifier: t.qualifier(),
         })
         .collect();
-    let body = match endpoint {
-        Endpoint::Apple => {
-            let session = icloud_session::Session::connect().map_err(registry_failure)?;
-            let request = wire::register(session.dsid(), token, jwt, &signed, &wanted);
-            session
-                .post_bytes(REGISTRY, "application/protobuf", &REGISTRY_HEADERS, &request)
-                .map_err(registry_failure)?
-                .body
-        }
-        Endpoint::Mock(base) => {
-            let request = wire::register(icloud_session::MOCK_DSID, token, jwt, &signed, &wanted);
-            // As icloud-session's requests: no proxy from the environment.
-            let agent: ureq::Agent = ureq::Agent::config_builder().proxy(None).build().into();
-            let mut call = agent
-                .post(format!("{base}{REGISTRY_PATH}"))
-                .header("Content-Type", "application/protobuf");
-            for (name, value) in REGISTRY_HEADERS {
-                call = call.header(name, value);
-            }
-            let response = call.send(&request[..]).map_err(|e| match e {
-                ureq::Error::StatusCode(status) => format!("the push registry answered HTTP {status}"),
-                e => format!("cannot reach the push registry: {e}"),
-            })?;
-            let mut body = Vec::new();
-            response
-                .into_body()
-                .into_reader()
-                .take(1 << 20)
-                .read_to_end(&mut body)
-                .map_err(|e| e.to_string())?;
-            body
-        }
+    let session = match endpoint {
+        Endpoint::Apple => icloud_session::Session::connect().map_err(registry_failure)?,
+        Endpoint::Mock(base) => icloud_session::Session::mock(base),
     };
+    let request = wire::register(session.dsid(), token, jwt, &signed, &wanted);
+    let body = session
+        .post_bytes(REGISTRY, "application/protobuf", &REGISTRY_HEADERS, &request)
+        .map_err(registry_failure)?
+        .body;
     match wire::registered(&body) {
         Some((0, ttl)) => Ok(ttl),
         Some((status, _)) => Err(format!("the push registry refused the registration (status {status})")),

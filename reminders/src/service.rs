@@ -639,7 +639,7 @@ fn fetch_zone(ck: &CloudKit, token: Option<&str>, cached: &[List]) -> Result<Fet
                 l.sections = sections(ck, r, was, &section_names);
                 lists.push(l);
             }
-            Ok(l) => lists.extend(l),
+            Ok(None) => {}
             Err(e) => {
                 skipped.push(e);
                 skipped_ids.insert(r.name.clone());

@@ -160,8 +160,11 @@ fn parses_devices() {
     assert_eq!(pods.location, None);
     assert!(!pods.can_lost_mode);
 
-    assert!(phone.summary(1_790_000_300_000).contains("82%"));
-    assert!(phone.summary(1_790_000_300_000).ends_with("5 min ago"));
+    assert_eq!(phone.battery, Some(0.82));
+    assert_eq!(
+        icloud_findmy::models::last_seen(1_790_000_300_000, phone.location.unwrap().ts_ms),
+        "5 min ago"
+    );
 }
 
 #[test]

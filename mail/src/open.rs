@@ -21,9 +21,6 @@ impl Target {
     /// Reads an argument, or `None` for one that is neither: a message (`t…/m…`) and an attachment (`a…`) are
     /// not what is opened.
     pub fn parse(arg: &str) -> Option<Target> {
-        if !printable(arg) {
-            return None;
-        }
         match arg.strip_prefix("draft:") {
             Some(draft) => word(draft).then(|| Target::Draft(arg.to_string())),
             // `t` and base64url.
@@ -38,11 +35,6 @@ impl Target {
 /// Letters, digits, `-` and `_`: a draft's uid, and base64url.
 fn word(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// No spaces and nothing unprintable: an ID is one word.
-fn printable(id: &str) -> bool {
-    id.chars().all(|c| c.is_ascii_graphic() && c != '%')
 }
 
 #[cfg(test)]

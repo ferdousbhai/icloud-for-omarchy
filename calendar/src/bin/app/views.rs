@@ -67,15 +67,18 @@ pub fn week_start() -> Weekday {
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 fn locale_week_start() -> Weekday {
-    // glibc's `_NL_TIME_WEEK_1STDAY` and `_NL_TIME_FIRST_WEEKDAY`, which the libc crate does not name.
-    const WEEK_1STDAY: libc::nl_item = 0x20066;
-    const FIRST_WEEKDAY: libc::nl_item = 0x20068;
+    // glibc's `_NL_TIME_WEEK_1STDAY` and `_NL_TIME_FIRST_WEEKDAY`.
+    const WEEK_1STDAY: i32 = 0x20066;
+    const FIRST_WEEKDAY: i32 = 0x20068;
+    unsafe extern "C" {
+        fn nl_langinfo(item: i32) -> *const u8;
+    }
     // SAFETY: nl_langinfo returns a pointer into the locale's data (for `week-1stday` the number itself, as a
     // pointer-sized word), valid until the locale changes; it is read here and not kept.
     let (origin, first) = unsafe {
-        let origin = libc::nl_langinfo(WEEK_1STDAY) as usize as u32;
-        let first = libc::nl_langinfo(FIRST_WEEKDAY);
-        (origin, if first.is_null() { 1 } else { *first as u8 })
+        let origin = nl_langinfo(WEEK_1STDAY) as usize as u32;
+        let first = nl_langinfo(FIRST_WEEKDAY);
+        (origin, if first.is_null() { 1 } else { *first })
     };
     // `week-1stday` is a Sunday (19971130) or a Monday (19971201); `first_weekday` counts from it, 1 being it.
     let origin = if origin == 19971201 { 1 } else { 0 };

@@ -477,21 +477,7 @@ fn show(paths: &Paths, path: &str) -> Result<Response, CliError> {
 
 /// The desktop's program for `path` (`xdg-open`).
 fn xdg_open(path: &Path) -> Result<(), CliError> {
-    let opener = "xdg-open";
-    let status = Command::new(opener)
-        .arg(path)
-        .stdin(std::process::Stdio::null())
-        .status()
-        .map_err(|e| CliError::new("error", EXIT_ERROR, format!("could not run {opener}: {e}")))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(CliError::new(
-            "error",
-            EXIT_ERROR,
-            format!("{opener} {} failed ({status})", path.display()),
-        ))
-    }
+    icloud_app::cli::xdg_open(path)
 }
 
 /// `open`: see [`Cmd::Open`]. `fetch` brings a file that is still only in

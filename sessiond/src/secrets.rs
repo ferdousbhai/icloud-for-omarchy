@@ -25,11 +25,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Mutex;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use futures_lite::StreamExt;
+use futures_core::Stream;
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
 use zeroize::Zeroizing;
 
@@ -271,8 +272,7 @@ impl Open {
             // Listening before asking: the answer can come at once.
             let mut completed = prompt.receive_signal("Completed").await?;
             prompt.call_method("Prompt", &("",)).await?;
-            completed
-                .next()
+            std::future::poll_fn(|cx| Pin::new(&mut completed).poll_next(cx))
                 .await
                 .ok_or_else(|| failure("the keyring prompt went away"))
         })?;
@@ -501,8 +501,7 @@ impl TestFile {
     }
 
     fn save(&self, items: &[TestItem]) -> Result<(), String> {
-        let value = serde_json::to_value(items).expect("items serialize");
-        crate::files::write_json(&self.0, &value).map_err(|e| format!("{}: {e}", self.0.display()))
+        crate::files::write_json(&self.0, &items).map_err(|e| format!("{}: {e}", self.0.display()))
     }
 
     fn has(item: &TestItem, attributes: &HashMap<&str, String>) -> bool {

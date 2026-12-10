@@ -116,9 +116,7 @@ impl Settings {
     }
 
     pub fn save(&self, dirs: &Dirs) -> std::io::Result<()> {
-        std::fs::create_dir_all(&dirs.config)?;
-        let tmp = dirs.settings().with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
-        std::fs::rename(tmp, dirs.settings())
+        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        icloud_app::store::write_atomic(&dirs.settings(), &bytes)
     }
 }

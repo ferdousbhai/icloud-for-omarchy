@@ -300,20 +300,19 @@ fn print_schema(root: &clap::Command, path: Option<&str>, markdown: bool, mode: 
             }
         },
     };
+    let one;
+    let commands: &[Value] = match &data {
+        Value::Object(o) if o.contains_key("commands") => o["commands"].as_array().map(Vec::as_slice).unwrap_or(&[]),
+        Value::Array(a) => a.as_slice(),
+        v => {
+            one = [v.clone()];
+            &one
+        }
+    };
     if markdown {
-        let commands = match &data {
-            Value::Object(o) if o.contains_key("commands") => o["commands"].as_array().cloned().unwrap_or_default(),
-            Value::Array(a) => a.clone(),
-            one => vec![one.clone()],
-        };
-        print!("{}", schema::markdown(&commands));
+        print!("{}", schema::markdown(commands));
         return EXIT_OK;
     }
-    let commands = match &data {
-        Value::Object(o) if o.contains_key("commands") => o["commands"].as_array().cloned().unwrap_or_default(),
-        Value::Array(a) => a.clone(),
-        one => vec![one.clone()],
-    };
     let paths: Vec<String> = commands
         .iter()
         .filter_map(|c| c["path"].as_str().map(str::to_string))

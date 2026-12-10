@@ -19,7 +19,7 @@ use icloud_app::cli::{confirm, no_data_dir, other, usage, warn};
 use icloud_app::page::Paging;
 use icloud_app::sources::{self, How, Item};
 use icloud_session::cli::EXIT_ERROR;
-use icloud_session::output::{self, CliError, Mode, Response};
+use icloud_session::output::{CliError, Mode, Response};
 use serde_json::{Value, json};
 
 use crate::api::SessionTransport;
@@ -251,7 +251,7 @@ type Outcome = Result<Response, Failure>;
 /// every iCloud tool reports them, the rest `error`.
 pub fn failure(e: &Error) -> Failure {
     match e {
-        Error::Session(e) => output::session_failure(e),
+        Error::Session(e) => icloud_app::cli::session_failure(e),
         e @ (Error::Refused { .. } | Error::Other(_)) => other(e.to_string()),
     }
 }
@@ -363,7 +363,7 @@ impl Ctx<'_> {
     }
 
     fn status(&self) -> Outcome {
-        let status = icloud_session::status().map_err(|e| output::session_failure(&e))?;
+        let status = icloud_session::status().map_err(|e| icloud_app::cli::session_failure(&e))?;
         let held = self.svc.cache().map_err(failed)?.contacts.len();
         let human = if status.signed_in {
             format!("signed in; {} on this computer", contacts(held))
@@ -874,7 +874,7 @@ mod tests {
             body: String::new(),
         }));
         assert_eq!((rejected.code.as_str(), rejected.exit), ("session_rejected", 1));
-        assert_eq!(rejected.hint.as_deref(), Some(output::SIGN_IN_HINT));
+        assert_eq!(rejected.hint, Some(icloud_app::cli::sign_in_hint()));
         // Contacts' own.
         let refused = Error::Refused {
             code: 412,

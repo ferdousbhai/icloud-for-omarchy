@@ -123,14 +123,36 @@ impl Ui {
 
     /// Hears icloud-session's sign-in change, on a thread of its own.
     fn watch_sign_in(self: &Rc<Self>) {
-        let (sender, changes) = async_channel::unbounded();
-        std::thread::spawn(move || icloud_session::watch_forever(|status| sender.send_blocking(status).is_ok()));
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            while let Ok(status) = changes.recv().await {
-                let Some(ui) = weak.upgrade() else { break };
-                ui.sign_in_changed(Some(status));
-            }
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        thread_local! {
+            static WATCHERS: RefCell<HashMap<u64, std::rc::Weak<Ui>>> = RefCell::new(HashMap::new());
+        }
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        WATCHERS.with(|w| w.borrow_mut().insert(id, Rc::downgrade(self)));
+        let alive = Arc::new(AtomicBool::new(true));
+        let alive_bg = alive.clone();
+        let main = glib::MainContext::default();
+        std::thread::spawn(move || {
+            icloud_session::watch_forever(|status| {
+                if !alive_bg.load(Ordering::Relaxed) {
+                    return false;
+                }
+                let alive_ui = alive_bg.clone();
+                main.invoke(move || {
+                    let ui = WATCHERS.with(|w| w.borrow().get(&id).and_then(std::rc::Weak::upgrade));
+                    if let Some(ui) = ui {
+                        ui.sign_in_changed(Some(status));
+                    } else {
+                        alive_ui.store(false, Ordering::Relaxed);
+                        WATCHERS.with(|w| w.borrow_mut().remove(&id));
+                    }
+                });
+                true
+            });
         });
     }
 

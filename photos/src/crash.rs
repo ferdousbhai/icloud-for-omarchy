@@ -23,8 +23,7 @@ pub fn point(name: &str) {
         if at == name && HITS.fetch_add(1, Ordering::SeqCst) + 1 == nth {
             eprintln!("icloud-photos: crashing at {name} ({VAR})");
             // No core dump for a crash the tests asked for.
-            // SAFETY: prctl with these arguments only changes a flag of this process.
-            unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
+            let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
             std::process::abort();
         }
     }

@@ -1577,11 +1577,12 @@ fn box_row(view: View) -> (gtk::ListBoxRow, gtk::Label) {
         .css_classes(["sidebar-row"])
         .child(&content)
         .build();
-    i18n::bind(&name, move |name| name.set_label(&view.title()));
     let weak = row.downgrade();
-    i18n::bind(&name, move |_| {
+    i18n::bind(&name, move |name| {
+        let title = view.title();
+        name.set_label(&title);
         if let Some(row) = weak.upgrade() {
-            row.update_property(&[gtk::accessible::Property::Label(&view.title())]);
+            row.update_property(&[gtk::accessible::Property::Label(&title)]);
         }
     });
     (row, count)

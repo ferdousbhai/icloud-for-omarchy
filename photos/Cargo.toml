@@ -44,13 +44,11 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
-# renameat2(RENAME_NOREPLACE): originals never replace a file on disk.
+# renameat2(RENAME_NOREPLACE), getuid(2), and prctl(2) for test crash injection.
 # (Already in the tree, through tempfile.)
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["fs", "process"] }
 # The local zone's name and offset an upload reports, without GLib.
 jiff.workspace = true
-# getuid(2), and prctl(2) for the crashes the tests ask for.
-libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

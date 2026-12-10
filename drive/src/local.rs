@@ -161,23 +161,9 @@ pub fn stat(path: &Path) -> io::Result<Option<Entry>> {
 }
 
 /// Renames `from` to `to` unless something is at `to`: false when there is,
-/// and nothing was moved. One step where the file system can (`renameat2`
-/// with `RENAME_NOREPLACE`); a look and then a rename where it cannot.
+/// and nothing was moved.
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<bool> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    use rustix::io::Errno;
-    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        Ok(()) => Ok(true),
-        Err(Errno::EXIST) => Ok(false),
-        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
-            if fs::symlink_metadata(to).is_ok() {
-                return Ok(false);
-            }
-            fs::rename(from, to)?;
-            Ok(true)
-        }
-        Err(e) => Err(e.into()),
-    }
+    icloud_app::store::rename_no_replace(from, to)
 }
 
 /// Sets a file's modification time (Unix milliseconds).

@@ -71,18 +71,6 @@ impl DeviceClass {
             Self::Other => "other",
         }
     }
-
-    /// A symbolic icon from the Adwaita theme.
-    pub fn icon_name(self) -> &'static str {
-        match self {
-            Self::IPhone => "phone-symbolic",
-            Self::IPad => "tablet-symbolic",
-            Self::Mac => "computer-symbolic",
-            Self::Watch => "preferences-system-time-symbolic",
-            Self::AirPods => "audio-headphones-symbolic",
-            Self::Other => "find-location-symbolic",
-        }
-    }
 }
 
 /// The raw shape of one `content` entry; only the fields we use.
@@ -167,37 +155,6 @@ impl Device {
             id: raw.id,
         })
     }
-
-    /// "iPhone 15 Pro · 82% · 5 min ago", for the device list.
-    pub fn summary(&self, now_ms: i64) -> String {
-        let mut parts = vec![];
-        if !self.model_name.is_empty() && self.model_name != self.name {
-            parts.push(self.model_name.clone());
-        }
-        if let Some(b) = self.battery {
-            let pct = (b * 100.0).round() as i64;
-            parts.push(if self.charging {
-                format!("{pct}% charging")
-            } else {
-                format!("{pct}%")
-            });
-        }
-        match &self.location {
-            Some(fix) => parts.push(last_seen(now_ms, fix.ts_ms)),
-            None => parts.push("No location".into()),
-        }
-        parts.join(" · ")
-    }
-}
-
-/// An Adwaita `battery-level-N[-charging]-symbolic` icon for a 0..=1 level.
-pub fn battery_icon_name(level: f64, charging: bool) -> String {
-    let tens = ((level.clamp(0.0, 1.0) * 10.0).round() as u32) * 10;
-    match (tens, charging) {
-        (100, true) => "battery-level-100-charged-symbolic".into(),
-        (n, true) => format!("battery-level-{n}-charging-symbolic"),
-        (n, false) => format!("battery-level-{n}-symbolic"),
-    }
 }
 
 /// "just now", "5 min ago", "3 h ago", "2 days ago".
@@ -215,14 +172,6 @@ pub fn last_seen(now_ms: i64, ts_ms: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn battery_icons() {
-        assert_eq!(battery_icon_name(0.82, false), "battery-level-80-symbolic");
-        assert_eq!(battery_icon_name(0.04, true), "battery-level-0-charging-symbolic");
-        assert_eq!(battery_icon_name(1.0, true), "battery-level-100-charged-symbolic");
-        assert_eq!(battery_icon_name(1.7, false), "battery-level-100-symbolic");
-    }
 
     #[test]
     fn last_seen_buckets() {
@@ -283,7 +232,6 @@ mod tests {
         ] {
             let d = device(untimed);
             assert_eq!(d.location, None);
-            assert_eq!(d.summary(0), "No location");
         }
     }
 

@@ -863,29 +863,8 @@ pub fn raw(ctx: &Ctx, a: &RawArgs) -> Outcome {
 
 // ---------- open ----------
 
-/// The desktop's program for a link (`xdg-open`).
-fn xdg_open(url: &str) -> Result<(), CliError> {
-    let opener = "xdg-open";
-    let status = std::process::Command::new(opener)
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .status()
-        .map_err(|e| other(format!("could not run {opener}: {e}")))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(other(format!("{opener} {url} failed ({status})")))
-    }
-}
-
 /// The Mail window's name: its package, and `icloud-mail-app`, its binary.
 const WINDOW: &str = "icloud-mail";
-
-/// Whether the Mail window is installed (the icloud-mail package; in a cargo build, built beside `icloud`).
-fn window_installed() -> bool {
-    icloud_app::cli::app_binary(WINDOW).is_file()
-}
 
 /// `open [ID]`: the Mail window, at the thread or the draft when one is given, in this process's place. Without the
 /// window (the icloud package alone), iCloud Mail on the web in the desktop's browser. The ID is held to its shape
@@ -899,14 +878,14 @@ pub fn open(id: Option<&str>) -> Outcome {
             })
         })
         .transpose()?;
-    if window_installed() {
+    if icloud_app::cli::window_installed(WINDOW) {
         // Returns only when the window could not be started.
         return Err(match id {
             Some(id) => icloud_app::cli::open_app_at(WINDOW, id),
             None => icloud_app::cli::open_app(WINDOW),
         });
     }
-    xdg_open(open::URL)?;
+    icloud_app::cli::xdg_open(open::URL)?;
     let summary = match (&target, id) {
         (Some(Target::Thread(_)), Some(id)) => format!("Opened iCloud Mail in the browser for thread {id}"),
         (Some(Target::Draft(_)), Some(id)) => format!("Opened iCloud Mail in the browser for draft {id}"),

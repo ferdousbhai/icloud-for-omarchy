@@ -657,8 +657,7 @@ pub(crate) fn not_found(msg: impl Into<String>) -> CliError {
 /// iCloud tool reports them.
 pub(crate) fn failure(e: Error) -> CliError {
     match e {
-        // There is no app with a Sign In button here: the shared hint as it is.
-        Error::Session(e) => output::session_failure(&e),
+        Error::Session(e) => icloud_app::cli::session_failure(&e),
         Error::NotFound(m) => not_found(m),
         Error::Usage(m) => usage(m),
         Error::Unexpected(m) => CliError::new("bad_response", EXIT_ERROR, m).hint(output::SERVICE_TROUBLE_HINT),

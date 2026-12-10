@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::cookies::{self, Cookie};
@@ -269,7 +268,7 @@ impl Stored {
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        write_json(path, &serde_json::to_value(self).expect("account serializes"))
+        write_json(path, self)
     }
 }
 
@@ -290,7 +289,7 @@ pub struct Pending {
 
 impl Pending {
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        write_json(path, &serde_json::to_value(self).expect("the marker serializes"))
+        write_json(path, self)
     }
 
     /// The marker at `path` (`None`: there is none). One that cannot be
@@ -364,7 +363,7 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// `JSON.stringify(value, null, 2) + "\n"`, written atomically, mode 0600,
 /// creating the parent directory 0700.
-pub fn write_json(path: &Path, value: &Value) -> io::Result<()> {
+pub fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value).expect("JSON serializes");
     bytes.push(b'\n');
     write_atomic(path, &bytes)

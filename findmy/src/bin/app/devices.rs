@@ -12,7 +12,7 @@ use omui::i18n::{self, format_int};
 use omui::icons::name;
 use omui::{tr, trn};
 
-use icloud_findmy::models::{self, Device, DeviceClass};
+use icloud_findmy::models::{Device, DeviceClass};
 
 /// What the empty list says, built anew in the language of the moment: its
 /// title and its description.
@@ -257,29 +257,28 @@ pub fn located(now_ms: i64, ts_ms: i64) -> String {
     }
 }
 
-/// omui's icon for a device class, by the Adwaita name the library gives it.
+/// omui's icon for a device class.
 pub fn device_icon(class: DeviceClass) -> &'static str {
-    match class.icon_name() {
-        "phone-symbolic" => name::PHONE,
-        "tablet-symbolic" => name::TABLET,
-        "computer-symbolic" => name::COMPUTER,
-        "preferences-system-time-symbolic" => name::CLOCK,
-        "audio-headphones-symbolic" => name::HEADPHONES,
-        _ => name::LOCATION,
+    match class {
+        DeviceClass::IPhone => name::PHONE,
+        DeviceClass::IPad => name::TABLET,
+        DeviceClass::Mac => name::COMPUTER,
+        DeviceClass::Watch => name::CLOCK,
+        DeviceClass::AirPods => name::HEADPHONES,
+        DeviceClass::Other => name::LOCATION,
     }
 }
 
-/// omui's battery icon, by the Adwaita name the library gives a level: its
-/// five steps against the library's eleven.
+/// omui's battery icon for a 0..=1 level: its five steps.
 fn battery_icon(level: f64, charging: bool) -> &'static str {
-    match models::battery_icon_name(level, charging).as_str() {
-        n if n.ends_with("-charging-symbolic") || n.ends_with("-charged-symbolic") => name::BATTERY_CHARGING,
-        "battery-level-0-symbolic" | "battery-level-10-symbolic" => name::BATTERY_EMPTY,
-        "battery-level-20-symbolic" | "battery-level-30-symbolic" => name::BATTERY_LOW,
-        "battery-level-40-symbolic"
-        | "battery-level-50-symbolic"
-        | "battery-level-60-symbolic"
-        | "battery-level-70-symbolic" => name::BATTERY_MEDIUM,
+    if charging {
+        return name::BATTERY_CHARGING;
+    }
+    let tens = ((level.clamp(0.0, 1.0) * 10.0).round() as u32) * 10;
+    match tens {
+        0 | 10 => name::BATTERY_EMPTY,
+        20 | 30 => name::BATTERY_LOW,
+        40..=70 => name::BATTERY_MEDIUM,
         _ => name::BATTERY_FULL,
     }
 }

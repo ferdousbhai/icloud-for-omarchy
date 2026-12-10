@@ -5,13 +5,15 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::task::{Poll, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use futures_lite::StreamExt;
+use futures_core::Stream;
 use icloud_session::{INTERFACE, OBJECT_PATH, SessionReply, time};
 use serde::Deserialize;
 use zbus::{Connection, Variant};
@@ -2940,7 +2942,7 @@ impl Daemon {
     /// called recently, and the daemon stays up while one is connected.
     fn track_clients(&self, mut messages: zbus::MessageStream) {
         let own = self.conn().and_then(|c| c.unique_name()).map(|n| n.to_string());
-        while let Some(msg) = zbus::block_on(messages.next()) {
+        while let Some(msg) = zbus::block_on(std::future::poll_fn(|cx| Pin::new(&mut messages).poll_next(cx))) {
             let Ok(msg) = msg else { break };
             if msg.message_type() != zbus::message::Type::MethodCall {
                 continue;
@@ -3389,8 +3391,35 @@ impl Service {
     async fn call<T: Send + 'static>(&self, f: impl FnOnce(&Arc<Daemon>) -> T + Send + 'static) -> T {
         let _busy = Busy::new(&self.0);
         let d = self.0.clone();
-        blocking::unblock(move || f(&d)).await
+        unblock(move || f(&d)).await
     }
+}
+
+/// Runs a blocking closure on a dedicated OS thread and resolves when it returns.
+async fn unblock<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let slot: Arc<Mutex<(Option<T>, Option<Waker>)>> = Arc::new(Mutex::new((None, None)));
+    let done = slot.clone();
+    thread::spawn(move || {
+        let value = f();
+        let waker = {
+            let mut g = done.lock().unwrap_or_else(|e| e.into_inner());
+            g.0 = Some(value);
+            g.1.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    });
+    std::future::poll_fn(move |cx| {
+        let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(value) = g.0.take() {
+            Poll::Ready(value)
+        } else {
+            g.1 = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    })
+    .await
 }
 
 #[zbus::interface(name = "io.github.ferdousbhai.ICloudSession")]
