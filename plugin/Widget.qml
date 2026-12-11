@@ -565,12 +565,14 @@ BarWidget {
     root.thumbsRead = true
     root.wantThumbs()
   }
-  // Written through FileView, which reads nothing here; read once as the widget starts, through `head`.
+  // Written through FileView, which reads nothing here; read once as the widget starts, through `head`. A write
+  // is done before setText returns, and so before the first preview is asked for.
   FileView {
     id: thumbsFile
     path: root.made ? root.folder + "/widget-thumbs.json" : ""
     preload: false
     printErrors: false
+    blockWrites: true
   }
   Process {
     running: true
