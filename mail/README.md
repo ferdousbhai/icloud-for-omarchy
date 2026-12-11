@@ -182,7 +182,8 @@ lines in text mode. A command given several IDs that failed for some of them pri
 `watch` prints no envelope: one JSON object a line (JSONL), flushed as it is written, for each Inbox thread with mail
 since the last look, oldest first: `{"source":"mail","id","at","from","subject","text","unread"}`. `id` is the
 thread's, `at` when its last message came (Unix ms), `from` the sender's name (the address of one without),
-`text` its first words. It starts from the newest mail there is, or from `--since`, and looks again when iCloud's push says Mail
+`text` its first words. When a previously seen Inbox thread leaves Inbox (deleted or moved), `watch` prints
+`{"source":"mail","change":"deleted","id","at"}`. It starts from the newest mail there is, or from `--since`, and looks again when iCloud's push says Mail
 changed (every `--interval` seconds, 30, while there is no push). It only reads: nothing is marked
 read, moved or saved. A look that fails is said on stderr and tried again, more slowly; signed out, it stops
 (`sign_in_required`).

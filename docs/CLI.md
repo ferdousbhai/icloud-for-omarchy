@@ -2066,7 +2066,7 @@ effect: read; needs the sign-in.
 | `--interval` | integer | `30` | Seconds between looks while iCloud's push is not available (with it, a look every 15 minutes besides) |
 | `--max-polls` | integer |  | Stop after this many looks (for scripts and tests) |
 
-- data: `no envelope: one JSON object a line, {source: "mail", id (the thread's), at (Unix ms, its last message), from (the sender's name, or address), subject, text (its first words), unread}`
+- data: `no envelope: one JSON object a line, {source: "mail", id (the thread's), at (Unix ms, its last message), from (the sender's name, or address), subject, text (its first words), unread}; when an Inbox thread leaves Inbox (deleted or moved), {source: "mail", change: "deleted", id, at}`
 - errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
 
 #### `icloud mail open`
@@ -2357,7 +2357,7 @@ effect: read; needs the sign-in.
 | `--max-polls` | integer |  | Stop after this many looks (for scripts and tests) |
 | `--minutes-before` | integer, repeatable | `10` | How long before an event starts it is printed, in minutes, 0 to 10080; several (30,10) print it at each |
 
-- data: `no envelope: one JSON object a line, {source: "calendar", id, at (Unix ms, when the lead was reached), from (the calendar), title, text, event (the event's ID), start, end (RFC 3339, UTC), location?, minutes_before}`
+- data: `no envelope: one JSON object a line, {source: "calendar", id, at (Unix ms, when the lead was reached), from (the calendar), title, text, event (the event's ID), start, end (RFC 3339, UTC), location?, minutes_before}; when an upcoming event is deleted, {source: "calendar", change: "deleted", id, event, at}`
 - errors: `bad_response`, `error`, `http`, `keyring_unavailable`, `network`, `offline`, `session_rejected`, `session_service`, `sign_in_required`, `usage`
 
 #### `icloud calendar open`
@@ -3233,7 +3233,7 @@ effect: read; works without the sign-in.
 | `--max-polls` | integer |  | Stop after this many looks (for scripts and tests) |
 | `--data-dir` | path |  | Keep the cache in DIR (default ~/.local/share/icloud-reminders) |
 
-- data: `JSON lines, no envelope: {source: "reminders", id, at (Unix ms), from (the list), title, text, all_day}`
+- data: `JSON lines, no envelope: {source: "reminders", id, at (Unix ms), from (the list), title, text, all_day}; when a tracked open reminder is deleted or completed, {source: "reminders", change: "deleted", id, at}`
 - errors: `error`, `left_icloud`, `usage`
 
 #### `icloud reminders lists list`

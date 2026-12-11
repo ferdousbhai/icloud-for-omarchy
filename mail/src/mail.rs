@@ -930,14 +930,14 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
             ..Default::default()
         })
     };
-    // Start from the newest mail iCloud knows about, so that this computer's clock can't drop or repeat any.
-    let mut since = match a.since {
-        Some(s) => s,
-        None => fetch(None, None, 1)
-            .map_err(failure)?
-            .first()
-            .map(|t| t.last_at)
-            .unwrap_or(0),
+    // Start from the newest mail iCloud knows about, seeding the Inbox snapshot in the same request when `--since` is omitted.
+    let (mut since, mut known) = match a.since {
+        Some(s) => (s, None),
+        None => {
+            let top = fetch(None, None, watch::PAGE).map_err(failure)?;
+            let newest = top.iter().map(|t| t.last_at).max().unwrap_or(0);
+            (newest, Some(watch::snapshot_map(&top)))
+        }
     };
     let machine = ctx.mode.is_machine();
     if !machine {
@@ -949,8 +949,13 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
     let mut polls = 0u64;
     let mut failures = 0u32;
     loop {
-        match watch::changes_since(since, fetch) {
-            Ok(threads) => {
+        let step = if polls == 0 && a.since.is_some() {
+            watch::changes_since(since, fetch).map(|threads| (None, threads))
+        } else {
+            watch::page_and_changes_since(since, fetch).map(|(top, threads)| (Some(top), threads))
+        };
+        match step {
+            Ok((top, threads)) => {
                 failures = 0;
                 for t in &threads {
                     let line = if machine {
@@ -971,6 +976,24 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
                         return Ok(Response::silent());
                     }
                     since = since.max(t.last_at);
+                }
+                if let Some(top) = top {
+                    let full_page = top.len() == watch::PAGE as usize;
+                    if let Some(prev) = &known {
+                        let at = now_ms();
+                        for id in watch::removed_ids(prev, &top, full_page) {
+                            let line = if machine {
+                                output::compact(&watch::Deleted::of(id, at))
+                            } else {
+                                format!("{}  deleted  {}", short_time(at), render::dim(&render::clean(&id)))
+                            };
+                            let mut out = std::io::stdout().lock();
+                            if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
+                                return Ok(Response::silent());
+                            }
+                        }
+                    }
+                    known = Some(watch::snapshot_map(&top));
                 }
             }
             // Nothing a later look would mend by itself: signed out, or asked wrongly.

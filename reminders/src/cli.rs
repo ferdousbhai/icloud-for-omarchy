@@ -851,6 +851,7 @@ impl Ctx<'_> {
         let topics: &[Topic] = if in_icloud { &[Topic::Reminders] } else { &[] };
         let mut waiter = Waiter::new(topics, std::time::Duration::from_secs(interval));
         let mut after = watch::start(since, folder::clock().as_millisecond());
+        let mut prev_waiting: Option<Vec<watch::Waiting>> = None;
         let mut polls = 0u64;
         let mut sync_failed = false;
         loop {
@@ -860,6 +861,15 @@ impl Ctx<'_> {
                 Some(left) => watch::from_files(&left.folder, &now).map_err(file)?,
                 None => watch::from_cache(&store.cache().map_err(file)?, &self.local),
             };
+            if let Some(prev) = &prev_waiting {
+                for gone in watch::removed(prev, &waiting, now_ms) {
+                    let mut stdout = std::io::stdout().lock();
+                    let said = serde_json::to_string(&gone).unwrap_or_default();
+                    if writeln!(stdout, "{said}").and_then(|()| stdout.flush()).is_err() {
+                        return Ok(Response::silent());
+                    }
+                }
+            }
             for line in watch::lines(&waiting, after, now_ms, &self.local) {
                 let mut stdout = std::io::stdout().lock();
                 let said = serde_json::to_string(&line).unwrap_or_default();
@@ -867,6 +877,7 @@ impl Ctx<'_> {
                     return Ok(Response::silent());
                 }
             }
+            prev_waiting = Some(waiting.clone());
             after = now_ms;
             polls += 1;
             if max_polls.is_some_and(|max| polls >= max) {

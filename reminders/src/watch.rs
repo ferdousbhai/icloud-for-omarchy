@@ -50,6 +50,34 @@ pub struct Line {
     pub all_day: bool,
 }
 
+/// One deleted or completed reminder line.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Deleted {
+    pub source: &'static str,
+    pub change: &'static str,
+    /// Matches [`Line::id`] (`<key>|<due_ms>`).
+    pub id: String,
+    pub at: i64,
+}
+
+/// Reminders previously open in `prev` that are no longer open in `curr` (deleted or completed).
+pub fn removed(prev: &[Waiting], curr: &[Waiting], now_ms: i64) -> Vec<Deleted> {
+    let present: std::collections::HashSet<(&str, i64)> = curr.iter().map(|w| (w.key.as_str(), w.at)).collect();
+    let mut out: Vec<Deleted> = prev
+        .iter()
+        .filter(|w| !present.contains(&(w.key.as_str(), w.at)))
+        .map(|w| Deleted {
+            source: "reminders",
+            change: "deleted",
+            id: format!("{}|{}", w.key, w.at),
+            at: now_ms,
+        })
+        .collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out.dedup_by(|a, b| a.id == b.id);
+    out
+}
+
 /// The open reminders with a due time in the cache.
 pub fn from_cache(cache: &Cache, local: &TimeZone) -> Vec<Waiting> {
     cache
@@ -212,5 +240,24 @@ mod tests {
             assert!(!v[field].is_null(), "{field} in {v}");
         }
         assert!(!serde_json::to_string(line).unwrap().contains('\n'));
+    }
+
+    #[test]
+    fn removed_reports_deleted_or_completed_reminders() {
+        let prev = vec![waiting("Bread", T), waiting("Milk", T + 10 * MIN)];
+        let curr = vec![waiting("Milk", T + 10 * MIN)];
+        let gone = removed(&prev, &curr, T + 5 * MIN);
+        assert_eq!(
+            gone,
+            vec![Deleted {
+                source: "reminders",
+                change: "deleted",
+                id: format!("Reminder/Bread|{T}"),
+                at: T + 5 * MIN,
+            }]
+        );
+        let v = serde_json::to_value(&gone[0]).unwrap();
+        assert_eq!(v["change"], "deleted");
+        assert_eq!(v["source"], "reminders");
     }
 }

@@ -5,6 +5,8 @@
 //!
 //! It only reads: nothing is marked read, moved or saved, here or in iCloud.
 
+use std::collections::{BTreeMap, HashSet};
+
 use serde::Serialize;
 
 use crate::error::Result;
@@ -41,6 +43,75 @@ impl Line {
             unread: t.unread,
         }
     }
+}
+
+/// One deleted/removed Inbox thread line (deleted or moved out of Inbox).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Deleted {
+    pub source: &'static str,
+    pub change: &'static str,
+    pub id: String,
+    pub at: i64,
+}
+
+impl Deleted {
+    pub fn of(id: String, at: i64) -> Self {
+        Self {
+            source: "mail",
+            change: "deleted",
+            id,
+            at,
+        }
+    }
+}
+
+/// Snapshot of known Inbox thread IDs and their `last_at` timestamps.
+pub fn snapshot_map(threads: &[ThreadSummary]) -> BTreeMap<String, i64> {
+    threads.iter().map(|t| (t.id.clone(), t.last_at)).collect()
+}
+
+/// Thread IDs previously in `known` that vanished from `current`, ignoring threads strictly older than
+/// a full page's floor so page-1 roll-off never produces false deletions.
+pub fn removed_ids(known: &BTreeMap<String, i64>, current: &[ThreadSummary], full_page: bool) -> Vec<String> {
+    let present: HashSet<&str> = current.iter().map(|t| t.id.as_str()).collect();
+    let oldest = current.iter().map(|t| t.last_at).min();
+    known
+        .iter()
+        .filter(|(id, last_at)| {
+            !present.contains(id.as_str()) && !(full_page && oldest.is_some_and(|floor| **last_at < floor))
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// Fetch the current top Inbox page (for deletion reconciliation) plus every thread newer than `since`,
+/// paging further back only when a burst fills the entire first page.
+pub fn page_and_changes_since(
+    since: i64,
+    fetch: impl Fn(Option<i64>, Option<i64>, u32) -> Result<Vec<ThreadSummary>>,
+) -> Result<(Vec<ThreadSummary>, Vec<ThreadSummary>)> {
+    let top = fetch(None, None, PAGE)?;
+    let mut changed: Vec<ThreadSummary> = top.iter().filter(|t| t.last_at > since).cloned().collect();
+    let full = top.len() == PAGE as usize;
+    let mut before = top.iter().map(|t| t.last_at).min().map(|oldest| oldest + 1);
+    if full && top.iter().all(|t| t.last_at > since) {
+        while let Some(b) = before {
+            let page = fetch(Some(since), Some(b), PAGE)?;
+            let page_full = page.len() == PAGE as usize;
+            let next = page.iter().map(|t| t.last_at).min().map(|oldest| oldest + 1);
+            for t in page {
+                if t.last_at > since && !changed.iter().any(|x| x.id == t.id) {
+                    changed.push(t);
+                }
+            }
+            match next {
+                Some(n) if page_full && n < b => before = Some(n),
+                _ => break,
+            }
+        }
+    }
+    changed.sort_by_key(|t| t.last_at);
+    Ok((top, changed))
 }
 
 /// Every thread with mail after `since`, oldest first, paging back so that more than one page of them
@@ -118,5 +189,20 @@ mod tests {
                 "text": "First words", "unread": true })
         );
         assert!(!serde_json::to_string(&Line::of(&thread(7))).unwrap().contains('\n'));
+    }
+
+    #[test]
+    fn removed_ids_reports_deleted_threads_without_false_rolloff() {
+        let known = snapshot_map(&[thread(30), thread(20), thread(5)]);
+        let current = vec![thread(30), thread(10)];
+        // Full page with floor 10: t20 (20 >= 10) disappeared -> deleted; t5 (5 < 10) aged off -> not deleted.
+        assert_eq!(removed_ids(&known, &current, true), vec!["t20"]);
+        // Partial page (entire inbox fits): both t20 and t5 are gone.
+        assert_eq!(removed_ids(&known, &current, false), vec!["t20", "t5"]);
+        let v = serde_json::to_value(Deleted::of("t20".into(), 99)).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "source": "mail", "change": "deleted", "id": "t20", "at": 99 })
+        );
     }
 }

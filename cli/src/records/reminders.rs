@@ -48,7 +48,7 @@ pub const APP: App = App {
             .errors(&["omacloud_missing", "omacloud_not_set_up", "omacloud_folder_off", "folder_unsettled", "cancelled"]),
         Record::new("reminders.watch", Read)
             .local()
-            .data("JSON lines, no envelope: {source: \"reminders\", id, at (Unix ms), from (the list), title, text, all_day}"),
+            .data("JSON lines, no envelope: {source: \"reminders\", id, at (Unix ms), from (the list), title, text, all_day}; when a tracked open reminder is deleted or completed, {source: \"reminders\", change: \"deleted\", id, at}"),
         Record::new("reminders.lists.list", Read)
             .local()
             .data("[{id, name, color | null, shared, shared_with_you, reminders (open)}]")

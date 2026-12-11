@@ -1424,6 +1424,42 @@ fn watch_looks_when_icloud_pushes_and_polls_without_push() {
 }
 
 #[test]
+fn watch_emits_deleted_when_a_thread_leaves_inbox_on_push() {
+    use icloud_app::fake_push::FakePush;
+    let h = home();
+    let push = FakePush::start();
+    let lunch = id_of(&h.json(&["list"]), "Lunch?");
+    let searches = || h.mail.log("/thread/search").len();
+    let mut c = h.command(&["watch", "--interval", "3600", "--max-polls", "3"]);
+    c.env("ICLOUD_PUSH_MOCK_URL", &push.url)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child = c.spawn().unwrap();
+    assert!(push.wait_for(20, |s| s.registrations.len() == 1), "registered");
+    let start = std::time::Instant::now();
+    while searches() < 2 && start.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // Remove the "Lunch?" thread from INBOX (deleted or archived) and push.
+    h.mail
+        .state
+        .lock()
+        .unwrap()
+        .messages
+        .retain(|m| m.subject != "Lunch?" && m.subject != "Re: Lunch?");
+    assert_eq!(push.push("com.me.mail"), 1);
+    let o = finished(child, 30);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let lines: Vec<Value> = stdout(&o).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l["source"] == "mail" && l["change"] == "deleted" && l["id"] == lunch),
+        "{lines:?}"
+    );
+}
+
+#[test]
 fn the_addresses_are_those_mail_sends_from() {
     let h = home();
     let v = h.json(&["address", "list"]);

@@ -102,6 +102,45 @@ pub struct Line {
     pub minutes_before: u32,
 }
 
+/// One deleted or cancelled upcoming calendar event line.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Deleted {
+    pub source: &'static str,
+    pub change: &'static str,
+    pub id: String,
+    /// The event's ID, matching [`Line::event`].
+    pub event: String,
+    pub at: i64,
+}
+
+/// One JSON line emitted by [`follow`]: an upcoming lead alert or a deleted upcoming event.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(untagged)]
+pub enum WatchLine {
+    Lead(Line),
+    Deleted(Deleted),
+}
+
+/// Upcoming events previously in `prev` (still in the future at `now`) whose ID disappeared from `curr`.
+pub fn removed(prev: &[Upcoming], curr: &[Upcoming], now: Timestamp) -> Vec<Deleted> {
+    let present: std::collections::HashSet<&str> = curr.iter().map(|u| u.id.as_str()).collect();
+    let mut seen = std::collections::HashSet::new();
+    let at = now.as_millisecond();
+    let mut out: Vec<Deleted> = prev
+        .iter()
+        .filter(|u| u.start > now && !present.contains(u.id.as_str()) && seen.insert(u.id.as_str()))
+        .map(|u| Deleted {
+            source: "calendar",
+            change: "deleted",
+            id: u.id.clone(),
+            event: u.id.clone(),
+            at,
+        })
+        .collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
 /// The lines for every lead reached after `after` and no later than `until`, oldest first. A watch asks up to now:
 /// it sleeps until the next lead ([`next_lead`]), so each is said as it is reached. An event that has started at
 /// `now` is not said, however late the reader is: it is no longer coming up; but a lead of 0, reached as the event
@@ -170,7 +209,7 @@ pub fn follow(
     max_polls: Option<u64>,
     mut wait: impl FnMut(Option<Timestamp>) -> Wake,
     mut now: impl FnMut() -> Timestamp,
-    mut say: impl FnMut(&Line) -> bool,
+    mut say: impl FnMut(&WatchLine) -> bool,
     mut trouble: impl FnMut(&Error),
 ) -> Result<()> {
     let mut cached: Vec<Upcoming> = Vec::new();
@@ -187,7 +226,15 @@ pub fn follow(
             };
             match read(&soon) {
                 Ok(events) => {
-                    cached = upcoming(&events);
+                    let next_cached = upcoming(&events);
+                    if ever_read {
+                        for gone in removed(&cached, &next_cached, t) {
+                            if !say(&WatchLine::Deleted(gone)) {
+                                return Ok(());
+                            }
+                        }
+                    }
+                    cached = next_cached;
                     (ever_read, failing) = (true, false);
                 }
                 Err(e) if !ever_read => return Err(e),
@@ -201,7 +248,7 @@ pub fn follow(
             }
         }
         for line in lines(&cached, leads, after, t, t) {
-            if !say(&line) {
+            if !say(&WatchLine::Lead(line)) {
                 return Ok(());
             }
         }
@@ -328,9 +375,11 @@ mod tests {
                 }
             },
             || clock.get(),
-            |line| {
-                said.borrow_mut()
-                    .push((line.title.clone(), line.minutes_before, line.at, clock.get()));
+            |item| {
+                if let WatchLine::Lead(line) = item {
+                    said.borrow_mut()
+                        .push((line.title.clone(), line.minutes_before, line.at, clock.get()));
+                }
                 true
             },
             |_| panic!("no read failed"),
@@ -422,8 +471,10 @@ mod tests {
                 Some(2),
                 |_| Wake::Due,
                 Timestamp::now,
-                |line| {
-                    said.push(line.event.clone());
+                |item| {
+                    if let WatchLine::Lead(line) = item {
+                        said.push(line.event.clone());
+                    }
                     true
                 },
                 |_| panic!("no read failed"),
@@ -434,5 +485,47 @@ mod tests {
         }
         // A lead longer than a day is read far enough ahead for.
         assert!(lookahead(&[10]) == LOOKAHEAD && lookahead(&[2880]) > SignedDuration::from_hours(49));
+    }
+
+    #[test]
+    fn follow_emits_deleted_when_an_upcoming_event_disappears_on_push() {
+        use std::cell::{Cell, RefCell};
+        let clock = Cell::new(at(13, 0));
+        let events = RefCell::new(vec![event("Standup", at(14, 0)), event("Lunch", at(15, 0))]);
+        let said = RefCell::new(Vec::new());
+        let wakes = Cell::new(0);
+        follow(
+            |_| Ok(events.borrow().clone()),
+            &[10],
+            None,
+            Some(2),
+            |_| {
+                wakes.set(wakes.get() + 1);
+                clock.set(at(13, 15));
+                events.borrow_mut().retain(|e| e.title != "Standup");
+                Wake::Changed
+            },
+            || clock.get(),
+            |line| {
+                said.borrow_mut().push(line.clone());
+                true
+            },
+            |_| panic!("no read failed"),
+        )
+        .unwrap();
+        let said = said.into_inner();
+        assert_eq!(
+            said,
+            vec![WatchLine::Deleted(Deleted {
+                source: "calendar",
+                change: "deleted",
+                id: "work/Standup".into(),
+                event: "work/Standup".into(),
+                at: at(13, 15).as_millisecond(),
+            })]
+        );
+        let v = serde_json::to_value(&said[0]).unwrap();
+        assert_eq!(v["change"], "deleted");
+        assert_eq!(v["event"], "work/Standup");
     }
 }

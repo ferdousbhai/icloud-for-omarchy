@@ -39,7 +39,7 @@ pub const APP: App = App {
             .data("with -o FILE {id, path, size}; otherwise the message's bytes on stdout, no envelope")
             .errors(&["io", "not_found"]),
         Record::new("mail.watch", Read)
-            .data("no envelope: one JSON object a line, {source: \"mail\", id (the thread's), at (Unix ms, its last message), from (the sender's name, or address), subject, text (its first words), unread}"),
+            .data("no envelope: one JSON object a line, {source: \"mail\", id (the thread's), at (Unix ms, its last message), from (the sender's name, or address), subject, text (its first words), unread}; when an Inbox thread leaves Inbox (deleted or moved), {source: \"mail\", change: \"deleted\", id, at}"),
         Record::new("mail.open", Read)
             .local()
             .data("nothing: the Mail window opens (at the thread or the draft), in this command's place; without the icloud-mail package, {id | null, url, opened: true} once iCloud Mail on the web is open in the browser"),

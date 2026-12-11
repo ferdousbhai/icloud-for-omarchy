@@ -25,7 +25,7 @@ pub const APP: App = App {
             .data("{id}")
             .errors(&["not_found", "read_only", "conflict", "cancelled"]),
         Record::new("calendar.watch", Read)
-            .data("no envelope: one JSON object a line, {source: \"calendar\", id, at (Unix ms, when the lead was reached), from (the calendar), title, text, event (the event's ID), start, end (RFC 3339, UTC), location?, minutes_before}"),
+            .data("no envelope: one JSON object a line, {source: \"calendar\", id, at (Unix ms, when the lead was reached), from (the calendar), title, text, event (the event's ID), start, end (RFC 3339, UTC), location?, minutes_before}; when an upcoming event is deleted, {source: \"calendar\", change: \"deleted\", id, event, at}"),
         Record::new("calendar.open", Read)
             .local()
             .data("nothing: the Calendar window takes this process's place; where it is not installed, {id?, url, opened: true} for icloud.com's page opened instead"),

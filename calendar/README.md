@@ -245,7 +245,8 @@ A line of `watch`:
 
 `id` is the event, its start and the lead, so a reader can drop a repeat. `at` is when the lead was reached, in
 Unix milliseconds; `from` is the calendar; `event` is the ID the other commands take; `start` and `end` are
-UTC; `location` is left out when there is none.
+UTC; `location` is left out when there is none. When an upcoming event disappears on refresh, `watch` prints
+`{"source":"calendar","change":"deleted","id","event","at"}`.
 
 ### Failures
 
