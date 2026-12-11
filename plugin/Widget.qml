@@ -1,8 +1,9 @@
 // iCloud in the bar: a cloud that is lit when the sign-in has to be made again or reminders are due today
-// (with their count beside it), plain while all is well, and dimmed where nothing is installed or nobody
-// has signed in. A click drops a card (Card.qml) that says the same in a line, then the reminders due today,
+// (with their count beside it), plain while all is well, and dimmed where iCloud for Omarchy is not installed or
+// nobody has signed in. A click drops a card (Card.qml) that says the same in a line, then the reminders due today,
 // each with a box that completes it, the devices Find My last heard of, the notes changed last, the newest
 // photos, and a row for each app that is installed, with a dot for its health and a fact beside a green one.
+// Without the `icloud` command the card says so, and its button opens the install page in the browser.
 //
 // Where it reads from, none of it over the network:
 //   - $XDG_RUNTIME_DIR/icloud/session.json, which icloud-sessiond writes whenever the sign-in changes, and
@@ -138,7 +139,7 @@ BarWidget {
   property var installed: []
   // An app is asked through `icloud`, which every app's package brings: without it, no app is had here.
   function has(tool) { return installed.indexOf(tool) >= 0 && installed.indexOf("icloud") >= 0 }
-  readonly property bool any: installed.length > 0
+  readonly property bool missing: !has("icloud")
 
   // A watch tells of a file arriving only in a folder that is there as the watch is set, and the daemon makes
   // the folder with its first line: so it is made here first. The same run says which of the apps are
@@ -722,10 +723,10 @@ BarWidget {
 
   // ---- how it all stands ------------------------------------------------------------------------------------
 
-  // none: nothing is installed. out: nobody has signed in. unknown: the sign-in could not be asked.
+  // none: `icloud` is not installed. out: nobody has signed in. unknown: the sign-in could not be asked.
   // again: the sign-in has to be made again. soon: the sign-in expires within 3 days. due: reminders are due
   // today. well: none of those.
-  readonly property string standing: !any ? "none"
+  readonly property string standing: missing ? "none"
     : signIn === "again" ? "again"
     : signIn === "soon" ? "soon"
     : due > 0 ? "due"
@@ -736,8 +737,9 @@ BarWidget {
   readonly property bool quiet: standing === "none" || standing === "out" || standing === "unknown"
 
   // The card's one line under its title, and the bar's tooltip: the sign-in first, when it wants something.
+  // None without `icloud`: the card's own line says it is missing, and the tooltip the same.
   readonly property string summary: {
-    if (!any) return strings.t("summary.none")
+    if (missing) return ""
     var dueWords = due > 0 ? strings.tn("reminders.due", due).arg(Commons.I18n.formatNumber(due)) : ""
     var soonDays = signIn === "soon" ? Math.max(1, Math.ceil((session.expiresAt - now) / 86400)) : 0
     var first = signIn === "again" ? strings.t("summary.again")
@@ -782,7 +784,7 @@ BarWidget {
   }
   // What the apps keep on this computer is the owner's while the sign-in stands: with nobody signed in, or a
   // sign-in to make again, the card is about that and shows none of it.
-  readonly property bool shows: any && signIn !== "out" && signIn !== "again"
+  readonly property bool shows: !missing && signIn !== "out" && signIn !== "again"
   readonly property var devices: shows && has("icloud-findmy") ? findmy.devices : []
   readonly property int devicesMore: devices.length > 0 ? Math.max(0, Math.min(findmy.total, 99) - devices.length) : 0
   readonly property string devicesAge: devices.length > 0 && findmy.at > 0 ? ago(findmy.at) : ""
@@ -836,9 +838,11 @@ BarWidget {
   function signInNow() {
     run("omarchy-launch-floating-terminal-with-presentation " + quoted("bash " + quoted(here + "/signin.sh")))
   }
-  // Where the apps are to be had, when none is installed.
-  function howToInstall() {
-    run("xdg-open https://github.com/ferdousbhai/icloud-for-omarchy#install")
+  // Where iCloud for Omarchy is to be had, when `icloud` is not installed: a fixed address, the browser's one
+  // argument. Nothing from settings, the environment or what a command printed goes in it.
+  readonly property string installPage: "https://github.com/ferdousbhai/icloud-for-omarchy#install"
+  function openInstallPage() {
+    launch(["xdg-open", root.installPage])
   }
 
   WidgetButton {
@@ -849,7 +853,7 @@ BarWidget {
     // The bar's own active colour, as the Agents and Microphone widgets turn: something here wants a look.
     active: root.lit
     dimmed: root.quiet
-    tooltipText: strings.t("tooltip").arg(root.summary)
+    tooltipText: root.missing ? strings.t("missing") : strings.t("tooltip").arg(root.summary)
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.LeftButton) root.popupOpen = !root.popupOpen
     }

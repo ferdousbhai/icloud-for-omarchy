@@ -1,5 +1,6 @@
 {
   "tooltip": "iCloud: %1",
+  "missing": "iCloud for Omarchy isn't installed",
   "bar.due": "%1 %2",
   "between": "%1 · %2",
   "last synced": "last synced %1",
@@ -7,7 +8,6 @@
   "ago.minutes": { "one": "%1 minute ago", "other": "%1 minutes ago" },
   "ago.hours": { "one": "%1 hour ago", "other": "%1 hours ago" },
   "ago.days": { "one": "%1 day ago", "other": "%1 days ago" },
-  "summary.none": "not installed",
   "summary.again": "sign in again",
   "summary.soon": { "one": "sign-in expires in %1 day", "other": "sign-in expires in %1 days" },
   "summary.out": "not signed in",
@@ -50,7 +50,6 @@
   "device.charging": "%1%, charging",
   "card.title": "iCloud",
   "card.more": { "one": "and %1 more", "other": "and %1 more" },
-  "card.none": "This widget shows what iCloud for Omarchy's apps do. None of them is installed.",
   "card.sign in": "Sign in",
-  "card.install": "How to install"
+  "card.install": "Install iCloud for Omarchy…"
 }

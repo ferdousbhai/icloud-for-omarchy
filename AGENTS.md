@@ -188,7 +188,9 @@ Cargo workspace (`Cargo.toml`):
   sends to iCloud is a ticked reminder (`icloud reminders edit ID --done|--undone`) and a missing preview
   (`icloud photos export --thumb ID`, each once, a round no more often than every ten minutes, both held across a shell
   that starts again by the one file it writes, `widget-thumbs.json` beside the status files). An item is opened by
-  `open.sh <app> <id>`, which runs the app's own `open ID`. Everything it reads is untrusted: plain text only,
+  `open.sh <app> <id>`, which runs the app's own `open ID`. Without `icloud` on the path the card says so, and its
+  one button hands `xdg-open` the fixed `installPage` as its one argument: no shell, no terminal. Everything it
+  reads is untrusted: plain text only,
   bounded, an id checked for its shape in the widget and again in `open.sh`, and never part of a line a shell reads. `tests/plugin_test.sh` runs it with no display
   on stand-ins (`tests/plugin/`) and made-up data, then on the Omarchy shell's own components where there is one;
   `tests/plugin/preview.sh` draws a picture of it the same way; `preview.png` at the root is that picture, the one

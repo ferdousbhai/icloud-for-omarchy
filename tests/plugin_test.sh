@@ -11,7 +11,8 @@
 # Photos' own cache, and nothing read may reach a line a shell reads. The commands it runs by itself are the ones
 # that read what the apps keep on this computer, each with the same fixed arguments; what goes to iCloud is a
 # reminder's box (done, undone) and a missing preview (thumb), each with an id as one argument; the sign-in is
-# only ever started by its button, in a terminal.
+# only ever started by its button, in a terminal; and without `icloud`, the install page is only ever opened by its
+# button, handed to the browser as one argument.
 #
 #   tests/plugin_test.sh
 #
@@ -77,12 +78,14 @@ if grep -n 'repeat: *true' "$plugin"/*.qml; then
   fail "the widget polls"
 fi
 # The plugin asks nothing of the network: no request of its own, and the one address it knows is where the apps
-# are to be had, which only a click on "How to install" hands to the browser.
+# are to be had, which only a click on "Install iCloud for Omarchy…" hands to the browser, fixed as it is written.
 if grep -nE 'XMLHttpRequest|WebSocket|fetch\(|curl|wget' "$plugin"/*.qml "$plugin"/*.sh; then
   fail "the plugin reaches for the network"
 fi
 urls=$(grep -ohE 'https?://[^" ]+' "$plugin"/*.qml "$plugin"/*.sh | sort -u)
 [ "$urls" = "https://github.com/ferdousbhai/icloud-for-omarchy#install" ] || fail "an address that is not the install page: $urls"
+grep -qxF '  readonly property string installPage: "https://github.com/ferdousbhai/icloud-for-omarchy#install"' "$plugin/Widget.qml" \
+  || fail "the install page is not a fixed address"
 # The only programs the widget starts by itself, with these arguments and no others: the ones that read what the
 # apps keep here, then the two that go to iCloud, each with one id that the widget has checked.
 # What the ones that read print, and the status files, reach the shell through `head`, cut at 64 KiB and a byte
@@ -111,14 +114,15 @@ grep -qxF '  function capRead(name) { return ["sh", "-c", '"'"'exec head -c "$1"
   || fail "capRead is not the one that reads a file through head"
 grep -qxF '  readonly property string answerCap: String(root.answerLength + 1)' "$plugin/Widget.qml" \
   || fail "head does not stop a byte past the most read"
-# No command is set anywhere else, and the one program started with no shell between is open.sh, with an app's
-# fixed word and one id.
+# No command is set anywhere else, and the programs started with no shell between are open.sh, with an app's fixed
+# word and one id, and the browser, with the install page.
 if grep -nE '\.command *=|\.exec\(' "$plugin"/*.qml; then
   fail "a command that is not written where the list above reads it"
 fi
 detached=$(grep -ohE '(execDetached|launch)\(.*' "$plugin"/*.qml | LC_ALL=C sort)
 [ "$detached" = 'execDetached(argv)
 launch(["bash", here + "/open.sh", key, id])
+launch(["xdg-open", root.installPage])
 launch(argv) {' ] || fail "the widget starts something else: $detached"
 
 # Short: Quickshell puts a socket under the runtime directory, and a socket's path has little room.
@@ -234,8 +238,10 @@ icloud_stand_in() {
     printf '  "--quiet list --cached") cat "%s/said/$said.devices" 2>/dev/null ;;\n' "$work"
     printf '  "--quiet edit "*) [ ! -e "%s/said/$said.fails" ] || exit 1 ;;\n' "$work"
     printf 'esac\nexit 0\n'
-  } >"$work/bin/icloud"
-  chmod +x "$work/bin/icloud"
+  } >"$work/bin/.icloud"
+  chmod +x "$work/bin/.icloud"
+  # Moved over the one there, which the widget may be starting: a program being started cannot be written (ETXTBSY).
+  mv "$work/bin/.icloud" "$work/bin/icloud"
 }
 install() { # icloud | icloud-<app>...
   local tool
@@ -243,7 +249,8 @@ install() { # icloud | icloud-<app>...
     icloud_stand_in
     case $tool in
       icloud) ;;
-      icloud-drive) printf '#!/bin/sh\n[ "$*" = "--user cat icloud-drive.service" ]\n' >"$work/bin/systemctl" && chmod +x "$work/bin/systemctl" ;;
+      icloud-drive) printf '#!/bin/sh\n[ "$*" = "--user cat icloud-drive.service" ]\n' >"$work/bin/.systemctl" \
+        && chmod +x "$work/bin/.systemctl" && mv "$work/bin/.systemctl" "$work/bin/systemctl" ;;
       *) printf '#!/bin/sh\n' >"$work/bin/$tool-app" && chmod +x "$work/bin/$tool-app" ;;
     esac
   done
@@ -259,6 +266,18 @@ uninstall() { # icloud | icloud-<app>...
   done
 }
 answers() { printf '%s' "$2" >"$work/said/$1"; } # icloud|icloud-<app>[.list|.devices] what-it-prints
+# The browser, which the install page is handed to: it notes each argument apart, to tell one address from two words.
+printf '#!/bin/sh\n{ printf "xdg-open"; for a in "$@"; do printf " <%%s>" "$a"; done; echo; } >>"%s/opened"\n' "$work" \
+  >"$work/bin/xdg-open"
+chmod +x "$work/bin/xdg-open"
+# What the browser was handed has to become this within the seconds given.
+opened() { # seconds expected
+  for _ in $(seq $(($1 * 50))); do
+    [ "$(cat "$work/opened" 2>/dev/null)" = "$2" ] && return
+    sleep 0.02
+  done
+  fail "the browser was handed '$(cat "$work/opened" 2>/dev/null)', expected '$2'"
+}
 called() { grep -c "^$1 " "$work/calls" 2>/dev/null || true; }
 # A program the widget started with no shell between has to have been called so, within the seconds given.
 calls() { # seconds line
@@ -345,10 +364,13 @@ plain() {
   fi
 }
 there=$work/shell/plugin
+# The bar and the card without `icloud`.
+missing="none dim | iCloud for Omarchy isn't installed"
+offered="iCloud | iCloud for Omarchy isn't installed | Install iCloud for Omarchy…"
 signin="omarchy-launch-floating-terminal-with-presentation 'bash '\\''$there/signin.sh'\\'''"
 
 # ---- nothing is installed ------------------------------------------------------------------------------------
-shows 10 'none dim | iCloud: not installed'
+shows 10 "$missing"
 for _ in $(seq 500); do
   [ -d "$work/run/icloud" ] && break
   sleep 0.02
@@ -357,9 +379,11 @@ done
 [ "$(stat -c %a "$work/run/icloud")" = 700 ] || fail "the folder the widget made is not the owner's alone"
 # so that the watches are set before the first file, as they are long before a daemon's
 sleep 0.15
-reads 5 "iCloud | NOT INSTALLED | This widget shows what iCloud for Omarchy's apps do. None of them is installed. | How to install"
-ask 'click How to install'
-ran 5 'xdg-open https://github.com/ferdousbhai/icloud-for-omarchy#install'
+reads 5 "$offered"
+# Its button hands the browser the install page, as one argument, with no shell or terminal between.
+ask 'click Install iCloud for Omarchy…'
+opened 5 'xdg-open <https://github.com/ferdousbhai/icloud-for-omarchy#install>'
+! grep 'ran: ' "$work/log" || fail "the install page went through a line a shell reads"
 [ ! -e "$work/calls" ] || fail "the widget ran something with nothing installed: $(cat "$work/calls")"
 
 # ---- the sign-in, as the status command tells it (a daemon that writes no file, or none yet) -----------------
@@ -857,10 +881,15 @@ uninstall icloud-reminders icloud-photos icloud-notes
 answers icloud-drive "$(drive on "\"$(ago 10)\"" null)"
 open_card
 reads 5 'iCloud | SIGNED IN | iCloud Drive | (green) | 93 files | Find My | (green)'
-uninstall icloud-drive icloud-findmy icloud
+# Without `icloud`, an app's service or window left behind is no app here: the card offers the install page.
+uninstall icloud
 open_card
-shows 5 'none dim | iCloud: not installed'
-reads 5 "iCloud | NOT INSTALLED | This widget shows what iCloud for Omarchy's apps do. None of them is installed. | How to install"
+shows 5 "$missing"
+reads 5 "$offered"
+uninstall icloud-drive icloud-findmy
+open_card
+shows 5 "$missing"
+reads 5 "$offered"
 install icloud icloud-reminders icloud-notes
 say reminders '{"due":1,"titles":["Call Dana"]}'
 open_card
@@ -990,13 +1019,13 @@ if [ -d "$real/Ui" ] && [ -d "$real/Commons" ]; then
   cp -r "$plugin" "$work/shell/plugin"
   uninstall icloud icloud-reminders icloud-notes
   start
-  shows 15 'none dim | iCloud: not installed'
+  shows 15 "$missing"
   for _ in $(seq 500); do
     [ -d "$work/run/icloud" ] && break
     sleep 0.02
   done
   sleep 0.15
-  reads 8 "iCloud | NOT INSTALLED | This widget shows what iCloud for Omarchy's apps do. None of them is installed. | How to install"
+  reads 8 "$offered"
   kill "$shell" 2>/dev/null || true
   wait "$shell" 2>/dev/null || true
   rm -f "$work/log"

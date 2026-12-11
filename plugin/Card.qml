@@ -496,10 +496,11 @@ Column {
     }
   }
 
+  // Without `icloud`: that it is missing, and its install page in the browser.
   Plain {
-    visible: !card.widget.any
+    visible: card.widget.missing
     width: parent.width
-    text: card.words.t("card.none")
+    text: card.words.t("missing")
     opacity: card.faint
     wrapMode: Text.WordWrap
     maximumLineCount: 3
@@ -508,7 +509,7 @@ Column {
   Flow {
     width: parent.width
     spacing: Style.space(6)
-    visible: card.widget.offersSignIn || !card.widget.any
+    visible: card.widget.offersSignIn || card.widget.missing
 
     Button {
       visible: card.widget.offersSignIn
@@ -518,11 +519,11 @@ Column {
       onClicked: card.widget.signInNow()
     }
     Button {
-      visible: !card.widget.any
+      visible: card.widget.missing
       text: card.words.t("card.install")
       bordered: true
       foreground: card.ink
-      onClicked: card.widget.howToInstall()
+      onClicked: card.widget.openInstallPage()
     }
   }
 }

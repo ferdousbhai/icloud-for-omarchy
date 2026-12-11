@@ -4,7 +4,8 @@
 // ("ran: …"). A text the card would read as markup is said as RICH(…), which the script takes for a failure. A
 // reminder's box reads "[ ]", a battery that is low "(low)", and a photo "[photo]", or "[tile]" while it has no
 // preview. What the widget starts with no shell between (an item opened, a reminder completed, a preview
-// fetched) is not said here: the script's stand-ins for those programs note how they were called.
+// fetched, the install page opened) is not said here: the script's stand-ins for those programs note how they were
+// called.
 //
 // The script speaks to it through a file, icloud-test in the runtime directory: "open" opens the card as a click
 // on the widget does, "close" closes it, "apps" asks the apps how they stand without opening it, "click <text>"

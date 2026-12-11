@@ -130,7 +130,8 @@ omarchy plugin remove ferdousbhai.icloud                                        
 After an update the bar may keep running the previous version: the Omarchy shell can re-create an updated plugin from code it loaded earlier ([omacom/omarchy#21053](https://github.com/omacom/omarchy/issues/21053)). If it looks or behaves unchanged, run `omarchy restart shell` once; turning the plugin off and on is not enough.
 
 The widget only shows what the apps do: install the `icloud` package and at least one app
-first, as [Install](#install) says. It reads two small files the
+first, as [Install](#install) says. Until `icloud` is installed, its card says so, with a
+button that opens that section in the browser. It reads two small files the
 apps leave in `$XDG_RUNTIME_DIR/icloud/` and watches them, with no timer:
 `session.json`, written by the sign-in daemon whenever the sign-in changes,
 and `reminders.json`, written by Reminders' timer each minute.
