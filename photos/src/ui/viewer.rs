@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
+use icloud_photos::catalog::Row;
 use icloud_photos::cloudkit::Kind;
 use icloud_photos::still::{self, display_file};
 use icloud_photos::thumbs::{Job, Priority};
@@ -236,7 +237,7 @@ impl Viewer {
         // The file's name is iCloud's, and stays as it is.
         self.title.set_title(&row.filename);
         self.set_position();
-        self.refresh_info(app);
+        self.refresh_info_for(&row);
 
         // A blurry stand-in right away, then the full rendition.
         self.sharp.set(false);
@@ -298,6 +299,10 @@ impl Viewer {
         let Some(row) = app.cat.asset(&id).ok().flatten() else {
             return;
         };
+        self.refresh_info_for(&row);
+    }
+
+    fn refresh_info_for(&self, row: &Row) {
         let mut parts = Vec::new();
         if let Ok(dt) = glib::DateTime::from_unix_local(row.created) {
             parts.push(taken_at(&dt));
@@ -313,8 +318,8 @@ impl Viewer {
             (_, true) => parts.push(tr("Live Photo")),
             _ => {}
         }
-        if let Some(p) = row.local_path.filter(|p| p.exists()) {
-            parts.push(omui::tr!("Saved in {}", p.parent().unwrap_or(&p).display()));
+        if let Some(p) = row.local_path.as_ref().filter(|p| p.exists()) {
+            parts.push(omui::tr!("Saved in {}", p.parent().unwrap_or(p).display()));
         }
         self.info.set_label(&parts.join("  ·  "));
     }

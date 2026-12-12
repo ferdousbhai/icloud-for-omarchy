@@ -80,9 +80,13 @@ BarWidget {
   // Warn in the bar when a 30-day sign-in is within this many seconds of running out (3 days).
   readonly property int warnBefore: 3 * 86400
 
-  // The time, in Unix seconds, as of the last thing that happened here: a file read, an answer, the card opening.
-  property real now: Date.now() / 1000
-  function tick() { root.now = Date.now() / 1000 }
+  // The time, in whole Unix seconds, as of the last thing that happened here: a file read, an answer, the card opening.
+  // Quantised to whole seconds so a burst of process replies within the same second does not re-evaluate every binding.
+  property real now: Math.floor(Date.now() / 1000)
+  function tick() {
+    var t = Math.floor(Date.now() / 1000)
+    if (t !== root.now) root.now = t
+  }
 
   function object(text) {
     var said = {}
@@ -152,7 +156,12 @@ BarWidget {
     running: true
     command: root.lookup
     stdout: StdioCollector {
-      onStreamFinished: root.installed = String(text).split("\n").filter(function(tool) { return root.tools.indexOf(tool) >= 0 })
+      onStreamFinished: {
+        var next = String(text).split("\n").filter(function(tool) { return root.tools.indexOf(tool) >= 0 })
+        if (next.length !== root.installed.length || next.some(function(tool, i) { return root.installed[i] !== tool })) {
+          root.installed = next
+        }
+      }
     }
     onExited: {
       // Set again now that the folder is there, the watches tell of a file arriving in it; nothing is read.
@@ -587,9 +596,10 @@ BarWidget {
     root.tick()
     if (root.thumbing !== "" || root.now - root.thumbsAt < root.thumbsEvery) return
     var wanted = []
+    var triedCount = Object.keys(root.thumbsTried).length
     for (let i = 0; i < root.recentPhotos.length; i++) {
       const item = root.recentPhotos[i]
-      if (item.thumb === "" && root.thumbsTried[item.id] !== true && Object.keys(root.thumbsTried).length + wanted.length < 500) wanted.push(item.id)
+      if (item.thumb === "" && root.thumbsTried[item.id] !== true && triedCount + wanted.length < 500) wanted.push(item.id)
     }
     if (wanted.length === 0) return
     for (let i = 0; i < wanted.length; i++) root.thumbsTried[wanted[i]] = true

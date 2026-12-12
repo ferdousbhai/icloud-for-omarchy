@@ -430,32 +430,33 @@ impl Window {
                     return;
                 }
                 this.loading.set(false);
+                let mut need_render = true;
                 match read {
                     Ok(Ok((calendars, events))) => {
                         this.banner.hide();
                         *this.last_error.borrow_mut() = None;
-                        if *this.calendars.borrow() != calendars {
+                        let was_loaded = this.loaded.get().is_some();
+                        let calendars_changed = *this.calendars.borrow() != calendars;
+                        if calendars_changed {
                             *this.calendars.borrow_mut() = calendars;
                             this.colour();
                             this.show_calendars();
                         }
-                        *this.events.borrow_mut() = events;
+                        let events_changed = *this.events.borrow() != events;
+                        if events_changed {
+                            *this.events.borrow_mut() = events;
+                        }
                         this.loaded.set(Some(range));
+                        need_render = !was_loaded || calendars_changed || events_changed;
                     }
                     Ok(Err(e)) => this.failed(&e),
                     Err(e) => this.shell.toast(&e),
                 }
-                this.render();
+                if need_render {
+                    this.render();
+                }
             },
         );
-    }
-
-    /// The class of a calendar's colour, `cal-<n>` by its place in the list, when it has one.
-    fn class_of(calendars: &[Calendar], id: &str) -> Option<String> {
-        calendars
-            .iter()
-            .position(|c| c.id == id && c.color.as_deref().and_then(colour).is_some())
-            .map(|n| format!("cal-{n}"))
     }
 
     /// Writes the calendars' colours into the window's stylesheet of them. A colour is iCloud's `#RRGGBB`, read
@@ -543,10 +544,21 @@ impl Window {
     fn render(self: &Rc<Self>) {
         let (view, anchor) = (self.view.get(), self.anchor.get());
         let today = ZonedDateTime::now().date();
-        let calendars = self.calendars.borrow().clone();
+        let classes: std::collections::HashMap<String, String> = self
+            .calendars
+            .borrow()
+            .iter()
+            .enumerate()
+            .filter_map(|(n, c)| {
+                c.color
+                    .as_deref()
+                    .and_then(colour)
+                    .map(|_| (c.id.clone(), format!("cal-{n}")))
+            })
+            .collect();
         let weak = Rc::downgrade(self);
         let painter = Painter {
-            class_of: Box::new(move |id| Self::class_of(&calendars, id)),
+            class_of: Box::new(move |id| classes.get(id).cloned()),
             chip_times: !self.no_chip_times.get(),
             on_act: Rc::new(move |act| {
                 let Some(this) = weak.upgrade() else { return };

@@ -734,8 +734,8 @@ impl App {
                 }
                 // Relationship and master-only changes do not increment the
                 // report's asset/album counts, but still change the view.
+                // `set_idle()` above already ran `update_status()`.
                 self.load_snapshot();
-                self.update_status();
                 if self.settings.borrow().download == DownloadMode::All {
                     self.queue_all_originals();
                 }
@@ -770,7 +770,8 @@ impl App {
         glib::spawn_future_local(async move {
             let snap = gio::spawn_blocking(move || {
                 Catalog::open(&path).ok().map(|cat| {
-                    let mut snap = snapshot(&cat, album, columns);
+                    let has_query = !query.trim().trim_start_matches('~').trim().is_empty();
+                    let mut snap = snapshot_rows(&cat, album, columns, !has_query);
                     let notice = filter_snapshot(&mut snap, &query);
                     (snap, notice)
                 })
@@ -782,9 +783,11 @@ impl App {
                 return;
             }
             let (snap, notice) = snap.unwrap_or_else(|| {
-                let mut snap = snapshot(&a.cat, a.album.borrow().clone(), columns);
+                let query = a.search_query.borrow();
+                let has_query = !query.trim().trim_start_matches('~').trim().is_empty();
+                let mut snap = snapshot_rows(&a.cat, a.album.borrow().clone(), columns, !has_query);
                 // Do not run inference on the main loop for an in-memory catalog.
-                let notice = filter_snapshot_with(&mut snap, &a.search_query.borrow(), |_, _| None);
+                let notice = filter_snapshot_with(&mut snap, &query, |_, _| None);
                 (snap, notice)
             });
             a.search_notice.set(move || notice.text());
@@ -817,6 +820,7 @@ impl App {
             picture.set_paintable(Some(&t));
             return;
         }
+        picture.set_paintable(None::<&gtk::gdk::Paintable>);
         // No stat here, on the main loop: decoding the cached file (off it)
         // finds out whether it is still there.
         match thumb {
@@ -1077,12 +1081,22 @@ fn about(window: &gtk::ApplicationWindow) {
 
 /// Keep the sidebar and grid in the same snapshot, including when an album
 /// switch supersedes a sync reload. Fall back to All Photos for a deleted album.
-fn snapshot(cat: &Catalog, mut album: Option<String>, columns: usize) -> Snapshot {
+#[cfg_attr(not(test), allow(dead_code))]
+fn snapshot(cat: &Catalog, album: Option<String>, columns: usize) -> Snapshot {
+    snapshot_rows(cat, album, columns, true)
+}
+
+fn snapshot_rows(cat: &Catalog, mut album: Option<String>, columns: usize, build_rows: bool) -> Snapshot {
     let albums = cat.albums().unwrap_or_default();
     if album.as_ref().is_some_and(|c| !albums.iter().any(|a| &a.id == c)) {
         album = None;
     }
     let assets = cat.grid_assets(album.as_deref()).unwrap_or_default();
+    let total = if album.is_none() {
+        assets.len() as i64
+    } else {
+        cat.count().unwrap_or(0)
+    };
     let first_sync = assets.is_empty()
         && cat
             .meta(icloud_photos::catalog::SYNC_TOKEN_KEY)
@@ -1090,15 +1104,45 @@ fn snapshot(cat: &Catalog, mut album: Option<String>, columns: usize) -> Snapsho
             .flatten()
             .is_none();
     let tiles = super::grid::tiles_of(assets);
-    let rows = super::grid::rows_of(&tiles, columns);
+    let rows = if build_rows {
+        super::grid::rows_of(&tiles, columns)
+    } else {
+        Vec::new()
+    };
     Snapshot {
         albums,
-        total: cat.count().unwrap_or(0),
+        total,
         album,
         tiles,
         rows,
         columns,
         first_sync,
+    }
+}
+
+/// ASCII case-insensitive substring check (`needle_lower` must already be ASCII lowercase).
+fn contains_ascii_icase(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    let Some((&first, rest)) = needle_lower.split_first() else {
+        return true;
+    };
+    let Some(end) = haystack.len().checked_sub(rest.len()) else {
+        return false;
+    };
+    let mask = if first.is_ascii_lowercase() { 0x20 } else { 0 };
+    (0..end).any(|i| {
+        (haystack[i] | mask) == first
+            && haystack[i + 1..i + 1 + rest.len()]
+                .iter()
+                .zip(rest)
+                .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+    })
+}
+
+fn filename_matches(filename: &str, query_lower: &str, query_is_ascii: bool) -> bool {
+    if query_is_ascii && filename.is_ascii() {
+        contains_ascii_icase(filename.as_bytes(), query_lower.as_bytes())
+    } else {
+        filename.to_lowercase().contains(query_lower)
     }
 }
 
@@ -1132,19 +1176,40 @@ fn filter_snapshot_with(
         .collect();
     let ranked = if records.is_empty() { None } else { rank(q, &records) };
     let filename_query = q.to_lowercase();
+    let query_ascii = filename_query.is_ascii();
     let all = std::mem::take(&mut snap.tiles);
-    let (named, rest): (Vec<_>, Vec<_>) = if meaning_only && ranked.is_some() {
-        (Vec::new(), all)
+    let mut named = Vec::new();
+    let mut rest_by_id: HashMap<String, Arc<super::grid::Tile>> = HashMap::new();
+    if let Some(ids) = &ranked {
+        let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        if meaning_only {
+            for tile in all {
+                if wanted.contains(tile.id.as_str()) {
+                    rest_by_id.insert(tile.id.clone(), tile);
+                }
+            }
+        } else {
+            for tile in all {
+                if filename_matches(&tile.filename, &filename_query, query_ascii) {
+                    named.push(tile);
+                } else if wanted.contains(tile.id.as_str()) {
+                    rest_by_id.insert(tile.id.clone(), tile);
+                }
+            }
+        }
     } else {
-        all.into_iter()
-            .partition(|tile| tile.filename.to_lowercase().contains(&filename_query))
-    };
+        for tile in all {
+            if filename_matches(&tile.filename, &filename_query, query_ascii) {
+                named.push(tile);
+            }
+        }
+    }
     let names = named.len();
     snap.tiles = named;
-    let mut rest: HashMap<_, _> = rest.into_iter().map(|tile| (tile.id.clone(), tile)).collect();
     let before = snap.tiles.len();
-    snap.tiles
-        .extend(ranked.iter().flatten().filter_map(|id| rest.remove(id)));
+    if let Some(ids) = &ranked {
+        snap.tiles.extend(ids.iter().filter_map(|id| rest_by_id.remove(id)));
+    }
     let meaning = snap.tiles.len() - before;
     snap.rows = super::grid::rows_of(&snap.tiles, snap.columns);
     match (ranked.is_some(), names) {
@@ -1313,5 +1378,54 @@ mod tests {
         assert!(deleted.album.is_none());
         assert!(deleted.albums.is_empty());
         assert_eq!(deleted.title(), "All Photos");
+    }
+
+    #[test]
+    fn filter_snapshot_matches_ascii_unicode_and_ranked_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let thumb = dir.path().join("t.jpg");
+        std::fs::write(&thumb, b"x").unwrap();
+        let make_row = |id: &str, filename: &str| icloud_photos::catalog::GridRow {
+            id: id.into(),
+            created: 1_789_905_600,
+            thumb_path: Some(thumb.clone()),
+            kind: icloud_photos::cloudkit::Kind::Photo,
+            is_live: false,
+            filename: filename.into(),
+        };
+        let tiles = crate::ui::grid::tiles_of(vec![
+            make_row("a", "BEACH_01.JPG"),
+            make_row("b", "Café_Oslo.JPG"),
+            make_row("c", "IMG_0003.HEIC"),
+            make_row("d", "IMG_0004.HEIC"),
+        ]);
+        let snap_of = || Snapshot {
+            albums: Vec::new(),
+            total: 4,
+            album: None,
+            tiles: tiles.clone(),
+            rows: Vec::new(),
+            columns: 4,
+            first_sync: false,
+        };
+
+        // ASCII filename + ranked meaning results without duplicating filename hits.
+        let mut s = snap_of();
+        let notice = filter_snapshot_with(&mut s, "beach", |_, _| Some(vec!["d".into(), "a".into(), "c".into()]));
+        assert_eq!(notice, Notice::Filenames { names: 1, meaning: 2 });
+        let ids: Vec<&str> = s.tiles.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["a", "d", "c"]);
+
+        // Non-ASCII case-insensitive match without Recall.
+        let mut s = snap_of();
+        let notice = filter_snapshot_with(&mut s, "CAFÉ", |_, _| None);
+        assert_eq!(notice, Notice::FilenamesOnly);
+        assert_eq!(s.tiles.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b"]);
+
+        // Meaning-only (~ query) ignores filename matches when Recall answers.
+        let mut s = snap_of();
+        let notice = filter_snapshot_with(&mut s, "~ beach", |_, _| Some(vec!["c".into()]));
+        assert_eq!(notice, Notice::MeaningOnly);
+        assert_eq!(s.tiles.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["c"]);
     }
 }

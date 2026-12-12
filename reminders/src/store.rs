@@ -161,9 +161,26 @@ impl Store {
     }
 
     pub fn save_cache(&self, cache: &Cache) -> io::Result<()> {
-        let mut cache = cache.clone();
-        cache.version = CACHE_VERSION;
-        store::write_json(&self.dir.join("cache.json"), &cache)
+        #[derive(Serialize)]
+        struct VersionedCache<'a> {
+            version: u32,
+            account: &'a str,
+            sync_token: &'a Option<String>,
+            shared_zones: &'a BTreeMap<String, SharedZone>,
+            synced_ms: Option<i64>,
+            lists: &'a [List],
+            reminders: &'a BTreeMap<String, Reminder>,
+        }
+        let versioned = VersionedCache {
+            version: CACHE_VERSION,
+            account: &cache.account,
+            sync_token: &cache.sync_token,
+            shared_zones: &cache.shared_zones,
+            synced_ms: cache.synced_ms,
+            lists: &cache.lists,
+            reminders: &cache.reminders,
+        };
+        store::write_json(&self.dir.join("cache.json"), &versioned)
     }
 
     /// What has notified; empty before the first background run.

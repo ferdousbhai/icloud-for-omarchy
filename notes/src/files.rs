@@ -69,8 +69,26 @@ pub fn decode(bytes: &[u8]) -> String {
         [0xfe, 0xff, rest @ ..] => return utf16(rest, u16::from_be_bytes),
         _ => {}
     }
+    if !bytes.contains(&b'\r') {
+        return utf8(bytes);
+    }
     let clean: Vec<u8> = bytes.iter().copied().filter(|&b| b != b'\r').collect();
     utf8(&clean)
+}
+
+/// [`decode`] reusing the owned buffer when the bytes are already LF-only UTF-8 without a BOM.
+fn decode_owned(bytes: Vec<u8>) -> String {
+    let has_bom = matches!(
+        bytes.as_slice(),
+        [0xff, 0xfe, ..] | [0xfe, 0xff, ..] | [0, 0, 0xfe, 0xff, ..] | [0xef, 0xbb, 0xbf, ..]
+    );
+    if !has_bom && !bytes.contains(&b'\r') {
+        return match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(e) => utf8_lossy(e.as_bytes()),
+        };
+    }
+    decode(&bytes)
 }
 
 /// UTF-8 bytes as text: without a leading byte order mark, and each byte
@@ -111,10 +129,11 @@ pub fn read_text(path: &Path, limit: Option<usize>) -> String {
     if file.take(most).read_to_end(&mut bytes).is_err() {
         return String::new();
     }
-    let text = decode(&bytes);
+    let text = decode_owned(bytes);
     match limit {
-        Some(units) => left_utf16(&text, units),
-        None => text,
+        // Every UTF-8 character uses at least as many UTF-8 bytes as UTF-16 units.
+        Some(units) if text.len() > units => left_utf16(&text, units),
+        _ => text,
     }
 }
 
@@ -196,14 +215,8 @@ pub fn file_stamp(path: &Path) -> String {
     }
 }
 
-/// Dot-directories (the sync engine's bookkeeping, .git) hold no notes.
-fn is_hidden(relative: &str) -> bool {
-    relative.split('/').any(|part| part.starts_with('.'))
-}
-
-/// Attachment bundles are data owned by notes, even when a file ends in .md.
-pub fn is_note_path(relative: &str) -> bool {
-    !is_hidden(relative) && !relative.split('/').any(|part| part.to_lowercase() == "attachments")
+fn ends_with_md(name: &str) -> bool {
+    name.len() >= 3 && name.as_bytes()[name.len() - 3..].eq_ignore_ascii_case(b".md")
 }
 
 /// The entries of `dir` that are not hidden, in the directory's own order:
@@ -217,11 +230,28 @@ fn entries(dir: &Path) -> Vec<(String, PathBuf, bool, bool)> {
         .filter_map(|entry| {
             // A name that is not text names no note or folder.
             let name = entry.file_name().into_string().ok()?;
+            if name.starts_with('.') {
+                return None;
+            }
             let path = entry.path();
-            let metadata = fs::metadata(&path).ok()?; // what a link points to
-            let link = entry.file_type().ok()?.is_symlink();
-            (!name.starts_with('.') && (metadata.is_dir() || metadata.is_file()))
-                .then(|| (name, path, metadata.is_dir(), link))
+            let ft = entry.file_type().ok()?;
+            let link = ft.is_symlink();
+            let is_dir = if ft.is_dir() {
+                true
+            } else if ft.is_file() {
+                false
+            } else {
+                // Symlink or unknown d_type: follow the link to inspect its target.
+                let metadata = fs::metadata(&path).ok()?;
+                if metadata.is_dir() {
+                    true
+                } else if metadata.is_file() {
+                    false
+                } else {
+                    return None;
+                }
+            };
+            Some((name, path, is_dir, link))
         })
         .collect()
 }
@@ -232,12 +262,19 @@ fn entries(dir: &Path) -> Vec<(String, PathBuf, bool, bool)> {
 pub fn for_each_note_file(dir: &Path, visit: &mut dyn FnMut(&str, &Path) -> bool) {
     fn walk(dir: &Path, prefix: &str, visit: &mut dyn FnMut(&str, &Path) -> bool) -> bool {
         for (name, path, is_dir, link) in entries(dir) {
-            let relative = format!("{prefix}{name}");
+            if name.eq_ignore_ascii_case("attachments") {
+                continue;
+            }
+            let relative = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}{name}")
+            };
             if is_dir {
                 if !link && !walk(&path, &format!("{relative}/"), visit) {
                     return false;
                 }
-            } else if name.to_lowercase().ends_with(".md") && is_note_path(&relative) && !visit(&relative, &path) {
+            } else if ends_with_md(&relative) && !visit(&relative, &path) {
                 return false;
             }
         }
@@ -250,16 +287,20 @@ pub fn for_each_note_file(dir: &Path, visit: &mut dyn FnMut(&str, &Path) -> bool
 pub fn note_folders(dir: &Path) -> Vec<String> {
     fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
         for (name, path, is_dir, link) in entries(dir) {
-            if !is_dir {
+            if !is_dir || name.eq_ignore_ascii_case("attachments") {
                 continue;
             }
-            let relative = format!("{prefix}{name}");
-            // Downloaded attachment bundles are not folders either.
-            if is_note_path(&relative) {
-                out.push(relative.clone());
-            }
+            let relative = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}{name}")
+            };
             if !link {
-                walk(&path, &format!("{relative}/"), out);
+                let next_prefix = format!("{relative}/");
+                out.push(relative);
+                walk(&path, &next_prefix, out);
+            } else {
+                out.push(relative);
             }
         }
     }

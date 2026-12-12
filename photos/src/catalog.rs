@@ -124,6 +124,7 @@ fn init(conn: &Connection) -> rusqlite::Result<()> {
             [DETAILS_PENDING_KEY],
         )?;
     }
+    conn.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 67108864;")?;
     conn.set_prepared_statement_cache_capacity(32);
     Ok(())
 }
@@ -226,7 +227,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         size: r.get(4)?,
         w: r.get(5)?,
         h: r.get(6)?,
-        kind: Kind::parse(&r.get::<_, String>(7)?),
+        kind: Kind::parse(r.get_ref(7)?.as_str()?),
         is_live: r.get::<_, i64>(8)? != 0,
         local_path: path(9)?,
         live_path: path(10)?,
@@ -248,7 +249,8 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
             title: r.get(25)?,
             caption: r.get(26)?,
             keywords: r
-                .get::<_, Option<String>>(27)?
+                .get_ref(27)?
+                .as_str_or_null()?
                 .map(|k| k.lines().map(str::to_owned).collect())
                 .unwrap_or_default(),
             place: r.get::<_, Option<f64>>(28)?.zip(r.get::<_, Option<f64>>(29)?),
@@ -331,7 +333,8 @@ impl Catalog {
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+            .query_row([key], |r| r.get(0))
             .optional()?)
     }
 
@@ -343,7 +346,10 @@ impl Catalog {
                     "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 )?
                 .execute([key, v])?,
-            None => self.conn.execute("DELETE FROM meta WHERE key = ?1", [key])?,
+            None => self
+                .conn
+                .prepare_cached("DELETE FROM meta WHERE key = ?1")?
+                .execute([key])?,
         };
         Ok(())
     }
@@ -515,15 +521,16 @@ impl Catalog {
     /// the library with it (none for an album, a relation, or an asset
     /// already deleted).
     pub fn apply_tombstone(&self, record_name: &str) -> Result<usize> {
-        let left = self.conn.execute(
-            "UPDATE assets SET deleted = 1 WHERE (id = ?1 OR master_id = ?1) AND deleted = 0",
-            [record_name],
-        )?;
-        self.conn.execute("DELETE FROM albums WHERE id = ?1", [record_name])?;
-        self.conn.execute(
-            "DELETE FROM album_assets WHERE album_id = ?1 OR relation_id = ?1",
-            [record_name],
-        )?;
+        let left = self
+            .conn
+            .prepare_cached("UPDATE assets SET deleted = 1 WHERE (id = ?1 OR master_id = ?1) AND deleted = 0")?
+            .execute([record_name])?;
+        self.conn
+            .prepare_cached("DELETE FROM albums WHERE id = ?1")?
+            .execute([record_name])?;
+        self.conn
+            .prepare_cached("DELETE FROM album_assets WHERE album_id = ?1 OR relation_id = ?1")?
+            .execute([record_name])?;
         Ok(left)
     }
 
@@ -537,35 +544,43 @@ impl Catalog {
 
     /// After a full listing: anything not seen is no longer in the library.
     pub fn mark_missing_deleted(&self, seen: &std::collections::HashSet<String>) -> Result<usize> {
-        let ids: Vec<String> = {
-            let mut st = self.conn.prepare("SELECT id FROM assets WHERE deleted = 0")?;
-            st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
-        };
-        let gone: Vec<&String> = ids.iter().filter(|id| !seen.contains(*id)).collect();
+        let mut gone = Vec::new();
+        {
+            let mut st = self.conn.prepare_cached("SELECT id FROM assets WHERE deleted = 0")?;
+            let mut rows = st.query([])?;
+            while let Some(r) = rows.next()? {
+                let id = r.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+                if !seen.contains(id) {
+                    gone.push(id.to_owned());
+                }
+            }
+        }
         let mut n = 0;
-        // One UPDATE per batch of ids, well under SQLite's parameter limit.
-        for chunk in gone.chunks(500) {
-            let marks = vec!["?"; chunk.len()].join(",");
-            n += self
-                .conn
-                .prepare(&format!("UPDATE assets SET deleted = 1 WHERE id IN ({marks})"))?
-                .execute(rusqlite::params_from_iter(chunk))?;
+        let mut upd = self
+            .conn
+            .prepare_cached("UPDATE assets SET deleted = 1 WHERE id = ?1")?;
+        for id in &gone {
+            n += upd.execute([id])?;
         }
         Ok(n)
     }
 
     pub fn upsert_album(&self, a: &Album) -> Result<()> {
         if a.deleted || a.is_folder {
-            self.conn.execute("DELETE FROM albums WHERE id = ?1", [&a.id])?;
             self.conn
-                .execute("DELETE FROM album_assets WHERE album_id = ?1", [&a.id])?;
+                .prepare_cached("DELETE FROM albums WHERE id = ?1")?
+                .execute([&a.id])?;
+            self.conn
+                .prepare_cached("DELETE FROM album_assets WHERE album_id = ?1")?
+                .execute([&a.id])?;
             return Ok(());
         }
-        self.conn.execute(
-            "INSERT INTO albums(id, name, position) VALUES(?1, ?2, ?3)
-             ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position",
-            params![a.id, a.name, a.position],
-        )?;
+        self.conn
+            .prepare_cached(
+                "INSERT INTO albums(id, name, position) VALUES(?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position",
+            )?
+            .execute(params![a.id, a.name, a.position])?;
         Ok(())
     }
 
@@ -609,7 +624,7 @@ impl Catalog {
     }
 
     pub fn albums(&self) -> Result<Vec<AlbumRow>> {
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare_cached(
             "SELECT al.id, al.name, (SELECT COUNT(*) FROM album_assets aa JOIN assets a ON a.id = aa.asset_id
                                       WHERE aa.album_id = al.id AND a.deleted = 0)
              FROM albums al ORDER BY al.position, al.name COLLATE NOCASE",
@@ -626,38 +641,49 @@ impl Catalog {
 
     /// Visible assets, newest first; `album` narrows to one album.
     pub fn assets(&self, album: Option<&str>) -> Result<Vec<Row>> {
-        self.visible(ROW_COLUMNS, album, row)
+        const ALL: &str = "SELECT id, master_id, filename, created, size, w, h, kind, is_live, local_path, live_path, \
+            thumb_path, medium_path, deleted, change_tag, orig_url, orig_type, thumb_url, medium_url, live_url, live_type, \
+            live_size, favorite, subtype, duration_ms, title, caption, keywords, lat, lon \
+            FROM assets WHERE deleted = 0 ORDER BY created DESC, id";
+        const IN_ALBUM: &str = "SELECT id, master_id, filename, created, size, w, h, kind, is_live, local_path, live_path, \
+            thumb_path, medium_path, deleted, change_tag, orig_url, orig_type, thumb_url, medium_url, live_url, live_type, \
+            live_size, favorite, subtype, duration_ms, title, caption, keywords, lat, lon \
+            FROM assets WHERE deleted = 0 AND id IN (SELECT asset_id FROM album_assets WHERE album_id = ?1) \
+            ORDER BY created DESC, id";
+        self.visible(ALL, IN_ALBUM, album, row)
     }
 
     /// [`assets`](Self::assets) with only what the photo grid shows: no
     /// download URLs (four long strings a row), no paths it does not use.
     pub fn grid_assets(&self, album: Option<&str>) -> Result<Vec<GridRow>> {
-        self.visible("id, created, thumb_path, kind, is_live, filename", album, |r| {
+        const ALL: &str = "SELECT id, created, thumb_path, kind, is_live, filename \
+            FROM assets WHERE deleted = 0 ORDER BY created DESC, id";
+        const IN_ALBUM: &str = "SELECT id, created, thumb_path, kind, is_live, filename \
+            FROM assets WHERE deleted = 0 AND id IN (SELECT asset_id FROM album_assets WHERE album_id = ?1) \
+            ORDER BY created DESC, id";
+        self.visible(ALL, IN_ALBUM, album, |r| {
             Ok(GridRow {
                 id: r.get(0)?,
                 created: r.get(1)?,
                 thumb_path: r.get::<_, Option<String>>(2)?.map(PathBuf::from),
-                kind: Kind::parse(&r.get::<_, String>(3)?),
+                kind: Kind::parse(r.get_ref(3)?.as_str()?),
                 is_live: r.get::<_, i64>(4)? != 0,
                 filename: r.get(5)?,
             })
         })
     }
 
-    /// `columns` of the visible assets, newest first, of one album or of all.
+    /// Visible assets, newest first, of one album or of all.
     fn visible<T>(
         &self,
-        columns: &str,
+        all_sql: &str,
+        album_sql: &str,
         album: Option<&str>,
         map: impl FnMut(&rusqlite::Row) -> rusqlite::Result<T>,
     ) -> Result<Vec<T>> {
-        let in_album = match album {
-            Some(_) => "AND id IN (SELECT asset_id FROM album_assets WHERE album_id = ?1)",
-            None => "",
-        };
-        let mut st = self.conn.prepare(&format!(
-            "SELECT {columns} FROM assets WHERE deleted = 0 {in_album} ORDER BY created DESC, id"
-        ))?;
+        let mut st = self
+            .conn
+            .prepare_cached(if album.is_some() { album_sql } else { all_sql })?;
         let rows = st.query_map(rusqlite::params_from_iter(album), map)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -710,16 +736,16 @@ impl Catalog {
     }
 
     pub fn asset(&self, id: &str) -> Result<Option<Row>> {
-        Ok(self
-            .conn
-            .prepare_cached(&format!("SELECT {ROW_COLUMNS} FROM assets WHERE id = ?1"))?
-            .query_row([id], row)
-            .optional()?)
+        const SQL: &str = "SELECT id, master_id, filename, created, size, w, h, kind, is_live, local_path, live_path, \
+            thumb_path, medium_path, deleted, change_tag, orig_url, orig_type, thumb_url, medium_url, live_url, live_type, \
+            live_size, favorite, subtype, duration_ms, title, caption, keywords, lat, lon \
+            FROM assets WHERE id = ?1";
+        Ok(self.conn.prepare_cached(SQL)?.query_row([id], row).optional()?)
     }
 
     /// The albums an asset is in: (id, name), in sidebar order.
     pub fn albums_of(&self, asset_id: &str) -> Result<Vec<(String, String)>> {
-        let mut st = self.conn.prepare(
+        let mut st = self.conn.prepare_cached(
             "SELECT al.id, al.name FROM albums al JOIN album_assets aa ON aa.album_id = al.id
              WHERE aa.asset_id = ?1 ORDER BY al.position, al.name COLLATE NOCASE",
         )?;
@@ -731,7 +757,8 @@ impl Catalog {
     pub fn count(&self) -> Result<i64> {
         Ok(self
             .conn
-            .query_row("SELECT COUNT(*) FROM assets WHERE deleted = 0", [], |r| r.get(0))?)
+            .prepare_cached("SELECT COUNT(*) FROM assets WHERE deleted = 0")?
+            .query_row([], |r| r.get(0))?)
     }
 
     /// Assets with no downloaded original, or a Live Photo with no
@@ -753,16 +780,14 @@ impl Catalog {
     }
 
     pub fn set_path(&self, id: &str, which: PathKind, path: Option<&Path>) -> Result<()> {
-        let col = match which {
-            PathKind::Original => "local_path",
-            PathKind::Live => "live_path",
-            PathKind::Thumb => "thumb_path",
-            PathKind::Medium => "medium_path",
+        let sql = match which {
+            PathKind::Original => "UPDATE assets SET local_path = ?2 WHERE id = ?1",
+            PathKind::Live => "UPDATE assets SET live_path = ?2 WHERE id = ?1",
+            PathKind::Thumb => "UPDATE assets SET thumb_path = ?2 WHERE id = ?1",
+            PathKind::Medium => "UPDATE assets SET medium_path = ?2 WHERE id = ?1",
         };
-        let p = path.map(|p| p.to_string_lossy().into_owned());
-        self.conn
-            .prepare_cached(&format!("UPDATE assets SET {col} = ?2 WHERE id = ?1"))?
-            .execute(params![id, p])?;
+        let p = path.map(|p| p.to_string_lossy());
+        self.conn.prepare_cached(sql)?.execute(params![id, p])?;
         Ok(())
     }
 

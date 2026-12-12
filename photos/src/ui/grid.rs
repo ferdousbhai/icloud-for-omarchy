@@ -77,10 +77,43 @@ pub struct Grid {
     pub on_unbind: Rc<RefCell<Option<UnbindTile>>>,
 }
 
-fn month_key(unix: i64) -> i64 {
-    match glib::DateTime::from_unix_local(unix) {
-        Ok(dt) => i64::from(dt.year()) * 12 + i64::from(dt.month()),
-        Err(_) => 0,
+/// Local month key (`year * 12 + month`) with a single-entry safe interval cache.
+/// Because assets arrive sorted by `created DESC`, almost every timestamp falls
+/// well inside the previous local month's `[start + MARGIN, end - MARGIN)` span
+/// (the 3-hour margin safely excludes any midnight DST ambiguity at month edges),
+/// avoiding tens of thousands of GLib FFI calls on large libraries.
+#[derive(Default)]
+struct MonthCache {
+    safe_start: i64,
+    safe_end: i64,
+    key: i64,
+}
+
+impl MonthCache {
+    fn key(&mut self, unix: i64) -> i64 {
+        if unix >= self.safe_start && unix < self.safe_end {
+            return self.key;
+        }
+        let Ok(dt) = glib::DateTime::from_unix_local(unix) else {
+            return 0;
+        };
+        let (year, month) = (dt.year(), dt.month());
+        let key = i64::from(year) * 12 + i64::from(month);
+        let (ny, nm) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
+        const MARGIN: i64 = 3 * 3600;
+        if let (Ok(s), Ok(e)) = (
+            glib::DateTime::from_local(year, month, 1, 0, 0, 0.0),
+            glib::DateTime::from_local(ny, nm, 1, 0, 0, 0.0),
+        ) {
+            let safe_start = s.to_unix().saturating_add(MARGIN);
+            let safe_end = e.to_unix().saturating_sub(MARGIN);
+            if safe_start < safe_end {
+                self.safe_start = safe_start;
+                self.safe_end = safe_end;
+                self.key = key;
+            }
+        }
+        key
     }
 }
 
@@ -99,24 +132,25 @@ fn month_label(key: i64) -> Arc<str> {
 /// Catalog rows to tiles (newest first), each with its local month. Runs
 /// off the main loop, once per reload.
 pub fn tiles_of(assets: Vec<GridRow>) -> Vec<Arc<Tile>> {
-    assets
-        .into_iter()
-        .map(|a| {
-            Arc::new(Tile {
-                month: month_key(a.created),
-                id: a.id,
-                thumb: a.thumb_path,
-                kind: a.kind,
-                is_live: a.is_live,
-                filename: a.filename,
-            })
-        })
-        .collect()
+    let mut months = MonthCache::default();
+    let mut out = Vec::with_capacity(assets.len());
+    for a in assets {
+        out.push(Arc::new(Tile {
+            month: months.key(a.created),
+            id: a.id,
+            thumb: a.thumb_path,
+            kind: a.kind,
+            is_live: a.is_live,
+            filename: a.filename,
+        }));
+    }
+    out
 }
 
 /// Chunk tiles (newest first) into rows of `columns`, never crossing a month.
 pub fn rows_of(tiles: &[Arc<Tile>], columns: usize) -> Vec<RowItem> {
-    let mut rows: Vec<RowItem> = Vec::new();
+    let cols = columns.max(1);
+    let mut rows: Vec<RowItem> = Vec::with_capacity(tiles.len() / cols + 16);
     for t in tiles {
         match rows.last_mut() {
             Some(r) if r.month == t.month && r.tiles.len() < columns => r.tiles.push(t.clone()),
@@ -125,10 +159,12 @@ pub fn rows_of(tiles: &[Arc<Tile>], columns: usize) -> Vec<RowItem> {
                     Some(r) if r.month == t.month => r.label.clone(),
                     _ => month_label(t.month),
                 };
+                let mut row_tiles = Vec::with_capacity(columns);
+                row_tiles.push(t.clone());
                 rows.push(RowItem {
                     month: t.month,
                     label,
-                    tiles: vec![t.clone()],
+                    tiles: row_tiles,
                 });
             }
         }
@@ -217,9 +253,11 @@ impl Grid {
                         picture.set_widget_name(&t.id);
                         bind_map.borrow_mut().insert(t.id.clone(), picture.clone());
                         if let Some(spacer) = picture.prev_sibling() {
-                            spacer.set_size_request(size.get(), size.get());
+                            let s = size.get();
+                            if spacer.size_request() != (s, s) {
+                                spacer.set_size_request(s, s);
+                            }
                         }
-                        picture.set_paintable(None::<&gtk::gdk::Paintable>);
                         badge.set_visible(t.kind == Kind::Video || t.is_live);
                         badge.set_icon_name(Some(if t.kind == Kind::Video {
                             name::PLAY
@@ -228,6 +266,8 @@ impl Grid {
                         }));
                         if let Some(cb) = bind_cb.borrow().as_ref() {
                             cb(&t.id, t.thumb.as_ref(), &picture);
+                        } else {
+                            picture.set_paintable(None::<&gtk::gdk::Paintable>);
                         }
                     }
                     None => button.set_visible(false),
@@ -559,5 +599,34 @@ mod tests {
     fn month_labels_round_trip_the_key() {
         assert_eq!(&*month_label(2026 * 12 + 1), "January 2026");
         assert_eq!(&*month_label(2026 * 12 + 12), "December 2026");
+    }
+
+    #[test]
+    fn month_cache_matches_glib_across_boundaries_and_dst() {
+        let mut cache = MonthCache::default();
+        // Spanning 2024..2027 including leap Feb 29, DST transitions, year edges,
+        // and out-of-order / pre-epoch timestamps.
+        let samples = [
+            1_798_761_600, // 2027-01-01 00:00Z
+            1_798_761_599, // 2026-12-31 23:59:59Z
+            1_793_520_000, // 2026-11-01 (US DST)
+            1_789_905_600, // 2026-09-20
+            1_773_561_600, // 2026-03-15
+            1_772_323_200, // 2026-03-01 00:00Z
+            1_772_323_199, // 2026-02-28 23:59:59Z
+            1_709_251_200, // 2024-03-01 00:00Z
+            1_709_164_800, // 2024-02-29 00:00Z
+            0,
+            -86_400,
+        ];
+        for &base in &samples {
+            for delta in [-7200, -3600, -1, 0, 1, 3600, 7200, 43_200, 86_400] {
+                let ts = base + delta;
+                let expected = glib::DateTime::from_unix_local(ts)
+                    .map(|dt| i64::from(dt.year()) * 12 + i64::from(dt.month()))
+                    .unwrap_or(0);
+                assert_eq!(cache.key(ts), expected, "mismatch at unix {ts}");
+            }
+        }
     }
 }

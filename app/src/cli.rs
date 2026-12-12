@@ -166,7 +166,15 @@ pub fn warn(out: &mut Value, w: Option<String>) {
 
 /// Lowercase, with typographic apostrophes as plain ones ("Dous’s" = "dous's").
 pub fn fold(s: &str) -> String {
-    s.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'")
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
+    let lower = s.to_lowercase();
+    if lower.contains(['\u{2019}', '\u{2018}']) {
+        lower.replace(['\u{2019}', '\u{2018}'], "'")
+    } else {
+        lower
+    }
 }
 
 #[cfg(test)]
@@ -219,5 +227,9 @@ mod tests {
     #[test]
     fn fold_ignores_case_and_apostrophe_style() {
         assert_eq!(fold("Dous\u{2019}s iPhone"), "dous's iphone");
+        assert_eq!(fold("Plain ASCII 123"), "plain ascii 123");
+        assert_eq!(fold("\u{2018}Quoted\u{2019}"), "'quoted'");
+        // Unicode context-sensitive lowercasing (Greek final sigma) stays exact.
+        assert_eq!(fold("ὈΔΥΣΣΕΎΣ"), "ὀδυσσεύς");
     }
 }

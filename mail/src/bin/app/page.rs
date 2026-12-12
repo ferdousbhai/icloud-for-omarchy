@@ -110,10 +110,50 @@ pub fn subject_or_placeholder(subject: &str) -> String {
 }
 
 pub fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len());
+    push_escaped(&mut out, s);
+    out
+}
+
+fn push_escaped(out: &mut String, s: &str) {
+    let bytes = s.as_bytes();
+    let mut last = 0;
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc = match b {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            _ => continue,
+        };
+        out.push_str(&s[last..i]);
+        out.push_str(esc);
+        last = i + 1;
+    }
+    out.push_str(&s[last..]);
+}
+
+/// First `max` characters of `s` with runs of whitespace collapsed to single spaces.
+fn collapse_preview(s: &str, max: usize) -> String {
+    let mut out = String::with_capacity(max.min(s.len()));
+    let mut count = 0usize;
+    for word in s.split_whitespace() {
+        if count > 0 {
+            if count >= max {
+                return out;
+            }
+            out.push(' ');
+            count += 1;
+        }
+        for ch in word.chars() {
+            if count >= max {
+                return out;
+            }
+            out.push(ch);
+            count += 1;
+        }
+    }
+    out
 }
 
 fn addr_list(list: &[Address]) -> String {
@@ -138,14 +178,11 @@ fn message(m: &Message, open: bool, blocked_remote: &mut bool) -> String {
     let rcpt = parts.join(" · ");
     let rcpt_full = full.join("\n");
     // HTML-only mail (most newsletters) previews its text rendering.
-    let preview: String = m
-        .plain_text()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(160)
-        .collect();
+    let preview = match (&m.text, &m.html) {
+        (Some(t), _) if !t.trim().is_empty() => collapse_preview(t, 160),
+        (_, Some(h)) => collapse_preview(&html_to_text(h), 160),
+        _ => String::new(),
+    };
     let header = format!(
         r#"<div class="hdr"><div><bdi class="from">{name}</bdi> <bdi class="addr">&lt;{email}&gt;</bdi><div class="rcpt" title="{rcpt_full}">{rcpt}</div><div class="preview" dir="auto">{preview}</div></div><div class="date">{date}</div></div>"#,
         name = escape_html(&m.from.display()),
@@ -158,16 +195,21 @@ fn message(m: &Message, open: bool, blocked_remote: &mut bool) -> String {
     // The white card is for designed mail (newsletters, receipts). A personal note that also carries a trivial HTML
     // part, including everything sent from iCloud Mail, reads better as text in the theme's colours.
     let text = m.text.as_deref().filter(|t| !t.trim().is_empty());
+    let mut html_lower: Option<String> = None;
     let use_html = match (&m.html, text) {
-        (Some(html), Some(text)) => {
-            !html.trim().is_empty() && !m.outgoing && (is_designed(html) || is_stub(text, html))
+        (Some(html), Some(text)) if !html.trim().is_empty() && !m.outgoing => {
+            let lower = html.to_ascii_lowercase();
+            let designed = is_designed_lower(&lower);
+            html_lower = Some(lower);
+            designed || is_stub(text, html)
         }
         (Some(html), None) => !html.trim().is_empty(),
         _ => false,
     };
     let content = match (&m.html, text) {
         (Some(html), _) if use_html => {
-            if has_remote_images(html) {
+            let lower = html_lower.get_or_insert_with(|| html.to_ascii_lowercase());
+            if has_remote_images_lower(lower) {
                 *blocked_remote = true;
             }
             format!(
@@ -215,8 +257,12 @@ fn is_stub(text: &str, html: &str) -> bool {
 }
 
 /// Whether an HTML part has real layout or imagery, as opposed to text in a few divs.
+#[cfg(test)]
 fn is_designed(html: &str) -> bool {
-    let lower = html.to_ascii_lowercase();
+    is_designed_lower(&html.to_ascii_lowercase())
+}
+
+fn is_designed_lower(lower: &str) -> bool {
     [
         "<table",
         "<img",
@@ -235,8 +281,7 @@ fn is_designed(html: &str) -> bool {
     .any(|tag| lower.contains(tag))
 }
 
-fn has_remote_images(html: &str) -> bool {
-    let lower = html.to_ascii_lowercase();
+fn has_remote_images_lower(lower: &str) -> bool {
     [
         "src=\"http",
         "src='http",
@@ -293,55 +338,79 @@ fn sanitize(html: &str) -> String {
 }
 
 fn plain(text: &str) -> String {
-    let mut out = String::new();
+    let trimmed = text.trim_end();
+    let mut out = String::with_capacity(trimmed.len() + 64);
+    let mut escaped = String::new();
     let mut quoted: Vec<&str> = Vec::new();
-    let flush = |out: &mut String, quoted: &mut Vec<&str>| {
+    let flush = |out: &mut String, quoted: &mut Vec<&str>, escaped: &mut String| {
         if quoted.is_empty() {
             return;
         }
-        out.push_str(&format!(
-            r#"<details class="quoted"><summary>•••</summary>{}</details>"#,
-            plain_block(quoted)
-        ));
+        out.push_str(r#"<details class="quoted"><summary>•••</summary>"#);
+        plain_block_into(out, quoted, escaped);
+        out.push_str("</details>");
         quoted.clear();
     };
     let mut normal: Vec<&str> = Vec::new();
-    let lines: Vec<&str> = text.trim_end().lines().collect();
+    let lines: Vec<&str> = trimmed.lines().collect();
     for (i, line) in lines.iter().enumerate() {
         let next_quoted = lines.get(i + 1).is_some_and(|l| l.starts_with('>'));
         let is_attribution = line.trim_end().ends_with("wrote:") && next_quoted;
         if line.starts_with('>') || (is_attribution && quoted.is_empty()) {
             if !normal.is_empty() {
-                out.push_str(&plain_block(&normal));
+                plain_block_into(&mut out, &normal, &mut escaped);
                 normal.clear();
             }
             quoted.push(line);
         } else {
-            flush(&mut out, &mut quoted);
+            flush(&mut out, &mut quoted, &mut escaped);
             normal.push(line);
         }
     }
-    flush(&mut out, &mut quoted);
+    flush(&mut out, &mut quoted, &mut escaped);
     if !normal.is_empty() {
-        out.push_str(&plain_block(&normal));
+        plain_block_into(&mut out, &normal, &mut escaped);
     }
     out
 }
 
-fn plain_block(lines: &[&str]) -> String {
-    format!(
-        r#"<div class="plain" dir="auto">{}</div>"#,
-        linkify(&escape_html(&lines.join("\n")))
-    )
+fn plain_block_into(out: &mut String, lines: &[&str], escaped: &mut String) {
+    escaped.clear();
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            escaped.push('\n');
+        }
+        push_escaped(escaped, line);
+    }
+    out.push_str(r#"<div class="plain" dir="auto">"#);
+    linkify_into(out, escaped);
+    out.push_str("</div>");
 }
 
 /// Wraps http(s) URLs in already-escaped text with anchors.
+#[cfg_attr(not(test), allow(dead_code))]
 fn linkify(escaped: &str) -> String {
     let mut out = String::with_capacity(escaped.len());
+    linkify_into(&mut out, escaped);
+    out
+}
+
+fn linkify_into(out: &mut String, escaped: &str) {
     let mut rest = escaped;
     loop {
-        let next = ["https://", "http://"].iter().filter_map(|p| rest.find(p)).min();
-        let Some(start) = next else {
+        let mut search_from = 0;
+        let start = loop {
+            let Some(pos) = rest[search_from..].find("http") else {
+                break None;
+            };
+            let idx = search_from + pos;
+            let cand = &rest[idx..];
+            if cand.starts_with("https://") || cand.starts_with("http://") {
+                break Some(idx);
+            }
+            search_from = idx + 4;
+        };
+        let Some(start) = start else {
             out.push_str(rest);
             break;
         };
@@ -349,18 +418,20 @@ fn linkify(escaped: &str) -> String {
         let tail = &rest[start..];
         let mut end = tail.find(|c: char| c.is_whitespace() || c == '<').unwrap_or(tail.len());
         // The text is escaped, so a quote or angle bracket after the URL is an entity.
-        if let Some(entity) = ["&quot;", "&gt;", "&lt;"]
-            .iter()
-            .filter_map(|e| tail[..end].find(e))
-            .min()
+        let slice = &tail[..end];
+        if slice.contains('&')
+            && let Some(entity) = ["&quot;", "&gt;", "&lt;"].iter().filter_map(|e| slice.find(e)).min()
         {
             end = entity;
         }
         let url = trim_url(&tail[..end]);
-        out.push_str(&format!(r#"<a href="{url}">{url}</a>"#));
+        out.push_str(r#"<a href=""#);
+        out.push_str(url);
+        out.push_str(r#"">"#);
+        out.push_str(url);
+        out.push_str("</a>");
         rest = &tail[url.len()..];
     }
-    out
 }
 
 /// A URL without the punctuation, quote or unmatched closing bracket of the sentence around it.
@@ -605,5 +676,12 @@ mod tests {
         let html = plain("Thanks!\n\nOn Mon, Bob wrote:\n> hi\n> there");
         assert!(html.contains(r#"<details class="quoted">"#));
         assert!(html.starts_with(r#"<div class="plain" dir="auto">Thanks!"#));
+    }
+
+    #[test]
+    fn escape_html_and_preview_collapse_whitespace() {
+        assert_eq!(escape_html(r#"a & <b> "c""#), "a &amp; &lt;b&gt; &quot;c&quot;");
+        assert_eq!(collapse_preview("  one\n\ttwo   three  ", 10), "one two th");
+        assert_eq!(collapse_preview("ærø  øst", 4), "ærø ");
     }
 }

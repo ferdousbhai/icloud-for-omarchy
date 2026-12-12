@@ -311,6 +311,9 @@ fn string(units: &[u16]) -> String {
 
 /// The text as a plain-text editor holds it.
 pub fn editor_form(text: &str) -> String {
+    if text.is_ascii() || !text.contains(['\u{a0}', '\u{2028}', '\u{2029}']) {
+        return text.to_string();
+    }
     text.chars()
         .map(|c| match c {
             '\u{a0}' => ' ',
@@ -466,6 +469,9 @@ fn restore_editor_units(original: &[u16], edited: &[u16]) -> Vec<u16> {
 
 /// Editor text with the original's special characters put back.
 pub fn restore_editor_chars(original: &str, edited: &str) -> String {
+    if original.is_ascii() || !original.contains(['\u{a0}', '\u{2028}', '\u{2029}']) {
+        return edited.to_string();
+    }
     string(&restore_editor_units(&units(original), &units(edited)))
 }
 
@@ -686,31 +692,35 @@ fn collator() -> &'static CollatorBorrowed<'static> {
 /// Notes lists the default folder first and the rest by name, "2" before
 /// "10", each folder directly followed by its own subfolders.
 pub fn sort_folders(folders: &mut [String], default_dir: &str) {
-    let parts = |path: &str| {
-        path.split('/')
-            .filter(|p| !p.is_empty())
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    };
+    let col = collator();
     folders.sort_by(|a, b| {
-        let (a, b) = (parts(a), parts(b));
-        if a.is_empty() || b.is_empty() {
-            return a.len().cmp(&b.len()); // the vault root heads the list
-        }
-        let (a_default, b_default) = (a[0] == default_dir, b[0] == default_dir);
+        let mut ai = a.split('/').filter(|p| !p.is_empty());
+        let mut bi = b.split('/').filter(|p| !p.is_empty());
+        let (Some(a0), Some(b0)) = (ai.next(), bi.next()) else {
+            // The vault root (no segments) heads the list.
+            let a_empty = a.split('/').all(str::is_empty);
+            let b_empty = b.split('/').all(str::is_empty);
+            return b_empty.cmp(&a_empty);
+        };
+        let (a_default, b_default) = (a0 == default_dir, b0 == default_dir);
         if a_default != b_default {
             return b_default.cmp(&a_default);
         }
-        for (x, y) in a.iter().zip(&b) {
+        let mut cur = Some((a0, b0));
+        while let Some((x, y)) = cur {
             // "work" and "Work" stay in a stable order
-            let order = collator()
-                .compare(x, y)
-                .then_with(|| x.encode_utf16().cmp(y.encode_utf16()));
+            let order = col.compare(x, y).then_with(|| x.encode_utf16().cmp(y.encode_utf16()));
             if order != Ordering::Equal {
                 return order;
             }
+            cur = match (ai.next(), bi.next()) {
+                (Some(x), Some(y)) => Some((x, y)),
+                (None, None) => return Ordering::Equal,
+                (None, Some(_)) => return Ordering::Less,
+                (Some(_), None) => return Ordering::Greater,
+            };
         }
-        a.len().cmp(&b.len())
+        Ordering::Equal
     });
 }
 
@@ -761,37 +771,66 @@ fn checkbox_length(s: &[char]) -> usize {
     }
 }
 
-/// `s` with each Markdown link or image reduced to its text.
-fn without_links(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let open = if chars[i] == '!' && chars.get(i + 1) == Some(&'[') {
-            i + 1
-        } else {
-            i
+/// Byte length of a list marker (`- `, `* `, `+ `, `12. `, `3) `) at the start of `s`, or 0.
+fn list_marker_bytes(s: &str) -> usize {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return 0;
+    };
+    if matches!(first, '-' | '*' | '+') {
+        return match chars.next() {
+            Some(ws) if ws.is_whitespace() => first.len_utf8() + ws.len_utf8(),
+            _ => 0,
         };
-        let link = (chars[open] == '[')
-            .then(|| {
-                let close = open + chars[open..].iter().position(|&c| c == ']')?;
-                (chars.get(close + 1) == Some(&'(')).then_some(())?;
-                let end = close + chars[close..].iter().position(|&c| c == ')')?;
-                Some((close, end))
-            })
-            .flatten();
-        match link {
-            Some((close, end)) => {
-                out.extend(&chars[open + 1..close]);
-                i = end + 1;
-            }
-            None => {
-                out.push(chars[i]);
-                i += 1;
-            }
+    }
+    let mut pos = 0;
+    let mut digits = 0;
+    for c in s.chars() {
+        if is_digit(c) {
+            pos += c.len_utf8();
+            digits += 1;
+        } else {
+            break;
         }
     }
-    out
+    if digits > 0 {
+        let mut rest = s[pos..].chars();
+        if let (Some(punct), Some(ws)) = (rest.next(), rest.next())
+            && matches!(punct, '.' | ')')
+            && ws.is_whitespace()
+        {
+            return pos + punct.len_utf8() + ws.len_utf8();
+        }
+    }
+    0
+}
+
+/// Byte length of a `[ ]`/`[x]` checkbox at the start of `s`, or 0.
+fn checkbox_bytes(s: &str) -> usize {
+    let b = s.as_bytes();
+    if b.len() >= 3
+        && b[0] == b'['
+        && b[2] == b']'
+        && matches!(b[1], b' ' | b'x' | b'X')
+        && (s.len() == 3 || s[3..].chars().next().is_some_and(char::is_whitespace))
+    {
+        return 3;
+    }
+    0
+}
+
+/// Push `s` into `out`, stripping emphasis and code marks (`*`, `_`, `` ` ``, `~~`).
+fn push_unformatted(out: &mut String, s: &str) {
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' | '_' | '`' => {}
+            '~' if chars.peek() == Some(&'~') => {
+                chars.next();
+            }
+            other => out.push(other),
+        }
+    }
 }
 
 /// The prose of a line for titles and snippets: heading/quote marks, list
@@ -802,24 +841,72 @@ pub fn strip_markdown_lead(line: &str) -> String {
     while s.starts_with('#') || s.starts_with('>') {
         s = s[1..].trim();
     }
-    let chars: Vec<char> = s.chars().collect();
-    let after_marker: String = chars[list_marker_length(&chars)..].iter().collect();
-    let chars: Vec<char> = after_marker.trim().chars().collect();
-    let after_box: String = chars[checkbox_length(&chars)..].iter().collect();
-    let text = without_links(after_box.trim());
-    // Emphasis and code marks: "**", "__", "~~", "*", "_" and "`".
-    let mut out = String::new();
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '*' | '_' | '`' => {}
-            '~' if chars.peek() == Some(&'~') => {
-                chars.next();
+    s = s[list_marker_bytes(s)..].trim();
+    s = s[checkbox_bytes(s)..].trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(s.len());
+    if !s.contains('[') {
+        push_unformatted(&mut out, s);
+    } else {
+        // Reduce links/images (`[text](target)` and `![text](target)`) to their text
+        // and strip emphasis/code marks in one pass.
+        let mut i = 0;
+        let bytes = s.as_bytes();
+        while i < s.len() {
+            let open = if bytes[i] == b'!' && bytes.get(i + 1) == Some(&b'[') {
+                i + 1
+            } else {
+                i
+            };
+            if bytes[open] == b'['
+                && let Some(rel_close) = s[open..].find(']')
+            {
+                let close = open + rel_close;
+                if bytes.get(close + 1) == Some(&b'(')
+                    && let Some(rel_end) = s[close..].find(')')
+                {
+                    push_unformatted(&mut out, &s[open + 1..close]);
+                    i = close + rel_end + 1;
+                    continue;
+                }
             }
-            other => out.push(other),
+            let ch = s[i..].chars().next().expect("valid char boundary");
+            let next = i + ch.len_utf8();
+            match ch {
+                '*' | '_' | '`' => {}
+                '~' if bytes.get(next) == Some(&b'~') => {
+                    i = next + 1;
+                    continue;
+                }
+                other => out.push(other),
+            }
+            i = next;
         }
     }
-    out.trim().to_string()
+    let trimmed = out.trim();
+    if trimmed.len() == out.len() {
+        out
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// First non-empty prose line of an in-body note, or `fallback_title` when none.
+pub(crate) fn in_body_title(text: &str, fallback_title: &str) -> String {
+    let first = split_envelope(text)
+        .1
+        .split('\n')
+        .filter(|line| !is_conflict_marker(line))
+        .map(strip_markdown_lead)
+        .find(|prose| !prose.is_empty())
+        .unwrap_or_default();
+    if first.is_empty() {
+        fallback_title.to_string()
+    } else {
+        first
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -860,7 +947,7 @@ pub fn has_table(text: &str) -> bool {
     let mut run = 0;
     for line in text.split('\n') {
         let s = line.trim();
-        run = if utf16_len(s) > 2 && s.contains('|') {
+        run = if s.len() > 2 && s.contains('|') && utf16_len(s) > 2 {
             run + 1
         } else {
             0

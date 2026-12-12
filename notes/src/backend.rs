@@ -21,7 +21,7 @@ use crate::files::{for_each_note_file, modified_ms, note_folders, os_error_text,
 use crate::lock::{Taken, VaultLock};
 use crate::notetree::TreeNote;
 use crate::syncmodel::{self, split_envelope};
-use crate::text::{UNFILED, eq_ignoring_case, folded, folded_contains, join_path, left_utf16, split_path, utf16_len};
+use crate::text::{UNFILED, contains_folded, eq_ignoring_case, folded, join_path, left_utf16, split_path, utf16_len};
 use crate::trash::move_to_trash;
 use crate::vault::Vault;
 
@@ -450,6 +450,10 @@ impl Backend {
         self.note_details.get(name).cloned().unwrap_or_default()
     }
 
+    pub fn note_details_ref(&self, name: &str) -> Option<&NoteDetails> {
+        self.note_details.get(name)
+    }
+
     fn note_absolute_path(&self) -> Option<PathBuf> {
         (!self.current_note.is_empty()).then(|| self.vault.folder(&self.current_folder).join(&self.current_note))
     }
@@ -545,47 +549,56 @@ impl Backend {
 
     fn rebuild_notes(&mut self) {
         let dir = self.vault.folder(&self.current_folder);
-        let mut entries: Vec<(String, i64)> = Vec::new();
+        let mut entries: Vec<(String, i64, u64)> = Vec::new();
         let unfiled = self.current_folder == UNFILED;
         for_each_note_file(&dir, &mut |relative, path| {
             // "Notes" is the notes at the top alone, none of a folder's.
             if !(unfiled && relative.contains('/')) {
-                entries.push((relative.to_string(), fs::metadata(path).map_or(0, |m| modified_ms(&m))));
+                let (modified, size) = fs::metadata(path).map_or((0, 0), |m| (modified_ms(&m), m.len()));
+                entries.push((relative.to_string(), modified, size));
             }
             true
         });
         // The sync engine syncs note mtimes, so newest-first matches Notes.app ordering.
-        entries.sort_by_key(|(_, modified)| std::cmp::Reverse(*modified));
-        let found: Vec<String> = entries.into_iter().map(|(relative, _)| relative).collect();
+        entries.sort_by_key(|(_, modified, _)| std::cmp::Reverse(*modified));
         // The open note's file is gone (a pull moved, renamed or deleted it):
         // follow it by its id, which rebuilds the list where it went.
-        if !self.current_note.is_empty() && !found.contains(&self.current_note) {
+        if !self.current_note.is_empty() && !entries.iter().any(|(relative, _, _)| relative == &self.current_note) {
             let id = syncmodel::extract_note_id(&self.note_content);
             if self.follow_note(&id) {
                 return;
             }
         }
+        let mut stats = HashMap::with_capacity(entries.len());
+        let mut found = Vec::with_capacity(entries.len());
+        for (relative, modified, size) in entries {
+            stats.insert(relative.clone(), (modified, size));
+            found.push(relative);
+        }
         self.notes = found;
         if !self.current_note.is_empty() && !self.notes.contains(&self.current_note) {
             self.lose_current_note();
         }
-        self.classify_notes();
+        self.classify_notes(&stats);
     }
 
     /// Per-note list details plus the guardrail flags the badges show: notes
     /// the engine does not track ("new"), tracked notes that lost their id,
     /// untracked notes carrying an id from elsewhere, Syncthing's conflict
     /// copies (which it never syncs), conflicts and tables.
-    fn classify_notes(&mut self) {
+    fn classify_notes(&mut self, stats: &HashMap<String, (i64, u64)>) {
         let info = self.vault_info();
         let mode = &info.title_mode;
         let dir = self.vault.folder(&self.current_folder);
-        let mut scans = HashMap::new();
+        let mut scans = HashMap::with_capacity(self.notes.len());
         let mut states = HashMap::new();
-        let mut details = HashMap::new();
+        let mut details = HashMap::with_capacity(self.notes.len());
         for name in &self.notes {
             let path = dir.join(name);
-            let (modified, size) = fs::metadata(&path).map_or((0, 0), |m| (modified_ms(&m), m.len()));
+            let (modified, size) = stats
+                .get(name)
+                .copied()
+                .unwrap_or_else(|| fs::metadata(&path).map_or((0, 0), |m| (modified_ms(&m), m.len())));
             let mut scan = self.scans.get(&path).cloned().unwrap_or_default();
             if scan.modified_ms != modified || scan.size != size || &scan.mode != mode {
                 let text = read_text(&path, Some(SCAN_LIMIT + 1));
@@ -1651,33 +1664,59 @@ impl Backend {
             let text = read_text(path, Some(SEARCH_LIMIT));
             let (folder, file) = split_path(relative);
             let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-            let preview = syncmodel::preview_note(&text, stem, &mode);
-            let hit = SearchHit {
-                folder: folder.to_string(),
-                file: file.to_string(),
-                title: preview.title.clone(),
-                snippet: preview.snippet.clone(),
-            };
             if read_all {
+                let preview = syncmodel::preview_note(&text, stem, &mode);
+                let hit = SearchHit {
+                    folder: folder.to_string(),
+                    file: file.to_string(),
+                    title: preview.title.clone(),
+                    snippet: preview.snippet.clone(),
+                };
                 found.read.push(ReadNote {
                     path: relative.to_string(),
-                    text: left_utf16(&text, 4000),
+                    text: if text.len() > 4000 {
+                        left_utf16(&text, 4000)
+                    } else {
+                        text.clone()
+                    },
                     hit: hit.clone(),
                 });
-            }
-            if found.hits.len() >= most_hits
-                || !folded_contains(&folded(&text), &needle) && !folded_contains(&folded(&preview.title), &needle)
-            {
+                if found.hits.len() >= most_hits
+                    || !contains_folded(&text, &needle) && !contains_folded(&preview.title, &needle)
+                {
+                    return true;
+                }
+                let snippet = text
+                    .split('\n')
+                    .filter(|line| contains_folded(line, &needle))
+                    .map(|line| left_utf16(&syncmodel::strip_markdown_lead(line), 120))
+                    .find(|snippet| !snippet.is_empty());
+                found.hits.push(SearchHit {
+                    snippet: snippet.unwrap_or(preview.snippet),
+                    ..hit
+                });
                 return true;
             }
+            let matched = contains_folded(&text, &needle)
+                || if mode == "filename" {
+                    contains_folded(stem, &needle)
+                } else {
+                    contains_folded(&syncmodel::in_body_title(&text, stem), &needle)
+                };
+            if !matched {
+                return true;
+            }
+            let preview = syncmodel::preview_note(&text, stem, &mode);
             let snippet = text
                 .split('\n')
-                .filter(|line| folded_contains(&folded(line), &needle))
+                .filter(|line| contains_folded(line, &needle))
                 .map(|line| left_utf16(&syncmodel::strip_markdown_lead(line), 120))
                 .find(|snippet| !snippet.is_empty());
             found.hits.push(SearchHit {
+                folder: folder.to_string(),
+                file: file.to_string(),
+                title: preview.title,
                 snippet: snippet.unwrap_or(preview.snippet),
-                ..hit
             });
             true
         });

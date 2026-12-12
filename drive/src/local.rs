@@ -1,7 +1,8 @@
 //! The local folder: what is in it, and the few changes sync makes there.
 //! Removed files go to the desktop's trash, never away for good.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -36,19 +37,33 @@ pub fn scan(root: &Path) -> io::Result<(BTreeMap<String, Entry>, Vec<Skipped>)> 
     Ok((entries, skipped))
 }
 
+fn lower_name(s: &str) -> String {
+    if s.is_ascii() {
+        s.to_ascii_lowercase()
+    } else {
+        s.to_lowercase()
+    }
+}
+
 fn walk(dir: &Path, prefix: &str, entries: &mut BTreeMap<String, Entry>, skipped: &mut Vec<Skipped>) -> io::Result<()> {
-    let mut names: Vec<_> = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
-    names.sort_by_key(|e| e.file_name());
+    let mut items: Vec<(fs::DirEntry, OsString, String)> = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let os_name = entry.file_name();
+        let lower = match os_name.to_str() {
+            Some(s) => lower_name(s),
+            None => os_name.to_string_lossy().to_lowercase(),
+        };
+        items.push((entry, os_name, lower));
+    }
+    items.sort_by(|a, b| a.1.cmp(&b.1));
     // Names that differ only by case are one name to iCloud: neither is
     // synced, since there is no telling which of them iCloud's one is.
-    let mut by_lower: BTreeMap<String, usize> = BTreeMap::new();
-    for item in &names {
-        *by_lower
-            .entry(item.file_name().to_string_lossy().to_lowercase())
-            .or_default() += 1;
+    let mut by_lower: HashMap<&str, usize> = HashMap::with_capacity(items.len());
+    for (_, _, lower) in &items {
+        *by_lower.entry(lower.as_str()).or_default() += 1;
     }
-    for item in names {
-        let os_name = item.file_name();
+    for (item, os_name, lower) in &items {
         let path = |name: &str| {
             if prefix.is_empty() {
                 name.to_string()
@@ -80,7 +95,9 @@ fn walk(dir: &Path, prefix: &str, entries: &mut BTreeMap<String, Entry>, skipped
             skipped.push(Skipped { path: rel, reason });
             continue;
         }
-        let meta = match fs::symlink_metadata(item.path()) {
+        // On Unix, `DirEntry::metadata()` is `lstat` (identical to `fs::symlink_metadata`)
+        // without allocating `item.path()`.
+        let meta = match item.metadata() {
             Ok(meta) => meta,
             // Removed since the folder was listed (an editor's temp file):
             // not there, as the next scan would find.
@@ -101,15 +118,15 @@ fn walk(dir: &Path, prefix: &str, entries: &mut BTreeMap<String, Entry>, skipped
             });
             continue;
         }
-        if by_lower[&name.to_lowercase()] > 1 {
+        if by_lower[lower.as_str()] > 1 {
             skipped.push(Skipped {
                 path: rel,
                 reason: "another name here differs only by case",
             });
             continue;
         }
-        entries.insert(rel.clone(), entry_of(&meta));
         if meta.is_dir() {
+            entries.insert(rel.clone(), entry_of(&meta));
             match walk(&item.path(), &rel, entries, skipped) {
                 // The same for a folder removed before it was read. (Only
                 // below the top: a missing top folder stays an error.)
@@ -118,6 +135,8 @@ fn walk(dir: &Path, prefix: &str, entries: &mut BTreeMap<String, Entry>, skipped
                 }
                 done => done?,
             }
+        } else {
+            entries.insert(rel, entry_of(&meta));
         }
     }
     Ok(())

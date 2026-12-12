@@ -136,13 +136,13 @@ pub fn day_text(day: Date, format: &str) -> String {
 
 /// A time of day in a month's day, short: "9a", "9:30p" where the language's clock runs to 12 hours, "9:00" where
 /// it runs to 24.
-pub fn short_clock(t: &Time) -> String {
+fn short_clock(t: &Time, twelve: bool) -> String {
     let Time::At(t) = t else { return String::new() };
     let Ok(when) = glib::DateTime::from_unix_local(t.as_second()) else {
         return String::new();
     };
     let (hour, minute) = (when.hour(), when.minute());
-    if twelve_hours() {
+    if twelve {
         let mark = i18n::format_datetime(&when, "%p").to_lowercase().chars().next();
         let h = if hour % 12 == 0 { 12 } else { hour % 12 };
         let m = if minute > 0 {
@@ -214,9 +214,76 @@ pub fn period(view: View, anchor: Date, compact: bool) -> String {
 /// The events that fall on `day`, in their order (all-day first).
 fn on_day(events: &[Event], day: Date) -> Vec<&Event> {
     let range = Range::day(day);
-    let mut out: Vec<&Event> = events.iter().filter(|e| range.overlaps(&e.start, &e.end)).collect();
-    out.sort_by_key(|e| (!e.all_day, e.start.instant(), e.title.to_lowercase()));
-    out
+    let mut out: Vec<(&Event, jiff::Timestamp)> = events
+        .iter()
+        .filter_map(|e| {
+            let (s, end) = (e.start.instant(), e.end.instant());
+            (s < range.end && (end > range.start || (end == s && s >= range.start))).then_some((e, s))
+        })
+        .collect();
+    out.sort_by_cached_key(|&(e, s)| (!e.all_day, s, e.title.to_lowercase()));
+    out.into_iter().map(|(e, _)| e).collect()
+}
+
+/// Buckets `events` across `days` consecutive days starting at `start` in a single pass,
+/// precomputing local midnights and event instants once.
+fn events_by_day<'a>(events: &'a [Event], start: Date, days: usize) -> Vec<(Date, Vec<&'a Event>)> {
+    let mut dates = Vec::with_capacity(days);
+    let mut midnights = Vec::with_capacity(days + 1);
+    let mut cur = start;
+    for _ in 0..days {
+        dates.push(cur);
+        midnights.push(icloud_calendar::local_midnight(cur));
+        cur = match cur.tomorrow() {
+            Ok(next) => next,
+            Err(_) => {
+                // On Date::MAX, Range::day ends where it starts.
+                midnights.push(icloud_calendar::local_midnight(Date::MAX));
+                break;
+            }
+        };
+    }
+    let count = dates.len();
+    if midnights.len() == count {
+        midnights.push(icloud_calendar::local_midnight(cur));
+    }
+    let mut buckets: Vec<Vec<(&'a Event, jiff::Timestamp)>> = vec![Vec::new(); count];
+    if count > 0 {
+        let span_start = midnights[0];
+        let span_end = midnights[count];
+        for e in events {
+            let (s, end) = (e.start.instant(), e.end.instant());
+            if s >= span_end {
+                continue;
+            }
+            if end == s {
+                if s < span_start {
+                    continue;
+                }
+                let first = midnights[1..=count].partition_point(|&m| m <= s);
+                if first < count && s >= midnights[first] && s < midnights[first + 1] {
+                    buckets[first].push((e, s));
+                }
+            } else {
+                if end <= span_start {
+                    continue;
+                }
+                let first = midnights[1..=count].partition_point(|&m| m <= s);
+                let last = midnights[..count].partition_point(|&m| m < end);
+                for bucket in &mut buckets[first..last] {
+                    bucket.push((e, s));
+                }
+            }
+        }
+    }
+    dates
+        .into_iter()
+        .zip(buckets)
+        .map(|(day, mut list)| {
+            list.sort_by_cached_key(|&(e, s)| (!e.all_day, s, e.title.to_lowercase()));
+            (day, list.into_iter().map(|(e, _)| e).collect())
+        })
+        .collect()
 }
 
 /// A label that ends in an ellipsis when it has no room.
@@ -247,7 +314,7 @@ pub struct Painter {
 impl Painter {
     /// An event's button. `size` is what it shows: in a month's day only a line, in a week the time and the place
     /// too, in a day or a list the calendar as well.
-    fn event(&self, e: &Event, size: Size) -> gtk::Button {
+    fn event(&self, e: &Event, size: Size, twelve: bool) -> gtk::Button {
         let button = gtk::Button::new();
         button.add_css_class("event");
         if e.all_day {
@@ -262,6 +329,7 @@ impl Painter {
         } else {
             e.title.clone()
         };
+        let when_text = when(e);
         match size {
             Size::Line(day) => {
                 // The title first, with the room; the time after it, short, on the day a timed event starts, while
@@ -273,17 +341,18 @@ impl Painter {
                 if !e.all_day && self.chip_times && e.start.local_date() == day {
                     // Ellipsized too, so that it asks no width of a window being made narrower: the title gives up
                     // its room first, and below the width the times need they are left out.
-                    row.append(&line(&short_clock(&e.start), "event-time"));
+                    row.append(&line(&short_clock(&e.start, twelve), "event-time"));
                 }
                 body.append(&row);
                 button.add_css_class("chip");
             }
             Size::Card | Size::Full => {
                 body.append(&line(&title, "event-title"));
-                let mut meta = when(e);
-                if size == Size::Full {
-                    meta = format!("{meta} · {}", e.calendar);
-                }
+                let meta = if size == Size::Full {
+                    format!("{when_text} · {}", e.calendar)
+                } else {
+                    when_text.clone()
+                };
                 body.append(&line(&meta, "meta"));
                 if let Some(place) = &e.location {
                     body.append(&line(place, "meta"));
@@ -291,7 +360,7 @@ impl Painter {
             }
         }
         button.set_child(Some(&body));
-        let about = format!("{} · {}", when(e), e.calendar);
+        let about = format!("{when_text} · {}", e.calendar);
         button.set_tooltip_text(Some(&format!("{} · {about}", e.title)));
         // Named by its title, which is what is looked for; when it is and its calendar are its description.
         button.update_property(&[
@@ -327,12 +396,12 @@ impl Painter {
             .css_classes(["month-grid"])
             .build();
         let start = month_grid_start(anchor);
+        let twelve = self.chip_times && twelve_hours();
         for i in 0..7i64 {
             let head = line(&day_text(start + i.days(), "%a"), "weekday-head");
             grid.attach(&head, i as i32, 0, 1, 1);
         }
-        for i in 0..42i64 {
-            let day = start + i.days();
+        for (i, (day, todays)) in events_by_day(events, start, 42).into_iter().enumerate() {
             let cell = gtk::Box::new(gtk::Orientation::Vertical, 0);
             cell.add_css_class("month-day");
             cell.set_vexpand(true);
@@ -344,9 +413,8 @@ impl Painter {
                 day.day().to_string()
             };
             cell.append(&self.day_button(day, &number, "day-number"));
-            let todays = on_day(events, day);
             for e in todays.iter().take(MONTH_CHIPS) {
-                cell.append(&self.event(e, Size::Line(day)));
+                cell.append(&self.event(e, Size::Line(day), twelve));
             }
             if todays.len() > MONTH_CHIPS {
                 let text = tr!("+{} more", todays.len() - MONTH_CHIPS);
@@ -368,14 +436,13 @@ impl Painter {
         row.set_homogeneous(true);
         row.add_css_class("week");
         let start = week_first(anchor);
-        for i in 0..7i64 {
-            let day = start + i.days();
+        for (day, todays) in events_by_day(events, start, 7) {
             let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
             column.add_css_class("week-day");
             omui::set_class(&column, "today", day == today);
             column.append(&self.day_button(day, &day_text(day, "%a %-d"), "day-head"));
-            for e in on_day(events, day) {
-                column.append(&self.event(e, Size::Card));
+            for e in todays {
+                column.append(&self.event(e, Size::Card, false));
             }
             row.append(&column);
         }
@@ -392,16 +459,15 @@ impl Painter {
         let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
         list.add_css_class("agenda");
         for e in todays {
-            list.append(&self.event(e, Size::Full));
+            list.append(&self.event(e, Size::Full, false));
         }
         omui::clamp(&list, 760)
     }
 
     /// The agenda: the days from `anchor` on that have events, each under its name.
     pub fn agenda(&self, events: &[Event], anchor: Date) -> gtk::Widget {
-        let days = (0..i64::from(AGENDA_DAYS)).filter_map(|i| anchor.checked_add(i.days()).ok());
         self.listed(
-            days.map(|d| (d, on_day(events, d))).collect(),
+            events_by_day(events, anchor, AGENDA_DAYS as usize),
             &tr("No events in these two weeks."),
         )
     }
@@ -436,7 +502,7 @@ impl Painter {
             };
             list.append(&line(&day_text(day, format), "agenda-day"));
             for e in todays {
-                list.append(&self.event(e, Size::Full));
+                list.append(&self.event(e, Size::Full, false));
             }
         }
         if !any {
@@ -490,5 +556,96 @@ mod tests {
         // The C locale, which a test runs in (nothing set the locale): weeks start on Sunday, as GtkCalendar's do.
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         assert_eq!(week_start(), Weekday::Sunday);
+    }
+
+    #[test]
+    fn events_by_day_matches_on_day_for_all_event_shapes() {
+        let start = month_grid_start(d(2026, 10, 15));
+        let ts = |day: Date, hour: i64| {
+            icloud_calendar::local_midnight(day)
+                .checked_add(jiff::SignedDuration::from_hours(hour))
+                .unwrap()
+        };
+        let make = |id: &str, title: &str, s: Time, e: Time, all_day: bool| Event {
+            id: id.into(),
+            calendar_id: "c".into(),
+            calendar: "Work".into(),
+            color: None,
+            title: title.into(),
+            start: s,
+            end: e,
+            all_day,
+            location: None,
+            notes: None,
+            recurring: false,
+        };
+        let events = vec![
+            make(
+                "before",
+                "Before",
+                Time::At(ts(start - 2.days(), 9)),
+                Time::At(ts(start - 2.days(), 10)),
+                false,
+            ),
+            make(
+                "cross_in",
+                "Cross In",
+                Time::At(ts(start - 1.day(), 22)),
+                Time::At(ts(start + 1.day(), 2)),
+                false,
+            ),
+            make(
+                "zero_mid",
+                "Zero Midnight",
+                Time::At(ts(start + 3.days(), 0)),
+                Time::At(ts(start + 3.days(), 0)),
+                false,
+            ),
+            make(
+                "zero_noon",
+                "Zero Noon",
+                Time::At(ts(start + 3.days(), 12)),
+                Time::At(ts(start + 3.days(), 12)),
+                false,
+            ),
+            make(
+                "all_day",
+                "Conference",
+                Time::Date(start + 5.days()),
+                Time::Date(start + 8.days()),
+                true,
+            ),
+            make(
+                "timed_a",
+                "Bravo",
+                Time::At(ts(start + 5.days(), 9)),
+                Time::At(ts(start + 5.days(), 10)),
+                false,
+            ),
+            make(
+                "timed_b",
+                "alpha",
+                Time::At(ts(start + 5.days(), 9)),
+                Time::At(ts(start + 5.days(), 10)),
+                false,
+            ),
+            make(
+                "after",
+                "After",
+                Time::At(ts(start + 45.days(), 9)),
+                Time::At(ts(start + 45.days(), 10)),
+                false,
+            ),
+        ];
+        let bucketed = events_by_day(&events, start, 42);
+        assert_eq!(bucketed.len(), 42);
+        for (i, (day, got)) in bucketed.into_iter().enumerate() {
+            let expected_day = start + (i as i64).days();
+            assert_eq!(day, expected_day);
+            let want = on_day(&events, expected_day);
+            let got_ids: Vec<&str> = got.iter().map(|e| e.id.as_str()).collect();
+            let want_ids: Vec<&str> = want.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(got_ids, want_ids, "mismatch on {day}");
+        }
     }
 }

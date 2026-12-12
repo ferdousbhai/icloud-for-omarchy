@@ -37,11 +37,6 @@ pub struct Ignored {
     pub reason: String,
 }
 
-/// The SQL test for "`path` is ?1 or below it" (see [`is_under`]).
-/// Uses a range scan (`'/'` < `'0'` in ASCII/BINARY collation) so SQLite can
-/// use the UNIQUE index on `items(path)` instead of a full-table `substr` scan.
-const UNDER_1: &str = "(path = ?1 OR (path >= ?1 || '/' AND path < ?1 || '0'))";
-
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS items (
   id TEXT PRIMARY KEY, docwsid TEXT NOT NULL, zone TEXT NOT NULL, parent TEXT NOT NULL,
@@ -99,6 +94,7 @@ impl State {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.execute_batch(SCHEMA)?;
+        db.set_prepared_statement_cache_capacity(32);
         Ok(State { db })
     }
 
@@ -106,32 +102,40 @@ impl State {
     pub fn in_memory() -> State {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(SCHEMA).unwrap();
+        db.set_prepared_statement_cache_capacity(32);
         State { db }
     }
 
     /// Every row, parents before children.
     pub fn rows(&self) -> rusqlite::Result<Vec<Row>> {
-        let mut rows = self.select("", [])?;
+        let mut rows = self.select_sql(
+            "SELECT id, docwsid, zone, parent, name, is_dir, etag, size, mtime_ms, path, l_size, l_mtime_ns, l_ino FROM items",
+            [],
+        )?;
         rows.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(rows)
     }
 
     pub fn row_at(&self, path: &str) -> rusqlite::Result<Option<Row>> {
-        Ok(self.select("WHERE path = ?1", [path])?.pop())
+        Ok(self
+            .select_sql(
+                "SELECT id, docwsid, zone, parent, name, is_dir, etag, size, mtime_ms, path, l_size, l_mtime_ns, l_ino FROM items WHERE path = ?1",
+                [path],
+            )?
+            .pop())
     }
 
     pub fn row(&self, id: &str) -> rusqlite::Result<Option<Row>> {
-        Ok(self.select("WHERE id = ?1", [id])?.pop())
+        Ok(self
+            .select_sql(
+                "SELECT id, docwsid, zone, parent, name, is_dir, etag, size, mtime_ms, path, l_size, l_mtime_ns, l_ino FROM items WHERE id = ?1",
+                [id],
+            )?
+            .pop())
     }
 
-    fn select(&self, filter: &str, params: impl rusqlite::Params) -> rusqlite::Result<Vec<Row>> {
-        self.select_from("items", filter, params)
-    }
-
-    fn select_from(&self, table: &str, filter: &str, params: impl rusqlite::Params) -> rusqlite::Result<Vec<Row>> {
-        let mut stmt = self.db.prepare(&format!(
-            "SELECT id, docwsid, zone, parent, name, is_dir, etag, size, mtime_ms, path, l_size, l_mtime_ns, l_ino FROM {table} {filter}"
-        ))?;
+    fn select_sql(&self, sql: &str, params: impl rusqlite::Params) -> rusqlite::Result<Vec<Row>> {
+        let mut stmt = self.db.prepare_cached(sql)?;
         stmt.query_map(params, |r| {
             let is_dir = r.get::<_, i64>(5)? != 0;
             Ok(Row {
@@ -161,7 +165,7 @@ impl State {
     /// Records an item as in step. A row that held the path for another id
     /// (the file was replaced by a new one in iCloud) gives way.
     pub fn put(&self, row: &Row) -> rusqlite::Result<()> {
-        self.insert("items", row)?;
+        self.insert_items(row)?;
         crate::crash::point("state.put");
         Ok(())
     }
@@ -170,7 +174,10 @@ impl State {
     /// recorded as, so that if the run stops before that, the next finds it
     /// (by its inode) wherever it has been moved since, and records it.
     pub fn set_placed(&self, row: &Row) -> rusqlite::Result<()> {
-        self.insert("placed", row)?;
+        self.insert_sql(
+            "INSERT OR REPLACE INTO placed VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            row,
+        )?;
         crate::crash::point("state.set_placed");
         Ok(())
     }
@@ -180,17 +187,16 @@ impl State {
     /// recording it, the next finds what iCloud made of it rather than
     /// sending it again or keeping it twice.
     pub fn set_sending(&self, path: &str, id: &str, local: &Entry) -> rusqlite::Result<()> {
-        self.db.execute(
-            "INSERT OR REPLACE INTO sending VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
+        self.db
+            .prepare_cached("INSERT OR REPLACE INTO sending VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
+            .execute(params![
                 path,
                 id,
                 local.is_dir as i64,
                 local.size as i64,
                 local.mtime_ns,
                 local.ino as i64
-            ],
-        )?;
+            ])?;
         crate::crash::point("state.set_sending");
         Ok(())
     }
@@ -199,7 +205,7 @@ impl State {
     pub fn sending(&self) -> rusqlite::Result<Vec<(String, String, Entry)>> {
         let mut stmt = self
             .db
-            .prepare("SELECT path, id, is_dir, l_size, l_mtime_ns, l_ino FROM sending")?;
+            .prepare_cached("SELECT path, id, is_dir, l_size, l_mtime_ns, l_ino FROM sending")?;
         stmt.query_map([], |r| {
             Ok((
                 r.get(0)?,
@@ -216,55 +222,70 @@ impl State {
     }
 
     pub fn clear_sending(&self, path: &str) -> rusqlite::Result<()> {
-        self.db.execute("DELETE FROM sending WHERE path = ?1", [path])?;
+        self.db
+            .prepare_cached("DELETE FROM sending WHERE path = ?1")?
+            .execute([path])?;
         crate::crash::point("state.clear_sending");
         Ok(())
     }
 
     pub fn placed(&self) -> rusqlite::Result<Vec<Row>> {
-        self.select_from("placed", "", [])
+        self.select_sql(
+            "SELECT id, docwsid, zone, parent, name, is_dir, etag, size, mtime_ms, path, l_size, l_mtime_ns, l_ino FROM placed",
+            [],
+        )
     }
 
     pub fn clear_placed(&self, id: &str) -> rusqlite::Result<()> {
-        self.db.execute("DELETE FROM placed WHERE id = ?1", [id])?;
+        self.db
+            .prepare_cached("DELETE FROM placed WHERE id = ?1")?
+            .execute([id])?;
         crate::crash::point("state.clear_placed");
         Ok(())
     }
 
+    fn insert_items(&self, row: &Row) -> rusqlite::Result<()> {
+        self.insert_sql(
+            "INSERT OR REPLACE INTO items VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            row,
+        )
+    }
+
     /// One statement: REPLACE drops whichever row holds the id or, by the
     /// path's UNIQUE, the path.
-    fn insert(&self, table: &str, row: &Row) -> rusqlite::Result<()> {
-        self.db.execute(
-            &format!("INSERT OR REPLACE INTO {table} VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)"),
-            params![
-                row.node.id,
-                row.node.docwsid,
-                row.node.zone,
-                row.node.parent,
-                row.node.name,
-                row.local.is_dir as i64,
-                row.node.etag,
-                row.node.size as i64,
-                row.node.mtime_ms,
-                row.path,
-                row.local.size as i64,
-                row.local.mtime_ns,
-                row.local.ino as i64,
-            ],
-        )?;
+    fn insert_sql(&self, sql: &str, row: &Row) -> rusqlite::Result<()> {
+        self.db.prepare_cached(sql)?.execute(params![
+            row.node.id,
+            row.node.docwsid,
+            row.node.zone,
+            row.node.parent,
+            row.node.name,
+            row.local.is_dir as i64,
+            row.node.etag,
+            row.node.size as i64,
+            row.node.mtime_ms,
+            row.path,
+            row.local.size as i64,
+            row.local.mtime_ns,
+            row.local.ino as i64,
+        ])?;
         Ok(())
     }
 
     /// Drops one row (its children keep theirs).
     pub fn forget(&self, id: &str) -> rusqlite::Result<()> {
-        self.db.execute("DELETE FROM items WHERE id = ?1", [id])?;
+        self.db
+            .prepare_cached("DELETE FROM items WHERE id = ?1")?
+            .execute([id])?;
         crate::crash::point("state.forget");
         Ok(())
     }
 
     /// Drops the row at `path` and every row below it.
     pub fn forget_under(&self, path: &str) -> rusqlite::Result<()> {
-        self.db.execute(&format!("DELETE FROM items WHERE {UNDER_1}"), [path])?;
+        self.db
+            .prepare_cached("DELETE FROM items WHERE (path = ?1 OR (path >= ?1 || '/' AND path < ?1 || '0'))")?
+            .execute([path])?;
         crate::crash::point("state.forget_under");
         Ok(())
     }
@@ -276,23 +297,44 @@ impl State {
     pub fn move_paths(&self, from: &str, moved: &Row) -> rusqlite::Result<()> {
         let to = moved.path.as_str();
         let tx = self.db.unchecked_transaction()?;
-        let rows = self.rows()?;
-        let rows_moved: Vec<(&Row, String)> = rows
-            .iter()
-            .filter(|r| is_under(&r.path, from))
-            .map(|r| (r, format!("{to}{}", &r.path[from.len()..])))
-            .collect();
-        let moved_paths: std::collections::HashSet<&str> = rows_moved.iter().map(|(_, p)| p.as_str()).collect();
+        // Query only the moving subtree using the UNIQUE index on `items(path)`.
+        let rows_moved: Vec<(String, String)> = {
+            let mut stmt = tx.prepare_cached(
+                "SELECT id, path FROM items WHERE (path = ?1 OR (path >= ?1 || '/' AND path < ?1 || '0'))",
+            )?;
+            let mut rows = stmt.query([from])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                let id: String = r.get(0)?;
+                let old_path = r.get_ref(1)?.as_str()?;
+                out.push((id, format!("{to}{}", &old_path[from.len()..])));
+            }
+            out
+        };
         // A stale row still claiming the destination gives way, with what
         // is below it, and so does any other on a path the move takes;
         // others below the destination (moved there already) stay.
-        let holder = rows.iter().any(|r| r.path == to && !is_under(&r.path, from));
-        {
-            let mut del = tx.prepare_cached("DELETE FROM items WHERE id = ?1")?;
-            for row in rows.iter().filter(|r| !is_under(&r.path, from)) {
-                if (holder && is_under(&row.path, to)) || moved_paths.contains(row.path.as_str()) {
-                    del.execute([&row.node.id])?;
-                }
+        let holder = tx
+            .prepare_cached(
+                "SELECT 1 FROM items WHERE path = ?1 \
+                 AND NOT (path = ?2 OR (path >= ?2 || '/' AND path < ?2 || '0')) LIMIT 1",
+            )?
+            .query_row(params![to, from], |_| Ok(()))
+            .optional()?
+            .is_some();
+        if holder {
+            tx.prepare_cached(
+                "DELETE FROM items WHERE (path = ?1 OR (path >= ?1 || '/' AND path < ?1 || '0')) \
+                 AND NOT (path = ?2 OR (path >= ?2 || '/' AND path < ?2 || '0'))",
+            )?
+            .execute(params![to, from])?;
+        } else {
+            let mut del = tx.prepare_cached(
+                "DELETE FROM items WHERE path = ?1 \
+                 AND NOT (path = ?2 OR (path >= ?2 || '/' AND path < ?2 || '0'))",
+            )?;
+            for (_, path) in &rows_moved {
+                del.execute(params![path, from])?;
             }
         }
         // Each out of the way first (a path no file can have), so none
@@ -300,17 +342,17 @@ impl State {
         // a new folder of its own name has a row below it at its new path.
         {
             let mut park = tx.prepare_cached("UPDATE items SET path = char(0) || id WHERE id = ?1")?;
-            for (row, _) in &rows_moved {
-                park.execute([&row.node.id])?;
+            for (id, _) in &rows_moved {
+                park.execute([id])?;
             }
         }
         {
             let mut place = tx.prepare_cached("UPDATE items SET path = ?1 WHERE id = ?2")?;
-            for (row, path) in &rows_moved {
-                place.execute(params![path, row.node.id])?;
+            for (id, path) in &rows_moved {
+                place.execute(params![path, id])?;
             }
         }
-        self.insert("items", moved)?;
+        self.insert_items(moved)?;
         tx.commit()?;
         crate::crash::point("state.move_paths");
         Ok(())
@@ -318,19 +360,23 @@ impl State {
 
     pub fn meta(&self, key: &str) -> rusqlite::Result<Option<String>> {
         self.db
-            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+            .query_row([key], |r| r.get(0))
             .optional()
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> rusqlite::Result<()> {
         self.db
-            .execute("INSERT OR REPLACE INTO meta VALUES (?1, ?2)", params![key, value])?;
+            .prepare_cached("INSERT OR REPLACE INTO meta VALUES (?1, ?2)")?
+            .execute(params![key, value])?;
         crate::crash::point("state.set_meta");
         Ok(())
     }
 
     pub fn clear_meta(&self, key: &str) -> rusqlite::Result<()> {
-        self.db.execute("DELETE FROM meta WHERE key = ?1", [key])?;
+        self.db
+            .prepare_cached("DELETE FROM meta WHERE key = ?1")?
+            .execute([key])?;
         Ok(())
     }
 
@@ -613,5 +659,23 @@ mod tests {
         state.put(&row("1", "a.txt", false)).unwrap();
         state.put(&row("2", "a.txt", false)).unwrap();
         assert_eq!(state.rows().unwrap(), [row("2", "a.txt", false)]);
+    }
+
+    #[test]
+    fn a_move_without_a_destination_holder_replaces_only_colliding_children() {
+        let state = State::in_memory();
+        for (id, path, dir) in [
+            ("1", "src", true),
+            ("2", "src/same.txt", false),
+            ("3", "dst/same.txt", false),
+            ("4", "dst/keep.txt", false),
+        ] {
+            state.put(&row(id, path, dir)).unwrap();
+        }
+        state.move_paths("src", &row("1", "dst", true)).unwrap();
+        let rows: Vec<_> = state.rows().unwrap().into_iter().map(|r| (r.node.id, r.path)).collect();
+        let want = [("1", "dst"), ("4", "dst/keep.txt"), ("2", "dst/same.txt")]
+            .map(|(id, path)| (id.to_string(), path.to_string()));
+        assert_eq!(rows, want);
     }
 }

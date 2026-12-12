@@ -432,6 +432,20 @@ impl Contact {
             .collect()
     }
 
+    /// Borrowed `(label, value)` pairs for `m` without allocating a `Vec<Labeled>`.
+    pub(crate) fn labeled_iter(&self, m: Multi) -> impl Iterator<Item = (&str, &str)> {
+        self.0
+            .get(m.key())
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let value = e.get("field").and_then(Value::as_str)?;
+                let label = e.get("label").and_then(Value::as_str).unwrap_or("");
+                Some((label, value))
+            })
+    }
+
     pub fn addresses(&self) -> Vec<Address> {
         self.0
             .get("streetAddresses")
@@ -454,37 +468,121 @@ impl Contact {
 /// the query string for every contact.
 pub struct ContactQuery {
     folded: String,
+    folded_ascii: bool,
+    has_space: bool,
     phone_digits: Option<String>,
+}
+
+fn contains_ascii_icase(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    let Some((&first, rest)) = needle_lower.split_first() else {
+        return true;
+    };
+    let Some(end) = haystack.len().checked_sub(rest.len()) else {
+        return false;
+    };
+    let mask = if first.is_ascii_lowercase() { 0x20 } else { 0 };
+    (0..end).any(|i| {
+        (haystack[i] | mask) == first
+            && haystack[i + 1..i + 1 + rest.len()]
+                .iter()
+                .zip(rest)
+                .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+    })
+}
+
+fn contains_folded_str(haystack: &str, needle_folded: &str, needle_ascii: bool) -> bool {
+    if needle_folded.is_empty() {
+        return true;
+    }
+    if haystack.is_empty() {
+        return false;
+    }
+    if needle_ascii && haystack.is_ascii() {
+        contains_ascii_icase(haystack.as_bytes(), needle_folded.as_bytes())
+    } else {
+        fold(haystack).contains(needle_folded)
+    }
+}
+
+fn digits_contain(haystack: &str, needle: &str) -> bool {
+    let mut buf = [0u8; 48];
+    let mut len = 0usize;
+    for b in haystack.bytes() {
+        if b.is_ascii_digit() {
+            if len < buf.len() {
+                buf[len] = b;
+                len += 1;
+            } else {
+                return digits(haystack).contains(needle);
+            }
+        }
+    }
+    buf[..len].windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
 impl ContactQuery {
     pub fn new(query: &str) -> Self {
         let folded = fold(query.trim());
+        let folded_ascii = folded.is_ascii();
+        let has_space = folded.contains(' ');
         let d = digits(&folded);
         let phone_digits = (d.len() >= 3 && !folded.chars().any(char::is_alphabetic)).then_some(d);
-        ContactQuery { folded, phone_digits }
+        ContactQuery {
+            folded,
+            folded_ascii,
+            has_space,
+            phone_digits,
+        }
     }
 
     pub fn matches(&self, contact: &Contact) -> bool {
-        let q = &self.folded;
-        let texts = [
-            contact.display_name(),
-            contact.person_name(),
-            contact.field(Field::Nickname).to_owned(),
-            contact.field(Field::Company).to_owned(),
+        let q = self.folded.as_str();
+        if q.is_empty() {
+            return true;
+        }
+        let hit = |s: &str| contains_folded_str(s, q, self.folded_ascii);
+        let parts = [
+            contact.get("prefix").trim(),
+            contact.get("firstName").trim(),
+            contact.get("middleName").trim(),
+            contact.get("lastName").trim(),
+            contact.get("suffix").trim(),
         ];
-        if texts.iter().any(|t| fold(t).contains(q)) {
+        let has_person_name = parts.iter().any(|p| !p.is_empty());
+        if has_person_name {
+            if !self.has_space {
+                if parts.iter().any(|p| hit(p)) {
+                    return true;
+                }
+            } else if hit(&contact.person_name()) {
+                return true;
+            }
+        }
+        let nick = contact.field(Field::Nickname);
+        let company = contact.field(Field::Company);
+        if hit(nick) || hit(company) {
             return true;
         }
-        if contact.values(Multi::Email).iter().any(|e| fold(&e.value).contains(q)) {
+        let mut any_email = false;
+        for (_, email) in contact.labeled_iter(Multi::Email) {
+            any_email = true;
+            if hit(email) {
+                return true;
+            }
+        }
+        // Only a card with no person name, nickname, company or email can get its
+        // display_name() from its first phone number or "No Name".
+        if !has_person_name
+            && nick.trim().is_empty()
+            && company.trim().is_empty()
+            && !any_email
+            && hit(&contact.display_name())
+        {
             return true;
         }
-        self.phone_digits.as_deref().is_some_and(|d| {
-            contact
-                .values(Multi::Phone)
-                .iter()
-                .any(|p| digits(&p.value).contains(d))
-        })
+        self.phone_digits
+            .as_deref()
+            .is_some_and(|d| contact.labeled_iter(Multi::Phone).any(|(_, p)| digits_contain(p, d)))
     }
 }
 
@@ -713,8 +811,16 @@ mod tests {
             json!({"firstName": "Zoë", "lastName": "O’Brien", "phones": [{"label": "MOBILE", "field": "+358 46 882"}], "emailAddresses": [{"label": "HOME", "field": "Zoe@Example.com"}]}),
         );
         assert!(c.matches("o'brien"));
+        assert!(c.matches("zoë o'brien"));
         assert!(c.matches("zoe@example"));
         assert!(c.matches("46882"));
         assert!(!c.matches("12"));
+
+        // Nameless card falls back to display_name() ("No Name" or first phone).
+        let empty = card(json!({"contactId": "E"}));
+        assert!(empty.matches("no name"));
+        let phone_only = card(json!({"contactId": "P", "phones": [{"label": "HOME", "field": "+1 (555) 123"}]}));
+        assert!(phone_only.matches("+1 (555)"));
+        assert!(phone_only.matches("555123"));
     }
 }

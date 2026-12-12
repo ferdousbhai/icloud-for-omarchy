@@ -22,7 +22,10 @@ pub fn decode_utf8(bytes: &[u8]) -> String {
 /// lone `\r` as part of a line).
 pub fn read_text(path: &Path) -> Result<Option<String>, Error> {
     match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(lf_line_endings(decode_utf8(&bytes)))),
+        Ok(bytes) => {
+            let text = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+            Ok(Some(lf_line_endings(text)))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -31,6 +34,9 @@ pub fn read_text(path: &Path) -> Result<Option<String>, Error> {
 /// `text` with CRLF line endings read as LF, when every line break in it is
 /// a CRLF.
 pub fn lf_line_endings(text: String) -> String {
+    if !text.as_bytes().contains(&b'\r') {
+        return text;
+    }
     let breaks = text.matches('\n').count();
     if breaks > 0 && text.matches("\r\n").count() == breaks {
         text.replace("\r\n", "\n")

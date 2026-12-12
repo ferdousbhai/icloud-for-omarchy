@@ -172,9 +172,17 @@ impl Window {
         // The search says it changed only after a moment, so the rows are filtered again here.
         self.search.set_text("");
         self.follow_search();
-        let row = (0..)
-            .map_while(|i| self.list.row_at_index(i))
-            .find(|r| r.widget_name() == id);
+        let mut row = None;
+        let mut child = self.list.first_child();
+        while let Some(w) = child {
+            child = w.next_sibling();
+            if let Ok(r) = w.downcast::<gtk::ListBoxRow>()
+                && r.widget_name() == id
+            {
+                row = Some(r);
+                break;
+            }
+        }
         let Some(row) = row else { return };
         // Choosing the row shows its card (`connect_row_selected`); the keyboard on it brings it into view.
         self.list.select_row(Some(&row));
@@ -840,9 +848,16 @@ impl Window {
     }
 
     fn first_visible(&self) -> Option<gtk::ListBoxRow> {
-        (0..)
-            .map_while(|i| self.list.row_at_index(i))
-            .find(|r| r.is_child_visible())
+        let mut child = self.list.first_child();
+        while let Some(w) = child {
+            child = w.next_sibling();
+            if let Ok(r) = w.downcast::<gtk::ListBoxRow>()
+                && r.is_child_visible()
+            {
+                return Some(r);
+            }
+        }
+        None
     }
 
     fn show_card(self: &Rc<Self>) {

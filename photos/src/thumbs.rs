@@ -148,7 +148,7 @@ fn original(t: &dyn Transport, cat: &Catalog, targets: &Targets, mut row: Row, p
             // The file to download to, unless an earlier download left it.
             let (dest, have) = {
                 let mut taken = reserved();
-                let names = (1..10_000).map(|n| original_names(&targets.library, &row, n));
+                let names = original_names_iter(&targets.library, &row);
                 let have = unrecorded(cat, &row, &taken, names, of_size(row.size))?;
                 let (photo, live) = match &have {
                     Some(photo) => (photo.clone(), None),
@@ -202,8 +202,7 @@ fn export(t: &dyn Transport, cat: &Catalog, targets: &Targets, mut row: Row, pee
     // Among the names this photo can have been exported under (its own, then
     // " (2)" and so on while they are in use), the one holding its bytes.
     let earlier = size.and_then(|size| {
-        (1..10_000)
-            .map(|n| original_names(&targets.library, &row, n))
+        original_names_iter(&targets.library, &row)
             .take_while(|(photo, live)| [Some(photo), live.as_ref()].into_iter().flatten().any(|p| p.exists()))
             .find_map(|(photo, _)| (len(&photo) == Some(size)).then_some(photo))
     });
@@ -547,14 +546,14 @@ pub fn sweep_temporaries(library: &Path, older_than: Duration) -> usize {
     for year in entries(library, true).iter().filter(|e| digits(&e.file_name(), 4)) {
         for month in entries(&year.path(), true).iter().filter(|e| digits(&e.file_name(), 2)) {
             for file in entries(&month.path(), false) {
+                if !file.file_name().to_str().is_some_and(is_temporary) {
+                    continue;
+                }
                 let stale = file
                     .metadata()
                     .and_then(|m| m.modified())
                     .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= older_than));
-                if stale
-                    && file.file_name().to_str().is_some_and(is_temporary)
-                    && std::fs::remove_file(file.path()).is_ok()
-                {
+                if stale && std::fs::remove_file(file.path()).is_ok() {
                     removed += 1;
                     crash::point("sweep.removed");
                 }
@@ -626,8 +625,7 @@ fn plan_original(
     row: &Row,
     taken: &BTreeSet<PathBuf>,
 ) -> Result<(PathBuf, Option<PathBuf>)> {
-    for n in 1..10_000 {
-        let (photo, live) = original_names(library, row, n);
+    for (photo, live) in original_names_iter(library, row) {
         if !is_free(cat, row, taken, &photo)? {
             continue;
         }
@@ -642,26 +640,27 @@ fn plan_original(
     Err(Error::Other(format!("no free name for {}", row.filename)))
 }
 
-/// The `n`th name for an original under `library` (1 is the file's own
-/// name), and for its Live Photo video if it has one.
-fn original_names(library: &Path, row: &Row, n: u32) -> (PathBuf, Option<PathBuf>) {
+/// Candidate names for an original under `library` (1 is the file's own name,
+/// then `" (2)"` .. `" (9999)"`), and for its Live Photo video if it has one.
+/// Computes the year/month directory and safe stem/extension once across all `n`.
+fn original_names_iter(library: &Path, row: &Row) -> impl Iterator<Item = (PathBuf, Option<PathBuf>)> {
     let (y, m, _) = icloud_session::time::civil_from_days(row.created.div_euclid(86_400));
     let dir = library.join(format!("{y:04}")).join(format!("{m:02}"));
     let filename = safe_filename(&row.filename);
     let (stem, ext) = split_name(&filename);
-    let live = row
-        .live_url
-        .is_some()
-        .then(|| numbered(&dir, stem, n, live_ext(row.live_type.as_deref())));
-    (numbered(&dir, stem, n, ext), live)
+    let (stem, ext) = (stem.to_owned(), ext.to_owned());
+    let live_extension = row.live_url.is_some().then(|| live_ext(row.live_type.as_deref()));
+    (1..10_000).map(move |n| {
+        let live = live_extension.map(|le| numbered(&dir, &stem, n, le));
+        (numbered(&dir, &stem, n, &ext), live)
+    })
 }
 
 /// The video of a Live Photo whose photo is saved at `photo`: the photo's
 /// stem with the video's extension, numbered if that is taken.
 fn plan_live(cat: &Catalog, row: &Row, photo: &Path, taken: &BTreeSet<PathBuf>) -> Result<PathBuf> {
-    for n in 1..10_000 {
-        let candidate = live_name(row, photo, n);
-        if candidate != photo && is_free(cat, row, taken, &candidate)? {
+    for (candidate, _) in live_names(row, photo) {
+        if is_free(cat, row, taken, &candidate)? {
             return Ok(candidate);
         }
     }
@@ -674,19 +673,15 @@ fn plan_live(cat: &Catalog, row: &Row, photo: &Path, taken: &BTreeSet<PathBuf>) 
 /// The names the video of a Live Photo saved at `photo` can have, for
 /// [`unrecorded`].
 fn live_names<'a>(row: &'a Row, photo: &'a Path) -> impl Iterator<Item = (PathBuf, Option<PathBuf>)> + 'a {
-    (1..10_000)
-        .map(|n| (live_name(row, photo, n), None))
-        .filter(move |(video, _)| video != photo)
-}
-
-/// The `n`th name for the video of a Live Photo saved at `photo`.
-fn live_name(row: &Row, photo: &Path, n: u32) -> PathBuf {
-    let dir = photo.parent().unwrap_or(Path::new("."));
+    let dir = photo.parent().unwrap_or(Path::new(".")).to_path_buf();
     let stem = photo
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "photo".into());
-    numbered(dir, &stem, n, live_ext(row.live_type.as_deref()))
+    let ext = live_ext(row.live_type.as_deref());
+    (1..10_000)
+        .map(move |n| (numbered(&dir, &stem, n, ext), None))
+        .filter(move |(video, _)| video != photo)
 }
 
 /// The longest file name Linux takes, in bytes.
@@ -780,15 +775,17 @@ pub fn prune_cache(cat: &Catalog, dirs: &Dirs, medium_cap: u64) -> Result<usize>
         Err(e) => return Err(e.into()),
     };
     let mut total: u64 = files.iter().map(|f| f.1).sum();
-    files.sort();
     let mut evicted_medium = Vec::new();
-    for (_, size, path) in files {
-        if total <= medium_cap {
-            break;
-        }
-        if remove(&path) {
-            total = total.saturating_sub(size);
-            evicted_medium.push(path);
+    if total > medium_cap {
+        files.sort();
+        for (_, size, path) in files {
+            if total <= medium_cap {
+                break;
+            }
+            if remove(&path) {
+                total = total.saturating_sub(size);
+                evicted_medium.push(path);
+            }
         }
     }
     cat.clear_cached_paths(&cleared, &evicted_medium)?;

@@ -24,10 +24,17 @@ pub fn now_ms() -> i64 {
 }
 
 pub fn short_time(ms: i64) -> String {
-    let Some(t) = local(ms) else {
+    let zone = local_zone();
+    let now = ZonedDateTime::now().with_time_zone(zone.clone());
+    short_time_at(ms, &now, &zone)
+}
+
+/// [`short_time`] reusing an already-fetched `now` and `zone` across a list rebuild.
+pub fn short_time_at(ms: i64, now: &ZonedDateTime, zone: &TimeZone) -> String {
+    let Ok(ts) = Timestamp::from_millisecond(ms) else {
         return String::new();
     };
-    let now = ZonedDateTime::now().with_time_zone(local_zone());
+    let t = ts.to_zoned_datetime(zone.clone());
     let age_s = now.timestamp().as_second() - t.timestamp().as_second();
     if t.date() == now.date() {
         t.strftime("%H:%M").to_string()
@@ -103,63 +110,156 @@ pub fn quote(text: &str, who: &str, date_ms: i64) -> String {
 
 /// The first words of a message's own text: what it quotes, and a signature, left out.
 pub fn snippet(text: &str, max: usize) -> String {
-    let mut words: Vec<&str> = Vec::new();
+    if max == 0 {
+        return String::new();
+    }
+    let mut out = String::with_capacity(max.min(text.len()));
+    let mut count = 0usize;
     for line in text.lines().map(str::trim) {
         if line == "--" || (line.starts_with("On ") && line.ends_with("wrote:")) {
             break;
         }
-        if !line.starts_with('>') {
-            words.extend(line.split_whitespace());
+        if line.starts_with('>') {
+            continue;
+        }
+        for word in line.split_whitespace() {
+            if count > 0 {
+                if count >= max {
+                    return out;
+                }
+                out.push(' ');
+                count += 1;
+            }
+            for ch in word.chars() {
+                if count >= max {
+                    return out;
+                }
+                out.push(ch);
+                count += 1;
+            }
         }
     }
-    words.join(" ").chars().take(max).collect()
+    out
+}
+
+/// Decodes the six basic HTML entities in one pass (with `&amp;` handled at the
+/// same position so `&amp;lt;` becomes `&lt;`, never `<`).
+fn decode_entities(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains('&') {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let mut out = String::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut last = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            let tail = &bytes[i..];
+            let decoded = if tail.starts_with(b"&nbsp;") {
+                Some((' ', 6))
+            } else if tail.starts_with(b"&lt;") {
+                Some(('<', 4))
+            } else if tail.starts_with(b"&gt;") {
+                Some(('>', 4))
+            } else if tail.starts_with(b"&quot;") {
+                Some(('"', 6))
+            } else if tail.starts_with(b"&#39;") {
+                Some(('\'', 5))
+            } else if tail.starts_with(b"&amp;") {
+                Some(('&', 5))
+            } else {
+                None
+            };
+            if let Some((ch, len)) = decoded {
+                out.push_str(&s[last..i]);
+                out.push(ch);
+                i += len;
+                last = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&s[last..]);
+    std::borrow::Cow::Owned(out)
 }
 
 /// Very small HTML → text for quoting HTML-only mails.
 pub fn html_to_text(html: &str) -> String {
-    let mut out = String::new();
-    let mut in_tag = false;
-    let mut tag = String::new();
+    let mut raw = String::with_capacity(html.len() / 2);
     let mut skip = false;
-    for ch in html.chars() {
-        if in_tag {
-            if ch == '>' {
-                in_tag = false;
-                let t = tag.trim().to_ascii_lowercase();
-                let name: String = t
-                    .trim_start_matches('/')
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric())
-                    .collect();
-                if matches!(name.as_str(), "style" | "script" | "head") {
-                    skip = !t.starts_with('/');
-                }
-                if matches!(
-                    name.as_str(),
-                    "br" | "p" | "div" | "tr" | "li" | "h1" | "h2" | "h3" | "table"
-                ) {
-                    out.push('\n');
-                }
-                tag.clear();
-            } else {
-                tag.push(ch);
+    let mut pos = 0usize;
+    let mut name_buf = [0u8; 8];
+    while pos < html.len() {
+        let Some(rel_lt) = html[pos..].find('<') else {
+            if !skip {
+                raw.push_str(&html[pos..]);
             }
-        } else if ch == '<' {
-            in_tag = true;
-        } else if !skip {
-            out.push(ch);
+            break;
+        };
+        if !skip && rel_lt > 0 {
+            raw.push_str(&html[pos..pos + rel_lt]);
         }
+        let tag_start = pos + rel_lt + 1;
+        let Some(rel_gt) = html[tag_start..].find('>') else {
+            // Unclosed `<` runs to end of input inside tag state.
+            break;
+        };
+        let tag = html[tag_start..tag_start + rel_gt].trim_start();
+        let closing = tag.starts_with('/');
+        let after_slash = tag.trim_start_matches('/');
+        let mut name_len = 0usize;
+        let mut overflow = false;
+        for &b in after_slash.as_bytes() {
+            if b.is_ascii_alphanumeric() {
+                if name_len < name_buf.len() {
+                    name_buf[name_len] = b.to_ascii_lowercase();
+                    name_len += 1;
+                } else {
+                    overflow = true;
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        if !overflow {
+            let name = &name_buf[..name_len];
+            if matches!(name, b"style" | b"script" | b"head") {
+                skip = !closing;
+            }
+            if matches!(
+                name,
+                b"br" | b"p" | b"div" | b"tr" | b"li" | b"h1" | b"h2" | b"h3" | b"table"
+            ) {
+                raw.push('\n');
+            }
+        }
+        pos = tag_start + rel_gt + 1;
     }
-    let out = out
-        .replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&amp;", "&");
-    let mut lines: Vec<&str> = out.lines().map(str::trim_end).collect();
-    lines.dedup_by(|a, b| a.trim().is_empty() && b.trim().is_empty());
-    lines.join("\n").trim().to_string()
+    let decoded = decode_entities(&raw);
+    let mut out = String::with_capacity(decoded.len());
+    let mut prev_blank = false;
+    let mut first = true;
+    for line in decoded.lines() {
+        let trimmed = line.trim_end();
+        let blank = trimmed.trim().is_empty();
+        if blank && prev_blank {
+            continue;
+        }
+        if !first {
+            out.push('\n');
+        }
+        first = false;
+        out.push_str(trimmed);
+        prev_blank = blank;
+    }
+    let final_trimmed = out.trim();
+    if final_trimmed.len() == out.len() {
+        out
+    } else {
+        final_trimmed.to_string()
+    }
 }
 
 pub fn human_size(bytes: i64) -> String {
@@ -244,6 +344,10 @@ mod tests {
         assert_eq!(
             html_to_text("<style>x{}</style><p>Hi &amp; bye &amp;lt;tag&amp;gt;</p><p>2</p>"),
             "Hi & bye &lt;tag&gt;\n\n2"
+        );
+        assert_eq!(
+            html_to_text("<HEAD><title>skip</title></HEAD><DIV>A&nbsp;B &am<b>p; &#39;q&#39;</DIV><unclosed"),
+            "A B & 'q'"
         );
     }
 

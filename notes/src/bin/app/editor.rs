@@ -3,7 +3,7 @@
 //! plain text. Notes has no Save button: what is typed is written once
 //! typing pauses (the window's autosave).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -169,12 +169,64 @@ impl Editor {
     }
 }
 
-/// Styles the text as it changes, shows the marks of the line the cursor is
-/// on while the editor has the keyboard, and follows the theme.
+/// Styles the text as it changes (re-highlighting only the lines touched by an
+/// edit, since Markdown styling is per-line), shows the marks of the line the
+/// cursor is on while the editor has the keyboard, and follows the theme.
 fn follow_cursor(view: &gtk::TextView, highlight: &Rc<Highlighter>) {
     let buffer = view.buffer();
-    let h = highlight.clone();
-    buffer.connect_changed(move |_| h.all());
+    let dirty: Rc<Cell<Option<(i32, i32)>>> = Rc::new(Cell::new(None));
+    let shifted_active: Rc<Cell<Option<i32>>> = Rc::new(Cell::new(None));
+    let mark_dirty = |dirty: &Cell<Option<(i32, i32)>>, from: i32, to: i32| {
+        let next = match dirty.get() {
+            Some((a, b)) => (a.min(from), b.max(to)),
+            None => (from, to),
+        };
+        dirty.set(Some(next));
+    };
+    let (d, sa, h) = (dirty.clone(), shifted_active.clone(), highlight.clone());
+    buffer.connect_insert_text(move |_, loc, text| {
+        let start = loc.line();
+        let breaks = text
+            .chars()
+            .filter(|&c| {
+                matches!(
+                    c,
+                    '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+                )
+            })
+            .count() as i32;
+        mark_dirty(&d, start, start.saturating_add(breaks));
+        if breaks > 0
+            && let Some(act) = h.active_line()
+            && act > start
+        {
+            sa.set(Some(act.saturating_add(breaks)));
+        }
+    });
+    let (d, sa, h) = (dirty.clone(), shifted_active.clone(), highlight.clone());
+    buffer.connect_delete_range(move |_, start, end| {
+        let (s, e) = (start.line(), end.line());
+        mark_dirty(&d, s, s);
+        if e > s
+            && let Some(act) = h.active_line()
+            && act > e
+        {
+            sa.set(Some(act - (e - s)));
+        }
+    });
+    let (h, d, sa) = (highlight.clone(), dirty, shifted_active);
+    buffer.connect_changed(move |_| match d.take() {
+        Some((from, to)) => {
+            h.lines(from, to);
+            if let Some(shifted) = sa.take() {
+                h.lines(shifted, shifted);
+            }
+        }
+        None => {
+            sa.set(None);
+            h.all();
+        }
+    });
     let cursor_line = |buffer: &gtk::TextBuffer| buffer.iter_at_offset(buffer.cursor_position()).line();
     let focus = gtk::EventControllerFocus::new();
     let (h, f) = (highlight.clone(), focus.downgrade());

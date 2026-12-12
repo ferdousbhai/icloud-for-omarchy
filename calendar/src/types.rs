@@ -145,6 +145,55 @@ impl Event {
     /// Whether each of `words` is somewhere in the title, the location or the notes, whatever the case of either.
     /// No words match every event.
     pub fn has_words<S: AsRef<str>>(&self, words: &[S]) -> bool {
+        if words.is_empty() {
+            return true;
+        }
+        // Fast path: when all event fields fit in a stack buffer and are ASCII,
+        // lowercase once on the stack (zero heap alloc) and use std's SIMD `str::contains`.
+        let loc = self.location.as_deref().unwrap_or("");
+        let notes = self.notes.as_deref().unwrap_or("");
+        let total = self.title.len() + loc.len() + notes.len() + 2;
+        if total <= 512
+            && self.title.is_ascii()
+            && loc.is_ascii()
+            && notes.is_ascii()
+            && words.iter().all(|w| w.as_ref().is_ascii())
+        {
+            let mut buf = [0u8; 512];
+            let mut n = 0usize;
+            for (i, part) in [
+                Some(self.title.as_str()),
+                self.location.as_deref(),
+                self.notes.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .enumerate()
+            {
+                if i > 0 {
+                    buf[n] = b'\n';
+                    n += 1;
+                }
+                let bytes = part.as_bytes();
+                buf[n..n + bytes.len()].copy_from_slice(bytes);
+                n += bytes.len();
+            }
+            buf[..n].make_ascii_lowercase();
+            let hay = std::str::from_utf8(&buf[..n]).expect("ascii");
+            let mut wbuf = [0u8; 64];
+            return words.iter().all(|word| {
+                let w = word.as_ref();
+                if w.len() <= wbuf.len() {
+                    let wb = w.as_bytes();
+                    let slot = &mut wbuf[..wb.len()];
+                    slot.copy_from_slice(wb);
+                    slot.make_ascii_lowercase();
+                    hay.contains(std::str::from_utf8(slot).expect("ascii"))
+                } else {
+                    hay.contains(&w.to_ascii_lowercase())
+                }
+            });
+        }
         let text = [Some(&self.title), self.location.as_ref(), self.notes.as_ref()]
             .into_iter()
             .flatten()

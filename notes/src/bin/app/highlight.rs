@@ -5,7 +5,7 @@
 //! links as they read. Their marks (`#`, `**`, a link's target) show, muted,
 //! only on the line the cursor is on, and are hidden elsewhere.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use gtk::{pango, prelude::*};
 
@@ -14,17 +14,57 @@ use gtk::{pango, prelude::*};
 /// line shape only.
 const INLINE_LIMIT: usize = 8 * 1024;
 
-pub struct Highlighter {
-    buffer: gtk::TextBuffer,
-    /// The line whose marks show; None while the editor has no focus.
-    active: Cell<Option<i32>>,
+#[derive(Clone, Copy)]
+enum TagId {
+    H1 = 0,
+    H2 = 1,
+    H3 = 2,
+    Mark = 3,
+    Hidden = 4,
+    Muted = 5,
+    Quote = 6,
+    Accent = 7,
+    Done = 8,
+    Bold = 9,
+    Italic = 10,
+    Strike = 11,
+    Code = 12,
+    Link = 13,
+    Rule = 14,
 }
 
-/// Every tag this sets, so a line is cleared of them before it is styled again.
-const TAGS: [&str; 15] = [
-    "h1", "h2", "h3", "mark", "hidden", "muted", "quote", "accent", "done", "bold", "italic", "strike", "code", "link",
-    "rule",
-];
+impl TagId {
+    fn from_name(name: &str) -> Option<TagId> {
+        match name {
+            "h1" => Some(Self::H1),
+            "h2" => Some(Self::H2),
+            "h3" => Some(Self::H3),
+            "mark" => Some(Self::Mark),
+            "hidden" => Some(Self::Hidden),
+            "muted" => Some(Self::Muted),
+            "quote" => Some(Self::Quote),
+            "accent" => Some(Self::Accent),
+            "done" => Some(Self::Done),
+            "bold" => Some(Self::Bold),
+            "italic" => Some(Self::Italic),
+            "strike" => Some(Self::Strike),
+            "code" => Some(Self::Code),
+            "link" => Some(Self::Link),
+            "rule" => Some(Self::Rule),
+            _ => None,
+        }
+    }
+}
+
+pub struct Highlighter {
+    buffer: gtk::TextBuffer,
+    /// Cached `TextTag` handles matching `TagId` order, avoiding string lookups per line.
+    tags: [gtk::TextTag; 15],
+    /// The line whose marks show; None while the editor has no focus.
+    active: Cell<Option<i32>>,
+    /// Reusable scratch buffers for single-line restyling.
+    scratch: RefCell<(Vec<char>, Vec<Span>)>,
+}
 
 impl Highlighter {
     pub fn new(buffer: &gtk::TextBuffer) -> Highlighter {
@@ -34,24 +74,39 @@ impl Highlighter {
             table.add(&tag);
             tag
         };
-        for (name, scale) in [("h1", 1.6), ("h2", 1.25), ("h3", 1.08)] {
-            add(name).set_properties(&[("weight", &700), ("scale", &scale)]);
-        }
-        add("mark");
-        add("hidden").set_invisible(true);
-        add("muted");
-        add("rule");
-        add("quote").set_style(pango::Style::Italic);
-        add("accent");
-        add("done").set_strikethrough(true);
-        add("bold").set_weight(700);
-        add("italic").set_style(pango::Style::Italic);
-        add("strike").set_strikethrough(true);
-        add("code").set_family(Some("monospace"));
-        add("link").set_underline(pango::Underline::Single);
+        let h1 = add("h1");
+        h1.set_properties(&[("weight", &700), ("scale", &1.6f64)]);
+        let h2 = add("h2");
+        h2.set_properties(&[("weight", &700), ("scale", &1.25f64)]);
+        let h3 = add("h3");
+        h3.set_properties(&[("weight", &700), ("scale", &1.08f64)]);
+        let mark = add("mark");
+        let hidden = add("hidden");
+        hidden.set_invisible(true);
+        let muted = add("muted");
+        let quote = add("quote");
+        quote.set_style(pango::Style::Italic);
+        let accent = add("accent");
+        let done = add("done");
+        done.set_strikethrough(true);
+        let bold = add("bold");
+        bold.set_weight(700);
+        let italic = add("italic");
+        italic.set_style(pango::Style::Italic);
+        let strike = add("strike");
+        strike.set_strikethrough(true);
+        let code = add("code");
+        code.set_family(Some("monospace"));
+        let link = add("link");
+        link.set_underline(pango::Underline::Single);
+        let rule = add("rule");
         let this = Highlighter {
             buffer: buffer.clone(),
+            tags: [
+                h1, h2, h3, mark, hidden, muted, quote, accent, done, bold, italic, strike, code, link, rule,
+            ],
             active: Cell::new(None),
+            scratch: RefCell::new((Vec::new(), Vec::new())),
         };
         if let Some(theme) = omui::Theme::get() {
             this.set_colours(&theme.tokens());
@@ -61,25 +116,24 @@ impl Highlighter {
 
     /// The theme's colours on the tags.
     pub fn set_colours(&self, t: &omui::Tokens) {
-        let table = self.buffer.tag_table();
         let muted = omui::blend(&t.dim_text, &t.background, 0.25);
         let code = omui::blend(&t.text, &t.background, 0.9);
-        for (name, colour) in [
-            ("mark", muted.as_str()),
-            ("muted", &muted),
-            ("rule", &muted),
-            ("done", &muted),
-            ("quote", &t.dim_text),
-            ("accent", &t.accent),
-            ("link", &t.accent),
+        for (id, colour) in [
+            (TagId::Mark, muted.as_str()),
+            (TagId::Muted, &muted),
+            (TagId::Rule, &muted),
+            (TagId::Done, &muted),
+            (TagId::Quote, &t.dim_text),
+            (TagId::Accent, &t.accent),
+            (TagId::Link, &t.accent),
         ] {
-            if let Some(tag) = table.lookup(name) {
-                tag.set_foreground(Some(colour));
-            }
+            self.tags[id as usize].set_foreground(Some(colour));
         }
-        if let Some(tag) = table.lookup("code") {
-            tag.set_background(Some(&code));
-        }
+        self.tags[TagId::Code as usize].set_background(Some(&code));
+    }
+
+    pub fn active_line(&self) -> Option<i32> {
+        self.active.get()
     }
 
     /// Moves the line whose marks show (None: no line's), restyling the two.
@@ -89,6 +143,19 @@ impl Highlighter {
             for line in [was, line].into_iter().flatten() {
                 self.line(line);
             }
+        }
+    }
+
+    /// Styles lines `from..=to` (clamped to the buffer's line count).
+    pub fn lines(&self, from: i32, to: i32) {
+        let last = self.buffer.line_count() - 1;
+        if last < 0 {
+            return;
+        }
+        let from = from.clamp(0, last);
+        let to = to.clamp(from, last);
+        for line in from..=to {
+            self.line(line);
         }
     }
 
@@ -107,24 +174,37 @@ impl Highlighter {
         if !end.ends_line() {
             end.forward_to_line_end();
         }
-        for tag in TAGS {
-            self.buffer.remove_tag_by_name(tag, &start, &end);
+        for tag in &self.tags {
+            self.buffer.remove_tag(tag, &start, &end);
         }
-        let text: Vec<char> = self.buffer.text(&start, &end, true).chars().collect();
-        let offset = start.offset();
-        let tag = |name: &str, from: usize, to: usize| {
+        let mut scratch = self.scratch.borrow_mut();
+        let (text, out) = &mut *scratch;
+        text.clear();
+        text.extend(self.buffer.text(&start, &end, true).chars());
+        out.clear();
+        spans_into(text, out);
+        let apply = |id: TagId, from: usize, to: usize| {
             if to > from {
-                let a = self.buffer.iter_at_offset(offset + from as i32);
-                let b = self.buffer.iter_at_offset(offset + to as i32);
-                self.buffer.apply_tag_by_name(name, &a, &b);
+                let mut a = start;
+                a.set_line_offset(from as i32);
+                let mut b = start;
+                b.set_line_offset(to as i32);
+                self.buffer.apply_tag(&self.tags[id as usize], &a, &b);
             }
         };
-        let active = self.active.get() == Some(line);
-        let mark = |from: usize, to: usize| tag(if active { "mark" } else { "hidden" }, from, to);
-        for span in spans(&text) {
-            match span {
-                Span::Mark(a, b) => mark(a, b),
-                Span::Style(name, a, b) => tag(name, a, b),
+        let mark_id = if self.active.get() == Some(line) {
+            TagId::Mark
+        } else {
+            TagId::Hidden
+        };
+        for span in out.iter() {
+            match *span {
+                Span::Mark(a, b) => apply(mark_id, a, b),
+                Span::Style(name, a, b) => {
+                    if let Some(id) = TagId::from_name(name) {
+                        apply(id, a, b);
+                    }
+                }
             }
         }
     }
@@ -139,8 +219,14 @@ enum Span {
 }
 
 /// The spans of one line (character offsets).
+#[cfg_attr(not(test), allow(dead_code))]
 fn spans(text: &[char]) -> Vec<Span> {
     let mut out = Vec::new();
+    spans_into(text, &mut out);
+    out
+}
+
+fn spans_into(text: &[char], out: &mut Vec<Span>) {
     let n = text.len();
     let indent = text.iter().take_while(|c| c.is_whitespace()).count();
     // Line shapes first, so inline emphasis inside them still shows.
@@ -176,34 +262,47 @@ fn spans(text: &[char]) -> Vec<Span> {
         }
     }
     if n > INLINE_LIMIT {
-        return out;
+        return;
     }
-    for (open, inner, close) in paired(text, &['*', '*']).into_iter().chain(paired(text, &['_', '_'])) {
-        out.push(Span::Style("bold", inner.0, inner.1));
-        out.push(Span::Mark(open.0, open.1));
-        out.push(Span::Mark(close.0, close.1));
+    // Single pass to see which inline markers exist on this line; plain prose
+    // lines skip all six inline scans with zero allocations.
+    const HAS_STAR: u8 = 1 << 0;
+    const HAS_UNDER: u8 = 1 << 1;
+    const HAS_TILDE: u8 = 1 << 2;
+    const HAS_TICK: u8 = 1 << 3;
+    const HAS_BRACKET: u8 = 1 << 4;
+    let mut mask = 0u8;
+    for &c in text {
+        match c {
+            '*' => mask |= HAS_STAR,
+            '_' => mask |= HAS_UNDER,
+            '~' => mask |= HAS_TILDE,
+            '`' => mask |= HAS_TICK,
+            '[' => mask |= HAS_BRACKET,
+            _ => {}
+        }
     }
-    for (open, inner, close) in italics(text) {
-        out.push(Span::Style("italic", inner.0, inner.1));
-        out.push(Span::Mark(open.0, open.1));
-        out.push(Span::Mark(close.0, close.1));
+    if mask == 0 {
+        return;
     }
-    for (open, inner, close) in paired(text, &['~', '~']) {
-        out.push(Span::Style("strike", inner.0, inner.1));
-        out.push(Span::Mark(open.0, open.1));
-        out.push(Span::Mark(close.0, close.1));
+    if mask & HAS_STAR != 0 {
+        push_paired(text, &['*', '*'], "bold", out);
     }
-    for (open, _, close) in code(text) {
-        out.push(Span::Style("code", open.0, close.1));
-        out.push(Span::Mark(open.0, open.1));
-        out.push(Span::Mark(close.0, close.1));
+    if mask & HAS_UNDER != 0 {
+        push_paired(text, &['_', '_'], "bold", out);
     }
-    for (open, inner, close) in links(text) {
-        out.push(Span::Mark(open.0, open.1));
-        out.push(Span::Style("link", inner.0, inner.1));
-        out.push(Span::Mark(close.0, close.1));
+    if mask & (HAS_STAR | HAS_UNDER) != 0 {
+        push_italics(text, out);
     }
-    out
+    if mask & HAS_TILDE != 0 {
+        push_paired(text, &['~', '~'], "strike", out);
+    }
+    if mask & HAS_TICK != 0 {
+        push_code(text, out);
+    }
+    if mask & HAS_BRACKET != 0 {
+        push_links(text, out);
+    }
 }
 
 /// One line as Pango markup, for a page (export-pdf): styled as in the
@@ -211,117 +310,150 @@ fn spans(text: &[char]) -> Vec<Span> {
 /// inks, not the theme's: a page is printed on white paper, whatever the
 /// desktop looks like.
 pub fn markup(line: &str) -> String {
-    let text: Vec<char> = line.chars().collect();
+    const BIT_HIDDEN: u16 = 1 << 0;
+    const BIT_H1: u16 = 1 << 1;
+    const BIT_H2: u16 = 1 << 2;
+    const BIT_H3: u16 = 1 << 3;
+    const BIT_RULE: u16 = 1 << 4;
+    const BIT_QUOTE: u16 = 1 << 5;
+    const BIT_DONE: u16 = 1 << 6;
+    const BIT_MUTED: u16 = 1 << 7;
+    const BIT_BOLD: u16 = 1 << 8;
+    const BIT_ITALIC: u16 = 1 << 9;
+    const BIT_STRIKE: u16 = 1 << 10;
+    const BIT_CODE: u16 = 1 << 11;
+    const BIT_LINK: u16 = 1 << 12;
+    const BIT_ACCENT: u16 = 1 << 13;
+
+    let mut text = Vec::with_capacity(line.len());
+    let mut offsets = Vec::with_capacity(line.len() + 1);
+    for (byte_idx, c) in line.char_indices() {
+        text.push(c);
+        offsets.push(byte_idx);
+    }
+    offsets.push(line.len());
     let n = text.len();
-    let mut styles: Vec<Vec<&str>> = vec![Vec::new(); n];
-    let mut hidden = vec![false; n];
-    for span in spans(&text) {
+    let mut line_spans = Vec::new();
+    spans_into(&text, &mut line_spans);
+    if line_spans.is_empty() {
+        return gtk::glib::markup_escape_text(line).into();
+    }
+    let mut bits = vec![0u16; n];
+    for span in line_spans {
         match span {
-            Span::Mark(a, b) => hidden[a.min(n)..b.min(n)].iter_mut().for_each(|h| *h = true),
+            Span::Mark(a, b) => {
+                for slot in &mut bits[a.min(n)..b.min(n)] {
+                    *slot |= BIT_HIDDEN;
+                }
+            }
             Span::Style(name, a, b) => {
-                for style in &mut styles[a.min(n)..b.min(n)] {
-                    style.push(name);
+                let bit = match name {
+                    "h1" => BIT_H1,
+                    "h2" => BIT_H2,
+                    "h3" => BIT_H3,
+                    "rule" => BIT_RULE,
+                    "quote" => BIT_QUOTE,
+                    "done" => BIT_DONE,
+                    "muted" => BIT_MUTED,
+                    "bold" => BIT_BOLD,
+                    "italic" => BIT_ITALIC,
+                    "strike" => BIT_STRIKE,
+                    "code" => BIT_CODE,
+                    "link" => BIT_LINK,
+                    "accent" => BIT_ACCENT,
+                    _ => 0,
+                };
+                if bit != 0 {
+                    for slot in &mut bits[a.min(n)..b.min(n)] {
+                        *slot |= bit;
+                    }
                 }
             }
         }
     }
-    let mut out = String::new();
+    let mut out = String::with_capacity(line.len() + 32);
     let mut i = 0;
     while i < n {
-        if hidden[i] {
+        let m = bits[i];
+        if m & BIT_HIDDEN != 0 {
             i += 1;
             continue;
         }
         let mut j = i + 1;
-        while j < n && !hidden[j] && styles[j] == styles[i] {
+        while j < n && bits[j] == m {
             j += 1;
         }
-        let run: String = text[i..j].iter().collect();
-        let run = gtk::glib::markup_escape_text(&run);
-        // Deduplicate Pango span attributes (GMarkupParser rejects duplicate attribute names like weight="bold" twice).
-        let (mut size, mut weight, mut style_attr, mut fg, mut bg, mut strike, mut family, mut underline) =
-            (None, false, false, None, None, false, false, false);
-        for style in &styles[i] {
-            match *style {
-                "h1" => {
-                    size = Some("160%");
-                    weight = true;
-                }
-                "h2" => {
-                    size = Some("125%");
-                    weight = true;
-                }
-                "h3" => {
-                    size = Some("108%");
-                    weight = true;
-                }
-                "bold" => weight = true,
-                "italic" => style_attr = true,
-                "quote" => {
-                    style_attr = true;
-                    fg = Some("#555555");
-                }
-                "strike" => strike = true,
-                "done" => {
-                    strike = true;
-                    fg = Some("#777777");
-                }
-                "rule" | "muted" => fg = Some("#777777"),
-                "code" => {
-                    family = true;
-                    bg = Some("#eeeeee");
-                }
-                "link" => {
-                    underline = true;
-                    fg = Some("#1a5fb4");
-                }
-                _ => {}
-            }
-        }
-        let mut attributes = String::new();
-        if let Some(s) = size {
-            attributes.push_str(&format!(r#" size="{s}""#));
-        }
-        if weight {
-            attributes.push_str(r#" weight="bold""#);
-        }
-        if style_attr {
-            attributes.push_str(r#" style="italic""#);
-        }
-        if strike {
-            attributes.push_str(r#" strikethrough="true""#);
-        }
-        if family {
-            attributes.push_str(r#" font_family="monospace""#);
-        }
-        if underline {
-            attributes.push_str(r#" underline="single""#);
-        }
-        if let Some(c) = fg {
-            attributes.push_str(&format!(r#" foreground="{c}""#));
-        }
-        if let Some(c) = bg {
-            attributes.push_str(&format!(r#" background="{c}""#));
-        }
-        if attributes.is_empty() {
+        let run = gtk::glib::markup_escape_text(&line[offsets[i]..offsets[j]]);
+        if m & !BIT_ACCENT == 0 {
             out.push_str(&run);
         } else {
-            out.push_str(&format!("<span{attributes}>{run}</span>"));
+            out.push_str("<span");
+            if m & BIT_H1 != 0 {
+                out.push_str(r#" size="160%""#);
+            } else if m & BIT_H2 != 0 {
+                out.push_str(r#" size="125%""#);
+            } else if m & BIT_H3 != 0 {
+                out.push_str(r#" size="108%""#);
+            }
+            if m & (BIT_H1 | BIT_H2 | BIT_H3 | BIT_BOLD) != 0 {
+                out.push_str(r#" weight="bold""#);
+            }
+            if m & (BIT_QUOTE | BIT_ITALIC) != 0 {
+                out.push_str(r#" style="italic""#);
+            }
+            if m & (BIT_DONE | BIT_STRIKE) != 0 {
+                out.push_str(r#" strikethrough="true""#);
+            }
+            if m & BIT_CODE != 0 {
+                out.push_str(r#" font_family="monospace""#);
+            }
+            if m & BIT_LINK != 0 {
+                out.push_str(r#" underline="single""#);
+            }
+            if m & BIT_LINK != 0 {
+                out.push_str(r##" foreground="#1a5fb4""##);
+            } else if m & (BIT_RULE | BIT_DONE | BIT_MUTED) != 0 {
+                out.push_str(r##" foreground="#777777""##);
+            } else if m & BIT_QUOTE != 0 {
+                out.push_str(r##" foreground="#555555""##);
+            }
+            if m & BIT_CODE != 0 {
+                out.push_str(r##" background="#eeeeee""##);
+            }
+            out.push('>');
+            out.push_str(&run);
+            out.push_str("</span>");
         }
         i = j;
     }
     out
 }
 
-type Range = (usize, usize);
-
 /// `---`, `***` or `___`, spaces allowed between.
 fn is_rule(text: &[char]) -> bool {
-    let marks: Vec<char> = text.iter().copied().filter(|c| !c.is_whitespace()).collect();
-    marks.len() >= 3
-        && matches!(marks[0], '-' | '*' | '_')
-        && text.iter().all(|c| c.is_whitespace() || matches!(c, '-' | '*' | '_'))
-        && marks[..3].iter().all(|c| *c == marks[0])
+    let mut first = None;
+    let mut count = 0usize;
+    for &c in text {
+        if c.is_whitespace() {
+            continue;
+        }
+        if !matches!(c, '-' | '*' | '_') {
+            return false;
+        }
+        match first {
+            None => {
+                first = Some(c);
+                count = 1;
+            }
+            Some(f) => {
+                if count < 3 && c != f {
+                    return false;
+                }
+                count += 1;
+            }
+        }
+    }
+    count >= 3
 }
 
 /// Where a list marker (`-`, `*`, `+`, `1.`, `1)`) ends, when the line starts
@@ -341,23 +473,23 @@ fn list_marker(text: &[char], indent: usize) -> Option<usize> {
 }
 
 /// `<d>text<d>` for a two-character delimiter `d`, its text not starting or
-/// ending with a space: the opening mark, the text, the closing mark.
-fn paired(text: &[char], d: &[char; 2]) -> Vec<(Range, Range, Range)> {
-    let mut out = Vec::new();
+/// ending with a space.
+fn push_paired(text: &[char], d: &[char; 2], style: &'static str, out: &mut Vec<Span>) {
     let at = |i: usize| text.get(i..i + 2) == Some(&d[..]);
     let mut i = 0;
     while i + 2 < text.len() {
         if at(i) && !text[i + 2].is_whitespace() {
             let found = (i + 3..text.len().saturating_sub(1)).find(|&k| at(k) && !text[k - 1].is_whitespace());
             if let Some(k) = found {
-                out.push(((i, i + 2), (i + 2, k), (k, k + 2)));
+                out.push(Span::Style(style, i + 2, k));
+                out.push(Span::Mark(i, i + 2));
+                out.push(Span::Mark(k, k + 2));
                 i = k + 2;
                 continue;
             }
         }
         i += 1;
     }
-    out
 }
 
 fn is_word(c: char) -> bool {
@@ -366,8 +498,7 @@ fn is_word(c: char) -> bool {
 
 /// `*text*` or `_text_`: not part of a word or of `**`, its text with no
 /// `*` or `_` in it and no space at either end.
-fn italics(text: &[char]) -> Vec<(Range, Range, Range)> {
-    let mut out = Vec::new();
+fn push_italics(text: &[char], out: &mut Vec<Span>) {
     let mut i = 0;
     while i + 2 < text.len() {
         let c = text[i];
@@ -387,19 +518,19 @@ fn italics(text: &[char]) -> Vec<(Range, Range, Range)> {
                 k += 1;
             }
             if let Some(k) = found {
-                out.push(((i, i + 1), (i + 1, k), (k, k + 1)));
+                out.push(Span::Style("italic", i + 1, k));
+                out.push(Span::Mark(i, i + 1));
+                out.push(Span::Mark(k, k + 1));
                 i = k + 1;
                 continue;
             }
         }
         i += 1;
     }
-    out
 }
 
 /// `` `code` ``.
-fn code(text: &[char]) -> Vec<(Range, Range, Range)> {
-    let mut out = Vec::new();
+fn push_code(text: &[char], out: &mut Vec<Span>) {
     let mut i = 0;
     while i < text.len() {
         if text[i] == '`'
@@ -407,19 +538,19 @@ fn code(text: &[char]) -> Vec<(Range, Range, Range)> {
             && len > 0
         {
             let k = i + 1 + len;
-            out.push(((i, i + 1), (i + 1, k), (k, k + 1)));
+            out.push(Span::Style("code", i, k + 1));
+            out.push(Span::Mark(i, i + 1));
+            out.push(Span::Mark(k, k + 1));
             i = k + 1;
             continue;
         }
         i += 1;
     }
-    out
 }
 
 /// `[text](target)` and `![text](target)`: the marks before the text, the
 /// text, and `](target)`.
-fn links(text: &[char]) -> Vec<(Range, Range, Range)> {
-    let mut out = Vec::new();
+fn push_links(text: &[char], out: &mut Vec<Span>) {
     let mut i = 0;
     while i < text.len() {
         let open = if text[i] == '!' && text.get(i + 1) == Some(&'[') {
@@ -435,14 +566,15 @@ fn links(text: &[char]) -> Vec<(Range, Range, Range)> {
                 && let Some(target) = text[close + 2..].iter().position(|c| *c == ')')
             {
                 let end = close + 2 + target + 1;
-                out.push(((i, i + open), (i + open, close), (close, end)));
+                out.push(Span::Mark(i, i + open));
+                out.push(Span::Style("link", i + open, close));
+                out.push(Span::Mark(close, end));
                 i = end;
                 continue;
             }
         }
         i += 1;
     }
-    out
 }
 
 #[cfg(test)]
@@ -509,5 +641,14 @@ mod tests {
     fn rules_and_quotes_are_whole_lines() {
         assert_eq!(of("- - -"), [Span::Style("rule", 0, 5)]);
         assert_eq!(of("> bags"), [Span::Style("quote", 0, 6), Span::Style("accent", 0, 1)]);
+    }
+
+    #[test]
+    fn rules_reject_short_or_mixed_prefixes_and_accept_spaced_marks() {
+        assert_eq!(of("---"), [Span::Style("rule", 0, 3)]);
+        assert_eq!(of(" * * * "), [Span::Style("rule", 0, 7)]);
+        assert_eq!(of("__"), []);
+        assert_eq!(of("-*-"), []);
+        assert_eq!(of("---x"), []);
     }
 }

@@ -28,6 +28,9 @@ pub fn left_utf16(s: &str, n: usize) -> String {
 /// case folding, from the standard library's mappings: through upper case,
 /// so that "ſ" meets "s" and "ς" meets "σ").
 fn fold(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
     // The dotless i has an upper case but folds only in Turkic languages.
     if c == 'ı' {
         return c;
@@ -53,8 +56,46 @@ pub fn eq_ignoring_case(a: &str, b: &str) -> bool {
 }
 
 /// Whether `haystack` (already [`folded`]) holds `needle` (also folded).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn folded_contains(haystack: &[char], needle: &[char]) -> bool {
     needle.is_empty() || haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// Streaming, allocation-free [`folded_contains`] directly over raw `haystack`
+/// and a pre-[`folded`] `needle`.
+pub fn contains_folded(haystack: &str, needle: &[char]) -> bool {
+    let Some((&first, rest)) = needle.split_first() else {
+        return true;
+    };
+    if haystack.is_ascii() {
+        if !needle.iter().all(|c| c.is_ascii()) {
+            return false;
+        }
+        let h = haystack.as_bytes();
+        let n_len = needle.len();
+        if h.len() < n_len {
+            return false;
+        }
+        let first_b = first as u8;
+        let last = h.len() - n_len;
+        let mask = if first_b.is_ascii_lowercase() { 0x20 } else { 0 };
+        return (0..=last).any(|i| {
+            (h[i] | mask) == first_b
+                && rest
+                    .iter()
+                    .enumerate()
+                    .all(|(j, &want)| h[i + 1 + j].to_ascii_lowercase() == want as u8)
+        });
+    }
+    for (idx, c) in haystack.char_indices() {
+        if fold(c) == first {
+            let mut tail = haystack[idx + c.len_utf8()..].chars();
+            if rest.iter().all(|&want| tail.next().is_some_and(|hc| fold(hc) == want)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// A decimal digit, in any script of the Basic Multilingual Plane (Unicode `Nd`).
@@ -152,6 +193,26 @@ mod tests {
         assert!(eq_ignoring_case("İ", "İ"));
         assert!(folded_contains(&folded("Hello Wörld"), &folded("WÖR")));
         assert!(!folded_contains(&folded("Hello"), &folded("xyz")));
+        for (hay, needle) in [
+            ("Hello World", "world"),
+            ("Hello World", "WORLD"),
+            ("Hello World", ""),
+            ("Hi", "longer"),
+            ("Hello Wörld", "WÖR"),
+            ("Straße", "STRAßE"),
+            ("Straße", "STRASSE"),
+            ("long ſ text", "S TEXT"),
+            ("ὈΔΥΣΣΕΎΣ", "δυσσεύς"),
+            ("ı", "I"),
+            ("123-ABC", "3-ab"),
+        ] {
+            let fneedle = folded(needle);
+            assert_eq!(
+                contains_folded(hay, &fneedle),
+                folded_contains(&folded(hay), &fneedle),
+                "hay={hay:?} needle={needle:?}"
+            );
+        }
     }
 
     #[test]

@@ -387,40 +387,44 @@ pub struct Hit {
 /// Fills the note list: the current folder's notes, newest first, or the
 /// search's results.
 pub fn fill_notes(list: &gtk::ListBox, b: &Backend, hits: Option<&[Hit]>, extra: &dyn Fn(&str) -> Vec<Badge>) {
+    use std::fmt::Write as _;
     let folder = b.current_folder();
-    let shown = match hits {
-        None => b
-            .notes()
-            .iter()
-            .map(|file| {
-                format!(
-                    "{file}{:?}{:?}{:?}",
-                    b.note_details(file),
-                    b.note_flags(file),
-                    extra(file)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Some(hits) => format!("{hits:?}"),
-    };
-    refill(list, format!("{folder}\n{shown}"), || match hits {
+    let mut shown = String::new();
+    let _ = writeln!(shown, "{folder}");
+    match hits {
         None => {
             for file in b.notes() {
-                let details = b.note_details(file);
-                let title = if details.title.is_empty() {
-                    note_label(file)
-                } else {
-                    &details.title
-                };
-                let date = if details.modified_ms > 0 {
-                    short_date(details.modified_ms)
+                let _ = writeln!(
+                    shown,
+                    "{file}{:?}{:?}{:?}",
+                    b.note_details_ref(file),
+                    b.note_flags(file),
+                    extra(file)
+                );
+            }
+        }
+        Some(hits) => {
+            let _ = write!(shown, "{hits:?}");
+        }
+    }
+    refill(list, shown, || match hits {
+        None => {
+            for file in b.notes() {
+                let details = b.note_details_ref(file);
+                let title = details
+                    .map(|d| d.title.as_str())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| note_label(file));
+                let modified_ms = details.map_or(0, |d| d.modified_ms);
+                let date = if modified_ms > 0 {
+                    short_date(modified_ms)
                 } else {
                     String::new()
                 };
+                let snippet = details.map_or("", |d| d.snippet.as_str());
                 let mut pills = badges(b.note_flags(file));
                 pills.extend(extra(file));
-                let row = note_row(title, &date, &details.snippet, &pills);
+                let row = note_row(title, &date, snippet, &pills);
                 let item = Item::Note {
                     folder: folder.to_string(),
                     file: file.clone(),

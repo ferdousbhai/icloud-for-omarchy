@@ -22,6 +22,8 @@
 //!   only by case, two items of one name in iCloud) is `unknown`: nothing
 //!   at or below it is touched, since "not seen" must never read as "gone".
 
+use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::local::Entry;
@@ -271,11 +273,15 @@ pub struct Context {
 }
 
 pub fn plan(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, context: &Context) -> Plan {
-    let moves = plan_moves(base, remote, local, context);
+    let mut tracked: HashMap<&str, &Row> = HashMap::with_capacity(base.len());
+    for r in base {
+        tracked.insert(r.path.as_str(), r);
+    }
+    let moves = plan_moves(base, &tracked, remote, local, context);
     if !moves.plan.ops.is_empty() {
         return moves.plan;
     }
-    let mut plan = plan_content(base, remote, local, context, &moves.held);
+    let mut plan = plan_content(base, &tracked, remote, local, context, &moves.held);
     plan.again |= moves.waiting;
     plan
 }
@@ -294,18 +300,23 @@ struct Moves {
 
 /// Moves and renames only. A row whose folder is itself moving waits for the
 /// next round, when its folder's move has carried it along.
-fn plan_moves(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, context: &Context) -> Moves {
+fn plan_moves(
+    base: &[Row],
+    tracked: &HashMap<&str, &Row>,
+    remote: &Snapshot,
+    local: &BTreeMap<String, Entry>,
+    context: &Context,
+) -> Moves {
     let unknown = &context.unknown;
     let unseen = |path: &str| unknown.iter().any(|u| is_under(path, u));
-    let tracked_ids: HashMap<&str, &str> = base.iter().map(|r| (r.path.as_str(), r.node.id.as_str())).collect();
-    let tracked: HashSet<&str> = tracked_ids.keys().copied().collect();
+    let tracked_id = |path: &str| tracked.get(path).map(|r| r.node.id.as_str());
+    let inodes_cell: OnceCell<HashSet<u64>> = OnceCell::new();
+    let inodes = || inodes_cell.get_or_init(|| base.iter().map(|r| r.local.ino).collect());
     // Local entries by inode that are not what is in step at their path:
     // where a tracked one may have gone (onto another's place, too).
-    let ino_at: HashMap<&str, u64> = base.iter().map(|r| (r.path.as_str(), r.local.ino)).collect();
-    let inodes: HashSet<u64> = ino_at.values().copied().collect();
     let mut by_ino: HashMap<u64, Vec<&str>> = HashMap::new();
     for (path, entry) in local {
-        if ino_at.get(path.as_str()) != Some(&entry.ino) {
+        if tracked.get(path.as_str()).map(|r| r.local.ino) != Some(entry.ino) {
             by_ino.entry(entry.ino).or_default().push(path);
         }
     }
@@ -336,11 +347,11 @@ fn plan_moves(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, 
                 dests_there.insert(rpath);
                 left_there.insert(&row.path);
                 // And here, from where it was moved to, to follow iCloud.
-                if here(row).is_none() {
+                if !by_ino.is_empty() && here(row).is_none() {
                     left_here.extend(moved_here(row));
                 }
             }
-            Some(_) if here(row).is_none() => {
+            Some(_) if !by_ino.is_empty() && here(row).is_none() => {
                 if let Some(to) = moved_here(row) {
                     dests_here.insert(to);
                     left_here.insert(&row.path);
@@ -373,9 +384,13 @@ fn plan_moves(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, 
     let mut stuck: Vec<&Row> = Vec::new();
     let mut made: HashSet<String> = HashSet::new();
     let mut made_here: HashSet<String> = HashSet::new();
-    let by_case = case_index(local.keys().filter(|p| !tracked.contains(p.as_str())));
-    let there_by_case = case_index(remote.by_path.keys());
-    let all_by_case = case_index(local.keys());
+    let by_case_cell: OnceCell<HashMap<(&str, String), &str>> = OnceCell::new();
+    let by_case =
+        || by_case_cell.get_or_init(|| case_index(local.keys().filter(|p| !tracked.contains_key(p.as_str()))));
+    let there_by_case_cell: OnceCell<HashMap<(&str, String), &str>> = OnceCell::new();
+    let there_by_case = || there_by_case_cell.get_or_init(|| case_index(remote.by_path.keys()));
+    let all_by_case_cell: OnceCell<HashMap<(&str, String), &str>> = OnceCell::new();
+    let all_by_case = || all_by_case_cell.get_or_init(|| case_index(local.keys()));
     let mut held: Vec<String> = Vec::new();
     let mut waiting = false;
     let mut deletions = 0;
@@ -398,6 +413,9 @@ fn plan_moves(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, 
         let Some(rpath) = rpath else {
             continue;
         };
+        if rpath == &row.path && by_ino.is_empty() {
+            continue;
+        }
         // A move made here that an earlier run did not finish in iCloud
         // (a move there is the folder, then the name, or the other way
         // round: under its old name or in its old folder it is half way, at
@@ -475,18 +493,18 @@ fn plan_moves(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, 
             let mut dir = parent_of(rpath);
             while !dir.is_empty() && !made_here.contains(dir) {
                 let id = &remote.by_path[dir];
-                if tracked_ids.get(dir) == Some(&id.as_str()) {
+                if tracked_id(dir) == Some(id.as_str()) {
                     break;
                 }
                 match local.get(dir) {
                     // A folder in step that was moved here to that name:
                     // not the new one, which waits for it to be sorted out.
-                    Some(e) if !tracked.contains(dir) && inodes.contains(&e.ino) => {
+                    Some(e) if !tracked.contains_key(dir) && inodes().contains(&e.ino) => {
                         missing.clear();
                         later = true;
                         break;
                     }
-                    Some(e) if e.is_dir && !tracked.contains(dir) => missing.push((
+                    Some(e) if e.is_dir && !tracked.contains_key(dir) => missing.push((
                         dir,
                         Op::Adopt {
                             id: id.clone(),
@@ -498,8 +516,8 @@ fn plan_moves(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, 
                         missing.clear();
                         break;
                     }
-                    None => match by_case.get(&case_key(dir)) {
-                        Some(other) if local[*other].is_dir && !inodes.contains(&local[*other].ino) => {
+                    None => match by_case().get(&case_key(dir)) {
+                        Some(other) if local[*other].is_dir && !inodes().contains(&local[*other].ino) => {
                             missing = vec![(
                                 dir,
                                 Op::Adopt {
@@ -527,7 +545,7 @@ fn plan_moves(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, 
             if later {
                 continue;
             }
-            let other_case = all_by_case
+            let other_case = all_by_case()
                 .get(&case_key(rpath))
                 .copied()
                 .filter(|p| *p != rpath.as_str() && *p != from);
@@ -535,24 +553,21 @@ fn plan_moves(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, 
                 // Something here whose name iCloud takes as this one's: set
                 // aside, unless it is another item in step (which may be
                 // about to move away itself).
-                let holder = tracked_ids.get(other).filter(|id| **id != row.node.id.as_str());
-                if holder.is_some_and(|id| remote.paths.contains_key(*id)) {
+                let holder = tracked_id(other).filter(|id| *id != row.node.id.as_str());
+                if holder.is_some_and(|id| remote.paths.contains_key(id)) {
                     stuck.push(row);
                     continue;
                 }
                 ops.push(Op::SetAside {
                     path: other.to_string(),
                 });
-            } else if tracked_ids
-                .get(rpath.as_str())
-                .is_some_and(|holder| remote.paths.contains_key(*holder))
-            {
+            } else if tracked_id(rpath.as_str()).is_some_and(|holder| remote.paths.contains_key(holder)) {
                 // Another item in step still holds the name (it may be about
                 // to move away itself, or moved away here unrecorded): wait.
                 stuck.push(row);
                 continue;
             } else if local.contains_key(rpath) {
-                if tracked_ids.contains_key(rpath.as_str()) {
+                if tracked.contains_key(rpath.as_str()) {
                     // That item is gone from iCloud (removed there, and
                     // this one given its name): the content rules take it
                     // out of the way first, and leave this one be.
@@ -601,7 +616,7 @@ fn plan_moves(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, 
                 continue;
             }
             let there = remote.by_path.get(to).or_else(|| {
-                there_by_case
+                there_by_case()
                     .get(&case_key(to))
                     .filter(|p| **p != to && **p != rpath.as_str())
                     .and_then(|p| remote.by_path.get(*p))
@@ -654,10 +669,7 @@ fn plan_moves(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, 
                 waited.push((row, to));
                 continue;
             }
-            if tracked_ids
-                .get(to)
-                .is_some_and(|holder| *holder != row.node.id && remote.paths.contains_key(*holder))
-            {
+            if tracked_id(to).is_some_and(|holder| holder != row.node.id && remote.paths.contains_key(holder)) {
                 // Another item in step is still recorded at that name (moved
                 // away on both sides, say, which this round records): wait
                 // for it, so that recording this move does not drop its row.
@@ -674,18 +686,18 @@ fn plan_moves(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, 
             let mut dir = parent_of(to);
             let mut blocked = false;
             while !dir.is_empty() && !made.contains(dir) {
-                let in_step = tracked_ids.get(dir);
+                let in_step = tracked_id(dir);
                 // A folder in iCloud of that name in another case is that
                 // folder to iCloud: taken as it, renamed here next round.
                 let there = remote
                     .by_path
                     .get(dir)
-                    .or_else(|| there_by_case.get(&case_key(dir)).and_then(|p| remote.by_path.get(*p)));
+                    .or_else(|| there_by_case().get(&case_key(dir)).and_then(|p| remote.by_path.get(*p)));
                 match there {
-                    Some(id) if in_step == Some(&id.as_str()) => break,
+                    Some(id) if in_step == Some(id.as_str()) => break,
                     Some(id)
                         if remote.nodes[id].kind == Kind::Folder
-                            && in_step.is_none_or(|old| !remote.paths.contains_key(*old)) =>
+                            && in_step.is_none_or(|old| !remote.paths.contains_key(old)) =>
                     {
                         missing.push(Op::Adopt {
                             id: id.clone(),
@@ -731,20 +743,22 @@ fn plan_moves(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, 
     // that is a new folder, while it is elsewhere here, is never taken for
     // it by the content rules (which would read its contents as removed
     // here and send them again from where they are now).
-    for row in base.iter().filter(|r| r.local.is_dir) {
-        let new_in_its_place = local
-            .get(&row.path)
-            .is_some_and(|e| e.is_dir && e.ino != row.local.ino && !inodes.contains(&e.ino));
-        if new_in_its_place && moved_here(row).is_some() {
-            if remote.paths.contains_key(&row.node.id) {
-                held.push(row.path.clone());
-            } else {
-                // Gone from iCloud, and moved here: what it holds is kept,
-                // and both folders meet iCloud as new.
-                ops.push(Op::Forget {
-                    id: row.node.id.clone(),
-                    path: row.path.clone(),
-                });
+    if !by_ino.is_empty() {
+        for row in base.iter().filter(|r| r.local.is_dir) {
+            let new_in_its_place = local
+                .get(&row.path)
+                .is_some_and(|e| e.is_dir && e.ino != row.local.ino && !inodes().contains(&e.ino));
+            if new_in_its_place && moved_here(row).is_some() {
+                if remote.paths.contains_key(&row.node.id) {
+                    held.push(row.path.clone());
+                } else {
+                    // Gone from iCloud, and moved here: what it holds is kept,
+                    // and both folders meet iCloud as new.
+                    ops.push(Op::Forget {
+                        id: row.node.id.clone(),
+                        path: row.path.clone(),
+                    });
+                }
             }
         }
     }
@@ -795,17 +809,18 @@ fn plan_moves(base: &[Row], remote: &Snapshot, local: &BTreeMap<String, Entry>, 
 
 /// Everything but moves. `held` are the rows the move rules found here
 /// under a path that cannot be seen properly.
-fn plan_content(
-    base: &[Row],
+fn plan_content<'a>(
+    base: &'a [Row],
+    tracked: &HashMap<&str, &Row>,
     remote: &Snapshot,
-    local: &BTreeMap<String, Entry>,
+    local: &'a BTreeMap<String, Entry>,
     context: &Context,
     held: &[String],
 ) -> Plan {
     let (ignored, now_ns) = (&context.ignored, context.now_ns);
     let mut plan = Plan::default();
-    let tracked: HashMap<&str, &Row> = base.iter().map(|r| (r.path.as_str(), r)).collect();
-    let inodes: HashSet<u64> = base.iter().map(|r| r.local.ino).collect();
+    let inodes_cell: OnceCell<HashSet<u64>> = OnceCell::new();
+    let inodes = || inodes_cell.get_or_init(|| base.iter().map(|r| r.local.ino).collect());
     // Subtrees to leave alone: the ones that could not be seen properly,
     // and then each one a single operation already takes care of.
     let unknown: Vec<String> = context.unknown.iter().chain(held).cloned().collect();
@@ -833,27 +848,28 @@ fn plan_content(
     };
 
     for row in base {
-        if under(&done, &row.path) {
+        let path = row.path.as_str();
+        if under(&done, path) {
             continue;
         }
-        let id = row.node.id.clone();
-        let path = row.path.clone();
-        if remote.paths.get(&id).is_some_and(|p| p != &path) {
+        let id = row.node.id.as_str();
+        if remote.paths.get(id).is_some_and(|p| p != path) {
             // Moved in iCloud and not yet followed here (the move rules
             // come first and should have dealt with it): never read that
             // as a deletion.
-            done.push(path);
+            done.push(path.to_owned());
             continue;
         }
         let node = remote
             .nodes
-            .get(&id)
+            .get(id)
             .filter(|n| (n.kind == Kind::Folder) == row.local.is_dir);
-        let entry = local.get(&path).filter(|e| e.is_dir == row.local.is_dir);
-        if local.get(&path).is_some() && entry.is_none() {
+        let raw_entry = local.get(path);
+        let entry = raw_entry.filter(|e| e.is_dir == row.local.is_dir);
+        if raw_entry.is_some() && entry.is_none() {
             // A file where a folder was, or the other way round.
             plan.ops.push(forget(row));
-            deferred.insert(path);
+            deferred.insert(path.to_owned());
             continue;
         }
         if row.local.is_dir {
@@ -861,7 +877,10 @@ fn plan_content(
                 // Made again here under its name (the move rules found it
                 // nowhere else): this one is it from now on, so that a
                 // later rename of it here is seen as one.
-                (Some(_), Some(e)) if e.ino != row.local.ino => plan.ops.push(Op::Adopt { id, path }),
+                (Some(_), Some(e)) if e.ino != row.local.ino => plan.ops.push(Op::Adopt {
+                    id: id.to_owned(),
+                    path: path.to_owned(),
+                }),
                 (Some(_), Some(_)) => {}
                 (Some(_), None) => {
                     // The folder was removed here. If nothing below it changed
@@ -870,25 +889,31 @@ fn plan_content(
                     // also comes back while iCloud holds something below it
                     // that was never synced (a hidden name, say), which
                     // removing the folder here cannot have meant.
-                    let below = base.iter().filter(|r| is_under(&r.path, &path)).count();
-                    let untouched = untouched_there(base, remote, &path, &unknown);
+                    let below = base.iter().filter(|r| is_under(&r.path, path)).count();
+                    let untouched = untouched_there(base, remote, path, &unknown);
                     if untouched {
                         plan.deletions += below;
-                        plan.ops.push(Op::TrashRemote { id, path: path.clone() });
-                        done.push(path);
+                        plan.ops.push(Op::TrashRemote {
+                            id: id.to_owned(),
+                            path: path.to_owned(),
+                        });
+                        done.push(path.to_owned());
                     } else {
-                        plan.ops.push(Op::MkdirLocal { id, path });
+                        plan.ops.push(Op::MkdirLocal {
+                            id: id.to_owned(),
+                            path: path.to_owned(),
+                        });
                     }
                 }
                 (None, Some(_)) => {
                     // The folder was removed in iCloud. If everything in it
                     // here is as it was, it goes to the trash as one; else it
                     // stays, and what is new or changed in it goes back up.
-                    let untouched = !holds_unknown(&path)
+                    let untouched = !holds_unknown(path)
                         && local
-                            .range(path.clone()..)
-                            .take_while(|(p, _)| p.starts_with(&path))
-                            .filter(|(p, _)| is_under(p, &path))
+                            .range::<str, _>((std::ops::Bound::Included(path), std::ops::Bound::Unbounded))
+                            .take_while(|(p, _)| p.starts_with(path))
+                            .filter(|(p, _)| is_under(p, path))
                             .all(|(p, e)| {
                                 tracked.get(p.as_str()).is_some_and(|r| {
                                     r.local.is_dir == e.is_dir
@@ -897,15 +922,18 @@ fn plan_content(
                                 })
                             });
                     if untouched {
-                        plan.deletions += base.iter().filter(|r| is_under(&r.path, &path)).count();
+                        plan.deletions += base.iter().filter(|r| is_under(&r.path, path)).count();
                         // A new folder of its name in iCloud comes next round.
-                        plan.again |= remote.by_path.contains_key(&path);
-                        plan.ops.push(Op::TrashLocal { id, path: path.clone() });
-                        freed.insert(path.clone());
-                        done.push(path);
+                        plan.again |= remote.by_path.contains_key(path);
+                        plan.ops.push(Op::TrashLocal {
+                            id: id.to_owned(),
+                            path: path.to_owned(),
+                        });
+                        freed.insert(path.to_owned());
+                        done.push(path.to_owned());
                     } else {
                         plan.ops.push(forget(row));
-                        deferred.insert(path);
+                        deferred.insert(path.to_owned());
                     }
                 }
                 (None, None) => plan.ops.push(forget(row)),
@@ -915,38 +943,59 @@ fn plan_content(
         match (node, entry) {
             (Some(n), Some(e)) => match (remote_changed(row, n), local_changed(row, e)) {
                 (false, false) => {}
-                (true, false) => plan.ops.push(Op::Download { id, path }),
+                (true, false) => plan.ops.push(Op::Download {
+                    id: id.to_owned(),
+                    path: path.to_owned(),
+                }),
                 (false, true) => {
                     if settling(e, now_ns) {
-                        plan.pending.push(path);
+                        plan.pending.push(path.to_owned());
                     } else {
-                        plan.ops.push(Op::Replace { id, path });
+                        plan.ops.push(Op::Replace {
+                            id: id.to_owned(),
+                            path: path.to_owned(),
+                        });
                     }
                 }
                 // Both differ from the row and agree with each other: an
                 // operation that finished without being recorded.
-                (true, true) if same_file(e, n) => plan.ops.push(Op::Adopt { id, path }),
-                (true, true) => plan.ops.push(Op::KeepBoth { id, path }),
+                (true, true) if same_file(e, n) => plan.ops.push(Op::Adopt {
+                    id: id.to_owned(),
+                    path: path.to_owned(),
+                }),
+                (true, true) => plan.ops.push(Op::KeepBoth {
+                    id: id.to_owned(),
+                    path: path.to_owned(),
+                }),
             },
             (Some(n), None) => {
                 if remote_changed(row, n) {
-                    plan.ops.push(Op::Download { id, path });
+                    plan.ops.push(Op::Download {
+                        id: id.to_owned(),
+                        path: path.to_owned(),
+                    });
                 } else if let Some(now) = moved_away(row) {
-                    done.push(path);
+                    done.push(path.to_owned());
                     done.push(now);
                 } else {
                     plan.deletions += 1;
-                    plan.ops.push(Op::TrashRemote { id, path });
+                    plan.ops.push(Op::TrashRemote {
+                        id: id.to_owned(),
+                        path: path.to_owned(),
+                    });
                 }
             }
             (None, Some(e)) => {
                 if local_changed(row, e) {
                     plan.ops.push(forget(row));
-                    deferred.insert(path);
+                    deferred.insert(path.to_owned());
                 } else {
                     plan.deletions += 1;
-                    plan.ops.push(Op::TrashLocal { id, path: path.clone() });
-                    freed.insert(path);
+                    plan.ops.push(Op::TrashLocal {
+                        id: id.to_owned(),
+                        path: path.to_owned(),
+                    });
+                    freed.insert(path.to_owned());
                 }
             }
             (None, None) => plan.ops.push(forget(row)),
@@ -954,27 +1003,38 @@ fn plan_content(
     }
 
     // Folders that will exist on both sides once this plan has run: a new
-    // item needs its parent to be one of them.
-    let mut ready: HashSet<String> = base
-        .iter()
-        .filter(|r| r.local.is_dir && remote.nodes.contains_key(&r.node.id) && !under(&done, &r.path))
-        .map(|r| r.path.clone())
-        .collect();
-    let parent_ready = |ready: &HashSet<String>, path: &str| {
-        let parent = parent_of(path);
-        parent.is_empty() || ready.contains(parent)
+    // item needs its parent to be one of them. Built lazily when a new item exists.
+    let mut ready_opt: Option<HashSet<Cow<'a, str>>> = None;
+    let init_ready = |done: &[String]| -> HashSet<Cow<'a, str>> {
+        base.iter()
+            .filter(|r| r.local.is_dir && remote.nodes.contains_key(&r.node.id) && !under(done, &r.path))
+            .map(|r| Cow::Borrowed(r.path.as_str()))
+            .collect()
     };
-    let known: HashSet<&str> = base.iter().map(|r| r.node.id.as_str()).collect();
+    let parent_ready = |ready_opt: &mut Option<HashSet<Cow<'a, str>>>, done: &[String], path: &str| {
+        let parent = parent_of(path);
+        parent.is_empty() || ready_opt.get_or_insert_with(|| init_ready(done)).contains(parent)
+    };
+    let mut known: HashSet<&str> = HashSet::with_capacity(base.len());
+    for r in base {
+        known.insert(r.node.id.as_str());
+    }
     let mut claimed: HashSet<&str> = HashSet::new();
     // Local paths this plan sets aside: what is below them goes up next
     // round, under the name they are given.
     let mut aside: Vec<String> = Vec::new();
-    let all_by_case = case_index(local.keys());
-    let by_case = case_index(
-        local
-            .keys()
-            .filter(|p| !tracked.contains_key(p.as_str()) && !under(&done, p) && !deferred.contains(*p)),
-    );
+    let all_by_case_cell: OnceCell<HashMap<(&str, String), &str>> = OnceCell::new();
+    let all_by_case = || all_by_case_cell.get_or_init(|| case_index(local.keys()));
+    let by_case_cell: OnceCell<HashMap<(&str, String), &str>> = OnceCell::new();
+    let by_case = || {
+        by_case_cell.get_or_init(|| {
+            case_index(
+                local
+                    .keys()
+                    .filter(|p| !tracked.contains_key(p.as_str()) && !under(&done, p) && !deferred.contains(*p)),
+            )
+        })
+    };
 
     // New in iCloud.
     for (path, id) in &remote.by_path {
@@ -986,7 +1046,7 @@ fn plan_content(
             claimed.insert(path);
             continue;
         }
-        if !parent_ready(&ready, path) {
+        if !parent_ready(&mut ready_opt, &done, path) {
             continue;
         }
         claimed.insert(path);
@@ -997,11 +1057,11 @@ fn plan_content(
         if entry.is_some() && tracked.contains_key(path.as_str()) {
             continue;
         }
-        let other = all_by_case
+        let other = all_by_case()
             .get(&case_key(path))
             .copied()
             .filter(|other| other != path && entry.is_none() && !freed.contains(*other));
-        if other.is_some_and(|other| by_case.get(&case_key(other)) != Some(&other)) {
+        if other.is_some_and(|other| by_case().get(&case_key(other)) != Some(&other)) {
             // One still in step, or on its way out: the next round.
             continue;
         }
@@ -1013,7 +1073,7 @@ fn plan_content(
             claimed.insert(other);
             let e = &local[other];
             let same = if e.is_dir {
-                node.kind == Kind::Folder && !inodes.contains(&e.ino)
+                node.kind == Kind::Folder && !inodes().contains(&e.ino)
             } else {
                 same_file(e, node)
             };
@@ -1035,7 +1095,9 @@ fn plan_content(
             match entry {
                 // Not a folder in step moved here to that name, which is
                 // another folder: set aside, as anything else there.
-                Some(e) if e.is_dir && !inodes.contains(&e.ino) => plan.ops.push(Op::Adopt { id, path: path.clone() }),
+                Some(e) if e.is_dir && !inodes().contains(&e.ino) => {
+                    plan.ops.push(Op::Adopt { id, path: path.clone() })
+                }
                 Some(_) => {
                     plan.ops.push(Op::SetAside { path: path.clone() });
                     aside.push(path.clone());
@@ -1043,7 +1105,9 @@ fn plan_content(
                 }
                 None => plan.ops.push(Op::MkdirLocal { id, path: path.clone() }),
             }
-            ready.insert(path);
+            ready_opt
+                .get_or_insert_with(|| init_ready(&done))
+                .insert(Cow::Owned(path));
         } else {
             match entry {
                 Some(e) if same_file(e, node) => plan.ops.push(Op::Adopt { id, path }),
@@ -1061,7 +1125,8 @@ fn plan_content(
     }
 
     // New here.
-    let there_by_case = case_index(remote.by_path.keys());
+    let there_by_case_cell: OnceCell<HashMap<(&str, String), &str>> = OnceCell::new();
+    let there_by_case = || there_by_case_cell.get_or_init(|| case_index(remote.by_path.keys()));
     let trashed_there: Vec<String> = plan
         .ops
         .iter()
@@ -1076,7 +1141,7 @@ fn plan_content(
             || under(&aside, path)
             || under(&done, path)
             || deferred.contains(path)
-            || !parent_ready(&ready, path)
+            || !parent_ready(&mut ready_opt, &done, path)
         {
             continue;
         }
@@ -1086,7 +1151,7 @@ fn plan_content(
             // sent once that has moved on.
             continue;
         }
-        let taken = there_by_case
+        let taken = there_by_case()
             .get(&case_key(path))
             .is_some_and(|there| there != path && !under(&trashed_there, there));
         if taken {
@@ -1098,7 +1163,9 @@ fn plan_content(
         }
         if entry.is_dir {
             plan.ops.push(Op::MkdirRemote { path: path.clone() });
-            ready.insert(path.clone());
+            ready_opt
+                .get_or_insert_with(|| init_ready(&done))
+                .insert(Cow::Borrowed(path.as_str()));
         } else if settling(entry, now_ns) {
             plan.pending.push(path.clone());
         } else {

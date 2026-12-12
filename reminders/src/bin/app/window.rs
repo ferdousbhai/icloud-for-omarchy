@@ -60,6 +60,9 @@ pub struct Window {
     /// The reminder `open ID` asked for that the cache does not hold yet:
     /// shown once the sync under way has brought it.
     wanted: RefCell<Option<String>>,
+    /// `(today, next_overdue_boundary)` when rows were last rendered, so unchanged
+    /// 60-second background syncs skip tearing down and recreating every widget.
+    rendered_at: Cell<Option<(jiff::civil::Date, Option<jiff::Timestamp>)>>,
 }
 
 impl Window {
@@ -254,8 +257,22 @@ impl Window {
                 match result {
                     Ok(Ok((cache, warning))) => {
                         this.banner.hide();
+                        let now = jiff::Timestamp::now();
+                        let today = now.to_zoned_datetime(this.local.clone()).date();
+                        let unchanged = {
+                            let old = this.cache.borrow();
+                            this.lists.first_child().is_some()
+                                && old.lists == cache.lists
+                                && old.reminders == cache.reminders
+                                && this
+                                    .rendered_at
+                                    .get()
+                                    .is_some_and(|(d, next_due)| d == today && next_due.is_none_or(|t| now < t))
+                        };
                         *this.cache.borrow_mut() = cache;
-                        this.show_lists();
+                        if !unchanged {
+                            this.show_lists();
+                        }
                         if let Some(id) = wanted {
                             this.show_reminder(&id);
                         }
@@ -591,13 +608,15 @@ impl Window {
     fn show_lists(self: &Rc<Self>) {
         let cache = self.cache.borrow();
         let selected = self.selected.borrow().clone();
-        let open = |id: &str| {
-            cache
-                .reminders
-                .values()
-                .filter(|r| !r.completed && (id == UPCOMING || r.list_id == id))
-                .count()
-        };
+        let mut total_open = 0usize;
+        let mut by_list: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::with_capacity(cache.lists.len());
+        for r in cache.reminders.values() {
+            if !r.completed {
+                total_open += 1;
+                *by_list.entry(r.list_id.as_str()).or_insert(0) += 1;
+            }
+        }
         self.lists.remove_all();
         let mut select = None;
         let entries = std::iter::once((UPCOMING.to_owned(), tr("Upcoming"), false)).chain(
@@ -608,7 +627,11 @@ impl Window {
                 .map(|l| (l.id.clone(), l.name.clone(), l.owner.is_some())),
         );
         for (id, name, theirs) in entries {
-            let open = open(&id);
+            let open = if id == UPCOMING {
+                total_open
+            } else {
+                by_list.get(id.as_str()).copied().unwrap_or(0)
+            };
             let count = (open > 0).then(|| i18n::format_int(open as i64));
             // Someone else's list, shared with this account.
             let icon = theirs.then_some(icons::name::USERS);
@@ -647,17 +670,32 @@ impl Window {
         let now = jiff::Timestamp::now();
         // Within this one rebuild, today is one day for every row.
         let today = now.to_zoned_datetime(self.local.clone()).date();
+        let with_list = selected == UPCOMING;
+        let list_names: std::collections::HashMap<&str, &str> = if with_list {
+            cache.lists.iter().map(|l| (l.id.as_str(), l.name.as_str())).collect()
+        } else {
+            std::collections::HashMap::new()
+        };
+        let mut next_due: Option<jiff::Timestamp> = None;
         for r in rows {
-            self.rows
-                .append(&self.reminder_row(r, &cache, selected == UPCOMING, now, today));
+            if !r.completed
+                && let Some(d) = &r.due
+            {
+                let due_at = d.instant(&self.local);
+                if due_at >= now && next_due.is_none_or(|cur| due_at < cur) {
+                    next_due = Some(due_at);
+                }
+            }
+            let list_name = with_list.then(|| list_names.get(r.list_id.as_str()).copied()).flatten();
+            self.rows.append(&self.reminder_row(r, list_name, now, today));
         }
+        self.rendered_at.set(Some((today, next_due)));
     }
 
     fn reminder_row(
         self: &Rc<Self>,
         r: &Reminder,
-        cache: &Cache,
-        with_list: bool,
+        list_name: Option<&str>,
         now: jiff::Timestamp,
         today: jiff::civil::Date,
     ) -> gtk::ListBoxRow {
@@ -666,8 +704,8 @@ impl Window {
         if let Some(d) = &r.due {
             parts.push(due_label(d, &self.local, today));
         }
-        if with_list && let Some(l) = cache.list(&r.list_id) {
-            parts.push(l.name.clone());
+        if let Some(name) = list_name {
+            parts.push(name.to_owned());
         }
         if let Some(first) = r.notes.lines().find(|l| !l.trim().is_empty()) {
             parts.push(first.to_owned());
@@ -984,5 +1022,6 @@ fn build(app: &gtk::Application, banner: SignInBanner, local: TimeZone) -> Windo
         syncing: Cell::new(false),
         last_error: RefCell::default(),
         adding: Cell::default(),
+        rendered_at: Cell::new(None),
     }
 }

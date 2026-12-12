@@ -10,6 +10,7 @@
 //! with its Undo, has gone, or the window closes.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -20,8 +21,10 @@ use icloud_app_ui::{SignInBanner, sign_in_ask};
 use icloud_mail::open::Target;
 use icloud_mail::search::SearchQuery;
 use icloud_mail::service::{Mail, ThreadQuery};
-use icloud_mail::text::{bare_email, short_time};
+use icloud_mail::text::{bare_email, local_zone, short_time_at};
 use icloud_mail::types::{Address, Draft, OutgoingAttachment, ThreadDetail, ThreadSummary};
+use jiff::ZonedDateTime;
+use jiff::tz::TimeZone;
 use omui::{background, i18n, icons, tr};
 use webkit6::prelude::*;
 
@@ -199,6 +202,8 @@ pub struct Window {
     wanted: RefCell<Option<String>>,
     deleting: RefCell<Vec<Rc<Deleting>>>,
     last_error: RefCell<Option<String>>,
+    /// The local date when rows were last rebuilt, so silent polls skip full widget teardown when unchanged.
+    rendered_date: Cell<Option<jiff::civil::Date>>,
     keys: omui::Keys,
 }
 
@@ -694,20 +699,43 @@ impl Window {
                     Ok(listed) => {
                         this.banner.hide();
                         *this.last_error.borrow_mut() = None;
-                        match listed {
+                        let today = ZonedDateTime::now().with_time_zone(local_zone()).date();
+                        let unchanged = match listed {
                             Listed::Threads(list) => {
                                 this.exhausted
                                     .set(list.len() < PAGE as usize || !this.query.borrow().is_empty());
-                                *this.threads.borrow_mut() = list;
-                                this.drafts.borrow_mut().clear();
+                                let expected_page = if list.is_empty() { "empty" } else { "list" };
+                                let same = soft
+                                    && !this.in_drafts()
+                                    && this.rendered_date.get() == Some(today)
+                                    && *this.threads.borrow() == list
+                                    && this.list.first_child().is_some() == !list.is_empty()
+                                    && this.list_stack.visible_child_name().as_deref() == Some(expected_page);
+                                if !same {
+                                    *this.threads.borrow_mut() = list;
+                                    this.drafts.borrow_mut().clear();
+                                }
+                                same
                             }
                             Listed::Drafts(list) => {
                                 this.exhausted.set(true);
-                                *this.drafts.borrow_mut() = list;
-                                this.threads.borrow_mut().clear();
+                                let expected_page = if list.is_empty() { "empty" } else { "list" };
+                                let same = soft
+                                    && this.in_drafts()
+                                    && this.rendered_date.get() == Some(today)
+                                    && *this.drafts.borrow() == list
+                                    && this.list.first_child().is_some() == !list.is_empty()
+                                    && this.list_stack.visible_child_name().as_deref() == Some(expected_page);
+                                if !same {
+                                    *this.drafts.borrow_mut() = list;
+                                    this.threads.borrow_mut().clear();
+                                }
+                                same
                             }
+                        };
+                        if !unchanged {
+                            this.rebuild_rows();
                         }
-                        this.rebuild_rows();
                         this.update_titles();
                         // What `open ID` asked for, chosen once the list holds it.
                         let wanted = this.wanted.borrow().clone();
@@ -760,13 +788,18 @@ impl Window {
                 match result.map_err(Failure::from).and_then(|r| r.map_err(failure)) {
                     Ok(more) => {
                         this.exhausted.set(more.len() < PAGE as usize);
-                        let have: Vec<String> = this.threads.borrow().iter().map(|t| t.id.clone()).collect();
-                        let new: Vec<ThreadSummary> = more.into_iter().filter(|t| !have.contains(&t.id)).collect();
+                        let new: Vec<ThreadSummary> = {
+                            let existing = this.threads.borrow();
+                            let have: HashSet<&str> = existing.iter().map(|t| t.id.as_str()).collect();
+                            more.into_iter().filter(|t| !have.contains(t.id.as_str())).collect()
+                        };
                         if new.is_empty() {
                             this.exhausted.set(true);
                         }
+                        let zone = local_zone();
+                        let now = ZonedDateTime::now().with_time_zone(zone.clone());
                         for t in &new {
-                            this.list.append(&thread_row(t));
+                            this.list.append(&thread_row_at(t, &now, &zone));
                         }
                         this.threads.borrow_mut().extend(new);
                         this.update_titles();
@@ -818,15 +851,18 @@ impl Window {
 
     fn rebuild_rows(&self) {
         let selected = self.list.selected_row().map(|r| r.widget_name().to_string());
+        let zone = local_zone();
+        let now = ZonedDateTime::now().with_time_zone(zone.clone());
+        self.rendered_date.set(Some(now.date()));
         self.suppress.set(true);
         self.list.remove_all();
         if self.in_drafts() {
             for d in self.drafts.borrow().iter() {
-                self.list.append(&draft_row(d));
+                self.list.append(&draft_row_at(d, &now, &zone));
             }
         } else {
             for t in self.threads.borrow().iter() {
-                self.list.append(&thread_row(t));
+                self.list.append(&thread_row_at(t, &now, &zone));
             }
         }
         // The open conversation stays chosen; the list's keyboard place too.
@@ -837,7 +873,7 @@ impl Window {
             self.list.select_row(Some(&row));
         }
         self.suppress.set(false);
-        let any = self.list.row_at_index(0).is_some();
+        let any = self.list.first_child().is_some();
         if !self.loading.get() || any {
             self.list_stack
                 .set_visible_child_name(if any { "list" } else { "empty" });
@@ -845,12 +881,14 @@ impl Window {
     }
 
     fn row_of(&self, id: &str) -> Option<gtk::ListBoxRow> {
-        let mut i = 0;
-        while let Some(row) = self.list.row_at_index(i) {
-            if row.widget_name() == id {
+        let mut child = self.list.first_child();
+        while let Some(w) = child {
+            child = w.next_sibling();
+            if let Ok(row) = w.downcast::<gtk::ListBoxRow>()
+                && row.widget_name() == id
+            {
                 return Some(row);
             }
-            i += 1;
         }
         None
     }
@@ -1468,7 +1506,7 @@ fn tokens() -> omui::Tokens {
 }
 
 /// A row of the conversations: who, when, the subject and the first words, a dot while it is unread.
-fn thread_row(t: &ThreadSummary) -> gtk::ListBoxRow {
+fn thread_row_at(t: &ThreadSummary, now: &ZonedDateTime, zone: &TimeZone) -> gtk::ListBoxRow {
     let label = |text: &str, class: &str| {
         gtk::Label::builder()
             .label(text)
@@ -1496,7 +1534,7 @@ fn thread_row(t: &ThreadSummary) -> gtk::ListBoxRow {
         top.append(&clip);
     }
     if t.last_at > 0 {
-        top.append(&label(&short_time(t.last_at), "time"));
+        top.append(&label(&short_time_at(t.last_at, now, zone), "time"));
     }
     let body = gtk::Box::new(gtk::Orientation::Vertical, 2);
     body.append(&top);
@@ -1520,23 +1558,27 @@ fn thread_row(t: &ThreadSummary) -> gtk::ListBoxRow {
 /// the Archive's, which the search asks before Sent), unread if either is.
 fn one_row_each(threads: Vec<ThreadSummary>) -> Vec<ThreadSummary> {
     let mut kept: Vec<ThreadSummary> = Vec::with_capacity(threads.len());
+    let mut seen: HashMap<(String, Option<Address>, i64, i64, String), usize> = HashMap::with_capacity(threads.len());
     for t in threads {
-        let same = |k: &ThreadSummary| {
-            k.subject == t.subject
-                && k.from == t.from
-                && k.last_at == t.last_at
-                && k.message_count == t.message_count
-                && k.snippet == t.snippet
-        };
-        match kept.iter_mut().find(|k| same(k)) {
-            Some(k) => k.unread |= t.unread,
-            None => kept.push(t),
+        let key = (
+            t.subject.clone(),
+            t.from.clone(),
+            t.last_at,
+            t.message_count,
+            t.snippet.clone(),
+        );
+        match seen.get(&key) {
+            Some(&idx) => kept[idx].unread |= t.unread,
+            None => {
+                seen.insert(key, kept.len());
+                kept.push(t);
+            }
         }
     }
     kept
 }
 
-fn draft_row(d: &Draft) -> gtk::ListBoxRow {
+fn draft_row_at(d: &Draft, now: &ZonedDateTime, zone: &TimeZone) -> gtk::ListBoxRow {
     let mut t = d.summary();
     if t.from.is_none() {
         t.from = Some(Address {
@@ -1544,7 +1586,7 @@ fn draft_row(d: &Draft) -> gtk::ListBoxRow {
             email: String::new(),
         });
     }
-    thread_row(&t)
+    thread_row_at(&t, now, zone)
 }
 
 fn set_row_unread(row: &gtk::ListBoxRow, unread: bool) {
@@ -1843,6 +1885,7 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
         wanted: RefCell::default(),
         deleting: RefCell::default(),
         last_error: RefCell::default(),
+        rendered_date: Cell::new(None),
         keys,
     }
 }

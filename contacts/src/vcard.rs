@@ -4,51 +4,122 @@
 
 use crate::model::{Contact, Field, Multi};
 
-/// Escapes a text value: backslash, comma, semicolon and line breaks
+/// Appends an escaped text value: backslash, comma, semicolon and line breaks
 /// (CRLF, LF, or a lone CR: none may appear raw inside a line).
-fn esc(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace(',', "\\,")
-        .replace(';', "\\;")
-        .replace("\r\n", "\\n")
-        .replace(['\n', '\r'], "\\n")
+fn push_esc(out: &mut String, s: &str) {
+    let bytes = s.as_bytes();
+    let mut last = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let repl = match bytes[i] {
+            b'\\' => "\\\\",
+            b',' => "\\,",
+            b';' => "\\;",
+            b'\r' => {
+                out.push_str(&s[last..i]);
+                out.push_str("\\n");
+                if bytes.get(i + 1) == Some(&b'\n') {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                last = i;
+                continue;
+            }
+            b'\n' => "\\n",
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        out.push_str(&s[last..i]);
+        out.push_str(repl);
+        i += 1;
+        last = i;
+    }
+    out.push_str(&s[last..]);
 }
 
-/// A `TYPE=` parameter from an iCloud label: the standard ones as vCard
+/// Appends a `TYPE=` parameter from an iCloud label: the standard ones as vCard
 /// names them, a custom one quoted.
-fn kind(label: &str) -> String {
-    let clean: String = label.chars().filter(|c| !c.is_control()).collect();
-    match clean.as_str() {
-        "MOBILE" | "IPHONE" => "CELL".into(),
-        "HOME FAX" => "HOME,FAX".into(),
-        "WORK FAX" => "WORK,FAX".into(),
-        "" => "OTHER".into(),
-        l if l.chars().all(|c| c.is_ascii_uppercase()) => l.into(),
-        l => format!("\"{}\"", l.replace('"', "'")),
+fn push_kind(out: &mut String, label: &str) {
+    let has_ctrl = label.chars().any(char::is_control);
+    let clean: std::borrow::Cow<'_, str> = if has_ctrl {
+        std::borrow::Cow::Owned(label.chars().filter(|c| !c.is_control()).collect())
+    } else {
+        std::borrow::Cow::Borrowed(label)
+    };
+    match clean.as_ref() {
+        "MOBILE" | "IPHONE" => out.push_str("CELL"),
+        "HOME FAX" => out.push_str("HOME,FAX"),
+        "WORK FAX" => out.push_str("WORK,FAX"),
+        "" => out.push_str("OTHER"),
+        l if l.bytes().all(|b| b.is_ascii_uppercase()) => out.push_str(l),
+        l => {
+            out.push('"');
+            if l.contains('"') {
+                for ch in l.chars() {
+                    out.push(if ch == '"' { '\'' } else { ch });
+                }
+            } else {
+                out.push_str(l);
+            }
+            out.push('"');
+        }
     }
 }
 
-/// Folds a line at 75 octets (on a character boundary), as RFC 2425 asks.
-fn fold(line: &str) -> String {
-    let mut out = String::new();
+/// Folds `line` at 75 octets (on a character boundary), as RFC 2425 asks,
+/// appending directly to `out`.
+fn push_folded(out: &mut String, line: &str) {
+    if line.len() <= 75 {
+        out.push_str(line);
+        out.push_str("\r\n");
+        return;
+    }
     let mut len = 0;
     for ch in line.chars() {
-        if len + ch.len_utf8() > 75 {
+        let ch_len = ch.len_utf8();
+        if len + ch_len > 75 {
             out.push_str("\r\n ");
             len = 1;
         }
         out.push(ch);
-        len += ch.len_utf8();
+        len += ch_len;
     }
     out.push_str("\r\n");
+}
+
+#[cfg(test)]
+fn fold(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 8);
+    push_folded(&mut out, line);
     out
 }
 
 pub fn card(c: &Contact) -> String {
-    let mut lines = vec!["BEGIN:VCARD".to_owned(), "VERSION:3.0".to_owned()];
-    let n = ["lastName", "firstName", "middleName", "prefix", "suffix"].map(|k| esc(c.get(k)));
-    lines.push(format!("N:{}", n.join(";")));
-    lines.push(format!("FN:{}", esc(&c.display_name())));
+    let mut out = String::with_capacity(512);
+    let mut line = String::with_capacity(128);
+    out.push_str("BEGIN:VCARD\r\nVERSION:3.0\r\n");
+
+    line.push_str("N:");
+    for (i, k) in ["lastName", "firstName", "middleName", "prefix", "suffix"]
+        .iter()
+        .enumerate()
+    {
+        if i > 0 {
+            line.push(';');
+        }
+        push_esc(&mut line, c.get(k));
+    }
+    push_folded(&mut out, &line);
+    line.clear();
+
+    line.push_str("FN:");
+    push_esc(&mut line, &c.display_name());
+    push_folded(&mut out, &line);
+    line.clear();
+
     for (prop, f) in [
         ("NICKNAME", Field::Nickname),
         ("TITLE", Field::JobTitle),
@@ -56,46 +127,100 @@ pub fn card(c: &Contact) -> String {
     ] {
         let v = c.field(f);
         if !v.is_empty() {
-            lines.push(format!("{prop}:{}", esc(v)));
+            line.push_str(prop);
+            line.push(':');
+            push_esc(&mut line, v);
+            push_folded(&mut out, &line);
+            line.clear();
         }
     }
     let (company, dept) = (c.field(Field::Company), c.field(Field::Department));
     if !company.is_empty() || !dept.is_empty() {
-        lines.push(format!("ORG:{};{}", esc(company), esc(dept)));
+        line.push_str("ORG:");
+        push_esc(&mut line, company);
+        line.push(';');
+        push_esc(&mut line, dept);
+        push_folded(&mut out, &line);
+        line.clear();
     }
     if c.is_company() {
-        lines.push("X-ABShowAs:COMPANY".into());
+        out.push_str("X-ABShowAs:COMPANY\r\n");
     }
-    for p in c.values(Multi::Phone) {
-        lines.push(format!("TEL;TYPE={}:{}", kind(&p.label), esc(&p.value)));
+    for (label, value) in c.labeled_iter(Multi::Phone) {
+        line.push_str("TEL;TYPE=");
+        push_kind(&mut line, label);
+        line.push(':');
+        push_esc(&mut line, value);
+        push_folded(&mut out, &line);
+        line.clear();
     }
-    for e in c.values(Multi::Email) {
-        lines.push(format!("EMAIL;TYPE=INTERNET,{}:{}", kind(&e.label), esc(&e.value)));
+    for (label, value) in c.labeled_iter(Multi::Email) {
+        line.push_str("EMAIL;TYPE=INTERNET,");
+        push_kind(&mut line, label);
+        line.push(':');
+        push_esc(&mut line, value);
+        push_folded(&mut out, &line);
+        line.clear();
     }
-    for u in c.values(Multi::Url) {
+    for (label, value) in c.labeled_iter(Multi::Url) {
         // A URL is a URI, not text: written as it is, with no escapes (a
         // line break cannot be in one).
-        lines.push(format!(
-            "URL;TYPE={}:{}",
-            kind(&u.label),
-            u.value.replace(['\r', '\n'], "")
-        ));
+        line.push_str("URL;TYPE=");
+        push_kind(&mut line, label);
+        line.push(':');
+        if value.contains(['\r', '\n']) {
+            for ch in value.chars() {
+                if ch != '\r' && ch != '\n' {
+                    line.push(ch);
+                }
+            }
+        } else {
+            line.push_str(value);
+        }
+        push_folded(&mut out, &line);
+        line.clear();
     }
     for a in c.addresses() {
-        let parts = ["", "", &a.street, &a.city, &a.state, &a.postal_code, &a.country].map(esc);
-        lines.push(format!("ADR;TYPE={}:{}", kind(&a.label), parts.join(";")));
+        line.push_str("ADR;TYPE=");
+        push_kind(&mut line, &a.label);
+        line.push_str(":;;");
+        push_esc(&mut line, &a.street);
+        line.push(';');
+        push_esc(&mut line, &a.city);
+        line.push(';');
+        push_esc(&mut line, &a.state);
+        line.push(';');
+        push_esc(&mut line, &a.postal_code);
+        line.push(';');
+        push_esc(&mut line, &a.country);
+        push_folded(&mut out, &line);
+        line.clear();
     }
-    let bday: String = c.field(Field::Birthday).chars().filter(|ch| !ch.is_control()).collect();
-    if !bday.is_empty() {
-        // A birthday without a year is --MM-DD in vCard.
-        lines.push(format!(
-            "BDAY:{}",
-            bday.strip_prefix("1604").map_or(bday.clone(), |md| format!("-{md}"))
-        ));
+    let raw_bday = c.field(Field::Birthday);
+    if !raw_bday.is_empty() {
+        let bday: std::borrow::Cow<'_, str> = if raw_bday.chars().any(char::is_control) {
+            std::borrow::Cow::Owned(raw_bday.chars().filter(|ch| !ch.is_control()).collect())
+        } else {
+            std::borrow::Cow::Borrowed(raw_bday)
+        };
+        if !bday.is_empty() {
+            // A birthday without a year is --MM-DD in vCard.
+            line.push_str("BDAY:");
+            if let Some(md) = bday.strip_prefix("1604") {
+                line.push('-');
+                line.push_str(md);
+            } else {
+                line.push_str(&bday);
+            }
+            push_folded(&mut out, &line);
+            line.clear();
+        }
     }
-    lines.push(format!("UID:{}", esc(c.id())));
-    lines.push("END:VCARD".into());
-    lines.iter().map(|l| fold(l)).collect()
+    line.push_str("UID:");
+    push_esc(&mut line, c.id());
+    push_folded(&mut out, &line);
+    out.push_str("END:VCARD\r\n");
+    out
 }
 
 #[cfg(test)]

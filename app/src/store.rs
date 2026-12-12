@@ -56,13 +56,154 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 /// [`read_json`] for a file with a top-level `version`: `None` too when
 /// another version of the app wrote it.
 pub fn read_json_version<T: DeserializeOwned>(path: &Path, version: u32) -> io::Result<Option<T>> {
-    let Some(v) = read_json::<serde_json::Value>(path)? else {
-        return Ok(None);
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
     };
-    if v.get("version").and_then(serde_json::Value::as_u64) != Some(u64::from(version)) {
-        return Ok(None);
+    if !has_leading_version(&bytes, version) {
+        let found = serde_json::from_slice::<VersionProbe>(&bytes)
+            .map_err(|e| damaged(path, e))?
+            .0;
+        if found != Some(u64::from(version)) {
+            return Ok(None);
+        }
     }
-    serde_json::from_value(v).map(Some).map_err(|e| damaged(path, e))
+    serde_json::from_slice(&bytes).map(Some).map_err(|e| damaged(path, e))
+}
+
+/// Fast path for files written by [`write_json`] where `"version"` is the first
+/// field: avoids scanning the whole file twice before deserializing `T`.
+fn has_leading_version(bytes: &[u8], version: u32) -> bool {
+    let Some(rest) = bytes.strip_prefix(b"{\"version\":") else {
+        return false;
+    };
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 || !matches!(rest.get(digits), Some(b',' | b'}')) {
+        return false;
+    }
+    std::str::from_utf8(&rest[..digits])
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        == Some(version)
+}
+
+/// Reads only a top-level `"version"` u64 without allocating a `serde_json::Value` tree,
+/// while still validating the full JSON syntax.
+struct VersionProbe(Option<u64>);
+
+impl<'de> serde::Deserialize<'de> for VersionProbe {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct TopVisitor;
+        impl<'de> serde::de::Visitor<'de> for TopVisitor {
+            type Value = VersionProbe;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(VersionProbe(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(VersionProbe(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(VersionProbe(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(VersionProbe(None))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(VersionProbe(None))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(VersionProbe(None))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(VersionProbe(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(VersionProbe(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut found = None;
+                while let Some(KeyIsVersion(is_version)) = map.next_key::<KeyIsVersion>()? {
+                    if is_version {
+                        found = map.next_value::<MaybeU64>()?.0;
+                    } else {
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                }
+                Ok(VersionProbe(found))
+            }
+        }
+        d.deserialize_any(TopVisitor)
+    }
+}
+
+struct KeyIsVersion(bool);
+
+impl<'de> serde::Deserialize<'de> for KeyIsVersion {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct KeyVisitor;
+        impl serde::de::Visitor<'_> for KeyVisitor {
+            type Value = KeyIsVersion;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a map key")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(KeyIsVersion(v == "version"))
+            }
+        }
+        d.deserialize_str(KeyVisitor)
+    }
+}
+
+struct MaybeU64(Option<u64>);
+
+impl<'de> serde::Deserialize<'de> for MaybeU64 {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ValueVisitor;
+        impl<'de> serde::de::Visitor<'de> for ValueVisitor {
+            type Value = MaybeU64;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(MaybeU64(Some(v)))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(MaybeU64(u64::try_from(v).ok()))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(MaybeU64(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(MaybeU64(None))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(MaybeU64(None))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(MaybeU64(None))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(MaybeU64(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(MaybeU64(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(MaybeU64(None))
+            }
+        }
+        d.deserialize_any(ValueVisitor)
+    }
 }
 
 pub fn write_json<T: Serialize>(path: &Path, v: &T) -> io::Result<()> {
@@ -170,5 +311,48 @@ mod tests {
         let data = dir.path().join("data");
         let _lock = lock(&data, "lock").unwrap();
         assert!(data.join("lock").is_file());
+    }
+
+    #[test]
+    fn read_json_version_handles_edge_cases_identically() {
+        #[derive(Debug, PartialEq, serde::Deserialize)]
+        struct Sample {
+            version: u32,
+            items: Vec<u32>,
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.json");
+        // Leading-version fast path + trailing corruption must still report damaged.
+        fs::write(&path, br#"{"version":2,"items":[1,2"#).unwrap();
+        assert!(read_json_version::<Sample>(&path, 2).is_err());
+
+        // Non-object JSON and non-u64 version fields return None.
+        for raw in [
+            "[]",
+            "123",
+            "\"hi\"",
+            "null",
+            "true",
+            r#"{"items":[1]}"#,
+            r#"{"version":"2","items":[1]}"#,
+            r#"{"version":-1,"items":[1]}"#,
+            r#"{"version":2.0,"items":[1]}"#,
+        ] {
+            fs::write(&path, raw).unwrap();
+            assert_eq!(read_json_version::<Sample>(&path, 2).unwrap(), None, "{raw}");
+        }
+
+        // Pretty-printed JSON (version not at byte 0) falls back to VersionProbe and parses.
+        fs::write(&path, "{\n  \"items\": [3, 4],\n  \"version\": 2\n}\n").unwrap();
+        assert_eq!(
+            read_json_version::<Sample>(&path, 2).unwrap(),
+            Some(Sample {
+                version: 2,
+                items: vec![3, 4]
+            })
+        );
+        // Damaged JSON with a mismatched version still reports damaged.
+        fs::write(&path, br#"{"version":1,"items":[1,"#).unwrap();
+        assert!(read_json_version::<Sample>(&path, 2).is_err());
     }
 }
