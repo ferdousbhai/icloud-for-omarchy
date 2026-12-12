@@ -56,19 +56,25 @@ pub struct Item {
 /// The first `most` characters of `text`, its runs of white space one space each.
 fn clip(text: &str, most: usize) -> String {
     let mut out = String::new();
+    let mut count = 0usize;
     for (n, word) in text.split_whitespace().enumerate() {
-        if n > 0 {
-            out.push(' ');
-        }
-        out.push_str(word);
-        if out.chars().count() >= most {
+        if count >= most {
             break;
         }
+        if n > 0 {
+            if count + 1 >= most {
+                break;
+            }
+            out.push(' ');
+            count += 1;
+        }
+        let take = most - count;
+        for ch in word.chars().take(take) {
+            out.push(ch);
+            count += 1;
+        }
     }
-    match out.char_indices().nth(most) {
-        Some((end, _)) => out[..end].trim_end().to_string(),
-        None => out,
-    }
+    out
 }
 
 /// The app's name in `icloud <app>`: `notes` for `notes` or `icloud-notes`.

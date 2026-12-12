@@ -51,7 +51,9 @@ impl Ui {
         let weak = Rc::downgrade(self);
         omui::background(session::read, move |status| {
             let Some(ui) = weak.upgrade() else { return };
-            ui.backend.borrow_mut().adopt_sign_in(status.ok().flatten());
+            let status = status.ok().flatten();
+            ui.signing_in.set(status.as_ref().is_some_and(|s| s.signing_in));
+            ui.backend.borrow_mut().adopt_sign_in(status);
             ui.show_banners();
             ui.first_sync();
             ui.watch_sign_in();
@@ -168,8 +170,13 @@ impl Ui {
 
     fn sign_in_changed(self: &Rc<Self>, status: Option<icloud_session::Status>) {
         let was_expired = self.backend.borrow().auth_expired();
+        let was_signing_in = self.signing_in.get();
+        let signing_in = status.as_ref().is_some_and(|s| s.signing_in);
         self.backend.borrow_mut().adopt_sign_in(status);
-        self.signing_in.set(false);
+        self.signing_in.set(signing_in);
+        if was_signing_in && !signing_in && !self.backend.borrow().signed_in() {
+            self.clone_wanted.set(false);
+        }
         self.show_banners();
         if self.clone_wanted.get() && self.backend.borrow().signed_in() {
             self.clone_wanted.set(false);

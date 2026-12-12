@@ -356,7 +356,15 @@ impl Ctx<'_> {
     /// `--cached`).
     fn fresh(&self) -> Result<Cache, Failure> {
         if self.cached {
-            self.svc.cache().map_err(failed)
+            let cache = self.svc.cache().map_err(failed)?;
+            if let Some(cached_dsid) = cache.account.as_deref()
+                && let Ok(st) = icloud_session::status()
+                && st.signed_in
+                && st.dsid.as_deref().is_some_and(|d| !d.is_empty() && d != cached_dsid)
+            {
+                return Ok(Cache::default());
+            }
+            Ok(cache)
         } else {
             Ok(self.svc.sync().map_err(failed)?.1)
         }
@@ -430,6 +438,7 @@ impl Ctx<'_> {
         Ok(done(
             "add",
             &saved.value,
+            false,
             &format!("Added {}", saved.value.display_name()),
             saved.warning,
         ))
@@ -443,10 +452,12 @@ impl Ctx<'_> {
         }
         let cache = self.fresh()?;
         let c = resolve(&cache, query)?;
+        let me = cache.is_me(c);
         let saved = self.svc.update(c, &changes).map_err(failed)?;
         Ok(done(
             "edit",
             &saved.value,
+            me,
             &format!("Changed {}", saved.value.display_name()),
             saved.warning,
         ))
@@ -586,10 +597,15 @@ pub fn write_replacing(path: &Path, contents: &[u8]) -> io::Result<()> {
         _ => Path::new("."),
     };
     let name = target.file_name().ok_or_else(|| io::Error::other("not a file name"))?;
-    // Hidden, and named for this process: two exports to one file at once each write their own.
+    // Hidden, and unique per call: concurrent exports to one file each write their own.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut tmp_name = std::ffi::OsString::from(".");
     tmp_name.push(name);
-    tmp_name.push(format!(".tmp-{}", std::process::id()));
+    tmp_name.push(format!(
+        ".tmp-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let tmp = dir.join(tmp_name);
     let written = (|| {
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
@@ -611,8 +627,8 @@ pub fn write_replacing(path: &Path, contents: &[u8]) -> io::Result<()> {
 }
 
 /// What `add` and `edit` answer: the contact as saved.
-fn done(action: &str, c: &Contact, text: &str, warning: Option<String>) -> Response {
-    let mut data = json!({ "action": action, "contact": contact_json(c, false) });
+fn done(action: &str, c: &Contact, me: bool, text: &str, warning: Option<String>) -> Response {
+    let mut data = json!({ "action": action, "contact": contact_json(c, me) });
     warn(&mut data, warning);
     Response::new(data, text.to_string()).ids(vec![c.id().to_owned()])
 }

@@ -215,6 +215,9 @@ impl Window {
                 sign_in_ask("Sign in to iCloud to see your mail"),
                 move || {
                     if let Some(this) = w1.upgrade() {
+                        this.mail.reset();
+                        *this.identities.borrow_mut() = None;
+                        *this.current.borrow_mut() = None;
                         this.refresh();
                     }
                 },

@@ -174,7 +174,7 @@ package_icloud() {
   install -Dm644 sessiond/data/icloud-session.desktop "$pkgdir/usr/share/applications/icloud-session.desktop"
   install -Dm644 session/README.md "$pkgdir/usr/share/doc/$pkgname/session.md"
   install -Dm644 docs/CLI.md "$pkgdir/usr/share/doc/$pkgname/CLI.md"
-  # Mail, Calendar and Contacts have their reference in their README (Contacts' window package has it too).
+  # Mail, Calendar and Contacts have their reference in their README (each window package has it too).
   for app in mail calendar contacts; do
     install -Dm644 "$app/README.md" "$pkgdir/usr/share/doc/$pkgname/$app.md"
   done

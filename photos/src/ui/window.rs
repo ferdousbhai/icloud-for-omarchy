@@ -193,10 +193,14 @@ pub struct App {
     reloading: Cell<bool>,
     /// Bumped per reload; only the newest reload's snapshot is shown.
     reload_gen: Cell<u64>,
-    /// The sign-in window is open (or was just asked for).
+    /// The daemon has reported `signing_in = true` for a banner we are tracking.
     pub signing_in: Cell<bool>,
+    /// The Sign In button was clicked and we have not yet heard the daemon acknowledge it.
+    pub sign_in_pending: Cell<bool>,
     /// Why the account was signed out, as the daemon last said.
     pub sign_out_reason: RefCell<Option<String>>,
+    /// The signed-in Apple account's DSID, to spot account switches.
+    pub account_dsid: RefCell<Option<String>>,
     pub upload: RefCell<Option<super::upload::UploadUi>>,
     /// The desktop's file chooser (the portal's), for uploads and the originals' folder.
     pub picker: Rc<dyn omui::FilePicker>,
@@ -408,7 +412,9 @@ pub fn build(application: &gtk::Application) -> Rc<App> {
         reloading: Cell::new(false),
         reload_gen: Cell::new(0),
         signing_in: Cell::new(false),
+        sign_in_pending: Cell::new(false),
         sign_out_reason: RefCell::new(None),
+        account_dsid: RefCell::new(None),
         upload: RefCell::new(None),
         picker: Rc::new(omui::PortalFilePicker::new()),
         main_menu: menu,

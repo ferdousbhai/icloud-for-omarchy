@@ -130,7 +130,7 @@ BarWidget {
   function photoId(id) { return typeof id === "string" && /^[A-Za-z0-9+\/=_~.:][A-Za-z0-9+\/=_~.:-]{0,127}$/.test(id) }
   // A note's is its path in the vault: no step up or hidden, one line, and no option.
   function noteId(id) {
-    return typeof id === "string" && id.length > 3 && id.length <= 1024 && /\.md$/.test(id) && id[0] !== "-"
+    return typeof id === "string" && id.length > 3 && id.length <= 1024 && /\.md$/i.test(id) && id[0] !== "-"
       && !/[\u0000-\u001f\u007f]/.test(id) && id.split("/").every(function(step) { return step !== "" && step[0] !== "." })
   }
 
@@ -254,11 +254,9 @@ BarWidget {
     id: expiry
     onTriggered: root.arm()
   }
-  // unknown, in, soon (within 3 days of running out), signing, again (to be made again: ended, or run out),
-  // out (nobody signed in).
-  readonly property string signIn: {
+  // The underlying session state, independent of whether a sign-in window is currently open.
+  readonly property string sessionState: {
     if (!session.known) return "unknown"
-    if (session.signingIn) return "signing"
     if (session.signedIn) {
       if (session.expiresAt > 0 && session.expiresAt <= now) return "again"
       if (session.expiresAt > 0 && session.expiresAt - now <= warnBefore) return "soon"
@@ -266,7 +264,10 @@ BarWidget {
     }
     return session.ended ? "again" : "out"
   }
-  readonly property bool signedInOk: signIn === "in" || signIn === "soon"
+  // unknown, in, soon (within 3 days of running out), signing, again (to be made again: ended, or run out),
+  // out (nobody signed in).
+  readonly property string signIn: session.known && session.signingIn ? "signing" : sessionState
+  readonly property bool signedInOk: sessionState === "in" || sessionState === "soon"
 
   // ---- Reminders --------------------------------------------------------------------------------------------
 
@@ -779,7 +780,7 @@ BarWidget {
   readonly property var apps: {
     var out = []
     // The sign-in every app needs: gone, it is every row's dot.
-    var held = signIn === "again" ? "red" : signIn === "out" ? "yellow" : ""
+    var held = sessionState === "again" ? "red" : sessionState === "out" ? "yellow" : ""
     function row(key, there, dot, words, note, fact) {
       if (root.has("icloud-" + key) && there)
         out.push({ key: key, name: strings.t("app." + key), words: held !== "" ? "" : words !== "" || dot !== "green" ? words : fact, dot: held !== "" ? held : dot, note: held !== "" ? "" : note })
@@ -796,7 +797,7 @@ BarWidget {
   }
   // What the apps keep on this computer is the owner's while the sign-in stands: with nobody signed in, or a
   // sign-in to make again, the card is about that and shows none of it.
-  readonly property bool shows: !missing && signIn !== "out" && signIn !== "again"
+  readonly property bool shows: !missing && sessionState !== "out" && sessionState !== "again"
   readonly property var devices: shows && has("icloud-findmy") ? findmy.devices : []
   readonly property int devicesMore: devices.length > 0 ? Math.max(0, Math.min(findmy.total, 99) - devices.length) : 0
   readonly property string devicesAge: devices.length > 0 && findmy.at > 0 ? ago(findmy.at) : ""

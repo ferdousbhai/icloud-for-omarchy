@@ -258,11 +258,23 @@ fn a_failure_keeps_its_exit_code_when_nobody_reads_stderr() {
 fn without_an_app_the_binary_says_so() {
     let tmp = tempfile::tempdir().unwrap();
     let nowhere = tmp.path().join("no-app");
-    // The window: a line on stderr, exit 1.
+    // The window: the contract's failure in the mode asked for (JSON when piped, text with --styled).
     let out = run(Path::new(BIN), &["open"], tmp.path(), Some(&nowhere));
+    assert_eq!(
+        (out.status.code(), out.stdout.as_slice()),
+        (Some(1), &b""[..]),
+        "{out:?}"
+    );
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        said.starts_with("{\"ok\":false,\"error\":{\"code\":\"error\","),
+        "{said}"
+    );
+    assert!(said.contains("cannot open the app"), "{said}");
+    let out = run(Path::new(BIN), &["--styled", "open"], tmp.path(), Some(&nowhere));
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     let said = String::from_utf8(out.stderr).unwrap();
-    assert!(said.starts_with("icloud notes: "), "{said}");
+    assert!(said.contains("cannot open the app"), "{said}");
     // export: the contract's failure, in the mode asked for.
     let out = run(
         Path::new(BIN),

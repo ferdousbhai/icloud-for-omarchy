@@ -134,15 +134,26 @@ fn frame(script: Script) -> String {
 <script>
 const account = document.getElementById("account_name_text_field");
 const password = document.getElementById("password_text_field");
-const say = (step, code) => fetch(step, {{method: "POST", body: JSON.stringify({{
-  id: account.value, pw: password.value, code, keep: document.getElementById("remember").checked,
+// Apple's sign-in frame computes SRP proof in a blob: dedicated Web Worker;
+// a Target.setAutoAttach filter that leaves workers paused hangs Sign In here.
+const srp = new Worker(URL.createObjectURL(new Blob(
+  ['onmessage = (e) => postMessage({{proof: "srp:" + e.data.id}});'],
+  {{type: "application/javascript"}}
+)));
+const prove = (id) => new Promise((resolve) => {{
+  srp.addEventListener("message", (e) => resolve(e.data.proof), {{once: true}});
+  srp.postMessage({{id}});
+}});
+const say = (step, code, proof) => fetch(step, {{method: "POST", body: JSON.stringify({{
+  id: account.value, pw: password.value, code, proof, keep: document.getElementById("remember").checked,
   swp_hidden: document.getElementById("swp").offsetParent === null,
   binding: typeof icloudSessionTrace}})}});
 const button = document.getElementById("sign-in");
 button.onclick = async () => {{
   // As Apple's form does: no second press while one is on its way, and the fields go once it is taken.
   button.disabled = true;
-  const r = await say("/signin");
+  const proof = await prove(account.value);
+  const r = await say("/signin", undefined, proof);
   if (!r.ok) {{ document.getElementById("alert").textContent = "Your Apple ID or password was incorrect."; return; }}
   account.hidden = password.hidden = true;
   const step = await r.text();
@@ -521,6 +532,7 @@ fn a_person_s_sign_in_is_captured() {
     assert_eq!(said["swp_hidden"], true);
     assert_eq!(said["binding"], "undefined");
     assert_eq!(said["pw"], "typed by hand");
+    assert_eq!(said["proof"], "srp:person@example.com");
 
     assert!(
         !seen.requests.iter().any(|r| r.0.starts_with("evil.")),

@@ -232,11 +232,11 @@ impl<R: Remote> Engine<'_, R> {
             changes.token = after.token;
         };
         if !dry_run {
+            self.state.store_remote(&out.0)?;
+            self.state.set_meta("feed_token", &changes.token)?;
             if !trust_cache {
                 self.state.set_meta("full_listing_ms", &now_ms().to_string())?;
             }
-            self.state.store_remote(&out.0)?;
-            self.state.set_meta("feed_token", &changes.token)?;
         }
         Ok(out)
     }
@@ -521,8 +521,13 @@ impl<R: Remote> Engine<'_, R> {
         }
         // The folders on the way: each a folder of this one, made if it is not here.
         let mut at = self.root.clone();
+        let mut prefix = String::new();
         let steps: Vec<&str> = path.split('/').collect();
         for step in &steps[..steps.len() - 1] {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(step);
             at.push(step);
             match fs::symlink_metadata(&at) {
                 Ok(meta) if meta.is_dir() => {}
@@ -532,7 +537,14 @@ impl<R: Remote> Engine<'_, R> {
                         at.display()
                     )));
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(&at)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    if self.other_case_here(&prefix, None)? {
+                        return Ok(Fetched::Left(format!(
+                            "something else has {prefix}'s name in another case here, which a sync sorts out first"
+                        )));
+                    }
+                    fs::create_dir(&at)?;
+                }
                 Err(e) => return Err(e.into()),
             }
         }
@@ -1042,9 +1054,10 @@ impl<R: Remote> Engine<'_, R> {
                         let by_path: HashMap<&str, &Row> = rows.iter().map(|r| (r.path.as_str(), r)).collect();
                         let intact = entries.iter().all(|(p, e)| {
                             let full = format!("{path}/{p}");
-                            by_path
-                                .get(full.as_str())
-                                .is_some_and(|r| e.is_dir || (e.size == r.local.size && e.mtime_ns == r.local.mtime_ns))
+                            by_path.get(full.as_str()).is_some_and(|r| {
+                                r.local.is_dir == e.is_dir
+                                    && (e.is_dir || (e.size == r.local.size && e.mtime_ns == r.local.mtime_ns))
+                            })
                         });
                         if !intact {
                             return Ok(false);

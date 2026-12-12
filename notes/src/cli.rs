@@ -1249,7 +1249,11 @@ fn list(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
             note.flags.join(",")
         ));
     }
-    sources::say(NAME, How::Listed, page.items.iter().map(Note::source));
+    sources::say(
+        NAME,
+        How::Listed,
+        page.items.iter().filter(|n| note_id(&n.path())).map(Note::source),
+    );
     let mut done = Done::new(json!(items), lines.join("\n"), plural(ids.len(), "note", "notes"));
     done.ids = Some(ids);
     Ok(paged(done, page.next))
@@ -1290,7 +1294,9 @@ fn read(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     fields.insert("conflicts_unreadable".into(), json!(b.note_conflicts_unreadable()));
     fields.insert("has_synced_copy".into(), json!(b.note_has_synced_copy()));
     let text = if raw { b.note_content() } else { b.note_body() };
-    sources::say(NAME, How::Read, [note.source()]);
+    if note_id(&note.path()) {
+        sources::say(NAME, How::Read, [note.source()]);
+    }
     let mut done = Done::new(data, text, format!("{} ({})", note.title, note.path()));
     done.ids = Some(vec![note.path()]);
     Ok(done)
@@ -1309,13 +1315,15 @@ fn search(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     let mut shown = Vec::new();
     for hit in page.items {
         let path = join_path(&hit.folder, &hit.file);
-        shown.push(sources::Item {
-            id: path.clone(),
-            title: titled(&hit.title, &hit.file),
-            from: hit.folder.clone(),
-            at: None,
-            text: hit.snippet.clone(),
-        });
+        if note_id(&path) {
+            shown.push(sources::Item {
+                id: path.clone(),
+                title: titled(&hit.title, &hit.file),
+                from: hit.folder.clone(),
+                at: None,
+                text: hit.snippet.clone(),
+            });
+        }
         items.push(json!({
             "path": path,
             "folder": hit.folder,
@@ -1892,12 +1900,14 @@ fn run_vault_command(a: &Args, cmd: &str, named: Option<&str>, render: Render) -
                 &format!("Throw away the local edits to \"{path}\" and go back to the last synced copy?"),
             )?;
         }
-        let mut args = vec![cmd, path.as_str()];
-        if cmd == "diff" {
-            args.push(&a.positional[1]);
-        }
+        let mut args = vec![cmd];
         if cmd == "history" && a.has("--records") {
             args.push("--records");
+        }
+        args.push("--");
+        args.push(path.as_str());
+        if cmd == "diff" {
+            args.push(&a.positional[1]);
         }
         return exit(exec_engine(b, a, &args));
     }
@@ -1962,7 +1972,7 @@ pub fn is_cli_invocation(arg: &str) -> bool {
 pub fn note_id(id: &str) -> bool {
     id.len() <= 4096
         && id.len() > ".md".len()
-        && id.ends_with(".md")
+        && files::ends_with_md(id)
         && !id.starts_with('-')
         && !id.chars().any(char::is_control)
         && id.split('/').all(|step| !step.is_empty() && !step.starts_with('.'))
@@ -1973,7 +1983,7 @@ pub fn note_id(id: &str) -> bool {
 /// vault, which is the window at that note. Anything else opens nothing: it
 /// is reported here, as a command's failure is, and this is its exit code.
 /// The output flags are no id and are left out, as before.
-pub fn open_request(argv: &[String]) -> Result<Option<String>, u8> {
+pub fn open_request(argv: &[String], vault: Option<&str>) -> Result<Option<String>, u8> {
     let mode = scan_output_flags(argv).mode();
     let rest: Vec<&String> = argv
         .iter()
@@ -1990,7 +2000,7 @@ pub fn open_request(argv: &[String]) -> Result<Option<String>, u8> {
         }
         _ => return Err(report(&usage_error("open takes one note's id, or nothing"), mode)),
     };
-    if !Vault::locate(None).path().join(id).is_file() {
+    if !Vault::locate(vault).path().join(id).is_file() {
         let f = failure("not_found", EXIT_ERROR, format!("no note {id}"))
             .hint("`icloud notes list` gives the notes' paths");
         return Err(report(&f, mode));
@@ -2142,6 +2152,7 @@ mod tests {
         for id in [
             "Plan.md",
             "Groceries.md",
+            "Notes/Groceries.MD",
             "Notes/Groceries.md",
             "Notes/Trips/Kyoto in spring.md",
             "Büro/Tee.md",

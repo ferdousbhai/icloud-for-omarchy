@@ -326,7 +326,7 @@ pub fn history(ui: &Rc<Ui>) {
         return;
     }
     ui.set_busy_status(|| tr("History…"));
-    let args = vec!["--quiet".into(), "history".into(), note.clone()];
+    let args = vec!["--quiet".into(), "history".into(), "--".into(), note.clone()];
     read(ui, args, move |ui, stdout, failure, code| {
         let parsed = syncmodel::parse_history_json(&stdout);
         if let Some(error) = parsed
@@ -403,7 +403,7 @@ fn show_history(ui: &Rc<Ui>, note: &str, epochs: Vec<Map<String, Value>>) {
         };
         let id = text_of(epoch, "id").to_string();
         let view = view.clone();
-        let args = vec!["--json".into(), "diff".into(), note.clone(), id];
+        let args = vec!["--json".into(), "diff".into(), "--".into(), note.clone(), id];
         read(&ui, args, move |ui, stdout, failure, _| {
             let document: Value = serde_json::from_slice(&stdout).unwrap_or_default();
             let text = match document["meta"]["text"].as_str() {

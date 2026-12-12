@@ -55,6 +55,22 @@ impl Error {
         matches!(self, Error::Session(icloud_session::Error::SignInRequired))
     }
 
+    /// Network, daemon, keyring, or auth errors that should propagate rather
+    /// than silently degrade an incremental sync to a full listing.
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self,
+            Error::Session(
+                icloud_session::Error::Offline(_)
+                    | icloud_session::Error::Network(_)
+                    | icloud_session::Error::Service(_)
+                    | icloud_session::Error::KeyringUnavailable(_)
+                    | icloud_session::Error::Daemon { .. }
+                    | icloud_session::Error::Http { status: 401 | 421, .. }
+            )
+        )
+    }
+
     /// The HTTP status, when the failure is one.
     pub fn http_status(&self) -> Option<u16> {
         match self {
@@ -86,10 +102,16 @@ pub trait Transport: Send + Sync {
     fn download_cache(&self, url: &str, dest: &Path) -> Result<u64> {
         self.download(url, dest)
     }
+    /// The signed-in Apple account's DSID, when known.
+    fn account_dsid(&self) -> Result<Option<String>> {
+        Ok(None)
+    }
+    /// Drops any cached session handle (for example after signing in as another Apple ID).
+    fn reset(&self) {}
 }
 
-/// The sign-in banner's inputs: icloud-sessiond's `SignedIn`, `SigningIn`
-/// and `SignOutReason`.
+/// The sign-in banner's inputs: icloud-sessiond's `SignedIn`, `SigningIn`,
+/// `SignOutReason`, and `Dsid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInState {
     pub signed_in: bool,
@@ -97,4 +119,6 @@ pub struct SignInState {
     pub signing_in: bool,
     /// Why the account was signed out, when the daemon says.
     pub sign_out_reason: Option<String>,
+    /// The signed-in Apple account's DSID, when known.
+    pub dsid: Option<String>,
 }

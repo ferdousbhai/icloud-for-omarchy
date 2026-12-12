@@ -771,7 +771,10 @@ impl Ctx<'_> {
                 .any(|f| icloud_app::cli::fold(f.strip_suffix(".md").unwrap_or(f)) == name),
             None => {
                 let cache = self.svc.store.cache().map_err(file)?;
-                cache.lists.iter().any(|l| icloud_app::cli::fold(&l.name) == name)
+                cache
+                    .lists
+                    .iter()
+                    .any(|l| !l.group && icloud_app::cli::fold(&l.name) == name)
             }
         })
     }

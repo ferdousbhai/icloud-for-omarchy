@@ -443,26 +443,28 @@ impl Ctx {
         }
         let range = Range::days(since, days as u32).map_err(failure)?;
         // The calendar asked for, by its ID or its name: named wrongly it is a mistake to say, not no events.
-        let calendars = match &a.calendar {
-            None => None,
+        let (all_calendars, calendars) = match &a.calendar {
+            None => (None, None),
             Some(wanted) => {
-                let ids: Vec<String> = self
-                    .icloud
-                    .calendars()
-                    .map_err(failure)?
-                    .into_iter()
+                let all = self.icloud.calendars().map_err(failure)?;
+                let ids: Vec<String> = all
+                    .iter()
                     .filter(|cal| cal.id == *wanted || cal.name.to_lowercase() == wanted.to_lowercase())
-                    .map(|cal| cal.id)
+                    .map(|cal| cal.id.clone())
                     .collect();
                 if ids.is_empty() {
                     return Err(failure(Error::NotFound(format!(
                         "no calendar \"{wanted}\" (see `icloud calendar calendar list`)"
                     ))));
                 }
-                Some(ids)
+                (Some(all), Some(ids))
             }
         };
-        let mut events = self.icloud.events(&range).map_err(failure)?;
+        let mut events = match &all_calendars {
+            Some(all) => self.icloud.events_with_calendars(&range, all),
+            None => self.icloud.events(&range),
+        }
+        .map_err(failure)?;
         events.retain(|e| e.has_words(&words) && calendars.as_ref().is_none_or(|ids| ids.contains(&e.calendar_id)));
         soonest_first(&mut events, Timestamp::now());
         let found = events.len();
@@ -537,12 +539,19 @@ impl Ctx {
             .map(|s| time::parse_time(s, today))
             .transpose()
             .map_err(failure)?;
-        let end = a
-            .end
-            .as_deref()
-            .map(|s| time::parse_time(s, start.map(|s| s.local_date()).unwrap_or(today)))
-            .transpose()
-            .map_err(failure)?;
+        let end = match a.end.as_deref() {
+            None => None,
+            Some(s) => {
+                let base = match start {
+                    Some(s) => s.local_date(),
+                    None if time::is_clock_only(s) => {
+                        self.icloud.event(&a.id).map_err(failure)?.event.start.local_date()
+                    }
+                    None => today,
+                };
+                Some(time::parse_time(s, base).map_err(failure)?)
+            }
+        };
         let change = EventChange {
             title: a.title,
             start,

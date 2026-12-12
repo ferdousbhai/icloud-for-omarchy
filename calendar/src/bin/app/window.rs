@@ -102,6 +102,8 @@ impl Window {
                 sign_in_ask("Sign in to iCloud to see your calendars"),
                 move || {
                     if let Some(this) = w1.upgrade() {
+                        this.icloud.reset();
+                        *this.last_error.borrow_mut() = None;
                         this.reload(true);
                     }
                 },
@@ -423,7 +425,11 @@ impl Window {
         let icloud = self.icloud.clone();
         let weak = Rc::downgrade(self);
         background(
-            move || Ok::<_, Error>((icloud.calendars()?, icloud.events(&range)?)),
+            move || {
+                let calendars = icloud.calendars()?;
+                let events = icloud.events_with_calendars(&range, &calendars)?;
+                Ok::<_, Error>((calendars, events))
+            },
             move |read| {
                 let Some(this) = weak.upgrade() else { return };
                 if this.generation.get() != generation {

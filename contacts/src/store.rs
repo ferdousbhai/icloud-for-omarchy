@@ -26,6 +26,9 @@ const CACHE_VERSION: u32 = 1;
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Cache {
     pub version: u32,
+    /// Signed-in Apple ID DSID that produced this cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     pub tokens: Option<Tokens>,
     /// The "me" card's contactId.
     pub me: Option<String>,

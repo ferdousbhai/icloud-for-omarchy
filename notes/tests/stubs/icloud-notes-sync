@@ -51,11 +51,13 @@ gate() {
   [ -n "${ICLOUD_NOTES_SYNC_STUB_GATE:-}" ] || return 0
   while [ -e "$ICLOUD_NOTES_SYNC_STUB_GATE" ]; do sleep 0.02; done
 }
-quiet="" json="" styled="" ids="" count="" yes=""
+quiet="" json="" styled="" ids="" count="" yes="" records=""
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
+    --) shift; args+=("$@"); break ;;
     --yes) yes=1 ;;
+    --records) records=1 ;;
     --quiet) quiet=1 ;;
     --json) json=1 ;;
     --styled) styled=1 ;;
@@ -245,7 +247,7 @@ elif [ "$1" = "push" ] && [ "$2" = "--dry-run" ]; then
 elif [ "$1" = "history" ]; then
   stub_fail
   [ "$mode" != text ] && echo "Reading history..." >&2
-  if [ "$3" = "--records" ]; then
+  if [ -n "$records" ] || [ "${3:-}" = "--records" ]; then
     result '{"mode":"records","records":[{"id":"r1","timestamp":"2026-09-01T00:00:00Z","label":"note","recordChangeTag":"t"}]}' \
       "r1  2026-09-01T00:00:00Z  $2"
   else

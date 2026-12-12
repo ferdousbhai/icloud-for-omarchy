@@ -215,6 +215,20 @@ enum LoginBlock {
     Until(Instant),
 }
 
+impl LoginBlock {
+    fn is_waiting(block: Option<LoginBlock>) -> bool {
+        matches!(block, Some(LoginBlock::Until(t)) if Instant::now() < t)
+    }
+
+    fn blocks_password(block: Option<LoginBlock>, fingerprint: u64) -> bool {
+        matches!(block, Some(LoginBlock::Password(f)) if f == fingerprint)
+    }
+
+    fn is_blocked(block: Option<LoginBlock>) -> bool {
+        matches!(block, Some(LoginBlock::Password(_))) || Self::is_waiting(block)
+    }
+}
+
 /// The `code` of the error the sign-in window ends with when Apple refuses
 /// the password it filled in (`--autofill`): it exits 1, as every failure
 /// does, and says which failure on the last line of its stderr.
@@ -389,7 +403,23 @@ struct Unread {
     why: String,
 }
 
+impl Unread {
+    fn pending(stored: Stored) -> Box<Unread> {
+        Box::new(Unread {
+            stored,
+            why: "the session's cookies are not read from the keyring yet".into(),
+        })
+    }
+}
+
 impl State {
+    fn clear_account_runtime_state(&mut self) {
+        self.password_stored = false;
+        self.find_my_block = None;
+        self.find_my_last_login = None;
+        self.find_my_last_ok = None;
+    }
+
     fn props(&self) -> Props {
         let account = self.account.as_ref();
         let unread = self.unread.as_ref().map(|u| &u.stored);
@@ -711,12 +741,7 @@ impl Daemon {
         };
         let mut sign_out_reason = written.reason.clone();
         let unread = match Stored::load_or_set_aside(&cfg.paths.account) {
-            Ok(stored) => stored.map(|stored| {
-                Box::new(Unread {
-                    stored,
-                    why: "the session's cookies are not read from the keyring yet".into(),
-                })
-            }),
+            Ok(stored) => stored.map(Unread::pending),
             Err(_) => {
                 written.file = None;
                 sign_out_reason = ACCOUNT_FILE_UNREADABLE.into();
@@ -809,8 +834,8 @@ impl Daemon {
             me.move_old_profile();
             me.look_for_password();
             let _ = looked.send(());
-            me.announce(false);
             if me.owned.load(Ordering::SeqCst) {
+                me.announce(false);
                 me.check_expiry_and_renew();
             }
         });
@@ -974,6 +999,7 @@ impl Daemon {
     fn forget(&self, st: &mut State, reason: &str, forget_trust: bool) -> Save {
         st.account = None;
         st.unread = None;
+        st.clear_account_runtime_state();
         st.generation += 1;
         st.sign_out_reason = reason.into();
         Save {
@@ -1117,12 +1143,8 @@ impl Daemon {
         written.seq = st.save_seq;
         st.follows += 1;
         st.account = None;
-        st.unread = stored.map(|stored| {
-            Box::new(Unread {
-                stored,
-                why: "the session's cookies are not read from the keyring yet".into(),
-            })
-        });
+        st.unread = stored.map(Unread::pending);
+        st.clear_account_runtime_state();
         st.generation += 1;
         st.keyring_failed = None;
         st.sign_out_reason = written.reason.clone();
@@ -1388,7 +1410,11 @@ impl Daemon {
         let account = Stored::load_or_set_aside(&paths.account).ok().flatten();
         let settled = match (pending.account, account, session) {
             (Some(new), old, Some(session))
-                if session.dsid == new.dsid && old.as_ref().is_none_or(|old| old.dsid != new.dsid) =>
+                if session.dsid == new.dsid
+                    && (old.as_ref().is_none_or(|old| old.dsid != new.dsid)
+                        || (!session.captured_at.is_empty()
+                            && session.captured_at == new.captured_at
+                            && old.as_ref().is_none_or(|old| old.captured_at != new.captured_at))) =>
             {
                 new.save(&paths.account).map_err(|e| e.to_string()).map(|()| {
                     eprintln!("icloud-sessiond: finished the sign-in a crash cut off");
@@ -1405,10 +1431,8 @@ impl Daemon {
                     st.keyring_failed = None;
                     st.sign_out_reason.clear();
                     st.account = None;
-                    st.unread = Some(Box::new(Unread {
-                        stored: new,
-                        why: "the session's cookies are not read from the keyring yet".into(),
-                    }));
+                    st.clear_account_runtime_state();
+                    st.unread = Some(Unread::pending(new));
                     followed = true;
                 })
             }
@@ -1534,11 +1558,7 @@ impl Daemon {
                 if same {
                     let expiry_note = describe_token_expiry(token_expiry, time::now_secs());
                     eprintln!("icloud-sessiond: Apple ended the session ({why}; {expiry_note}); signed out");
-                    let waiting = match st.session_renew_block {
-                        Some(LoginBlock::Password(_)) => true,
-                        Some(LoginBlock::Until(t)) => Instant::now() < t,
-                        None => false,
-                    };
+                    let waiting = LoginBlock::is_blocked(st.session_renew_block);
                     let renew_target = if st.password_stored && !st.signing_in && !waiting {
                         Some((st.signin_seq, apple_id, dsid))
                     } else {
@@ -1738,13 +1758,12 @@ impl Daemon {
     fn find_my_session(self: &Arc<Daemon>) -> Result<FindMyReply, ServiceError> {
         self.retry_keyring()?;
         let held = |st: &State| -> Result<Option<FindMyReply>, ServiceError> {
+            let now = time::now_secs();
             let a = st.account.as_ref().ok_or_else(|| st.sign_in_required())?;
-            Ok(a.find_my.as_ref().map(|f| {
-                (
-                    cookies::header(&f.cookies, time::now_secs()),
-                    reply_map(&f.client_params),
-                )
-            }))
+            Ok(a.find_my
+                .as_ref()
+                .filter(|f| cookies::find_my_cookie(&f.cookies, now))
+                .map(|f| (cookies::header(&f.cookies, now), reply_map(&f.client_params))))
         };
         if let Some(jar) = held(&lock(&self.state))? {
             return Ok(jar);
@@ -1893,7 +1912,7 @@ impl Daemon {
                 return false;
             };
             match why {
-                LoginWhy::NoJar if a.find_my.is_some() => return true,
+                LoginWhy::NoJar if a.find_my_ready(time::now_secs()) => return true,
                 LoginWhy::NoJar => {}
                 LoginWhy::Reported => {
                     if a.find_my.take().is_some() {
@@ -1913,7 +1932,7 @@ impl Daemon {
             }
             let a = st.account.as_ref().expect("checked above");
             let found = (a.apple_id.clone(), a.dsid.clone(), st.generation);
-            let waiting = matches!(st.find_my_block, Some(LoginBlock::Until(t)) if Instant::now() < t);
+            let waiting = LoginBlock::is_waiting(st.find_my_block);
             (st.password_stored && !waiting).then_some(found)
         };
         if let Some(save) = save {
@@ -1940,7 +1959,7 @@ impl Daemon {
             }
         };
         let fingerprint = self.fingerprint(&apple_id, &password);
-        if matches!(lock(&self.state).find_my_block, Some(LoginBlock::Password(f)) if f == fingerprint) {
+        if LoginBlock::blocks_password(lock(&self.state).find_my_block, fingerprint) {
             return false;
         }
         let result = self.find_my_login(generation, &apple_id, &dsid, &password);
@@ -1964,6 +1983,9 @@ impl Daemon {
     fn set_password(self: &Arc<Daemon>, password: Password) -> Result<(), ServiceError> {
         if password.is_empty() {
             return Err(ServiceError::Failed("the password is empty".into()));
+        }
+        if password.contains(['\n', '\r']) {
+            return Err(ServiceError::Failed("the password cannot contain a newline".into()));
         }
         // Signed in with the jars unread (keyring locked at start): read
         // them now, or say why not.
@@ -2032,9 +2054,10 @@ impl Daemon {
     /// `AuthorizeFindMy()`: the sign-in window on Find My, for the
     /// signed-in account; signed out, there is none to authorize it for.
     fn authorize_find_my(self: &Arc<Daemon>) -> Result<(), ServiceError> {
+        self.retry_keyring()?;
         {
             let st = lock(&self.state);
-            if st.account.is_none() && st.unread.is_none() {
+            if st.account.is_none() {
                 return Err(st.sign_in_required());
             }
         }
@@ -2075,6 +2098,13 @@ impl Daemon {
                     (!find).then_some(e)
                 }
             };
+            // Look up any stored password for the newly signed-in account
+            // *before* flipping `SigningIn` to false, so callers waiting on
+            // `SigningIn` (like `icloud auth sign-in`) see the accurate
+            // `FindMyPasswordStored` property immediately.
+            if result.is_ok() && !find {
+                me.look_for_password();
+            }
             // A sign-in the person finished that could not be kept says
             // why where they look (status, the apps' banner, the CLI), not
             // only in the journal. Lock order: `written`, then `state`.
@@ -2099,10 +2129,6 @@ impl Daemon {
             }
             drop(written);
             me.announce(false);
-            if result.is_ok() && !find {
-                me.look_for_password();
-                me.announce(false);
-            }
         });
     }
 
@@ -2382,8 +2408,7 @@ impl Daemon {
             if st.signing_in {
                 Action::None
             } else {
-                let blocked = matches!(st.session_renew_block, Some(LoginBlock::Password(_)))
-                    || matches!(st.session_renew_block, Some(LoginBlock::Until(t)) if Instant::now() < t);
+                let blocked = LoginBlock::is_blocked(st.session_renew_block);
                 if st.password_stored && !blocked {
                     Action::Renew {
                         seq: st.signin_seq,
@@ -2467,26 +2492,38 @@ impl Daemon {
         expiring: Option<(notify::Stage, u64)>,
     ) {
         let _one = lock(&self.find_my_login_lock);
+        let mut why = why;
         {
             let st = lock(&self.state);
             if st.signin_seq != seq || st.signing_in {
                 return;
             }
             if why == RenewWhy::Expiring {
-                let Some(a) = st.account.as_ref() else {
-                    return;
-                };
-                if a.dsid != dsid {
-                    return;
-                }
-                let expires_at = cookies::token_expiry(&a.cookies);
-                if notify::expiring_stage(expires_at, time::now_secs(), whole_secs(self.cfg.renew_before)).is_none() {
-                    return;
+                match st.account.as_ref() {
+                    Some(a) => {
+                        if a.dsid != dsid {
+                            return;
+                        }
+                        let expires_at = cookies::token_expiry(&a.cookies);
+                        if notify::expiring_stage(expires_at, time::now_secs(), whole_secs(self.cfg.renew_before))
+                            .is_none()
+                        {
+                            return;
+                        }
+                    }
+                    // `/validate` returned 421/401 while this proactive renewal
+                    // was waiting on `find_my_login_lock`: promote to reactive
+                    // renewal so neither renewal nor the signed-out notification
+                    // is dropped.
+                    None if st.unread.is_none() && st.sign_out_reason == SESSION_ENDED => {
+                        why = RenewWhy::Ended;
+                    }
+                    None => return,
                 }
             } else if st.account.is_some() {
                 return;
             }
-            if matches!(st.session_renew_block, Some(LoginBlock::Until(t)) if Instant::now() < t) {
+            if LoginBlock::is_waiting(st.session_renew_block) {
                 drop(st);
                 self.notify_after_failed_renewal(seq, captured_at, why, expiring);
                 return;
@@ -2516,7 +2553,7 @@ impl Daemon {
             }
         };
         let fingerprint = self.fingerprint(apple_id, &password);
-        if matches!(lock(&self.state).session_renew_block, Some(LoginBlock::Password(f)) if f == fingerprint) {
+        if LoginBlock::blocks_password(lock(&self.state).session_renew_block, fingerprint) {
             drop(password);
             self.notify_after_failed_renewal(seq, captured_at, why, expiring);
             return;
@@ -2819,8 +2856,12 @@ impl Daemon {
         let mut st = lock(&self.state);
         // The Find My jar as it is now: a merge or Find My sign-in may have
         // changed it while the keyring was written (`write` below stores it).
+        let switched = before.as_deref() != Some(account.dsid.as_str());
         if let Some(now) = st.account.as_ref().filter(|now| now.dsid == account.dsid) {
             account.find_my = now.find_my.clone();
+        }
+        if switched {
+            st.clear_account_runtime_state();
         }
         st.account = Some(account);
         st.unread = None;

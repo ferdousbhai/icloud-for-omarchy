@@ -10,11 +10,10 @@
 //! where: the positions are the history's alone. Like the history the file
 //! is private, the directory `0700` and the file `0600`, replaced whole.
 
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -105,7 +104,6 @@ pub fn valid_id(id: &str) -> bool {
 
 /// Replaces the file at `path` with `devices`, heard at `now` (Unix seconds).
 pub fn save(path: &Path, devices: &[Device], now: i64) -> io::Result<()> {
-    static PART: AtomicU64 = AtomicU64::new(0);
     let seen = Seen {
         version: VERSION,
         at: now,
@@ -116,20 +114,8 @@ pub fn save(path: &Path, devices: &[Device], now: i64) -> io::Result<()> {
         .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    let tmp = dir.join(format!(
-        ".{FILE}-{}-{}.part",
-        std::process::id(),
-        PART.fetch_add(1, Ordering::Relaxed)
-    ));
-    let written = (|| {
-        let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-        f.write_all(&serde_json::to_vec(&seen).map_err(io::Error::other)?)?;
-        fs::rename(&tmp, path)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written
+    let bytes = serde_json::to_vec(&seen).map_err(io::Error::other)?;
+    icloud_app::store::write_atomic(path, &bytes)
 }
 
 /// What the file at `path` holds: `None` when there is none, or one this

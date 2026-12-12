@@ -46,9 +46,12 @@ pub enum Progress {
 /// (`icloud photos sync --full` sets it), else a full listing; a full
 /// listing too for a catalog made before it kept what a search goes by
 /// ([`Catalog::details_pending`]), once.
-/// `SignInRequired` always propagates; any other error on the incremental
-/// path falls back to a full listing.
+/// `SignInRequired` and transient transport/session failures always propagate;
+/// other incremental errors fall back to a full listing.
 pub fn sync(ck: &CloudKit, cat: &mut Catalog, force_full: bool, progress: &dyn Fn(Progress)) -> Result<Report> {
+    if let Some(dsid) = ck.account_dsid()? {
+        cat.switch_account(&dsid)?;
+    }
     // A catalog whose items do not say yet what a search goes by is listed whole.
     let token = if force_full || cat.details_pending()? {
         None
@@ -58,7 +61,7 @@ pub fn sync(ck: &CloudKit, cat: &mut Catalog, force_full: bool, progress: &dyn F
     let fell_back = match token {
         Some(token) => match incremental(ck, cat, &token, progress) {
             Ok(report) => return finish(cat, report),
-            Err(e) if e.is_sign_in() => return Err(e),
+            Err(e) if e.is_sign_in() || e.is_transient() => return Err(e),
             Err(e) => Some(e.to_string()),
         },
         None => None,
@@ -97,7 +100,7 @@ fn finish(cat: &Catalog, report: Report) -> Result<Report> {
 pub fn full(ck: &CloudKit, cat: &mut Catalog, progress: &dyn Fn(Progress)) -> Result<Report> {
     let token = match ck.zone_sync_token() {
         Ok(t) => t,
-        Err(e) if e.is_sign_in() => return Err(e),
+        Err(e) if e.is_sign_in() || e.is_transient() => return Err(e),
         Err(_) => None,
     };
     wait_for_index(ck, INDEX_CHECKS, INDEX_PAUSE)?;

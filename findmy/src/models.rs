@@ -104,8 +104,8 @@ struct RawFeatures {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawLocation {
-    latitude: f64,
-    longitude: f64,
+    latitude: Option<f64>,
+    longitude: Option<f64>,
     horizontal_accuracy: Option<f64>,
     time_stamp: Option<i64>,
     is_old: Option<bool>,
@@ -132,10 +132,11 @@ impl Device {
         // One that does not say when it was taken, or has non-finite/out-of-range
         // coordinates, is no fix either.
         let location = raw.location.filter(|_| loc).and_then(|l| {
-            if !l.latitude.is_finite()
-                || !l.longitude.is_finite()
-                || !(-90.0..=90.0).contains(&l.latitude)
-                || !(-180.0..=180.0).contains(&l.longitude)
+            let (lat, lon) = (l.latitude?, l.longitude?);
+            if !lat.is_finite()
+                || !lon.is_finite()
+                || !(-90.0..=90.0).contains(&lat)
+                || !(-180.0..=180.0).contains(&lon)
             {
                 return None;
             }
@@ -144,8 +145,8 @@ impl Device {
                 .filter(|a| a.is_finite() && *a >= 0.0)
                 .unwrap_or(0.0);
             Some(Fix {
-                lat: l.latitude,
-                lon: l.longitude,
+                lat,
+                lon,
                 accuracy,
                 ts_ms: l.time_stamp.filter(|&ts| ts > 0)?,
                 is_old: l.is_old.unwrap_or(false),
@@ -241,6 +242,7 @@ mod tests {
         for untimed in [
             serde_json::json!({"latitude": 1.0, "longitude": 2.0}),
             serde_json::json!({"latitude": 1.0, "longitude": 2.0, "timeStamp": 0}),
+            serde_json::json!({"latitude": null, "longitude": null, "timeStamp": 1_790_000_000_000_i64}),
         ] {
             let d = device(untimed);
             assert_eq!(d.location, None);

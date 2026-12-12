@@ -80,7 +80,9 @@ impl App {
 
     pub fn show_sign_in_banner(&self) {
         // A failed sign-in keeps saying so until the next try.
-        let keep = self.signing_in.get() || *self.banner_view.borrow() == BannerView::DidNotFinish;
+        let keep = self.signing_in.get()
+            || self.sign_in_pending.get()
+            || *self.banner_view.borrow() == BannerView::DidNotFinish;
         if !keep {
             self.set_banner(BannerView::SignIn(self.sign_out_reason.borrow().clone()));
         }
@@ -88,16 +90,16 @@ impl App {
     }
 
     fn show_signing_in(&self) {
-        self.signing_in.set(true);
         self.set_banner(BannerView::SigningIn);
         self.banner.set_revealed(true);
     }
 
     /// The banner's button: ask for the sign-in window off the main loop.
     pub fn sign_in(self: &Rc<Self>) {
-        if self.signing_in.get() {
+        if self.signing_in.get() || self.sign_in_pending.get() {
             return;
         }
+        self.sign_in_pending.set(true);
         self.show_signing_in();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -112,12 +114,20 @@ impl App {
 
     pub(super) fn on_sign_in_state(self: &Rc<Self>, s: SignInState) {
         if s.signing_in {
-            self.show_signing_in();
+            let requested = self.sign_in_pending.replace(false);
+            if requested || !s.signed_in || self.banner.is_revealed() {
+                self.signing_in.set(true);
+                self.show_signing_in();
+            }
             return;
         }
-        let was_signing_in = self.signing_in.replace(false);
         self.sign_out_reason.replace(s.sign_out_reason);
         if !s.signed_in {
+            // An event queued before start_sign_in took effect is not a failure.
+            if self.sign_in_pending.get() {
+                return;
+            }
+            let was_signing_in = self.signing_in.replace(false);
             if was_signing_in {
                 self.set_banner(BannerView::DidNotFinish);
             } else {
@@ -126,11 +136,19 @@ impl App {
             self.show_sign_in_banner();
             return;
         }
-        // Signed in. Only a banner that is up means something was waiting.
-        if self.banner.is_revealed() {
+        self.sign_in_pending.set(false);
+        self.signing_in.set(false);
+        let prev_dsid = self.account_dsid.borrow().clone();
+        let switched = prev_dsid.is_some() && s.dsid.is_some() && prev_dsid != s.dsid;
+        if s.dsid.is_some() {
+            *self.account_dsid.borrow_mut() = s.dsid;
+        }
+        // Signed in. Refresh if the banner was waiting or the account changed.
+        if self.banner.is_revealed() || switched {
             self.banner.set_revealed(false);
             self.set_banner(BannerView::SignIn(None));
-            if self.transport().is_some() {
+            if let Some(t) = self.transport() {
+                t.reset();
                 self.sync();
             } else {
                 self.load_transport();
@@ -140,6 +158,7 @@ impl App {
 
     pub(super) fn on_sign_in_failed(&self, e: &Error) {
         self.signing_in.set(false);
+        self.sign_in_pending.set(false);
         eprintln!("icloud-photos: sign-in: {e}");
         self.set_banner(BannerView::CouldNotOpen);
         self.banner.set_revealed(true);

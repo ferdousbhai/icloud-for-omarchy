@@ -528,6 +528,10 @@ impl<'t> CloudKit<'t> {
         }
     }
 
+    pub fn account_dsid(&self) -> Result<Option<String>> {
+        self.t.account_dsid()
+    }
+
     /// The session appends the client params (clientBuildNumber, dsid, ...);
     /// these two are the Photos-specific ones pyicloud adds.
     fn url(&self, op: &str) -> String {

@@ -296,11 +296,19 @@ impl Backend {
     /// that was not there before resumes it.
     pub fn adopt_sign_in(&mut self, status: Option<Status>) {
         let was_signed_in = self.signed_in();
+        let was_signing_in = self.sync.sign_in.as_ref().is_some_and(|s| s.signing_in);
+        let was_dsid = self.sync.sign_in.as_ref().and_then(|s| s.dsid.clone());
         self.sync.sign_in = status;
+        let now_signing_in = self.sync.sign_in.as_ref().is_some_and(|s| s.signing_in);
+        let now_dsid = self.sync.sign_in.as_ref().and_then(|s| s.dsid.as_deref());
+        let switched_account = was_dsid.is_some() && now_dsid.is_some() && was_dsid.as_deref() != now_dsid;
         if self.sync.sign_in.as_ref().is_some_and(|status| !status.signed_in) && self.vault.cloned() {
             self.sync.auth_expired = true;
-        } else if self.signed_in() && !was_signed_in {
+        } else if self.signed_in()
+            && (!was_signed_in || switched_account || (self.sync.auth_expired && was_signing_in && !now_signing_in))
+        {
             self.sync.auth_expired = false;
+            self.sync.retried_after_report = false;
         }
     }
 

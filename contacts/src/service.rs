@@ -66,9 +66,14 @@ impl<'a> Service<'a> {
     /// Fetches every contact, saves them, and returns the new cache.
     pub fn sync(&self) -> Result<(SyncReport, Cache)> {
         let fetched = Client::connect(self.t)?.fetch()?;
+        let account = self.t.with(|s| Ok(s.dsid().to_owned())).ok().filter(|d| !d.is_empty());
         let _lock = self.store.lock().map_err(io)?;
-        let before = self.cache()?;
+        let before = match self.cache()? {
+            c if account.is_some() && c.account.is_some() && c.account != account => Cache::default(),
+            c => c,
+        };
         let mut cache = Cache {
+            account,
             tokens: Some(fetched.tokens),
             me: fetched.me,
             contacts: fetched.cards.into_iter().map(Contact).collect(),
@@ -88,7 +93,10 @@ impl<'a> Service<'a> {
     /// refuses those (or none are cached). The tokens it ends with are
     /// saved, with the card, by [`Service::record`].
     fn with_tokens<T>(&self, client: &Client, write: impl Fn(&Tokens) -> Result<T>) -> Result<T> {
-        if let Some(tokens) = self.cache()?.tokens {
+        let cached = self.cache()?;
+        let live_dsid = self.t.with(|s| Ok(s.dsid().to_owned())).ok().filter(|d| !d.is_empty());
+        let same_account = cached.account.is_none() || live_dsid.is_none() || cached.account == live_dsid;
+        if same_account && let Some(tokens) = cached.tokens {
             match write(&tokens) {
                 Err(e) if e.is_stale_token() => {}
                 other => return other,
@@ -103,9 +111,16 @@ impl<'a> Service<'a> {
     /// warning, not an error: reporting it as failed would invite writing it
     /// again.
     fn record(&self, tokens: Tokens, change: impl FnOnce(&mut Cache)) -> Option<String> {
+        let account = self.t.with(|s| Ok(s.dsid().to_owned())).ok().filter(|d| !d.is_empty());
         let save = || -> std::io::Result<()> {
             let _lock = self.store.lock()?;
             let mut cache = self.store.cache()?;
+            if let Some(dsid) = account {
+                if cache.account.as_deref().is_some_and(|a| a != dsid) {
+                    cache = Cache::default();
+                }
+                cache.account = Some(dsid);
+            }
             cache.tokens = Some(tokens);
             change(&mut cache);
             self.store.save_cache(&mut cache)

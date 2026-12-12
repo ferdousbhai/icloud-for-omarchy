@@ -190,26 +190,62 @@ fn failure(msg: &str) -> zbus::Error {
     zbus::Error::Failure(msg.into())
 }
 
+/// Whether `err` means a cached Secret Service session or bus connection went
+/// stale (e.g. `gnome-keyring-daemon` restarted) and reopening once may help.
+/// Never true for user-dismissed prompts or access errors.
+fn is_stale_session(err: &zbus::Error) -> bool {
+    match err {
+        zbus::Error::MethodError(name, _, _) => matches!(
+            name.as_str(),
+            "org.freedesktop.Secret.Error.NoSession"
+                | "org.freedesktop.DBus.Error.UnknownObject"
+                | "org.freedesktop.DBus.Error.Disconnected"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+                | "org.freedesktop.DBus.Error.ServiceUnknown"
+        ),
+        zbus::Error::InputOutput(_) => true,
+        _ => false,
+    }
+}
+
 impl Keyring {
     /// Runs `f` on the open connection and session, opening them first if
     /// need be. Not under the lock: a call waiting on a prompt holds up no
-    /// other.
-    fn run<T>(&self, f: impl FnOnce(&Open) -> zbus::Result<T>) -> Result<T, String> {
+    /// other. If a cached session went stale (the keyring restarted), drops
+    /// it, opens a fresh one, and retries once.
+    fn run<T>(&self, f: impl Fn(&Open) -> zbus::Result<T>) -> Result<T, String> {
         let error = |e: zbus::Error| format!("Secret Service: {e}");
-        let open = {
+        let (open, was_cached) = {
             let mut slot = self.open.lock().unwrap_or_else(|e| e.into_inner());
             match &*slot {
-                Some(open) => open.clone(),
-                None => slot.insert(Open::new().map_err(error)?).clone(),
+                Some(open) => (open.clone(), true),
+                None => (slot.insert(Open::new().map_err(error)?).clone(), false),
             }
         };
-        f(&open).map_err(|e| {
+        let drop_if_same = |open: &Open| {
             let mut slot = self.open.lock().unwrap_or_else(|e| e.into_inner());
             if slot.as_ref().is_some_and(|o| o.session == open.session) {
                 *slot = None;
             }
-            error(e)
-        })
+        };
+        match f(&open) {
+            Ok(v) => Ok(v),
+            Err(e) if was_cached && is_stale_session(&e) => {
+                drop_if_same(&open);
+                let fresh = {
+                    let mut slot = self.open.lock().unwrap_or_else(|e| e.into_inner());
+                    slot.insert(Open::new().map_err(error)?).clone()
+                };
+                f(&fresh).map_err(|e| {
+                    drop_if_same(&fresh);
+                    error(e)
+                })
+            }
+            Err(e) => {
+                drop_if_same(&open);
+                Err(error(e))
+            }
+        }
     }
 }
 

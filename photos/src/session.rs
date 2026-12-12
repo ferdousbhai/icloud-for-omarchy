@@ -11,24 +11,39 @@ use serde_json::Value;
 
 use crate::transport::{Error, Result, SignInState, Transport};
 
+enum Client {
+    Live(icloud_app::SessionTransport),
+    Mock(icloud_session::Session),
+}
+
 /// The real transport: every call goes through `icloud_session::Session`.
 pub struct SessionTransport {
-    session: icloud_session::Session,
+    client: Client,
 }
 
 impl SessionTransport {
     /// Asks icloud-sessiond (D-Bus activated) for the session;
-    /// `SignInRequired` when signed out.
+    /// `SignInRequired` when signed out. Reconnects lazily after
+    /// `SignInRequired`, daemon restarts, or [`Transport::reset`].
     pub fn connect() -> Result<Self> {
+        let transport = icloud_app::SessionTransport::default();
+        transport.with(|_| Ok(()))?;
         Ok(Self {
-            session: icloud_session::Session::connect()?,
+            client: Client::Live(transport),
         })
     }
 
     /// A mock session sending everything to `base_url` (the fake server).
     pub fn mock(base_url: &str) -> Self {
         Self {
-            session: icloud_session::Session::mock(base_url),
+            client: Client::Mock(icloud_session::Session::mock(base_url)),
+        }
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&icloud_session::Session) -> icloud_session::Result<T>) -> Result<T> {
+        match &self.client {
+            Client::Live(t) => Ok(t.with(f)?),
+            Client::Mock(s) => Ok(f(s)?),
         }
     }
 }
@@ -45,26 +60,37 @@ pub fn is_mock() -> bool {
 
 impl Transport for SessionTransport {
     fn service_url(&self, key: &str) -> Result<String> {
-        let ws = self.session.webservices()?;
+        let ws = self.with(|s| s.webservices())?;
         ws.url(key)
             .map(str::to_owned)
             .ok_or_else(|| Error::NotOffered(key.to_owned()))
     }
 
     fn post_json(&self, url: &str, body: &Value) -> Result<Value> {
-        Ok(self.session.post_json(url, body)?.json()?)
+        Ok(self.with(|s| s.post_json(url, body))?.json()?)
     }
 
     fn post_file(&self, url: &str, content_type: &str, path: &Path) -> Result<Value> {
-        Ok(self.session.post_file(url, content_type, path)?.json()?)
+        Ok(self.with(|s| s.post_file(url, content_type, path))?.json()?)
     }
 
     fn download(&self, url: &str, dest: &Path) -> Result<u64> {
-        Ok(self.session.download(url, dest)?)
+        self.with(|s| s.download(url, dest))
     }
 
     fn download_cache(&self, url: &str, dest: &Path) -> Result<u64> {
-        Ok(self.session.download_cache(url, dest)?)
+        self.with(|s| s.download_cache(url, dest))
+    }
+
+    fn account_dsid(&self) -> Result<Option<String>> {
+        let dsid = self.with(|s| Ok(s.dsid().to_owned()))?;
+        Ok((!dsid.is_empty()).then_some(dsid))
+    }
+
+    fn reset(&self) {
+        if let Client::Live(t) = &self.client {
+            t.reset();
+        }
     }
 }
 
@@ -94,6 +120,7 @@ fn state(s: icloud_session::Status) -> SignInState {
         signed_in: s.signed_in,
         signing_in: s.signing_in,
         sign_out_reason: s.sign_out_reason,
+        dsid: s.dsid,
     }
 }
 
@@ -103,6 +130,7 @@ fn mock_state(signed_in: bool) -> SignInState {
         signed_in,
         signing_in: false,
         sign_out_reason: None,
+        dsid: None,
     }
 }
 

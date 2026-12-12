@@ -219,10 +219,20 @@ pub fn due(state: &State, now: Timestamp) -> Vec<Due> {
 }
 
 /// Forgets what is over: events none of whose notifications may still be shown, and sent keys a day after they were
-/// due.
+/// due (keeping keys whose alert window is still open so >24h alarms never fire twice).
 pub fn tidy(state: &mut State, now: Timestamp) {
     state.upcoming.retain(|e| e.last_moment() > now);
-    state.sent.retain(|_, at| *at + FORGET > now);
+    let active: std::collections::HashSet<String> = state
+        .upcoming
+        .iter()
+        .flat_map(|e| {
+            e.leads()
+                .into_iter()
+                .filter(move |lead| window(e, *lead).1 > now)
+                .map(move |lead| key(e, lead))
+        })
+        .collect();
+    state.sent.retain(|k, at| *at + FORGET > now || active.contains(k));
 }
 
 /// What a notification says under the title: when the event is, against `now` ("in 10 min · 14:00–15:00", "tomorrow
@@ -422,6 +432,23 @@ mod tests {
         tidy(&mut s, at(11, 1) + FORGET);
         assert!(s.sent.is_empty());
         assert!(s.upcoming.is_empty());
+    }
+
+    #[test]
+    fn an_alert_more_than_a_day_early_is_not_fired_twice() {
+        let mut s = state(vec![kept("home/a", 10, 0, Some(vec![48 * 60]))]);
+        let alert_at = at(10, 0) - SignedDuration::from_hours(48);
+        assert_eq!(sent(&mut s, alert_at).len(), 1);
+        // 30 hours later (> FORGET = 24h), still 18 hours before start: tidy must keep the sent key.
+        let later = alert_at + SignedDuration::from_hours(30);
+        tidy(&mut s, later);
+        assert!(
+            sent(&mut s, later).is_empty(),
+            "48h alarm must not re-fire before event starts"
+        );
+        // After the event starts (window closed) and > FORGET since alert: forgotten.
+        tidy(&mut s, at(10, 1));
+        assert!(s.sent.is_empty());
     }
 
     #[test]

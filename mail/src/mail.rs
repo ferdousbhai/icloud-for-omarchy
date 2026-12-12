@@ -78,16 +78,30 @@ pub fn list(ctx: &Ctx, a: &ListArgs) -> Outcome {
     };
     let mut before = token_before.or(a.before);
     let mut threads = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let want = a.paging.size(a.limit as usize);
     // With --all, page after page (iCloud gives at most 200 at a time) up to the cap.
     let next = loop {
         let page = (want - threads.len()).min(200) as u32;
         let (more, older) = thread_page(ctx, a, before, page)?;
-        threads.extend(more);
+        let mut added = 0;
+        for t in more {
+            if seen.insert(t.id.clone()) {
+                threads.push(t);
+                added += 1;
+            }
+        }
         if !a.paging.all || threads.len() >= want || older.is_none() || (before.is_some() && older >= before) {
             break older;
         }
-        before = older;
+        // `before` is exclusive, so step back to `oldest + 1` and dedupe to avoid skipping
+        // same-timestamp threads across a page boundary; fall back to `older` if that wouldn't progress.
+        let next_before = older.and_then(|o| o.checked_add(1));
+        before = match (before, next_before) {
+            (Some(prev), Some(cand)) if cand < prev && added > 0 => Some(cand),
+            (None, Some(cand)) => Some(cand),
+            _ => older,
+        };
     };
     let where_ = match folder {
         Folder::All => "all folders",
@@ -238,19 +252,32 @@ pub fn edit_threads(ctx: &Ctx, a: &EditArgs) -> Outcome {
     if !a.read && !a.unread && a.mailbox.is_none() {
         return Err(usage("nothing to change").hint("pass --read, --unread or --mailbox inbox|archive"));
     }
-    let mut response = None;
-    if a.read || a.unread {
-        let verb = if a.read { "marked read" } else { "marked unread" };
-        response = Some(each(&a.ids, verb, |id| mail.set_unread(id, a.unread))?);
-    }
-    if let Some(to) = a.mailbox {
-        let (folder, verb) = match to {
-            MoveTo::Archive => ("archive", "archived"),
-            MoveTo::Inbox => ("inbox", "moved to the Inbox"),
-        };
-        response = Some(each(&a.ids, verb, |id| mail.move_thread(id, folder))?);
-    }
-    Ok(response.unwrap_or_else(|| Response::new(json!({ "done": [], "failed": [] }), "nothing changed")))
+    let flag_verb = if a.read {
+        Some("marked read")
+    } else if a.unread {
+        Some("marked unread")
+    } else {
+        None
+    };
+    let move_to = a.mailbox.map(|to| match to {
+        MoveTo::Archive => ("archive", "archived"),
+        MoveTo::Inbox => ("inbox", "moved to the Inbox"),
+    });
+    let verb = match (flag_verb, move_to) {
+        (Some(f), Some((_, m))) => format!("{f} and {m}"),
+        (Some(f), None) => f.to_string(),
+        (None, Some((_, m))) => m.to_string(),
+        (None, None) => unreachable!(),
+    };
+    each(&a.ids, &verb, |id| {
+        if a.read || a.unread {
+            mail.set_unread(id, a.unread)?;
+        }
+        if let Some((folder, _)) = move_to {
+            mail.move_thread(id, folder)?;
+        }
+        Ok(())
+    })
 }
 
 /// `delete`: to iCloud Mail's Trash, where a thread can be restored for 30 days. Asks first at a terminal.
@@ -377,8 +404,14 @@ pub(crate) fn body(ctx: &Ctx, b: &BodyArgs, template: &str) -> Result<(String, b
     Ok((text, false))
 }
 
-pub(crate) fn addresses(list: &[String]) -> Vec<String> {
-    list.iter().flat_map(|s| split_addresses(s)).collect()
+pub(crate) fn addresses(list: &[String]) -> Result<Vec<String>, CliError> {
+    let out: Vec<String> = list.iter().flat_map(|s| split_addresses(s)).collect();
+    for a in &out {
+        if !bare_email(a).contains('@') {
+            return Err(usage(format!("{a:?} is not an email address")));
+        }
+    }
+    Ok(out)
 }
 
 /// The files to send, read before anything else so a wrong path fails early.
@@ -402,50 +435,55 @@ pub(crate) fn with_attachments(n: usize) -> String {
 }
 
 fn send_or_preview(ctx: &Ctx, req: SendRequest, dry_run: bool, yes: bool) -> Outcome {
-    let to_text = req.to.join(", ");
+    let to_text = render::clean_line(&req.to.join(", "));
+    let subject = render::clean_line(&req.subject);
     if !dry_run {
         icloud_app::cli::confirm(
             ctx.mode,
             "sending",
             yes,
             &format!(
-                "Send \"{}\" to {to_text}{}?",
-                req.subject,
+                "Send \"{subject}\" to {to_text}{}?",
                 with_attachments(req.attachments.len())
             ),
         )?;
     }
     if dry_run {
         let summary = format!(
-            "Would send \"{}\" to {to_text}{} (dry run)",
-            req.subject,
+            "Would send \"{subject}\" to {to_text}{} (dry run)",
             with_attachments(req.attachments.len())
         );
         let files: Vec<String> = req
             .attachments
             .iter()
-            .map(|a| format!("{} ({}, {})", a.filename, human_size(a.size() as i64), a.mime_type))
+            .map(|a| {
+                format!(
+                    "{} ({}, {})",
+                    render::clean_line(&a.filename),
+                    human_size(a.size() as i64),
+                    render::clean_line(&a.mime_type)
+                )
+            })
             .collect();
         let human = format!(
-            "From: {}\nTo: {to_text}{}{}\nSubject: {}{}\n\n{}\n\n{summary}",
-            req.from.as_deref().unwrap_or("(your first address)"),
+            "From: {}\nTo: {to_text}{}{}\nSubject: {subject}{}\n\n{}\n\n{summary}",
+            render::clean_line(req.from.as_deref().unwrap_or("(your first address)")),
             if req.cc.is_empty() {
                 String::new()
             } else {
-                format!("\nCc: {}", req.cc.join(", "))
+                format!("\nCc: {}", render::clean_line(&req.cc.join(", ")))
             },
             if req.bcc.is_empty() {
                 String::new()
             } else {
-                format!("\nBcc: {}", req.bcc.join(", "))
+                format!("\nBcc: {}", render::clean_line(&req.bcc.join(", ")))
             },
-            req.subject,
             if files.is_empty() {
                 String::new()
             } else {
                 format!("\nAttachments: {}", files.join(", "))
             },
-            req.text.trim_end()
+            render::clean(req.text.trim_end())
         );
         // Files are listed by name, type and size rather than carried whole in the preview.
         let mut request = serde_json::to_value(&req).unwrap_or_default();
@@ -460,8 +498,7 @@ fn send_or_preview(ctx: &Ctx, req: SendRequest, dry_run: bool, yes: bool) -> Out
     }
     let resp = ctx.mail.send(&req).map_err(failure)?;
     let summary = format!(
-        "Sent \"{}\" to {to_text}{}",
-        req.subject,
+        "Sent \"{subject}\" to {to_text}{}",
         with_attachments(req.attachments.len())
     );
     let ids = resp.thread_id.clone().into_iter().collect::<Vec<_>>();
@@ -469,10 +506,12 @@ fn send_or_preview(ctx: &Ctx, req: SendRequest, dry_run: bool, yes: bool) -> Out
 }
 
 pub fn compose(ctx: &Ctx, a: &ComposeArgs) -> Outcome {
-    let to = addresses(&a.to);
+    let to = addresses(&a.to)?;
     if to.is_empty() {
         return Err(usage("--to needs at least one address"));
     }
+    let cc = addresses(&a.cc)?;
+    let bcc = addresses(&a.bcc)?;
     let files = attachments(&a.attach)?;
     let (text, _) = body(ctx, &a.body, "")?;
     if text.trim().is_empty() {
@@ -481,8 +520,8 @@ pub fn compose(ctx: &Ctx, a: &ComposeArgs) -> Outcome {
     let req = SendRequest {
         from: a.from.clone(),
         to,
-        cc: addresses(&a.cc),
-        bcc: addresses(&a.bcc),
+        cc,
+        bcc,
         subject: a.subject.clone(),
         text,
         reply_to_message_id: None,
@@ -554,15 +593,17 @@ pub fn reply(ctx: &Ctx, a: &ReplyArgs) -> Outcome {
 }
 
 pub fn forward(ctx: &Ctx, a: &ForwardArgs) -> Outcome {
-    let to = addresses(&a.to);
+    let to = addresses(&a.to)?;
     if to.is_empty() {
         return Err(usage("--to needs at least one address"));
     }
+    let cc = addresses(&a.cc)?;
+    let bcc = addresses(&a.bcc)?;
     let mut files = attachments(&a.attach)?;
     let mut req = forward_request(ctx, &a.thread_id, a.from.as_deref(), &a.body, !a.no_attachments)?;
     req.to = to;
-    req.cc = addresses(&a.cc);
-    req.bcc = addresses(&a.bcc);
+    req.cc = cc;
+    req.bcc = bcc;
     req.attachments.append(&mut files);
     attach::check_limit(&req.attachments, attach::LIMIT).map_err(failure)?;
     send_or_preview(ctx, req, a.dry_run, a.yes)

@@ -2,7 +2,7 @@
 //! signed-in iCloud web session for every app on the machine.
 //!
 //! The daemon holds the cookie jar, calls Apple's `/validate`, and signs in
-//! through its own WebKitGTK window. This crate asks it for the current
+//! through a private Chromium-family browser window. This crate asks it for the current
 //! cookie header, client parameters and webservices over D-Bus, sends
 //! requests straight to Apple with them, hands rotated cookies back
 //! (`MergeCookiesFor`), and reports a 421/401 (`ReportSignInRequired`) so the
@@ -620,7 +620,7 @@ impl WatchInner {
                     Poll::Pending => {}
                 }
             }
-            if self.changes.is_none() && self.owners.is_none() {
+            if self.changes.is_none() || self.owners.is_none() {
                 Poll::Ready(None)
             } else {
                 Poll::Pending
@@ -1231,6 +1231,11 @@ impl Session {
         let Some(conn) = &self.inner.conn else {
             return Err(Error::FindMyAuthRequired);
         };
+        if !self.is_the_daemons_account(conn)? {
+            self.forget_snapshot();
+            self.forget_find_my();
+            return Err(Error::SignInRequired);
+        }
         self.forget_find_my();
         let changed = match call(conn, async |d| d.find_my_session().await) {
             Ok((now, _)) => now != cookie,
@@ -1245,7 +1250,14 @@ impl Session {
             Sent::Ok(response) => Ok(*response),
             Sent::Unauthorized { status, body } => Err(Error::Http { status, body }),
             Sent::FindMyAuth { .. } => {
-                self.report_find_my_auth_required()?;
+                let reauthorized = self.report_find_my_auth_required()?;
+                if changed && reauthorized {
+                    return match self.send_once(request)? {
+                        Sent::Ok(response) => Ok(*response),
+                        Sent::Unauthorized { status, body } => Err(Error::Http { status, body }),
+                        Sent::FindMyAuth { .. } => Err(Error::FindMyAuthRequired),
+                    };
+                }
                 Err(Error::FindMyAuthRequired)
             }
         }

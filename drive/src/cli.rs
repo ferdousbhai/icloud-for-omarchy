@@ -52,7 +52,7 @@ App folders (Pages, Shortcuts), packages and hidden names are not synced.
 `leave` hands ~/iCloud Drive to Omacloud for good on this computer: a last
 sync, then the folder syncs through Omacloud and nothing here talks to iCloud
 Drive again (iCloud keeps its copy as it was). Omacloud must be installed, set
-up and syncing the folder (`omacloud folders add ~/iCloud Drive`); `--to DIR`
+up and syncing the folder (`omacloud folders add ~/'iCloud Drive'`); `--to DIR`
 moves the folder into one Omacloud already syncs instead.
 
 Output: text on a terminal, a JSON envelope {\"ok\":true,\"data\",\"summary\"}
@@ -780,8 +780,8 @@ fn leave_icloud(
                 ),
             )
             .hint(format!(
-                "move it yourself, or have Omacloud sync it: `omacloud folders add {}`",
-                folder.display()
+                "move it yourself, or have Omacloud sync it: `omacloud folders add '{}'`",
+                folder.display().to_string().replace('\'', "'\\''")
             ))
         })?;
     }
@@ -821,10 +821,14 @@ fn sync_once(paths: &Paths, dry_run: bool, allow_deletes: bool, mode: Mode) -> R
     };
     let outcome = one_sync(paths, dry_run, allow_deletes, progress).map_err(|e| {
         let error = failure(&e);
-        record(paths, Some(&error));
+        if !dry_run {
+            record(paths, Some(&error));
+        }
         error
     })?;
-    record(paths, None);
+    if !dry_run {
+        record(paths, None);
+    }
     let n = outcome.done.len();
     let summary = match (dry_run, n) {
         (true, 0) => "Nothing to do: already in sync".to_string(),
@@ -1252,7 +1256,7 @@ mod tests {
         let home = Home::new("Work");
         let e = home.leave(None, 0).unwrap_err();
         assert_eq!(e.code, "omacloud_folder_off");
-        assert!(e.hint.unwrap().contains("omacloud folders add ~/iCloud Drive"));
+        assert!(e.hint.unwrap().contains("omacloud folders add ~/'iCloud Drive'"));
         assert!(left_here().is_none());
     }
 

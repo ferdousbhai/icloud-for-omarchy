@@ -627,10 +627,25 @@ fn argv(cli: &Cli, mode: Mode) -> Vec<String> {
     v
 }
 
-/// What a window that could not be opened says.
-fn no_window(why: &str) -> u8 {
-    cli::say(&format!("icloud notes: {why}"));
-    1
+/// Opens the Notes window (on `vault` when named), reporting exec failures in `mode`.
+fn open_window(vault: Option<&str>, id: Option<&str>, mode: Mode) -> u8 {
+    let err = match vault {
+        None => match id {
+            None => icloud_app::cli::open_app(NAME),
+            Some(id) => icloud_app::cli::open_app_at(NAME, id),
+        },
+        Some(vault) => {
+            let app = icloud_app::cli::app_binary(NAME);
+            let mut command = Process::new(&app);
+            command.arg0(format!("{NAME}-app")).env("ICLOUD_NOTES_VAULT", vault);
+            if let Some(id) = id {
+                command.args(["open", id]);
+            }
+            let err = command.exec();
+            icloud_app::cli::other(format!("cannot open the app ({}: {err})", app.display()))
+        }
+    };
+    err.report(mode)
 }
 
 /// `icloud notes ...`.
@@ -638,11 +653,15 @@ pub fn run(cli: Cli, mode: Mode) -> u8 {
     match &cli.command {
         Command::Background { .. } => return cli::run_background_sync(),
         Command::Open { id } => {
+            if let Some(vault) = &cli.vault
+                && vault.trim().is_empty()
+            {
+                return icloud_app::cli::usage("--vault needs a directory").report(mode);
+            }
             let mut words = vec!["open".to_string(), mode_flag(mode).to_string()];
             words.extend(id.clone());
-            return match cli::open_request(&words) {
-                Ok(None) => no_window(&icloud_app::cli::open_app(NAME).message),
-                Ok(Some(id)) => no_window(&icloud_app::cli::open_app_at(NAME, &id).message),
+            return match cli::open_request(&words, cli.vault.as_deref()) {
+                Ok(id) => open_window(cli.vault.as_deref(), id.as_deref(), mode),
                 Err(code) => code,
             };
         }

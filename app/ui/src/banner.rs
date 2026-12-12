@@ -113,7 +113,10 @@ impl State {
         let signed_in = self.status.as_ref().map(|s| s.signed_in);
         let signing_in = self.status.as_ref().is_some_and(|s| s.signing_in);
         let find_my = self.find_my_needed && signed_in != Some(false);
-        if signing_in {
+        // Only show "Signing in…" when this window actually needs sign-in or
+        // Find My auth (a Find My password prompt sets global `SigningIn=true`
+        // and must not flash across unrelated already-signed-in windows).
+        if signing_in && (signed_in != Some(true) || self.sign_in_needed || find_my) {
             let title = if find_my { find_my_waiting() } else { signing_in_title() };
             return Some(View { title, button: None });
         }
@@ -150,13 +153,19 @@ impl State {
         // signed in): a new session, so whether Find My wants its password is
         // for the next refresh to say.
         if status.signed_in
-            && (was_signed_in == Some(false) || switched_account || (self.sign_in_needed && window_closed))
+            && (was_signed_in == Some(false)
+                || switched_account
+                || (self.sign_in_needed && (window_closed || (before.is_none() && !status.signing_in))))
         {
             self.sign_in_needed = false;
             self.find_my_needed = false;
             return Change::SignedIn;
         }
-        if self.find_my && status.signed_in && status.find_my_authorized && !was_authorized && before.is_some() {
+        if self.find_my
+            && status.signed_in
+            && status.find_my_authorized
+            && ((!was_authorized && before.is_some()) || (before.is_none() && self.find_my_needed))
+        {
             self.find_my_needed = false;
             return Change::FindMyAuthorized;
         }
@@ -410,6 +419,28 @@ mod tests {
         let mut state = state();
         assert_eq!(state.update(status(true, false, true)), Change::None);
         assert_eq!(state.view(), None);
+    }
+
+    #[test]
+    fn find_my_signing_in_does_not_flash_banner_on_signed_in_app() {
+        let mut state = State::new(TITLE, false);
+        state.update(status(true, false, false));
+        // Another app opened Find My auth (global SigningIn=true) while this app is healthy.
+        state.update(status(true, true, false));
+        assert_eq!(state.view(), None);
+    }
+
+    #[test]
+    fn first_status_clears_pending_startup_banner_flag() {
+        let mut state = State::new(TITLE, true);
+        state.sign_in_needed = true;
+        assert_eq!(state.update(status(true, false, false)), Change::SignedIn);
+        assert_eq!(state.view(), None);
+
+        let mut fm = State::new(TITLE, true);
+        fm.find_my_needed = true;
+        assert_eq!(fm.update(status(true, false, true)), Change::FindMyAuthorized);
+        assert_eq!(fm.view(), None);
     }
 
     #[test]

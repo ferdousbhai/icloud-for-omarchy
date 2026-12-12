@@ -239,13 +239,18 @@ pub fn omacloud_ready(folder: &Path) -> Result<(), CliError> {
                 .components()
                 .next()
                 .map_or_else(String::new, |c| c.as_os_str().to_string_lossy().into_owned());
+            let cmd_path = if top.chars().any(char::is_whitespace) {
+                format!("~/'{}'", top.replace('\'', r"'\''"))
+            } else {
+                format!("~/{top}")
+            };
             Err(CliError::new(
                 "omacloud_folder_off",
                 EXIT_ERROR,
                 format!("Omacloud doesn't sync ~/{top} on this computer"),
             )
             .hint(format!(
-                "turn it on with `omacloud folders add ~/{top}`, then leave again"
+                "turn it on with `omacloud folders add {cmd_path}`, then leave again"
             )))
         }
     }
@@ -304,7 +309,7 @@ mod tests {
         assert!(ready_with(st, "/h/Documents/Notes").is_ok());
         let e = ready_with(st, "/h/iCloud Drive").unwrap_err();
         assert_eq!(e.code, "omacloud_folder_off");
-        assert!(e.hint.unwrap().contains("omacloud folders add ~/iCloud Drive"));
+        assert!(e.hint.unwrap().contains("omacloud folders add ~/'iCloud Drive'"));
     }
 
     #[test]

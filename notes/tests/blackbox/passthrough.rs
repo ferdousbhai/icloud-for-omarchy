@@ -35,18 +35,18 @@ fn the_engines_commands_run_the_engine_in_the_vault() {
     // Piped with no flag: the envelope, asked for as --json. The note is
     // named to the engine by its path in the vault, however it was named here.
     let (history, ran) = recorded(&w, &["history", "ALPHA"]);
-    assert_eq!(ran, argv(v, "--json history Notes/Alpha.md"));
+    assert_eq!(ran, argv(v, "--json history -- Notes/Alpha.md"));
     assert_eq!(history.code, 0);
     assert_eq!(history.doc()["data"]["mode"], "epochs");
     // The engine's stderr is the command's.
     assert_eq!(history.err, "Reading history...\n");
     assert_eq!(
         recorded(&w, &["history", "id-a", "--records"]).1,
-        argv(v, "--json history Notes/Alpha.md --records")
+        argv(v, "--json history --records -- Notes/Alpha.md")
     );
     assert_eq!(
         recorded(&w, &["diff", "Notes/Alpha", "e9"]).1,
-        argv(v, "--json diff Notes/Alpha.md e9")
+        argv(v, "--json diff -- Notes/Alpha.md e9")
     );
     assert_eq!(recorded(&w, &["sync", "--dry-run"]).1, argv(v, "--json push --dry-run"));
     assert_eq!(
@@ -64,10 +64,10 @@ fn the_output_flags_and_the_wait_go_to_the_engine_as_given() {
     let Some(w) = World::seeded() else { return };
     let v = &w.vault;
     let (quiet, ran) = recorded(&w, &["--quiet", "history", "alpha"]);
-    assert_eq!(ran, argv(v, "--quiet history Notes/Alpha.md"));
+    assert_eq!(ran, argv(v, "--quiet history -- Notes/Alpha.md"));
     assert_eq!(quiet.doc()["mode"], "epochs");
     let (text, ran) = recorded(&w, &["history", "alpha", "--styled"]);
-    assert_eq!(ran, argv(v, "--styled history Notes/Alpha.md"));
+    assert_eq!(ran, argv(v, "--styled history -- Notes/Alpha.md"));
     assert_eq!(text.out, "e9  2026-09-01T00:00:00Z  changed: Notes/Alpha.md\n");
     assert_eq!(
         recorded(&w, &["--count", "--ids-only", "sync", "--dry-run"]).0.out,
@@ -75,9 +75,9 @@ fn the_output_flags_and_the_wait_go_to_the_engine_as_given() {
     );
     assert_eq!(recorded(&w, &["history", "alpha", "--count"]).0.out, "1\n");
     let (_, ran) = recorded(&w, &["--wait", "5", "--quiet", "diff", "alpha", "e9"]);
-    assert_eq!(ran, argv(v, "--quiet --wait 5 diff Notes/Alpha.md e9"));
+    assert_eq!(ran, argv(v, "--quiet --wait 5 diff -- Notes/Alpha.md e9"));
     let (_, ran) = recorded(&w, &["diff", "alpha", "e9", "--json", "--wait=7"]);
-    assert_eq!(ran, argv(v, "--json --wait 7 diff Notes/Alpha.md e9"));
+    assert_eq!(ran, argv(v, "--json --wait 7 diff -- Notes/Alpha.md e9"));
 }
 
 #[test]
@@ -130,7 +130,7 @@ fn restore_asks_first_and_keeps_the_yes_to_itself() {
     assert_eq!(hint, "pass --yes to icloud notes revert when the person asked for it");
     assert!(!w.read("Notes/Alpha.md").contains("restored"));
     let (restored, ran) = recorded(&w, &["revert", "alpha", "--yes"]);
-    assert_eq!(ran, argv(&w.vault, "--json restore Notes/Alpha.md"));
+    assert_eq!(ran, argv(&w.vault, "--json restore -- Notes/Alpha.md"));
     assert_eq!(restored.code, 0);
     assert!(w.read("Notes/Alpha.md").ends_with("restored\n"));
 }

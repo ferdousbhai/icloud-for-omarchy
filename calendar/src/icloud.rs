@@ -60,7 +60,7 @@ pub fn session_error(e: icloud_session::Error) -> Error {
     use icloud_session::Error as S;
     match e {
         S::Http { status: 404, .. } => Error::NotFound("no such event or calendar (deleted elsewhere?)".into()),
-        S::Http { status: 412, .. } => {
+        S::Http { status: 409 | 412, .. } => {
             Error::Conflict("the event changed elsewhere while it was being saved; read it again and retry".into())
         }
         e => Error::Session(e),
@@ -169,7 +169,12 @@ pub fn event_span(e: &Value, local: &TimeZone) -> Result<(Time, Time)> {
         // No zone: a floating time, read in your own.
         None => local.clone(),
     };
-    let at = |t: civil::DateTime| crate::time::earliest(&zone, t).map(Time::At).ok_or_else(|| bad("time"));
+    let at = |t: civil::DateTime| {
+        zone.to_ambiguous_timestamp(t)
+            .compatible()
+            .map(Time::At)
+            .map_err(|_| bad("time"))
+    };
     let (s, x) = (at(start)?, at(end)?);
     Ok((s, x.max(s)))
 }
@@ -413,6 +418,11 @@ impl ICloud {
         })
     }
 
+    /// Drops the cached iCloud session so the next request reconnects fresh.
+    pub fn reset(&self) {
+        self.transport.reset();
+    }
+
     /// The account's calendars, by name.
     pub fn calendars(&self) -> Result<Vec<Calendar>> {
         let mut list: Vec<Calendar> = self.collections()?.iter().filter_map(|c| self.calendar_of(c)).collect();
@@ -422,8 +432,13 @@ impl ICloud {
 
     /// Events overlapping the range, repeating ones as their occurrences, in start order.
     pub fn events(&self, range: &Range) -> Result<Vec<Event>> {
-        let (zone, tz) = zone()?;
         let calendars = self.calendars()?;
+        self.events_with_calendars(range, &calendars)
+    }
+
+    /// [`events`](Self::events) reusing an already-fetched calendar list.
+    pub fn events_with_calendars(&self, range: &Range, calendars: &[Calendar]) -> Result<Vec<Event>> {
+        let (zone, tz) = zone()?;
         let from = tz.to_datetime(range.start).date();
         let to = tz
             .to_datetime(range.end - SignedDuration::from_secs(1))

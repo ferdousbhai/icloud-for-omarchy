@@ -1015,7 +1015,7 @@ fn walk_vault(target_dir: &Path) -> Result<VaultWalk, Error> {
                     .into_iter()
                     .flatten()
                     .flatten()
-                    .any(|f| f.file_name().to_string_lossy().ends_with(".md"));
+                    .any(|f| ends_with_md(&f.file_name().to_string_lossy()));
                 if holds_notes {
                     found.attachments_with_notes.push(relative);
                 }
@@ -1025,7 +1025,7 @@ fn walk_vault(target_dir: &Path) -> Result<VaultWalk, Error> {
             } else if file_type.is_file() {
                 if is_sync_conflict_name(posix::basename(&relative)) {
                     found.conflicts.push(relative);
-                } else if relative.ends_with(".md") {
+                } else if ends_with_md(&relative) {
                     found.files.push(relative);
                 }
             }
@@ -1035,6 +1035,10 @@ fn walk_vault(target_dir: &Path) -> Result<VaultWalk, Error> {
     let mut found = VaultWalk::default();
     walk(target_dir, "", &mut found)?;
     Ok(found)
+}
+
+pub(super) fn ends_with_md(name: &str) -> bool {
+    name.len() >= 3 && name.as_bytes()[name.len() - 3..].eq_ignore_ascii_case(b".md")
 }
 
 /// A folder directory renamed here (`from` gone, `to` new beside it).

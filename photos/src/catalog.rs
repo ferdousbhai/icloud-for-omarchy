@@ -13,6 +13,7 @@ use crate::transport::Result;
 
 pub const SYNC_TOKEN_KEY: &str = "zone_sync_token";
 pub const LAST_SYNC_KEY: &str = "last_sync";
+pub const ACCOUNT_DSID_KEY: &str = "account_dsid";
 /// Set while the items of a catalog made before the search columns have not
 /// been listed again: what they say of themselves is not here yet, and the
 /// next sync is a full listing whatever change token is kept.
@@ -208,9 +209,15 @@ impl Row {
     }
 }
 
-const ROW_COLUMNS: &str = "id, master_id, filename, created, size, w, h, kind, is_live, local_path, live_path, \
-    thumb_path, medium_path, deleted, change_tag, orig_url, orig_type, thumb_url, medium_url, live_url, live_type, \
-    live_size, favorite, subtype, duration_ms, title, caption, keywords, lat, lon";
+macro_rules! row_columns {
+    () => {
+        "id, master_id, filename, created, size, w, h, kind, is_live, local_path, live_path, \
+         thumb_path, medium_path, deleted, change_tag, orig_url, orig_type, thumb_url, medium_url, live_url, live_type, \
+         live_size, favorite, subtype, duration_ms, title, caption, keywords, lat, lon"
+    };
+}
+
+const ROW_COLUMNS: &str = row_columns!();
 
 /// Keywords are kept one a line.
 fn keywords_text(d: &Details) -> Option<String> {
@@ -639,17 +646,51 @@ impl Catalog {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Records the Apple ID DSID that owns this catalog, clearing stale rows
+    /// and sync state when the signed-in account changes. Returns `true` if
+    /// the catalog was cleared for a different account.
+    pub fn switch_account(&mut self, dsid: &str) -> Result<bool> {
+        if dsid.is_empty() {
+            return Ok(false);
+        }
+        match self.meta(ACCOUNT_DSID_KEY)? {
+            Some(existing) if existing == dsid => Ok(false),
+            None => {
+                self.set_meta(ACCOUNT_DSID_KEY, Some(dsid))?;
+                Ok(false)
+            }
+            Some(_) => {
+                let tx = self.conn.transaction()?;
+                tx.execute("DELETE FROM album_assets", [])?;
+                tx.execute("DELETE FROM albums", [])?;
+                tx.execute("DELETE FROM assets", [])?;
+                tx.execute(
+                    "DELETE FROM meta WHERE key IN (?1, ?2, ?3) OR substr(key, 1, 9) = 'restored:'",
+                    [SYNC_TOKEN_KEY, LAST_SYNC_KEY, DETAILS_PENDING_KEY],
+                )?;
+                tx.execute(
+                    "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    [ACCOUNT_DSID_KEY, dsid],
+                )?;
+                tx.commit()?;
+                Ok(true)
+            }
+        }
+    }
+
     /// Visible assets, newest first; `album` narrows to one album.
     pub fn assets(&self, album: Option<&str>) -> Result<Vec<Row>> {
-        const ALL: &str = "SELECT id, master_id, filename, created, size, w, h, kind, is_live, local_path, live_path, \
-            thumb_path, medium_path, deleted, change_tag, orig_url, orig_type, thumb_url, medium_url, live_url, live_type, \
-            live_size, favorite, subtype, duration_ms, title, caption, keywords, lat, lon \
-            FROM assets WHERE deleted = 0 ORDER BY created DESC, id";
-        const IN_ALBUM: &str = "SELECT id, master_id, filename, created, size, w, h, kind, is_live, local_path, live_path, \
-            thumb_path, medium_path, deleted, change_tag, orig_url, orig_type, thumb_url, medium_url, live_url, live_type, \
-            live_size, favorite, subtype, duration_ms, title, caption, keywords, lat, lon \
-            FROM assets WHERE deleted = 0 AND id IN (SELECT asset_id FROM album_assets WHERE album_id = ?1) \
-            ORDER BY created DESC, id";
+        const ALL: &str = concat!(
+            "SELECT ",
+            row_columns!(),
+            " FROM assets WHERE deleted = 0 ORDER BY created DESC, id"
+        );
+        const IN_ALBUM: &str = concat!(
+            "SELECT ",
+            row_columns!(),
+            " FROM assets WHERE deleted = 0 AND id IN (SELECT asset_id FROM album_assets WHERE album_id = ?1) \
+             ORDER BY created DESC, id"
+        );
         self.visible(ALL, IN_ALBUM, album, row)
     }
 
@@ -736,10 +777,7 @@ impl Catalog {
     }
 
     pub fn asset(&self, id: &str) -> Result<Option<Row>> {
-        const SQL: &str = "SELECT id, master_id, filename, created, size, w, h, kind, is_live, local_path, live_path, \
-            thumb_path, medium_path, deleted, change_tag, orig_url, orig_type, thumb_url, medium_url, live_url, live_type, \
-            live_size, favorite, subtype, duration_ms, title, caption, keywords, lat, lon \
-            FROM assets WHERE id = ?1";
+        const SQL: &str = concat!("SELECT ", row_columns!(), " FROM assets WHERE id = ?1");
         Ok(self.conn.prepare_cached(SQL)?.query_row([id], row).optional()?)
     }
 

@@ -595,15 +595,21 @@ impl Waiter {
                 self.push = start_with_stop(&self.topics, self.stop.clone());
             }
         }
-        let wake = self.sleep(until);
+        let mut wake = self.sleep(until);
         // What else push said meanwhile is the same look; what it says while this takes it waits for the next wake.
         for _ in 0..QUEUE {
             let Some(event) = self.push.as_ref().and_then(|rx| rx.try_recv().ok()) else {
                 break;
             };
-            self.take(&event);
+            if self.take(&event) {
+                wake = Wake::Changed;
+            }
         }
-        self.last = Instant::now();
+        // Only reset the periodic-look timer when the caller actually looked
+        // (not on a timer-only Wake::Due, which would otherwise starve Wake::Look).
+        if wake != Wake::Due {
+            self.last = Instant::now();
+        }
         wake
     }
 

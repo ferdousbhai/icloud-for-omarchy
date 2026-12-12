@@ -15,6 +15,19 @@ pub const HANDLER: &str = "icloudSessionTrace";
 /// What [`AUTOFILL_JS`] reports when Apple refuses the password.
 pub const PASSWORD_REJECTED_MESSAGE: &str = "autofill: password rejected";
 
+/// Shared JS helper that ticks Apple's "Keep me signed in" checkbox once per
+/// tick (skipping `remember` in the label scan so it cannot be double-clicked).
+const KEEP_SIGNED_IN_HELPER_JS: &str = r#"  const keepSignedIn = () => {
+    const remember = document.getElementById("remember-me");
+    if (remember && remember.type === "checkbox" && !remember.checked) remember.click();
+    for (const label of document.querySelectorAll("label")) {
+      if (!/keep me signed in|stay signed in/i.test(label.textContent || "")) continue;
+      const box = label.control || label.querySelector("input[type=checkbox]") ||
+        (label.htmlFor && document.getElementById(label.htmlFor));
+      if (box && box !== remember && box.type === "checkbox" && !box.checked) box.click();
+    }
+  };"#;
+
 /// Ticks "Keep me signed in" in Apple's sign-in frame (so the session lasts
 /// ~30 days and a later sign-in can skip 2FA) and hides "Sign in with iPhone"
 /// (`#swp`, which never offers "Keep me signed in" and only issues a session-only
@@ -35,20 +48,14 @@ const KEEP_SIGNED_IN_JS: &str = r#"
     const target = el.closest('[class*="button-wrapper--passkey"]') || el;
     target.style.setProperty('display', 'none', 'important');
   };
+__KEEP_SIGNED_IN__
   const tick = () => {
     style();
     for (const el of document.querySelectorAll('#swp, [class*="button-wrapper--passkey"]')) hide(el);
     for (const btn of document.querySelectorAll('button, [role=button]')) {
       if (/sign in with iphone/i.test(btn.textContent || '')) hide(btn);
     }
-    const remember = document.getElementById('remember-me');
-    if (remember && remember.type === 'checkbox' && !remember.checked) remember.click();
-    for (const label of document.querySelectorAll('label')) {
-      if (!/keep me signed in|stay signed in/i.test(label.textContent || '')) continue;
-      const box = label.control || label.querySelector('input[type=checkbox]') ||
-        (label.htmlFor && document.getElementById(label.htmlFor));
-      if (box && box.type === 'checkbox' && !box.checked) box.click();
-    }
+    keepSignedIn();
   };
   tick();
   document.addEventListener('DOMContentLoaded', tick, { once: true });
@@ -109,16 +116,7 @@ const AUTOFILL_JS: &str = r##"
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
   };
-  const keepSignedIn = () => {
-    const remember = document.getElementById("remember-me");
-    if (remember && remember.type === "checkbox" && !remember.checked) remember.click();
-    for (const label of document.querySelectorAll("label")) {
-      if (!/keep me signed in|stay signed in/i.test(label.textContent || "")) continue;
-      const box = label.control || label.querySelector("input[type=checkbox]") ||
-        (label.htmlFor && document.getElementById(label.htmlFor));
-      if (box && box.type === "checkbox" && !box.checked) box.click();
-    }
-  };
+__KEEP_SIGNED_IN__
   const submit = (el) => {
     keepSignedIn();
     for (const sel of ["#sign-in", "#continue", "button[type=submit]"]) {
@@ -188,6 +186,7 @@ fn js_string(text: &str) -> String {
 
 fn for_site(script: &str, site: &Site) -> String {
     script
+        .replace("__KEEP_SIGNED_IN__", KEEP_SIGNED_IN_HELPER_JS)
         .replace("__FORM_HOST__", &js_string(&site.form_host))
         .replace("__TOP_HOST__", &js_string(&site.top_host))
 }
@@ -256,15 +255,20 @@ const post = (url, body) => fetch(url, {{method: "POST", credentials: "include",
 // a row alongside another copy of the session get it ended), then only ask
 // Find My, which rotates nothing.
 let text = globalThis.__icloudSessionAccount;
+let account;
 if (!text) {{
   const v = await post({validate} + "?" + q, "");
   if (!v.ok) return JSON.stringify({{status: v.status, body: ""}});
   text = await v.text();
+  try {{ account = JSON.parse(text); }} catch (_) {{ return JSON.stringify({{status: 0, body: ""}}); }}
+  const pending = account && (account.hsaChallengeRequired === true || (account.dsInfo && account.dsInfo.hsaChallengeRequired === true));
+  const findme = account && account.webservices && account.webservices.findme && account.webservices.findme.url;
+  if (!findme || !account.dsInfo || pending) return JSON.stringify({{status: pending ? v.status : 0, body: pending ? text : ""}});
   globalThis.__icloudSessionAccount = text;
+}} else {{
+  account = JSON.parse(text);
 }}
-const account = JSON.parse(text);
-const findme = account.webservices && account.webservices.findme && account.webservices.findme.url;
-if (!findme || !account.dsInfo) return JSON.stringify({{status: 0, body: ""}});
+const findme = account.webservices.findme.url;
 const f = await post(findme + "/fmipservice/client/web/initClient?" + q + "&dsid=" + account.dsInfo.dsid,
   JSON.stringify({{clientContext: {{appName: "iCloud Find (Web)", appVersion: "2.0", apiVersion: "3.0",
     deviceListVersion: 1, fmly: true, timezone: "UTC", inactiveTime: 0}}}}));
@@ -354,22 +358,26 @@ mod tests {
         let body = find_js(&Site::apple(), "abc");
         let script = format!(
             r#"const calls = [];
+let hsaPending = true;
 let findStatus = 450;
 globalThis.fetch = async (url, opts) => {{
   calls.push(url);
   if (url.startsWith("https://setup.icloud.com/")) {{
     return {{ok: true, status: 200, text: async () => JSON.stringify({{dsInfo: {{dsid: "42"}},
+      hsaChallengeRequired: hsaPending,
       webservices: {{findme: {{url: "https://p1-fmipweb.icloud.com:443"}}}}}})}};
   }}
   return {{ok: findStatus < 300, status: findStatus, text: async () => ""}};
 }};
 const run = async () => {{ {body} }};
 (async () => {{
+  const pre = JSON.parse(await run());
+  hsaPending = false;
   const a = JSON.parse(await run());
   const b = JSON.parse(await run());
   findStatus = 200;
   const c = JSON.parse(await run());
-  console.log(JSON.stringify({{a, b, c, calls}}));
+  console.log(JSON.stringify({{pre, a, b, c, calls}}));
 }})();"#
         );
         let out = std::process::Command::new("node")
@@ -378,6 +386,13 @@ const run = async () => {{ {body} }};
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["pre"]["status"], 200);
+        assert!(
+            v["pre"]["body"]
+                .as_str()
+                .unwrap()
+                .contains("\"hsaChallengeRequired\":true")
+        );
         assert_eq!(v["a"], json!({"status": 450, "body": ""}));
         assert_eq!(v["b"], json!({"status": 450, "body": ""}));
         assert_eq!(v["c"]["status"], 200);
@@ -391,9 +406,10 @@ const run = async () => {{ {body} }};
             .iter()
             .map(|c| c.as_str().unwrap())
             .collect();
-        assert_eq!(calls.iter().filter(|c| c.contains("/validate")).count(), 1, "{calls:?}");
+        // One /validate while 2FA was pending (not cached), then one full /validate (cached).
+        assert_eq!(calls.iter().filter(|c| c.contains("/validate")).count(), 2, "{calls:?}");
         assert_eq!(calls.iter().filter(|c| c.contains("/initClient")).count(), 3);
-        assert!(calls[1].starts_with("https://p1-fmipweb.icloud.com:443/fmipservice/client/web/initClient?"));
-        assert!(calls[1].ends_with("&dsid=42"));
+        assert!(calls[2].starts_with("https://p1-fmipweb.icloud.com:443/fmipservice/client/web/initClient?"));
+        assert!(calls[2].ends_with("&dsid=42"));
     }
 }

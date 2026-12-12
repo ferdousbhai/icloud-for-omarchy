@@ -31,7 +31,8 @@ pub const APP: App = App {
             .errors(&["not_found", "ambiguous"]),
         Record::new("findmy.prune", Write)
             .local()
-            .data("{deleted, remaining, retention_days}"),
+            .data("{deleted, remaining, retention_days}; --dry-run: the same with dry_run: true")
+            .native(),
         Record::new("findmy.open", Read)
             .local()
             .data("nothing: the window opens in this command's place, at the device given")

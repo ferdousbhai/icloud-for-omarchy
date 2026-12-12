@@ -129,6 +129,34 @@ impl History {
             .map(|n| n as usize)
     }
 
+    /// Without opening or modifying the database, counts `(expired, total)` rows as of `now` (Unix seconds).
+    /// Returns `(0, 0)` if `path` does not exist yet.
+    pub fn count_expired(path: &Path, now: i64) -> rusqlite::Result<(usize, usize)> {
+        if !path.exists() {
+            return Ok((0, 0));
+        }
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'history')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Ok((0, 0));
+        }
+        let expired = conn.query_row(
+            "SELECT COUNT(*) FROM history WHERE ts < ?1",
+            params![now - RETENTION_SECS],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let total = conn.query_row("SELECT COUNT(*) FROM history", [], |r| r.get::<_, i64>(0))? as usize;
+        Ok((expired, total))
+    }
+
     /// The newest stored point for a device.
     pub fn last(&self, device_id: &str) -> rusqlite::Result<Option<Point>> {
         self.conn

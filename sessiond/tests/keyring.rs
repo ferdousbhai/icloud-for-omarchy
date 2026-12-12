@@ -183,6 +183,16 @@ impl Service {
     }
 }
 
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.freedesktop.Secret.Error")]
+enum SecretError {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    NoSession(String),
+    Failed(String),
+    AccessDenied(String),
+}
+
 struct Collection(Shared, String);
 
 #[zbus::interface(name = "org.freedesktop.Secret.Collection")]
@@ -206,7 +216,7 @@ impl Collection {
         secret: (OwnedObjectPath, Vec<u8>, Vec<u8>, String),
         replace: bool,
         #[zbus(object_server)] server: &ObjectServer,
-    ) -> zbus::fdo::Result<(OwnedObjectPath, OwnedObjectPath)> {
+    ) -> Result<(OwnedObjectPath, OwnedObjectPath), SecretError> {
         let label = String::try_from(properties["org.freedesktop.Secret.Item.Label"].clone()).unwrap();
         let attributes =
             HashMap::<String, String>::try_from(properties["org.freedesktop.Secret.Item.Attributes"].clone()).unwrap();
@@ -214,9 +224,13 @@ impl Collection {
         let p = {
             let mut st = self.0.lock().unwrap();
             if st.collections[&self.1].1 {
-                return Err(zbus::fdo::Error::Failed("collection is locked".into()));
+                return Err(SecretError::Failed("collection is locked".into()));
             }
-            assert!(st.sessions.iter().any(|s| s == session.as_str()), "an open session");
+            if !st.sessions.iter().any(|s| s == session.as_str()) {
+                return Err(SecretError::NoSession(
+                    "The session wrapping the secret does not exist".into(),
+                ));
+            }
             assert!(parameters.is_empty(), "plain: no parameters");
             if replace
                 && let Some(i) = st
@@ -256,12 +270,16 @@ struct Item(Shared, String);
 
 #[zbus::interface(name = "org.freedesktop.Secret.Item")]
 impl Item {
-    fn get_secret(&self, session: OwnedObjectPath) -> zbus::fdo::Result<(OwnedObjectPath, Vec<u8>, Vec<u8>, String)> {
+    fn get_secret(&self, session: OwnedObjectPath) -> Result<(OwnedObjectPath, Vec<u8>, Vec<u8>, String), SecretError> {
         let st = self.0.lock().unwrap();
-        assert!(st.sessions.iter().any(|s| s == session.as_str()), "an open session");
+        if !st.sessions.iter().any(|s| s == session.as_str()) {
+            return Err(SecretError::NoSession(
+                "The session wrapping the secret does not exist".into(),
+            ));
+        }
         let item = st.items.iter().find(|i| i.path == self.1).unwrap();
         if item.locked {
-            return Err(zbus::fdo::Error::AccessDenied("item is locked".into()));
+            return Err(SecretError::AccessDenied("item is locked".into()));
         }
         Ok((session, vec![], item.secret.clone(), item.content_type.clone()))
     }
@@ -530,6 +548,20 @@ fn keyring_speaks_the_secret_service() {
     assert_eq!(keyring.get_item(Kind::Trust).unwrap(), None);
     // The error above dropped the session; the next call opened another.
     assert_eq!(st().sessions.len(), 2);
+
+    // A stale Secret Service session (e.g. keyring daemon restarted) is
+    // reopened and retried transparently on both writes and reads.
+    st().sessions.clear();
+    keyring
+        .set_item(Kind::Session, "someone@example.com", "after-restart")
+        .unwrap();
+    assert_eq!(st().sessions.len(), 1);
+    st().sessions.clear();
+    assert_eq!(
+        keyring.get_item(Kind::Session).unwrap().as_deref().map(String::as_str),
+        Some("after-restart")
+    );
+    assert_eq!(st().sessions.len(), 1);
 
     // A locked collection is unlocked before it is searched: never "no
     // session" for want of seeing it, and an error if it stays locked.

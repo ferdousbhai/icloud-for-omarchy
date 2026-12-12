@@ -81,7 +81,7 @@ impl Cache {
     /// Lists others shared with the account do not count: nothing is added
     /// to those.
     pub fn only_list(&self) -> Option<&List> {
-        let mut own = self.lists.iter().filter(|l| l.owner.is_none());
+        let mut own = self.lists.iter().filter(|l| l.owner.is_none() && !l.group);
         match (own.next(), own.next()) {
             (Some(only), None) => Some(only),
             _ => None,

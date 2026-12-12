@@ -63,6 +63,10 @@ pub struct Window {
     /// The ids the search matches; `None` without a search.
     visible: RefCell<Option<HashSet<String>>>,
     syncing: Cell<bool>,
+    /// Another fetch was asked for while one was in flight (e.g., on sign-in).
+    sync_queued: Cell<bool>,
+    /// Bumped on every sign-in so stale `SignInRequired` replies are ignored.
+    sign_in_gen: Cell<u64>,
     last_error: RefCell<Option<String>>,
     /// While the add or edit dialog holds what was typed: whether that differs from the contact as it was loaded.
     /// Closing the window asks before it loses such work.
@@ -82,6 +86,9 @@ impl Window {
                 sign_in_ask("Sign in to iCloud to see your contacts"),
                 move || {
                     if let Some(this) = w1.upgrade() {
+                        this.sign_in_gen.set(this.sign_in_gen.get() + 1);
+                        this.transport.reset();
+                        *this.last_error.borrow_mut() = None;
                         this.sync();
                     }
                 },
@@ -299,9 +306,11 @@ impl Window {
     /// Fetches every contact on a worker thread, then shows them.
     fn sync(self: &Rc<Self>) {
         if self.syncing.replace(true) {
+            self.sync_queued.set(true);
             return;
         }
         let (t, dir) = (self.transport.clone(), self.dir.clone());
+        let sign_in_gen = self.sign_in_gen.get();
         let weak = Rc::downgrade(self);
         background(
             move || {
@@ -329,9 +338,13 @@ impl Window {
                             this.show_contact(&id);
                         }
                     }
+                    Ok(Err(e)) if is_sign_in(&e) && sign_in_gen != this.sign_in_gen.get() => {}
                     Ok(Err(e)) if is_sign_in(&e) => this.banner.show(),
                     Ok(Err(e)) => this.error(&e.to_string()),
                     Err(e) => this.error(&e),
+                }
+                if this.sync_queued.replace(false) {
+                    this.sync();
                 }
             },
         );
@@ -1261,6 +1274,8 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
         wanted: RefCell::default(),
         visible: RefCell::default(),
         syncing: Cell::new(false),
+        sync_queued: Cell::new(false),
+        sign_in_gen: Cell::new(0),
         last_error: RefCell::default(),
         editing: RefCell::default(),
         asking: Cell::new(false),

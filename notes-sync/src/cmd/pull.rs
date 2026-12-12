@@ -953,8 +953,10 @@ pub fn run_pull_with(
 
     // A failure here still gets to the state write below, like any other:
     // what was applied above stays tracked.
+    let mut relocated_ok = true;
     let relocations = reconcile_note_placements(target_dir, &layout, &mut tracked.notes, &mut tracked.attachments)
         .unwrap_or_else(|e| {
+            relocated_ok = false;
             failure.get_or_insert(e);
             Vec::new()
         });
@@ -1034,8 +1036,11 @@ pub fn run_pull_with(
     let shared_held = failed || retry_zones.iter().any(Option::is_some);
     // A note tracked (again) is no kept copy of one no longer shared.
     let mut extra = state.extra;
-    // Every note is where the layout puts it.
-    extra.remove(PENDING_DIRS_KEY);
+    // Every note is where the layout puts it only if relocation succeeded;
+    // otherwise keep pending dirs and prior folder layout so the next pull retries.
+    if relocated_ok {
+        extra.remove(PENDING_DIRS_KEY);
+    }
     let mut unshared = unshared_note_ids(&extra);
     unshared.extend(std::mem::take(&mut tracked.unshared));
     unshared.retain(|id| !tracked.notes.contains_key(id));
@@ -1071,8 +1076,16 @@ pub fn run_pull_with(
         replica_id: state.replica_id.clone(),
         title_mode: state.title_mode,
         notes: tracked.notes,
-        folders: Some(layout.state_folders),
-        sharer_homes: Some(layout.state_sharer_homes),
+        folders: if relocated_ok {
+            Some(layout.state_folders)
+        } else {
+            state.folders.clone()
+        },
+        sharer_homes: if relocated_ok {
+            Some(layout.state_sharer_homes)
+        } else {
+            state.sharer_homes.clone()
+        },
         attachments: Some(tracked.attachments),
         table_attachments: Some(tracked.table_attachments),
         trashed: Some(trashed),
@@ -1679,7 +1692,9 @@ fn claim_untracked_attachment_names(
     let tracked_notes: HashSet<&str> = tracked.notes.values().map(|e| e.file.as_str()).collect();
     for name in file_names_in(&target_dir.join(note_dir))? {
         let file = posix::join(&[note_dir, &name]);
-        if !name.ends_with(".md") || super::push::is_sync_conflict_name(&name) || tracked_notes.contains(file.as_str())
+        if !super::push::ends_with_md(&name)
+            || super::push::is_sync_conflict_name(&name)
+            || tracked_notes.contains(file.as_str())
         {
             continue;
         }
@@ -1893,7 +1908,7 @@ fn lift_old_default_folder_dir(
             {
                 continue;
             }
-            let is_note = sub.is_empty() && name.ends_with(".md") && target_dir.join(&from).is_file();
+            let is_note = sub.is_empty() && super::push::ends_with_md(&name) && target_dir.join(&from).is_file();
             let mut to_name = name.clone();
             loop {
                 if is_note {
@@ -1956,7 +1971,7 @@ fn remove_left_in_stale_dirs(
         let mut names = file_names_in(&target_dir.join(dir))?;
         names.sort();
         for name in names {
-            if !name.ends_with(".md") || super::push::is_sync_conflict_name(&name) {
+            if !super::push::ends_with_md(&name) || super::push::is_sync_conflict_name(&name) {
                 continue;
             }
             let path = target_dir.join(dir).join(&name);

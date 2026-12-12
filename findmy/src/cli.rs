@@ -649,12 +649,28 @@ impl<T: Transport> Ctx<T> {
             .count(points.len()))
     }
 
-    fn prune_history(&mut self, _dry_run: bool) -> Outcome {
+    fn prune_history(&mut self, dry_run: bool) -> Outcome {
+        let days = history::RETENTION_SECS / 86_400;
+        if dry_run {
+            let path = self.history_path()?;
+            let (deleted, total) = History::count_expired(&path, icloud_session::time::now_ms() / 1000)
+                .map_err(|e| other(format!("cannot open {}: {e}", path.display())))?;
+            let remaining = total.saturating_sub(deleted);
+            let data = json!({"deleted": deleted, "remaining": remaining, "retention_days": days, "dry_run": true});
+            let human = format!(
+                "Would delete {} older than {days} days; {remaining} would remain (dry run).",
+                positions(deleted)
+            );
+            return Ok(
+                Response::new(data, format!("Would delete {} (dry run)", positions(deleted)))
+                    .human(human)
+                    .count(deleted),
+            );
+        }
         let h = self.open_history()?;
         // Opening is what prunes.
         let deleted = h.pruned_on_open();
         let remaining = h.count().map_err(db)?;
-        let days = history::RETENTION_SECS / 86_400;
         let data = json!({"deleted": deleted, "remaining": remaining, "retention_days": days});
         let human = format!(
             "Deleted {} older than {days} days; {remaining} remain.",

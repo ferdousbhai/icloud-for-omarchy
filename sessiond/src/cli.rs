@@ -177,7 +177,7 @@ fn adopt_old_copy(home: &std::path::Path) {
 }
 
 /// `icloud auth ...`.
-pub fn run(cli: Cli, _mode: Mode) -> Outcome {
+pub fn run(cli: Cli, mode: Mode) -> Outcome {
     match cli.command {
         // Signed out: the status is still the result, and the exit is 1, so `if icloud auth status` reads as
         // "is signed in".
@@ -249,7 +249,7 @@ pub fn run(cli: Cli, _mode: Mode) -> Outcome {
         }
         Command::Password(PasswordCommand::Delete { yes, dry_run: false }) => {
             icloud_app::cli::confirm(
-                _mode,
+                mode,
                 "icloud auth password delete",
                 yes,
                 "Remove the stored Apple ID password from the keyring? Session renewal and Find My will ask for it again.",
@@ -528,6 +528,13 @@ fn set_password() -> Outcome {
             "error",
             EXIT_ERROR,
             "the password is empty; nothing stored",
+        ));
+    }
+    if password.contains(['\n', '\r']) {
+        return Err(CliError::new(
+            "usage",
+            EXIT_ERROR,
+            "the password cannot contain a newline; nothing stored",
         ));
     }
     eprintln!("icloud auth: checking the password with a Find My sign-in…");

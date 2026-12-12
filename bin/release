@@ -36,14 +36,26 @@ git commit -q -a -m "Release $tag"
 git tag -a "$tag" -m "iCloud suite $version"
 source_commit=$(git rev-parse HEAD)
 release_parent=$(git rev-parse HEAD~1)
-# A CI failure takes the tag and the release commit back, so the same version can be tried again.
+# A CI or packaging failure before publish takes the tag and the release commit back, so the same version can be tried again.
+published=0
+withdrawn=0
+artifacts=''
 withdraw() {
+  withdrawn=1
   echo "$1; no release was published. Withdrawing $tag." >&2
   git push -q origin ":refs/tags/$tag" || echo "Could not delete the remote tag; delete it with: git push origin :refs/tags/$tag" >&2
   git tag -d "$tag" >/dev/null
   git reset -q --hard "$release_parent"
   exit 1
 }
+cleanup() {
+  local rc=$?
+  [[ -n $artifacts ]] && rm -rf "$artifacts"
+  if (( rc != 0 && !published && !withdrawn )); then
+    withdraw "Release failed before publish"
+  fi
+}
+trap cleanup EXIT
 # How a CI run ended: 0 for success, 1 for a run that ended any other way. Not hearing is not failing: when
 # GitHub does not answer (its hourly request limit, which several releases at once can use up; a connection
 # that dropped) this waits a minute and asks again, for longer than that limit takes to come back. A run nobody
@@ -89,14 +101,13 @@ ended "$check_id" || withdraw "The full check of $tag failed (inspect run $check
 check_valid=$(gh run view "$check_id" --repo "$gh_repo" \
   --json headSha,headBranch,event,status,conclusion,workflowName \
   --jq ".headSha == \"$source_commit\" and .headBranch == \"$tag\" and .event == \"push\" and .status == \"completed\" and .conclusion == \"success\" and .workflowName == \"Check\"")
-[[ $check_valid == true ]] || { echo "The full check must be a successful Check run for the tag $tag on the exact release commit; not signing." >&2; exit 1; }
+[[ $check_valid == true ]] || withdraw "The full check must be a successful Check run for the tag $tag on the exact release commit; not signing"
 # Revalidate the completed run, not just its search result or filename.
 run_valid=$(gh run view "$run_id" --repo "$gh_repo" \
   --json headSha,headBranch,event,status,conclusion \
   --jq ".headSha == \"$source_commit\" and .headBranch == \"$tag\" and .event == \"workflow_dispatch\" and .status == \"completed\" and .conclusion == \"success\"")
-[[ $run_valid == true ]] || { echo "CI run provenance/status mismatch; not signing." >&2; exit 1; }
+[[ $run_valid == true ]] || withdraw "CI run provenance/status mismatch; not signing"
 artifacts=$(mktemp -d)
-trap 'rm -rf "$artifacts"' EXIT
 gh run download "$run_id" --repo "$gh_repo" --dir "$artifacts"
 rm -rf dist/release
 bin/collect-packages "$artifacts" "$source_commit" dist/release "$version-$pkgrel"
@@ -123,7 +134,9 @@ bin/make-installers dist/release
 
 gh release create "$tag" dist/release/* --repo "$gh_repo" --title "iCloud suite $version" \
   --notes "All ${#pkgname[@]} packages built from $source_commit for ${arch[*]}." --latest
+published=1
 # main may have moved while CI built. Merge, never rebase: the tag is on the
-# release commit, which must stay as it is.
-git push -q origin main || { git pull -q --no-rebase --no-edit origin main && git push -q origin main; }
+# release commit, which must stay as it is. The tag's full Check run already passed above,
+# so skip the local pre-push hook here.
+NO_CHECK=1 git push -q origin main || { git pull -q --no-rebase --no-edit origin main && NO_CHECK=1 git push -q origin main; }
 echo "Published https://github.com/$gh_repo/releases/tag/$tag; installation verification runs in CI."

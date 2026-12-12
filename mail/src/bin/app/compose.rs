@@ -70,6 +70,7 @@ struct Compose {
     body: gtk::TextView,
     error: gtk::Label,
     send: gtk::Button,
+    discard: gtk::Button,
     chips: gtk::FlowBox,
     /// Files attached here.
     added: RefCell<Vec<OutgoingAttachment>>,
@@ -82,6 +83,8 @@ struct Compose {
     reply_to_message_id: Option<String>,
     /// The draft this is in Drafts, by its id: none until it is saved there.
     remote: RefCell<Option<String>>,
+    /// The conversation a reply draft belongs to, when known.
+    thread_id: RefCell<Option<String>>,
     /// A send or a save is on its way: nothing else is started until it is back.
     busy: Cell<bool>,
 }
@@ -183,6 +186,7 @@ pub fn open(main: &Rc<Window>, seed: Seed) {
     window.set_child(Some(&grid));
 
     let remote = seed.draft.as_ref().map(|d| d.id.clone());
+    let thread_id = seed.draft.as_ref().and_then(|d| d.thread_id.clone());
     discard.set_visible(remote.is_some());
     let from_seed = seed
         .from
@@ -200,6 +204,7 @@ pub fn open(main: &Rc<Window>, seed: Seed) {
         body,
         error,
         send,
+        discard: discard.clone(),
         chips,
         added: RefCell::new(seed.attachments),
         kept: RefCell::new(seed.draft.map(|d| d.attachments).unwrap_or_default()),
@@ -207,6 +212,7 @@ pub fn open(main: &Rc<Window>, seed: Seed) {
         initial: RefCell::default(),
         reply_to_message_id: seed.reply_to_message_id,
         remote: RefCell::new(remote),
+        thread_id: RefCell::new(thread_id),
         busy: Cell::new(false),
     });
     fill_from(
@@ -464,20 +470,37 @@ fn send_message(c: &Rc<Compose>) {
     background(
         move || match remote {
             Some(id) => {
-                let id = if edit.is_empty() {
-                    id
+                if edit.is_empty() {
+                    (None, mail.send_draft(&id))
                 } else {
-                    mail.update_draft(&id, &edit)?.id
-                };
-                mail.send_draft(&id)
+                    match mail.update_draft(&id, &edit) {
+                        Ok(saved) => {
+                            let res = mail.send_draft(&saved.id);
+                            (Some(saved), res)
+                        }
+                        Err(e) => (None, Err(e)),
+                    }
+                }
             }
-            None => mail.send(&req),
+            None => (None, mail.send(&req)),
         },
         move |result| {
             let Some(c) = weak.upgrade() else { return };
             set_busy(&c, false);
-            match result.map_err(Into::into).and_then(|r| r.map_err(failure)) {
-                Ok(sent) => {
+            let result = match result {
+                Ok((updated, sent)) => {
+                    if let Some(saved) = updated {
+                        apply_saved(&c, saved);
+                    }
+                    sent.map_err(failure)
+                }
+                Err(e) => Err(e.into()),
+            };
+            match result {
+                Ok(mut sent) => {
+                    if sent.thread_id.is_none() {
+                        sent.thread_id = c.thread_id.borrow().clone();
+                    }
                     if let Some(main) = c.main.upgrade() {
                         main.composed(Done::Sent(sent.thread_id));
                     }
@@ -493,6 +516,20 @@ fn send_message(c: &Rc<Compose>) {
             }
         },
     );
+}
+
+/// Adopts a saved draft into the composer's state so later edits/sends use its new ID and parts.
+fn apply_saved(c: &Rc<Compose>, saved: Draft) {
+    *c.remote.borrow_mut() = Some(saved.id);
+    if saved.thread_id.is_some() {
+        *c.thread_id.borrow_mut() = saved.thread_id;
+    }
+    *c.kept.borrow_mut() = saved.attachments;
+    c.added.borrow_mut().clear();
+    c.unkept.set(false);
+    c.discard.set_visible(true);
+    *c.initial.borrow_mut() = fields(c);
+    render_chips(c);
 }
 
 /// Saves the draft to Drafts, a new one or the one this is; `then_close` closes the window once it is saved.
@@ -531,12 +568,7 @@ fn save_draft(c: &Rc<Compose>, then_close: bool) {
                         return;
                     }
                     // What is in Drafts now is where the next change starts from.
-                    *c.remote.borrow_mut() = Some(saved.id.clone());
-                    *c.kept.borrow_mut() = saved.attachments;
-                    c.added.borrow_mut().clear();
-                    c.unkept.set(false);
-                    *c.initial.borrow_mut() = fields(&c);
-                    render_chips(&c);
+                    apply_saved(&c, saved);
                 }
                 Err(e) => {
                     if let Some(main) = c.main.upgrade() {
@@ -685,8 +717,6 @@ fn add_files(c: &Rc<Compose>, paths: Vec<std::path::PathBuf>) {
                         if total <= icloud_mail::attach::LIMIT {
                             c.added.borrow_mut().push(a);
                         } else {
-                            let err = icloud_mail::attach::check_limit(&[a], 0).unwrap_err();
-                            let _ = err;
                             problem = problem.or_else(|| {
                                 Some(format!(
                                     "attachments total {} — iCloud Mail rejects messages over {} (after encoding)",

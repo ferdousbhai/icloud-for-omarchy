@@ -215,7 +215,7 @@ pub fn file_stamp(path: &Path) -> String {
     }
 }
 
-fn ends_with_md(name: &str) -> bool {
+pub fn ends_with_md(name: &str) -> bool {
     name.len() >= 3 && name.as_bytes()[name.len() - 3..].eq_ignore_ascii_case(b".md")
 }
 

@@ -449,8 +449,12 @@ ask 'click Notes'
 ran 5 "bash '$there/open.sh' notes"
 shows 5 'again lit | iCloud: sign in again'
 reads 5 'iCloud | SIGN IN AGAIN | Notes | (red) | Sign in'
-# The window is open.
+# The window is open while signed out: apps stay held (yellow), and Sign in stays hidden.
 answers icloud "$(jq -c '.signing_in = true' <<<"$(signed_out '')")"
+open_card
+reads 5 'iCloud | SIGNING IN | Notes | (yellow)'
+# The window is open while already signed in (e.g. Find My password re-auth): apps stay green.
+answers icloud "$(jq -c '.signing_in = true' <<<"$signed_in")"
 open_card
 reads 5 'iCloud | SIGNING IN | Notes | (green) | 97 notes'
 # No answer (the daemon cannot be reached), or one that is no status: unknown, quiet, and nothing to click that

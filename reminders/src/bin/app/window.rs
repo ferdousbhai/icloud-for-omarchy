@@ -54,6 +54,10 @@ pub struct Window {
     /// The sidebar's choice: a list id, or [`UPCOMING`].
     selected: RefCell<String>,
     syncing: Cell<bool>,
+    /// Another sync was asked for while one was in flight (e.g., on sign-in).
+    sync_queued: Cell<bool>,
+    /// Bumped on every sign-in so stale `SignInRequired` replies are ignored.
+    sign_in_gen: Cell<u64>,
     last_error: RefCell<Option<String>>,
     /// A new reminder is being saved: a second Enter waits for it.
     adding: Cell<bool>,
@@ -73,6 +77,9 @@ impl Window {
                 sign_in_ask("Sign in to iCloud to see your reminders"),
                 move || {
                     if let Some(this) = w1.upgrade() {
+                        this.sign_in_gen.set(this.sign_in_gen.get() + 1);
+                        this.transport.reset();
+                        *this.last_error.borrow_mut() = None;
                         this.sync();
                     }
                 },
@@ -237,9 +244,11 @@ impl Window {
     /// Syncs on a worker thread, then shows the cache.
     fn sync(self: &Rc<Self>) {
         if self.syncing.replace(true) {
+            self.sync_queued.set(true);
             return;
         }
         let (t, dir) = (self.transport.clone(), self.dir.clone());
+        let sign_in_gen = self.sign_in_gen.get();
         let weak = Rc::downgrade(self);
         background(
             move || {
@@ -282,9 +291,13 @@ impl Window {
                             None => *this.last_error.borrow_mut() = None,
                         }
                     }
+                    Ok(Err(e)) if e.is_sign_in() && sign_in_gen != this.sign_in_gen.get() => {}
                     Ok(Err(e)) if e.is_sign_in() => this.banner.show(),
                     Ok(Err(e)) => this.error(&e.to_string()),
                     Err(e) => this.error(&e),
+                }
+                if this.sync_queued.replace(false) {
+                    this.sync();
                 }
             },
         );
@@ -1020,6 +1033,8 @@ fn build(app: &gtk::Application, banner: SignInBanner, local: TimeZone) -> Windo
         selected: RefCell::new(UPCOMING.to_owned()),
         wanted: RefCell::new(None),
         syncing: Cell::new(false),
+        sync_queued: Cell::new(false),
+        sign_in_gen: Cell::new(0),
         last_error: RefCell::default(),
         adding: Cell::default(),
         rendered_at: Cell::new(None),

@@ -1,6 +1,7 @@
 //! The daemon's modules, shared by its two binaries: `icloud-sessiond`
-//! (src/main.rs) and the sign-in window, and the `icloud auth`, `icloud skill`
-//! and `icloud leave` commands (src/cli.rs) the `icloud` binary mounts.
+//! (`cli/src/bin/icloud-sessiond.rs`) and `icloud-session-signin`, plus the
+//! `icloud auth`, `icloud skill` and `icloud leave` commands (`src/cli.rs`)
+//! mounted by `icloud`.
 
 mod agent_skill;
 pub mod apple;

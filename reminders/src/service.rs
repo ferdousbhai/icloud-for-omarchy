@@ -193,6 +193,14 @@ impl<'a> Service<'a> {
         let mut out = BTreeMap::new();
         let mut lists = Vec::new();
         let mut fold = |mut f: Fetched, (current, cached): (BTreeMap<String, Reminder>, Vec<List>)| {
+            // Attach tags and repeats before merge so a newer server reminder
+            // that wins over a locally touched copy keeps its server metadata.
+            for p in &mut f.reminders {
+                if let Parsed::Live(r) = p {
+                    r.tags = f.tags.get(&r.id).cloned().unwrap_or_default();
+                    r.repeat = f.repeats.get(&r.id).cloned();
+                }
+            }
             // One a write touched during the fetch keeps its own, as in `merge`.
             let touched: BTreeSet<String> = current
                 .iter()
@@ -322,12 +330,28 @@ impl<'a> Service<'a> {
         )
     }
 
+    /// Stores a single fetched reminder record without clobbering the cached
+    /// linked `tags` / `repeat` records that `lookup` does not return.
+    fn store_fetched(&self, id: &str, mut live: Option<Reminder>) -> Result<Option<Reminder>> {
+        let _lock = self.store.lock()?;
+        let mut cache = self.cache()?;
+        if let (Some(r), Some(old)) = (live.as_mut(), cache.reminders.get(id)) {
+            r.tags = old.tags.clone();
+            r.repeat = old.repeat.clone();
+        }
+        match &live {
+            Some(r) => cache.reminders.insert(id.to_owned(), r.clone()),
+            None => cache.reminders.remove(id),
+        };
+        self.store.save_cache(&cache)?;
+        Ok(live)
+    }
+
     /// A fresh copy of one reminder from iCloud; `None` when it is gone.
     fn fetch(&self, id: &str, owner: Option<&str>) -> Result<Option<Reminder>> {
         let ck = self.zone_of(owner)?;
         let live = saved_reminder(id, &ck.lookup(&[id])?)?;
-        self.store_one(id, live.as_ref())?;
-        Ok(live)
+        self.store_fetched(id, live)
     }
 
     /// Whether iCloud has ever had the reminder `id`: `None` when it has
@@ -344,8 +368,7 @@ impl<'a> Service<'a> {
             return Ok(None);
         }
         let live = saved_reminder(id, &records)?;
-        self.store_one(id, live.as_ref())?;
-        Ok(Some(live))
+        Ok(Some(self.store_fetched(id, live)?))
     }
 
     /// Folds a successful write's answer into the cache. The write
@@ -563,7 +586,10 @@ impl<'a> Service<'a> {
         };
         let records = match write(l) {
             Err(e) if e.is_conflict() || e.is_missing() => {
-                let fresh = saved_list(&l.id, &ck.lookup(&[&l.id])?)?;
+                let mut fresh = saved_list(&l.id, &ck.lookup(&[&l.id])?)?;
+                if let Some(updated) = fresh.as_mut() {
+                    updated.sections = l.sections.clone();
+                }
                 if change.done(fresh.as_ref()) {
                     return Ok(Saved {
                         warning: self.list_written(&l.id, fresh.as_ref()),

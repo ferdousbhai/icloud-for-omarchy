@@ -1,6 +1,6 @@
 //! `POST setup.icloud.com/setup/ws/1/validate`, made exactly as icloud-md's
 //! `checkAuthentication` (`cloudkit/setupClient.js`) makes it. (Find My
-//! signs in through the sign-in window; see `bin/signin.rs`.)
+//! signs in through the sign-in window; see `cli/src/bin/icloud-session-signin.rs`.)
 
 use std::collections::BTreeMap;
 use std::io::Read;

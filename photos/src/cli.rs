@@ -508,6 +508,9 @@ impl Ctx {
     }
 
     fn transport(&self) -> Res<Arc<dyn Transport>> {
+        if let Some(left) = left_here(self) {
+            return Err(leave::left_error("Photos", &left).into());
+        }
         Ok(session::connect()?)
     }
 
@@ -579,8 +582,11 @@ fn dispatch(cli: Cli, mode: OutMode) -> Res<Response> {
             | Command::Prune { .. }
             | Command::Config { .. }
             | Command::Leave { .. }
-            // The window, which shows for itself that Photos left iCloud here.
-            | Command::Open { id: None, .. } => {}
+            // The window, which shows for itself that Photos left iCloud here,
+            // and local file actions (refusing in `Ctx::transport` only if a fetch is needed).
+            | Command::Open { .. }
+            | Command::Copy { .. }
+            | Command::Wallpaper { .. } => {}
             _ => return Err(leave::left_error("Photos", &left).into()),
         }
     }
@@ -1518,15 +1524,7 @@ fn open(ctx: &Ctx, id: &str, medium: bool) -> Res<Response> {
             thumbs::fetch(&*t, &cat, &ctx.targets(None), id, job)?
         }
     };
-    let opener = "xdg-open";
-    let status = std::process::Command::new(opener)
-        .arg(&path)
-        .stdin(std::process::Stdio::null())
-        .status()
-        .map_err(|e| other(format!("could not run {opener}: {e}")))?;
-    if !status.success() {
-        return Err(other(format!("{opener} {} failed ({status})", path.display())));
-    }
+    icloud_app::cli::xdg_open(&path)?;
     let text = path.display().to_string();
     Ok(Response::new(json!({ "id": id, "path": path, "opened": true }), text).ids(vec![id.to_owned()]))
 }

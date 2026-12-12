@@ -5,7 +5,6 @@
 use icloud_session::output::Response;
 use serde_json::json;
 
-use crate::attach;
 use crate::cli::{Ctx, DraftCommand, DraftCreateArgs, DraftEditArgs, Outcome, failure, usage};
 use crate::mail::{
     ReplyTo, addresses, attachments, batch, body, forward_request, missing, reply_request,
@@ -29,24 +28,32 @@ pub fn draft(ctx: &Ctx, cmd: DraftCommand) -> Outcome {
     }
 }
 
-/// Whom a draft is to, for a summary: "Ann, bo@example.com", or that nobody is named yet.
+/// Whom a draft is to, for a summary: "to Ann, bo@example.com", falling back to Cc/Bcc, or nobody yet.
 fn to_text(d: &Draft) -> String {
-    if d.to.is_empty() {
-        "no recipient yet".into()
+    let join = |list: &[crate::types::Address]| list.iter().map(|a| a.display()).collect::<Vec<_>>().join(", ");
+    if !d.to.is_empty() {
+        format!("to {}", join(&d.to))
+    } else if !d.cc.is_empty() {
+        format!("cc {}", join(&d.cc))
+    } else if !d.bcc.is_empty() {
+        format!("bcc {}", join(&d.bcc))
     } else {
-        format!("to {}", d.to.iter().map(|a| a.display()).collect::<Vec<_>>().join(", "))
+        "no recipient yet".into()
     }
 }
 
 fn create(ctx: &Ctx, a: &DraftCreateArgs) -> Outcome {
     let files = attachments(&a.attach)?;
+    let to = addresses(&a.to)?;
+    let cc = addresses(&a.cc)?;
+    let bcc = addresses(&a.bcc)?;
     let mail = &ctx.mail;
     let mut req = match (&a.reply_to, &a.forward) {
         (None, Some(thread_id)) => {
             let mut req = forward_request(ctx, thread_id, a.from.as_deref(), &a.body, true)?;
-            req.to = addresses(&a.to);
-            req.cc = addresses(&a.cc);
-            req.bcc = addresses(&a.bcc);
+            req.to = to;
+            req.cc = cc;
+            req.bcc = bcc;
             if let Some(subject) = &a.subject {
                 req.subject = subject.clone();
             }
@@ -62,11 +69,11 @@ fn create(ctx: &Ctx, a: &DraftCreateArgs) -> Outcome {
                 };
                 let mut req = reply_request(ctx, &wanted, &a.body, "the reply is empty; nothing saved")?;
                 // A reply is addressed by what it answers; anyone named is added, and a subject replaces its own.
-                if !a.to.is_empty() {
-                    req.to = addresses(&a.to);
+                if !to.is_empty() {
+                    req.to = to;
                 }
-                req.cc.extend(addresses(&a.cc));
-                req.bcc.extend(addresses(&a.bcc));
+                req.cc.extend(cc);
+                req.bcc.extend(bcc);
                 if let Some(subject) = &a.subject {
                     req.subject = subject.clone();
                 }
@@ -79,9 +86,9 @@ fn create(ctx: &Ctx, a: &DraftCreateArgs) -> Outcome {
                 }
                 SendRequest {
                     from: a.from.clone(),
-                    to: addresses(&a.to),
-                    cc: addresses(&a.cc),
-                    bcc: addresses(&a.bcc),
+                    to,
+                    cc,
+                    bcc,
                     subject: a.subject.clone().unwrap_or_default(),
                     text,
                     reply_to_message_id: None,
@@ -211,7 +218,6 @@ fn show_human(d: &Draft) -> String {
 fn edit(ctx: &Ctx, a: &DraftEditArgs) -> Outcome {
     let files = attachments(&a.attach)?;
     let mail = &ctx.mail;
-    attach::check_limit(&files, attach::LIMIT).map_err(failure)?;
     // Only a body that was named replaces the text: stdin is read for `-m -` alone.
     let text = if a.body.message.is_some() || a.body.message_file.is_some() {
         let (text, _) = body(ctx, &a.body, "")?;
@@ -252,9 +258,9 @@ fn edit(ctx: &Ctx, a: &DraftEditArgs) -> Outcome {
     };
     let change = DraftEdit {
         from: a.from.clone(),
-        to: a.to.as_deref().map(addresses),
-        cc: a.cc.as_deref().map(addresses),
-        bcc: a.bcc.as_deref().map(addresses),
+        to: a.to.as_deref().map(addresses).transpose()?,
+        cc: a.cc.as_deref().map(addresses).transpose()?,
+        bcc: a.bcc.as_deref().map(addresses).transpose()?,
         subject: a.subject.clone(),
         text,
         keep,

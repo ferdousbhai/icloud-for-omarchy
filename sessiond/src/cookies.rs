@@ -53,23 +53,26 @@ impl Cookie {
     }
 }
 
+/// True when `domain` (with or without a leading dot) is `base` or a subdomain
+/// of it, compared ASCII case-insensitively.
+pub(crate) fn domain_within(domain: &str, base: &str) -> bool {
+    let host = domain.trim_start_matches('.');
+    host.eq_ignore_ascii_case(base)
+        || (host.len() > base.len()
+            && host.is_char_boundary(host.len() - base.len() - 1)
+            && host.as_bytes()[host.len() - base.len() - 1] == b'.'
+            && host[host.len() - base.len()..].eq_ignore_ascii_case(base))
+}
+
 /// True for icloud.com and any subdomain, with or without a leading dot.
 pub fn is_icloud_domain(domain: &str) -> bool {
-    let host = domain.trim_start_matches('.');
-    host.eq_ignore_ascii_case("icloud.com")
-        || (host.len() > ".icloud.com".len()
-            && host.is_char_boundary(host.len() - ".icloud.com".len())
-            && host[host.len() - ".icloud.com".len()..].eq_ignore_ascii_case(".icloud.com"))
+    domain_within(domain, "icloud.com")
 }
 
 /// True for apple.com and any subdomain (idmsa.apple.com, Apple's sign-in
 /// frame), with or without a leading dot.
 pub fn is_apple_domain(domain: &str) -> bool {
-    let host = domain.trim_start_matches('.');
-    host.eq_ignore_ascii_case("apple.com")
-        || (host.len() > ".apple.com".len()
-            && host.is_char_boundary(host.len() - ".apple.com".len())
-            && host[host.len() - ".apple.com".len()..].eq_ignore_ascii_case(".apple.com"))
+    domain_within(domain, "apple.com")
 }
 
 /// icloud.com's mark of a browser trusted after 2FA.
@@ -256,7 +259,8 @@ fn parse_cookie_date(value: &str) -> Option<u64> {
     }
     let days = icloud_session::time::days_from_civil(year as i64, month as u32, day as u32);
     let secs = days * 86_400 + (h * 3600 + m * 60 + s) as i64;
-    u64::try_from(secs).ok()
+    // Any valid pre-1970 date is already expired (0), never a session cookie (`None`).
+    Some(u64::try_from(secs).unwrap_or(0))
 }
 
 /// Applies `Set-Cookie` headers to the jar by name: existing cookies update
@@ -343,6 +347,8 @@ mod tests {
         assert_eq!(parse_cookie_date("Wednesday, 28-Oct-26 11:47:33 GMT"), want);
         assert_eq!(parse_cookie_date("Wed Oct 28 11:47:33 2026"), want);
         assert_eq!(parse_cookie_date("Thu, 01 Jan 1970 00:00:00 GMT"), Some(0));
+        assert_eq!(parse_cookie_date("Wed, 31-Dec-1969 23:59:59 GMT"), Some(0));
+        assert_eq!(parse_cookie_date("Mon, 01-Jan-1900 00:00:00 GMT"), Some(0));
         assert_eq!(parse_cookie_date("Sat, 29 Feb 2020 12:00:00 GMT"), Some(1_582_977_600));
         assert_eq!(parse_cookie_date("not a date"), None);
         assert_eq!(parse_cookie_date("Wed, 28-Oct-2026 GMT"), None);

@@ -1,7 +1,7 @@
 //! The sign-in window: Apple's own sign-in page in a Chromium window of its
 //! own ([`browser`]), watched over the DevTools protocol until it has signed
-//! in. `icloud-session-signin` (src/bin/signin.rs) is its command; what it
-//! reads and prints is described there.
+//! in. `icloud-session-signin` (`cli/src/bin/icloud-session-signin.rs`) is its
+//! command; what it reads and prints is described there.
 //!
 //! Only a person signs in, unless the daemon hands the stored password
 //! (`--autofill`). The window captures what the page's sign-in left in the
@@ -76,8 +76,7 @@ pub struct Site {
 
 /// `domain` (a cookie's, with or without a leading dot) is `base` or under it.
 fn within(domain: &str, base: &str) -> bool {
-    let host = domain.trim_start_matches('.').to_ascii_lowercase();
-    host == base || host.strip_suffix(base).is_some_and(|rest| rest.ends_with('.'))
+    crate::cookies::domain_within(domain, base)
 }
 
 impl Site {
@@ -325,6 +324,9 @@ enum Pending {
     Load,
     /// A step of a frame's setup: only a refusal is of interest.
     Setup(&'static str),
+    /// A non-document child target (worker, worklet, ...) resumed after
+    /// `waitForDebuggerOnStart`, to be detached once Chrome answers.
+    Resume { parent: Option<String>, attached: String },
 }
 
 struct Window<'a> {
@@ -456,6 +458,7 @@ impl Window<'_> {
         if own.is_empty() || Some(own) == contexts["defaultBrowserContextId"].as_str() {
             return Err("the browser did not open a private window; not signing in with it".into());
         }
+        self.browser.refuse_listening()?;
         self.main = session.clone();
         self.setup(&session, &info, waiting, true)?;
         for cookie in jar {
@@ -466,7 +469,6 @@ impl Window<'_> {
                 eprintln!("icloud-session-signin: adding cookie {}: refused", cookie.name);
             }
         }
-        self.browser.refuse_listening()?;
         let page = if self.opts.find {
             &self.site.find
         } else {
@@ -500,6 +502,18 @@ impl Window<'_> {
         if must {
             steps.push(("Inspector.enable", json!({})));
         }
+        // The scripts' reports: only `--autofill` and the trace make any. Bind
+        // before adding `runImmediately` scripts so an already-loaded document
+        // sees the binding immediately. The trace's script is in the page's own
+        // world, so only then does the page see the function.
+        if self.opts.trace || self.opts.credentials.is_some() {
+            steps.push(("Runtime.enable", json!({})));
+            let mut binding = json!({"name": scripts::HANDLER});
+            if !self.opts.trace {
+                binding["executionContextName"] = json!(scripts::WORLD);
+            }
+            steps.push(("Runtime.addBinding", binding));
+        }
         for script in scripts::form_scripts(self.site, self.opts.credentials.as_ref()) {
             steps.push((
                 "Page.addScriptToEvaluateOnNewDocument",
@@ -512,23 +526,19 @@ impl Window<'_> {
                 json!({"source": scripts::trace_script(), "runImmediately": true}),
             ));
         }
-        // The scripts' reports: only `--autofill` and the trace make any. The trace's script is in the
-        // page's own world, so only then does the page see the function.
-        if self.opts.trace || self.opts.credentials.is_some() {
-            steps.push(("Runtime.enable", json!({})));
-            let mut binding = json!({"name": scripts::HANDLER});
-            if !self.opts.trace {
-                binding["executionContextName"] = json!(scripts::WORLD);
-            }
-            steps.push(("Runtime.addBinding", binding));
-        }
         steps.push((
             "Fetch.enable",
             json!({"patterns": [{"urlPattern": "*", "resourceType": "Document"}]}),
         ));
+        // No `filter` here: Chromium's frame auto-attacher still pauses new
+        // dedicated Web Workers (such as Apple's SRP crypto worker in
+        // idmsa.apple.com) when `waitForDebuggerOnStart` is true, even when a
+        // filter excludes them, suppressing `Target.attachedToTarget` and
+        // freezing the worker forever. Attach to every child target and
+        // immediately resume and detach non-document ones in [`Window::handle`].
         steps.push((
             "Target.setAutoAttach",
-            json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true, "filter": [{"type": "iframe"}]}),
+            json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
         ));
         if waiting {
             steps.push(("Runtime.runIfWaitingForDebugger", json!({})));
@@ -563,7 +573,10 @@ impl Window<'_> {
                 tick = now + POLL;
                 self.check();
             }
-            let until = [Some(tick), self.capture_at, end].into_iter().flatten().min();
+            let until = [Some(tick), self.capture_at, end.filter(|_| self.capture_at.is_none())]
+                .into_iter()
+                .flatten()
+                .min();
             let wait = until.map_or(POLL, |t| t.saturating_duration_since(now));
             match self.browser.next(wait) {
                 Next::Message(message) => {
@@ -598,6 +611,13 @@ impl Window<'_> {
                         );
                     }
                 }
+                Pending::Resume { parent, attached } => {
+                    self.browser.send(
+                        parent.as_deref(),
+                        "Target.detachFromTarget",
+                        json!({"sessionId": attached}),
+                    );
+                }
             }
             return None;
         }
@@ -606,7 +626,14 @@ impl Window<'_> {
         match m["method"].as_str().unwrap_or_default() {
             "Target.attachedToTarget" => {
                 let attached = p["sessionId"].as_str().unwrap_or_default().to_owned();
-                let _ = self.setup(&attached, &p["targetInfo"], p["waitingForDebugger"] == true, false);
+                let info = &p["targetInfo"];
+                let waiting = p["waitingForDebugger"] == true;
+                match info["type"].as_str() {
+                    Some("page" | "iframe") => {
+                        let _ = self.setup(&attached, info, waiting, false);
+                    }
+                    _ => self.resume_other(&session, &attached, waiting),
+                }
             }
             "Target.detachedFromTarget" => {
                 let detached = p["sessionId"].as_str().unwrap_or_default();
@@ -646,6 +673,35 @@ impl Window<'_> {
             _ => {}
         }
         None
+    }
+
+    /// Resumes a non-document child target (worker, worklet, ...) that
+    /// Chromium paused via `waitForDebuggerOnStart`, then detaches from it.
+    fn resume_other(&mut self, parent: &str, attached: &str, waiting: bool) {
+        if attached.is_empty() {
+            return;
+        }
+        let parent = (!parent.is_empty()).then(|| parent.to_owned());
+        if waiting {
+            if let Some(id) = self
+                .browser
+                .send(Some(attached), "Runtime.runIfWaitingForDebugger", json!({}))
+            {
+                self.pending.insert(
+                    id,
+                    Pending::Resume {
+                        parent,
+                        attached: attached.to_owned(),
+                    },
+                );
+            }
+        } else {
+            self.browser.send(
+                parent.as_deref(),
+                "Target.detachFromTarget",
+                json!({"sessionId": attached}),
+            );
+        }
     }
 
     /// The event `p` of `session` is about the page itself, not a frame in it: a page's id is its main frame's.
@@ -716,6 +772,15 @@ impl Window<'_> {
     /// is already signed in.
     fn check(&mut self) {
         if self.capture_at.is_some() {
+            return;
+        }
+        // Wait until the page has navigated off `about:blank` onto the site's
+        // scheme so an early poll doesn't make a doomed opaque-origin CORS call.
+        if !self
+            .address
+            .strip_prefix(&self.site.scheme)
+            .is_some_and(|rest| rest.starts_with("://"))
+        {
             return;
         }
         if let Some((id, since)) = self.checking {

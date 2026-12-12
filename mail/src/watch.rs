@@ -78,7 +78,7 @@ pub fn removed_ids(known: &BTreeMap<String, i64>, current: &[ThreadSummary], ful
     known
         .iter()
         .filter(|(id, last_at)| {
-            !present.contains(id.as_str()) && !(full_page && oldest.is_some_and(|floor| **last_at < floor))
+            !present.contains(id.as_str()) && !(full_page && oldest.is_some_and(|floor| **last_at <= floor))
         })
         .map(|(id, _)| id.clone())
         .collect()

@@ -169,6 +169,10 @@ pub struct SessionSecret {
     pub cookies: Vec<Cookie>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub find_my: Option<FindMyJar>,
+    /// Matches `Account::captured_at` so a crash cut off between the keyring
+    /// and `account.json` during a same-account renewal still rolls forward.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub captured_at: String,
 }
 
 impl Account {
@@ -205,6 +209,7 @@ impl Account {
             dsid: self.dsid.clone(),
             cookies: self.cookies.clone(),
             find_my: self.find_my.clone(),
+            captured_at: self.captured_at.clone(),
         };
         Zeroizing::new(serde_json::to_string(&secret).expect("the session secret serializes"))
     }
@@ -265,6 +270,7 @@ impl Stored {
             dsid: self.dsid.clone(),
             cookies: cookies.clone(),
             find_my: self.find_my.clone(),
+            captured_at: self.captured_at.clone(),
         })
     }
 

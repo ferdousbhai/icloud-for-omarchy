@@ -61,6 +61,10 @@ pub fn parse_date(s: &str, today: civil::Date) -> Result<civil::Date> {
     bounded(date, &s)
 }
 
+pub(crate) fn is_clock_only(s: &str) -> bool {
+    parse_clock(s.trim()).is_some()
+}
+
 fn parse_clock(s: &str) -> Option<civil::Time> {
     civil::Time::strptime("%H:%M", s)
         .or_else(|_| civil::Time::strptime("%H:%M:%S", s))

@@ -660,20 +660,23 @@ impl Mail {
         html: Option<&str>,
     ) -> Result<(String, Option<String>)> {
         let from = self.sender_identity(req.from.as_deref())?;
-        let list = |items: &[String]| {
-            items
-                .iter()
-                .flat_map(|i| split_addresses(i))
-                .map(|a| format_address(&address_from(&a)))
-                .filter(|a| a.contains('@'))
-                .collect::<Vec<_>>()
+        let list = |items: &[String]| -> Result<Vec<String>> {
+            let mut out = Vec::new();
+            for a in items.iter().flat_map(|i| split_addresses(i)) {
+                let parsed = address_from(&a);
+                if !parsed.email.contains('@') {
+                    return Err(usage(format!("{a:?} is not an email address")));
+                }
+                out.push(format_address(&parsed));
+            }
+            Ok(out)
         };
         let mut body = json!({
             "date": draft_date(),
             "from": format_address(&from),
-            "to": list(&req.to),
-            "cc": list(&req.cc),
-            "bcc": list(&req.bcc),
+            "to": list(&req.to)?,
+            "cc": list(&req.cc)?,
+            "bcc": list(&req.bcc)?,
             "subject": req.subject.replace(['\r', '\n'], " "),
             "textBody": req.text,
             "htmlBody": html.map_or_else(|| text_html(&req.text), str::to_string),
@@ -1346,6 +1349,11 @@ impl Mail {
 
     pub fn create_draft(&self, req: &SendRequest) -> Result<Draft> {
         let (uid, thread_id) = self.save_draft(req, None, None, None)?;
+        if !req.attachments.is_empty()
+            && let Ok((d, ..)) = self.read_draft(&uid)
+        {
+            return Ok(d);
+        }
         Ok(self.saved(&uid, req, thread_id))
     }
 
@@ -1369,11 +1377,17 @@ impl Mail {
             });
         }
         files.append(&mut req.attachments);
+        crate::attach::check_limit(&files, crate::attach::LIMIT)?;
         req.attachments = files;
         // The saved draft takes the old one's place, under a new uid.
         // The text keeps its formatting unless a new text was given, which is plain.
         let html = unshown.html.filter(|_| edit.text.is_none());
         let (new_uid, _) = self.save_draft(&req, Some(uid), threading, html.as_deref())?;
+        if !req.attachments.is_empty()
+            && let Ok((d, ..)) = self.read_draft(&new_uid)
+        {
+            return Ok(d);
+        }
         Ok(self.saved(&new_uid, &req, draft.thread_id))
     }
 

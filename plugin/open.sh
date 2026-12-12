@@ -29,7 +29,7 @@ written() {
     photos) [[ $id =~ ^[A-Za-z0-9+/=_~.:][A-Za-z0-9+/=_~.:-]{0,127}$ ]] ;;
     notes)
       # A path in the vault: one line, its .md, no option, and no step that is empty, hidden or up.
-      [[ ${#id} -le 1024 && ${#id} -gt 3 && $id == *.md && $id != -* && $id != *[[:cntrl:]]* ]] || return 1
+      [[ ${#id} -le 1024 && ${#id} -gt 3 && ${id,,} == *.md && $id != -* && $id != *[[:cntrl:]]* ]] || return 1
       while IFS= read -r -d / step; do
         [[ -n $step && $step != .* ]] || return 1
       done <<<"${id%/}/"
