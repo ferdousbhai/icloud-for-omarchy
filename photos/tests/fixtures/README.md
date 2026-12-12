@@ -1,41 +1,17 @@
-# Fixtures
+# Photos test fixtures
 
-None of these were captured from icloud.com by this project yet. They are
-hand-built in the shapes pyicloud documents, with placeholder ids and URLs:
+Synthetic JSON fixtures modeled on pyicloud shapes (placeholder IDs and URLs; replace when raw captures are added):
 
-- Read side (`*.json` here): CloudKit `records/query`, `records/lookup`,
-  `zones/list` and `changes/zone` responses for the private database
-  `com.apple.photos.cloud`, zone `PrimarySync`, shaped after
-  picklepete/pyicloud `services/photos.py` and timlaing/pyicloud
-  `tests/fixtures/photos_*`. `filenameEnc` / `albumNameEnc` are base64 UTF-8.
-- `check_indexing_state_failed.json` and `_running.json`: what accounts whose
-  indexing never finishes have answered since October 2026, in the shape
-  captured in rclone/rclone#10429 (FAILED at progress 100 for want of a
-  `CPLContainerRelation…` index, the text three times over as
-  icloud_photos_downloader#1495 saw it; RUNNING at 0 between), ids made up.
-- `write/delete_*`: the records/modify request and response for moving an
-  asset to Recently Deleted, adapted from timlaing/pyicloud
-  `photos_browser_mutations/photo_delete_*` (sanitised browser captures).
-  `delete_conflict_response.json` is synthesised from CloudKit's documented
-  per-record error shape.
-- `write/create_upload_url.json`, `single_file_upload.json`, `put_asset*.json`,
-  `upload_status.json`: copied from timlaing/pyicloud
-  `tests/fixtures/photos_upload/` (MIT), which states they matched a live
-  account.
+- **Read (`*.json`):** CloudKit `records/query`, `records/lookup`, `zones/list`, and `changes/zone` for private DB `com.apple.photos.cloud`, zone `PrimarySync` (from `picklepete/pyicloud` and `timlaing/pyicloud`). `filenameEnc` and `albumNameEnc` are base64 UTF-8.
+- **Indexing (`check_indexing_state_*.json`):** captures the post-Oct 2026 permanent `FAILED` at progress 100 on missing `CPLContainerRelation...` index (`rclone#10429`, `icloud_photos_downloader#1495`) and `RUNNING` at 0.
+- **Delete (`write/delete_*`):** `records/modify` moving an asset to Recently Deleted (from `timlaing/pyicloud` sanitized browser captures); `delete_conflict_response.json` is synthesized from CloudKit's per-record error schema.
+- **Upload (`write/create_upload_url.json`, `single_file_upload.json`, `put_asset*.json`, `upload_status.json`):** from `timlaing/pyicloud` `tests/fixtures/photos_upload/` (MIT).
 
-What a CPLAsset says of an item beyond its date was looked at on the real
-service on 2026-12-05 (field names, types and shapes only; nothing was
-kept): `isFavorite`, `assetSubtypeV2` and `duration` are INT64 on every
-asset (`assetSubtypeV2` 3 on every item of the Screenshots index, 2 on
-every Live Photo, 0 otherwise; `duration` a video's milliseconds, 0 for a
-photo), `extendedDescEnc` is base64 UTF-8 and present only where a caption
-was written, `keywordsEnc` is a base64 binary property list holding an
-array (empty on every asset seen), and `locationEnc` one holding
-`{lat, lon, alt, horzAcc, vertAcc, course, speed, timestamp}`, all reals,
-absent where the item says no place. `captionEnc` (a title) is pyicloud's
-and was on no asset seen. The service sent no name of a place, an empty
-`people` list on every asset, and 100 assets a page. The fake
-(`tests/support/fake_server.rs`) sends these shapes, and only the fields a
-request's `desiredKeys` name.
+## Verified `CPLAsset` detail fields (live inspection, 2026-12-05)
 
-When real captures exist, replace these files; the tests say what changed.
+- `isFavorite`, `assetSubtypeV2`, `duration`: `INT64` on every asset (`assetSubtypeV2`: `3` = screenshot, `2` = Live Photo, `0` = other; `duration`: video milliseconds, `0` for stills).
+- `extendedDescEnc`: base64 UTF-8 caption, present only when set.
+- `keywordsEnc`: base64 binary plist array.
+- `locationEnc`: base64 binary plist dict `{lat, lon, alt, horzAcc, vertAcc, course, speed, timestamp}` (all reals), absent when no location.
+- `captionEnc` (title): pyicloud field, absent on inspected assets.
+- No place names returned; `people` always empty; 100 assets per page. `tests/support/fake_server.rs` serves these shapes filtered by `desiredKeys`.

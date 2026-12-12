@@ -1,35 +1,21 @@
-# Test fixtures
+# Notes sync test fixtures
 
-`real/` holds icloud-md v0.6.2's `src/notes/realFixtures.ts` (real
-`TextDataEncrypted` and `MergeableDataEncrypted` payloads captured from
-iCloud) as JSON, one file per export, listed in `real/index.json`:
+`real/` stores frozen `TextDataEncrypted` and `MergeableDataEncrypted` CloudKit payloads captured from iCloud (originally from icloud-md v0.6.2 `realFixtures.ts`), indexed by `real/index.json`:
 
-| field | contents |
+| Field | Contents |
 |---|---|
-| `name`, `kind` | the TS export name; `note`, `table`, or `tableRevisions` |
-| `description` | the TS comments above the export |
-| `base64` | the payload exactly as the CloudKit field value (compressed) |
-| `revisions` | for `tableRevisions`: the TS array, each entry plus `golden` |
-| `golden` | what this crate makes of it (below) |
+| `name`, `kind` | export name; `note`, `table`, or `tableRevisions` |
+| `description` | original fixture note |
+| `base64` | compressed CloudKit payload |
+| `revisions` | array of `{base64, golden}` for `tableRevisions` |
+| `golden` | expected decode/render outputs |
 
-Note goldens: `text` (decoded visible text), `attributeRunLengths`,
-`roundTrips` (`noteDocumentRoundTrips`), `document` (run/replica counts),
-`embedSlots`, `format` (`decodeNoteFormat` paragraphs, the
-`doc::format::FormatParagraph` JSON shape; lengths in UTF-16 units) and
-`markdown` (`renderNoteMarkdown` of that format). Table goldens:
-`roundTrips` (`tableDocumentRoundTrips`), `grid`, `markdown`
-(`decodeTableMarkdown`); a failing step is `{ "error": "<message>" }`.
+- **Note goldens:** `text`, `attributeRunLengths`, `roundTrips`, `document` (run/replica counts), `embedSlots`, `format` (`FormatParagraph`, UTF-16 lengths), `markdown`.
+- **Table goldens:** `roundTrips`, `grid`, `markdown` (failures recorded as `{"error": "..."}`).
 
-The payloads are frozen. The goldens were first exported from icloud-md's
-own code and are now recorded from this crate: `doc_fixtures`'
-`fixture_goldens_are_current` checks them, and rewrites the ones that differ
-with
+Regenerate goldens (and `parsed_markdown.json` used by `tests/integration/doc_reconcile.rs`) after deliberate codec/parser changes:
 
 ```bash
-ICLOUD_NOTES_SYNC_REGEN=1 cargo test -p icloud-notes-sync --test doc_fixtures
+ICLOUD_NOTES_SYNC_REGEN=1 cargo test -p icloud-notes-sync --test integration doc_fixtures
+ICLOUD_NOTES_SYNC_REGEN=1 cargo test -p icloud-notes-sync --test integration doc_reconcile
 ```
-
-`parsed_markdown.json` holds `parse_note_markdown` of the markdown the
-reconcile tests (`tests/doc_reconcile.rs`) start from, recorded so those
-tests don't move with the parser; `recorded_parses_match_the_parser` checks
-and re-records it the same way.
