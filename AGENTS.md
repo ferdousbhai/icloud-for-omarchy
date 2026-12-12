@@ -2,7 +2,7 @@
 
 Native GTK4 iCloud apps (Notes, Photos, Find My, Reminders, Mail, Contacts, Calendar), `~/iCloud Drive` sync, and one unified CLI (`icloud <app> <verb>`) sharing one D-Bus Apple web session (`icloud-sessiond`).
 
-- CLI reference (grammar, output contract, generated command schema): [docs/CLI.md](docs/CLI.md).
+- CLI reference (grammar, output contract, per-app caveats): [docs/CLI.md](docs/CLI.md) (per-command reference: `icloud schema [PATH] [--markdown]`).
 - Installable agent skill (embedded by `sessiond/src/cli.rs`): [docs/skills/icloud/SKILL.md](docs/skills/icloud/SKILL.md).
 - CI speedup workflow for this repo: `.agents/skills/faster-ci/SKILL.md`.
 - Shared-support vendored files: [SHARED_SUPPORT.md](SHARED_SUPPORT.md) (checked by `bin/check-shared-support` + `tests/test_shared_support.py`).
@@ -13,7 +13,7 @@ Cargo workspace (`Cargo.toml`, single `[workspace.package].version` inherited by
 
 - `cli/` (`icloud`): mounts every app's GTK-free `Cli` (`src/main.rs`) under `icloud <app>`, plus `auth`, `skill`, `leave`, `open <app>:<id>`, and `schema`.
   - `src/records/<app>.rs` + `src/schema.rs`: per-command metadata (effect, output shape, error codes, native/echo `--dry-run`) powering `icloud schema`.
-  - `src/tests.rs`: enforces 1-to-1 parser/record parity, `--dry-run` on writes, `--yes` on deletes/sends, paging flags on `list`/`search`, doc comments on every arg, and exact sync with `docs/CLI.md` (`ICLOUD_SCHEMA_REGEN=1 cargo test -p icloud --bin icloud`).
+  - `src/tests.rs`: enforces 1-to-1 parser/record parity, `--dry-run` on writes, `--yes` on deletes/sends, paging flags on `list`/`search`, and doc comments on every arg.
   - `src/bin/`: builds `icloud-sessiond` and `icloud-session-signin`.
   - `tests/<app>.rs`: black-box CLI integration tests against each app's mock server (`#[path]` to fakes); `tests/links.rs` asserts zero GTK, libadwaita, or WebKit links in `icloud`, `icloud-sessiond`, and `icloud-session-signin`.
 - `session/` (`icloud-session`): blocking D-Bus + HTTP client (`ureq` on `rustls`/`aws-lc-rs`, `zbus::block_on`, no tokio). `src/lib.rs` (session, cookie rotation, 401/421/450 retry, mock mode), `src/output.rs` (shared output/error contract), `src/cli.rs` (exit codes `0`/`1`, `confirm`). Published to crates.io separately when needed.

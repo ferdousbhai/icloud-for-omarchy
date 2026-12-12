@@ -123,30 +123,18 @@ fn the_schema_describes_every_command() {
     assert!(schema::select(&root, "nothing").is_none());
 }
 
-/// The reference in docs/CLI.md is `icloud schema --markdown`, so the doc cannot say other than the parser and
-/// the records. `ICLOUD_SCHEMA_REGEN=1 cargo test -p icloud` writes it.
+/// `icloud schema --markdown` renders a section for every leaf command.
 #[test]
-fn the_doc_reference_is_the_schema() {
-    const START: &str = "<!-- icloud schema --markdown: start -->\n";
-    const END: &str = "<!-- icloud schema --markdown: end -->";
+fn schema_markdown_renders_every_command() {
     let root = tree();
     let commands = schema::document(&root)["commands"].as_array().unwrap().clone();
-    let generated = schema::markdown(&commands);
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/CLI.md");
-    let doc = std::fs::read_to_string(&path).unwrap();
-    let (Some(start), Some(end)) = (doc.find(START), doc.find(END)) else {
-        panic!("docs/CLI.md has no generated reference between {START:?} and {END:?}");
-    };
-    let current = &doc[start + START.len()..end];
-    if current != generated {
-        if std::env::var_os("ICLOUD_SCHEMA_REGEN").is_some() {
-            let new = format!("{}{START}{generated}{}", &doc[..start], &doc[end..]);
-            std::fs::write(&path, new).unwrap();
-        } else {
-            panic!(
-                "docs/CLI.md's command reference is not `icloud schema --markdown`: run ICLOUD_SCHEMA_REGEN=1 cargo test -p icloud"
-            );
-        }
+    let rendered = schema::markdown(&commands);
+    for c in &commands {
+        let command = c["command"].as_str().unwrap();
+        assert!(
+            rendered.contains(&format!("#### `{command}`")),
+            "schema --markdown missing section for `{command}`"
+        );
     }
 }
 
