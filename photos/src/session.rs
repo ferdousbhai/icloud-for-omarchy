@@ -194,7 +194,7 @@ fn mock_state(signed_in: bool) -> SignInState {
         signed_in,
         signing_in: false,
         sign_out_reason: None,
-        dsid: None,
+        dsid: signed_in.then(|| icloud_session::MOCK_DSID.to_owned()),
     }
 }
 
@@ -212,11 +212,17 @@ pub fn start_sign_in(notify: &dyn Fn(SignInState)) -> Result<()> {
 
 /// Reports the sign-in state on a long-lived background thread: once on
 /// connecting to icloud-sessiond (and on every reconnect), then after every
-/// change. Nothing in mock mode, where [`start_sign_in`] reports for itself.
+/// change. In mock mode reports the fake server's initial sign-in state once.
 pub fn watch_sign_in(notify: Box<dyn Fn(SignInState) + Send>) {
     std::thread::Builder::new()
         .name("sign-in watch".into())
         .spawn(move || {
+            if is_mock() {
+                if let Ok(s) = sign_in_state() {
+                    notify(s);
+                }
+                return;
+            }
             icloud_session::watch_forever(|s| {
                 notify(state(s));
                 true

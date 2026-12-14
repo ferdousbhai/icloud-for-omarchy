@@ -243,6 +243,10 @@ impl Viewer {
         self.prev.set_visible(index > 0);
         self.next.set_visible(index + 1 < len);
         let Some(id) = self.current() else { return };
+        if !app.catalog_matches_account(&app.cat) {
+            self.clear();
+            return;
+        }
         let Some(row) = app.cat.asset(&id).ok().flatten() else {
             return;
         };
@@ -307,6 +311,9 @@ impl Viewer {
     }
 
     pub fn refresh_info(&self, app: &App) {
+        if !app.catalog_matches_account(&app.cat) {
+            return;
+        }
         let Some(id) = self.current() else { return };
         let Some(row) = app.cat.asset(&id).ok().flatten() else {
             return;
@@ -342,6 +349,7 @@ impl Viewer {
     fn load(&self, app: &Rc<App>, id: &str, path: &Path, fallback: Option<PathBuf>, fetch_medium: bool) {
         self.spinner.set_visible(true);
         self.sharp.set(true);
+        let reload_gen = app.reload_gen.get();
         let medium = fallback;
         let (a, id, path) = (app.clone(), id.to_owned(), path.to_owned());
         glib::spawn_future_local(async move {
@@ -353,8 +361,11 @@ impl Viewer {
             .await
             .ok()
             .flatten();
-            // Only if the viewer is still on this photo.
-            if a.viewer.current().as_deref() == Some(id.as_str()) {
+            // Only if the viewer is still on this photo and the account has not changed.
+            if a.reload_gen.get() == reload_gen
+                && a.catalog_matches_account(&a.cat)
+                && a.viewer.current().as_deref() == Some(id.as_str())
+            {
                 match (tex, a.downloader.borrow().as_ref()) {
                     (Some(t), _) => a.viewer.picture.set_paintable(Some(&t)),
                     (None, Some(d)) if fetch_medium => {
@@ -384,6 +395,9 @@ impl Viewer {
     /// The file the viewer shows for the current photo, or a toast saying why
     /// there is none yet. Videos are left out: their still is only a poster.
     fn current_still(&self, app: &App) -> Option<PathBuf> {
+        if !app.catalog_matches_account(&app.cat) {
+            return None;
+        }
         let row = app.cat.asset(&self.current()?).ok().flatten()?;
         if row.kind == Kind::Video {
             app.toast(&tr("Videos can't be used as an image"));

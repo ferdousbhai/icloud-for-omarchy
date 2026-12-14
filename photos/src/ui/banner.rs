@@ -129,6 +129,7 @@ impl App {
             }
             // Invalidate any in-flight sync and clear the view on sign-out.
             self.signed_out.set(true);
+            *self.account_dsid.borrow_mut() = None;
             self.invalidate_account_sync(None);
             let was_signing_in = self.signing_in.replace(false);
             if was_signing_in {
@@ -142,34 +143,46 @@ impl App {
         self.sign_in_pending.set(false);
         self.signing_in.set(false);
         let was_signed_out = self.signed_out.replace(false);
+        let Some(next_dsid) = s.dsid.filter(|d| !d.is_empty()) else {
+            // Daemon did not supply an account DSID: keep cached content hidden
+            // until the signed-in account is positively identified.
+            *self.account_dsid.borrow_mut() = None;
+            self.invalidate_account_sync(None);
+            return;
+        };
         let prev_dsid = self.account_dsid.borrow().clone();
         let catalog_dsid = self.cat.meta(icloud_photos::catalog::ACCOUNT_DSID_KEY).ok().flatten();
-        let switched = account_switched(prev_dsid.as_deref(), catalog_dsid.as_deref(), s.dsid.as_deref());
-        if s.dsid.is_some() {
-            *self.account_dsid.borrow_mut() = s.dsid;
-        }
-        // Signed in. Refresh if the banner was waiting, we were signed out, or the account changed.
-        if self.banner.is_revealed() || was_signed_out || switched {
+        let switched = account_switched(prev_dsid.as_deref(), catalog_dsid.as_deref(), Some(&next_dsid));
+        let newly_confirmed = prev_dsid.is_none();
+        *self.account_dsid.borrow_mut() = Some(next_dsid.clone());
+        // Signed in. Refresh if the banner was waiting, we were signed out,
+        // the account changed, or the daemon just confirmed the active account at startup.
+        if self.banner.is_revealed() || was_signed_out || switched || newly_confirmed {
+            let need_sync = self.banner.is_revealed()
+                || was_signed_out
+                || switched
+                || (newly_confirmed && self.transport().is_some());
             self.banner.set_revealed(false);
             self.set_banner(BannerView::SignIn(None));
             if switched {
-                let next_dsid = self.account_dsid.borrow().clone();
-                self.invalidate_account_sync(next_dsid.as_deref());
+                self.invalidate_account_sync(Some(&next_dsid));
                 if self.transport().is_some() {
                     self.sync();
                 } else {
                     self.load_transport();
                 }
             } else {
-                if was_signed_out {
+                if was_signed_out || newly_confirmed {
                     self.load_snapshot();
                     self.update_status();
                 }
-                if let Some(t) = self.transport() {
-                    t.reset();
-                    self.sync();
-                } else {
-                    self.load_transport();
+                if need_sync {
+                    if let Some(t) = self.transport() {
+                        t.reset();
+                        self.sync();
+                    } else {
+                        self.load_transport();
+                    }
                 }
             }
         }
