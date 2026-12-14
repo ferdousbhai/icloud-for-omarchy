@@ -92,6 +92,70 @@ impl Transport for SessionTransport {
             t.reset();
         }
     }
+
+    fn bind_sync(&self) -> Result<Option<Box<dyn Transport>>> {
+        match &self.client {
+            Client::Live(t) => Ok(Some(Box::new(PinnedTransport { pinned: t.pin()? }))),
+            Client::Mock(_) => Ok(None),
+        }
+    }
+}
+
+/// Transport bound to one [`icloud_app::PinnedSession`]: fails with
+/// [`Error::AccountChanged`] if the parent transport is reset mid-sync instead
+/// of reconnecting to a replacement Apple account.
+struct PinnedTransport {
+    pinned: icloud_app::PinnedSession,
+}
+
+impl PinnedTransport {
+    fn with<T>(&self, f: impl FnOnce(&icloud_session::Session) -> icloud_session::Result<T>) -> Result<T> {
+        let session = self.pinned.session().ok_or(Error::AccountChanged)?;
+        let out = f(session)?;
+        if !self.pinned.is_current() {
+            return Err(Error::AccountChanged);
+        }
+        Ok(out)
+    }
+}
+
+impl Transport for PinnedTransport {
+    fn service_url(&self, key: &str) -> Result<String> {
+        let ws = self.with(|s| s.webservices())?;
+        ws.url(key)
+            .map(str::to_owned)
+            .ok_or_else(|| Error::NotOffered(key.to_owned()))
+    }
+
+    fn post_json(&self, url: &str, body: &Value) -> Result<Value> {
+        Ok(self.with(|s| s.post_json(url, body))?.json()?)
+    }
+
+    fn post_file(&self, url: &str, content_type: &str, path: &Path) -> Result<Value> {
+        Ok(self.with(|s| s.post_file(url, content_type, path))?.json()?)
+    }
+
+    fn download(&self, url: &str, dest: &Path) -> Result<u64> {
+        self.with(|s| s.download(url, dest))
+    }
+
+    fn download_cache(&self, url: &str, dest: &Path) -> Result<u64> {
+        self.with(|s| s.download_cache(url, dest))
+    }
+
+    fn account_dsid(&self) -> Result<Option<String>> {
+        self.check_current()?;
+        let dsid = self.pinned.dsid();
+        Ok((!dsid.is_empty()).then(|| dsid.to_owned()))
+    }
+
+    fn check_current(&self) -> Result<()> {
+        if self.pinned.is_current() {
+            Ok(())
+        } else {
+            Err(Error::AccountChanged)
+        }
+    }
 }
 
 /// The daemon's current `SignedIn` / `SigningIn` properties (one D-Bus

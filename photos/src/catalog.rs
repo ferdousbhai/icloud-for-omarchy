@@ -647,8 +647,9 @@ impl Catalog {
     }
 
     /// Records the Apple ID DSID that owns this catalog, clearing stale rows
-    /// and sync state when the signed-in account changes. Returns `true` if
-    /// the catalog was cleared for a different account.
+    /// and sync state when the signed-in account changes or when an existing
+    /// legacy catalog has unowned cached records without an account marker.
+    /// Returns `true` if prior catalog state was cleared.
     pub fn switch_account(&mut self, dsid: &str) -> Result<bool> {
         if dsid.is_empty() {
             return Ok(false);
@@ -656,8 +657,30 @@ impl Catalog {
         match self.meta(ACCOUNT_DSID_KEY)? {
             Some(existing) if existing == dsid => Ok(false),
             None => {
-                self.set_meta(ACCOUNT_DSID_KEY, Some(dsid))?;
-                Ok(false)
+                let tx = self.conn.transaction()?;
+                let had_unowned: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM assets)
+                         OR EXISTS(SELECT 1 FROM albums)
+                         OR EXISTS(SELECT 1 FROM album_assets)
+                         OR EXISTS(SELECT 1 FROM meta WHERE key IN (?1, ?2, ?3) OR substr(key, 1, 9) = 'restored:')",
+                    [SYNC_TOKEN_KEY, LAST_SYNC_KEY, DETAILS_PENDING_KEY],
+                    |r| r.get(0),
+                )?;
+                if had_unowned {
+                    tx.execute("DELETE FROM album_assets", [])?;
+                    tx.execute("DELETE FROM albums", [])?;
+                    tx.execute("DELETE FROM assets", [])?;
+                    tx.execute(
+                        "DELETE FROM meta WHERE key IN (?1, ?2, ?3) OR substr(key, 1, 9) = 'restored:'",
+                        [SYNC_TOKEN_KEY, LAST_SYNC_KEY, DETAILS_PENDING_KEY],
+                    )?;
+                }
+                tx.execute(
+                    "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    [ACCOUNT_DSID_KEY, dsid],
+                )?;
+                tx.commit()?;
+                Ok(had_unowned)
             }
             Some(_) => {
                 let tx = self.conn.transaction()?;

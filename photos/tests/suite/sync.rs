@@ -339,3 +339,66 @@ fn a_library_still_indexing_is_not_listed_and_says_what_apple_said() {
         "iCloud Photos could not index this library (CKCloudDBException:Internal error); try again later"
     );
 }
+
+#[test]
+fn account_switch_mid_sync_aborts_without_mixing_accounts_in_catalog() {
+    use icloud_photos::catalog::ACCOUNT_DSID_KEY;
+    use icloud_photos::transport::{Error, Result, Transport};
+    use std::path::Path;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct SwitchingTransport {
+        inner: FixtureTransport,
+        dsid: Mutex<String>,
+        calls: AtomicUsize,
+        switched: AtomicBool,
+    }
+
+    impl Transport for SwitchingTransport {
+        fn service_url(&self, key: &str) -> Result<String> {
+            self.inner.service_url(key)
+        }
+        fn post_json(&self, url: &str, body: &serde_json::Value) -> Result<serde_json::Value> {
+            let v = self.inner.post_json(url, body)?;
+            // Simulate an Apple account switch mid-sync after the first couple of CloudKit calls.
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 2 {
+                *self.dsid.lock().unwrap() = "222".into();
+                self.switched.store(true, Ordering::SeqCst);
+            }
+            Ok(v)
+        }
+        fn post_file(&self, url: &str, ct: &str, path: &Path) -> Result<serde_json::Value> {
+            self.inner.post_file(url, ct, path)
+        }
+        fn download(&self, url: &str, dest: &Path) -> Result<u64> {
+            self.inner.download(url, dest)
+        }
+        fn account_dsid(&self) -> Result<Option<String>> {
+            Ok(Some(self.dsid.lock().unwrap().clone()))
+        }
+        fn check_current(&self) -> Result<()> {
+            if self.switched.load(Ordering::SeqCst) {
+                Err(Error::AccountChanged)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let t = SwitchingTransport {
+        inner: FixtureTransport::new(library),
+        dsid: Mutex::new("111".into()),
+        calls: AtomicUsize::new(0),
+        switched: AtomicBool::new(false),
+    };
+    let ck = CloudKit::connect(&t).unwrap();
+    let mut cat = Catalog::open_in_memory().unwrap();
+    let err = sync(&ck, &mut cat, false, &|_| {}).unwrap_err();
+    assert!(err.is_account_changed(), "expected AccountChanged, got {err:?}");
+    // Nothing from the switched sync may be committed under account 111.
+    assert_eq!(cat.meta(ACCOUNT_DSID_KEY).unwrap().as_deref(), Some("111"));
+    assert_eq!(cat.count().unwrap(), 0);
+    assert!(cat.albums().unwrap().is_empty());
+    assert_eq!(cat.meta(SYNC_TOKEN_KEY).unwrap(), None);
+}

@@ -27,6 +27,9 @@ pub enum Error {
     /// Photos is not enabled for the Apple ID); holds the service key.
     #[error("iCloud did not offer the {0} service for this account")]
     NotOffered(String),
+    /// The signed-in Apple account changed or the session was reset while this sync was running.
+    #[error("iCloud account changed during sync")]
+    AccountChanged,
     #[error("{0}")]
     Other(String),
     #[error(transparent)]
@@ -53,6 +56,10 @@ impl Error {
 
     pub fn is_sign_in(&self) -> bool {
         matches!(self, Error::Session(icloud_session::Error::SignInRequired))
+    }
+
+    pub fn is_account_changed(&self) -> bool {
+        matches!(self, Error::AccountChanged)
     }
 
     /// Network, daemon, keyring, or auth errors that should propagate rather
@@ -108,6 +115,16 @@ pub trait Transport: Send + Sync {
     }
     /// Drops any cached session handle (for example after signing in as another Apple ID).
     fn reset(&self) {}
+    /// Returns a transport pinned to the single currently active account session
+    /// for the duration of one sync, or `None` if this transport is already fixed.
+    fn bind_sync(&self) -> Result<Option<Box<dyn Transport>>> {
+        Ok(None)
+    }
+    /// Fails with [`Error::AccountChanged`] if this transport's pinned session
+    /// has been invalidated by a reset or account switch.
+    fn check_current(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// The sign-in banner's inputs: icloud-sessiond's `SignedIn`, `SigningIn`,

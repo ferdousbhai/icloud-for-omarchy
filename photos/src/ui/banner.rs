@@ -127,6 +127,8 @@ impl App {
             if self.sign_in_pending.get() {
                 return;
             }
+            // Invalidate any in-flight sync tied to the signed-out session.
+            self.invalidate_account_sync(None);
             let was_signing_in = self.signing_in.replace(false);
             if was_signing_in {
                 self.set_banner(BannerView::DidNotFinish);
@@ -147,7 +149,15 @@ impl App {
         if self.banner.is_revealed() || switched {
             self.banner.set_revealed(false);
             self.set_banner(BannerView::SignIn(None));
-            if let Some(t) = self.transport() {
+            if switched {
+                let next_dsid = self.account_dsid.borrow().clone();
+                self.invalidate_account_sync(next_dsid.as_deref());
+                if self.transport().is_some() {
+                    self.sync();
+                } else {
+                    self.load_transport();
+                }
+            } else if let Some(t) = self.transport() {
                 t.reset();
                 self.sync();
             } else {

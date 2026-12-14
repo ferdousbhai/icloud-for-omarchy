@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use crate::catalog::{Catalog, LAST_SYNC_KEY, SYNC_TOKEN_KEY};
+use crate::catalog::{ACCOUNT_DSID_KEY, Catalog, LAST_SYNC_KEY, SYNC_TOKEN_KEY};
 use crate::cloudkit::{
     Album, AssetPart, CloudKit, Indexing, LIST_ALL, MasterInfo, Paired, Record, Relation, pair_assets,
 };
@@ -32,6 +32,8 @@ pub struct Report {
     pub albums: usize,
     /// Why the incremental path was abandoned, if it was.
     pub fell_back: Option<String>,
+    /// The Apple ID DSID this sync was bound to, when known.
+    pub account_dsid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,15 +44,34 @@ pub enum Progress {
     Changes(usize),
 }
 
+/// Verifies that the sync transport has not been reset or switched to another
+/// Apple account, and that `cat` (when given) still belongs to `bound_dsid`.
+fn ensure_account_bound(ck: &CloudKit, bound_dsid: Option<&str>, cat: Option<&Catalog>) -> Result<()> {
+    ck.check_current()?;
+    let current = ck.account_dsid()?;
+    if current.as_deref() != bound_dsid {
+        return Err(Error::AccountChanged);
+    }
+    if let (Some(expected), Some(cat)) = (bound_dsid, cat)
+        && cat.meta(ACCOUNT_DSID_KEY)?.as_deref() != Some(expected)
+    {
+        return Err(Error::AccountChanged);
+    }
+    Ok(())
+}
+
 /// Sync once: incrementally when a token is stored and `force_full` is off
 /// (`icloud photos sync --full` sets it), else a full listing; a full
 /// listing too for a catalog made before it kept what a search goes by
 /// ([`Catalog::details_pending`]), once.
-/// `SignInRequired` and transient transport/session failures always propagate;
-/// other incremental errors fall back to a full listing.
+/// `SignInRequired`, account switches, and transient transport/session failures
+/// always propagate; other incremental errors fall back to a full listing.
 pub fn sync(ck: &CloudKit, cat: &mut Catalog, force_full: bool, progress: &dyn Fn(Progress)) -> Result<Report> {
-    if let Some(dsid) = ck.account_dsid()? {
-        cat.switch_account(&dsid)?;
+    ck.check_current()?;
+    let bound_dsid = ck.account_dsid()?;
+    if let Some(dsid) = bound_dsid.as_deref() {
+        ensure_account_bound(ck, bound_dsid.as_deref(), None)?;
+        cat.switch_account(dsid)?;
     }
     // A catalog whose items do not say yet what a search goes by is listed whole.
     let token = if force_full || cat.details_pending()? {
@@ -59,25 +80,33 @@ pub fn sync(ck: &CloudKit, cat: &mut Catalog, force_full: bool, progress: &dyn F
         cat.meta(SYNC_TOKEN_KEY)?
     };
     let fell_back = match token {
-        Some(token) => match incremental(ck, cat, &token, progress) {
-            Ok(report) => return finish(cat, report),
-            Err(e) if e.is_sign_in() || e.is_transient() => return Err(e),
+        Some(token) => match incremental_for_account(ck, cat, &token, bound_dsid.as_deref(), progress) {
+            Ok(mut report) => {
+                report.account_dsid = bound_dsid.clone();
+                return finish(ck, bound_dsid.as_deref(), cat, report);
+            }
+            Err(e) if e.is_sign_in() || e.is_transient() || e.is_account_changed() => return Err(e),
             Err(e) => Some(e.to_string()),
         },
         None => None,
     };
-    let mut report = full(ck, cat, progress)?;
+    let mut report = full_for_account(ck, cat, bound_dsid.as_deref(), progress)?;
     report.fell_back = fell_back;
-    finish(cat, report)
+    report.account_dsid = bound_dsid.clone();
+    finish(ck, bound_dsid.as_deref(), cat, report)
 }
 
-/// What the app and the CLI run: open the catalog, sync it (`force_full`
-/// skips the incremental path), then prune cached renditions of assets that
-/// left the library. A pruning failure is logged, not returned.
+/// What the app and the CLI run: bind the transport to one account session,
+/// open the catalog, sync it (`force_full` skips the incremental path), then
+/// prune cached renditions of assets that left the library. A pruning failure
+/// is logged, not returned.
 pub fn run(t: &dyn Transport, dirs: &Dirs, force_full: bool, progress: &dyn Fn(Progress)) -> Result<Report> {
+    let bound = t.bind_sync()?;
+    let active: &dyn Transport = bound.as_deref().unwrap_or(t);
     let mut cat = Catalog::open(&dirs.catalog())?;
-    let ck = CloudKit::connect(t)?;
+    let ck = CloudKit::connect(active)?;
     let report = sync(&ck, &mut cat, force_full, progress)?;
+    ensure_account_bound(&ck, report.account_dsid.as_deref(), Some(&cat))?;
     if let Err(e) = thumbs::prune_cache(&cat, dirs, thumbs::MEDIUM_CACHE_CAP) {
         eprintln!("icloud-photos: pruning the cache: {e}");
     }
@@ -88,7 +117,8 @@ pub fn run(t: &dyn Transport, dirs: &Dirs, force_full: bool, progress: &dyn Fn(P
 /// far longer than a killed `restore` waits to be run again.
 pub const RESTORE_REMEMBERED: i64 = 24 * 60 * 60;
 
-fn finish(cat: &Catalog, report: Report) -> Result<Report> {
+fn finish(ck: &CloudKit, bound_dsid: Option<&str>, cat: &Catalog, report: Report) -> Result<Report> {
+    ensure_account_bound(ck, bound_dsid, Some(cat))?;
     let now = icloud_session::time::now_secs();
     cat.set_meta(LAST_SYNC_KEY, Some(&now.to_string()))?;
     cat.forget_restored(now as i64 - RESTORE_REMEMBERED)?;
@@ -98,9 +128,19 @@ fn finish(cat: &Catalog, report: Report) -> Result<Report> {
 /// List the whole library. The token is read *before* listing so changes
 /// made during the listing come round again on the next incremental sync.
 pub fn full(ck: &CloudKit, cat: &mut Catalog, progress: &dyn Fn(Progress)) -> Result<Report> {
+    let bound_dsid = ck.account_dsid()?;
+    full_for_account(ck, cat, bound_dsid.as_deref(), progress)
+}
+
+fn full_for_account(
+    ck: &CloudKit,
+    cat: &mut Catalog,
+    bound_dsid: Option<&str>,
+    progress: &dyn Fn(Progress),
+) -> Result<Report> {
     let token = match ck.zone_sync_token() {
         Ok(t) => t,
-        Err(e) if e.is_sign_in() || e.is_transient() => return Err(e),
+        Err(e) if e.is_sign_in() || e.is_transient() || e.is_account_changed() => return Err(e),
         Err(_) => None,
     };
     wait_for_index(ck, INDEX_CHECKS, INDEX_PAUSE)?;
@@ -146,6 +186,7 @@ pub fn full(ck: &CloudKit, cat: &mut Catalog, progress: &dyn Fn(Progress)) -> Re
     }
 
     cat.transaction(|cat| {
+        ensure_account_bound(ck, bound_dsid, Some(cat))?;
         let mut seen = HashSet::new();
         for a in &assets {
             cat.upsert_asset(a)?;
@@ -164,6 +205,7 @@ pub fn full(ck: &CloudKit, cat: &mut Catalog, progress: &dyn Fn(Progress)) -> Re
             removed,
             albums: albums.len(),
             fell_back: None,
+            account_dsid: bound_dsid.map(str::to_owned),
         })
     })
 }
@@ -218,6 +260,17 @@ fn lookup<'a>(ck: &CloudKit, ids: impl Iterator<Item = &'a str>) -> Result<HashM
 /// Apply `changes/zone` pages until `moreComing` is false. Nothing is written
 /// unless every page arrived, so a failure midway leaves the old token valid.
 pub fn incremental(ck: &CloudKit, cat: &mut Catalog, token: &str, progress: &dyn Fn(Progress)) -> Result<Report> {
+    let bound_dsid = ck.account_dsid()?;
+    incremental_for_account(ck, cat, token, bound_dsid.as_deref(), progress)
+}
+
+fn incremental_for_account(
+    ck: &CloudKit,
+    cat: &mut Catalog,
+    token: &str,
+    bound_dsid: Option<&str>,
+    progress: &dyn Fn(Progress),
+) -> Result<Report> {
     let mut records: Vec<Record> = Vec::new();
     let mut token = token.to_owned();
     for _ in 0..10_000 {
@@ -227,7 +280,7 @@ pub fn incremental(ck: &CloudKit, cat: &mut Catalog, token: &str, progress: &dyn
         let advanced = page.sync_token != token;
         token = page.sync_token;
         if !page.more_coming {
-            return apply_changes(ck, cat, records, &token);
+            return apply_changes(ck, cat, records, &token, bound_dsid);
         }
         if !advanced {
             return Err(Error::Other(
@@ -239,7 +292,13 @@ pub fn incremental(ck: &CloudKit, cat: &mut Catalog, token: &str, progress: &dyn
 }
 
 /// Apply one batch of changed records and store the new token, atomically.
-fn apply_changes(ck: &CloudKit, cat: &mut Catalog, all: Vec<Record>, new_token: &str) -> Result<Report> {
+fn apply_changes(
+    ck: &CloudKit,
+    cat: &mut Catalog,
+    all: Vec<Record>,
+    new_token: &str,
+    bound_dsid: Option<&str>,
+) -> Result<Report> {
     // Later changes to the same record win, in the place of its first one.
     let mut at: HashMap<String, usize> = HashMap::with_capacity(all.len());
     let mut records: Vec<Record> = Vec::with_capacity(all.len());
@@ -271,12 +330,14 @@ fn apply_changes(ck: &CloudKit, cat: &mut Catalog, all: Vec<Record>, new_token: 
     };
 
     cat.transaction(|cat| {
+        ensure_account_bound(ck, bound_dsid, Some(cat))?;
         let mut report = Report {
             mode: Mode::Incremental,
             assets: 0,
             removed: 0,
             albums: 0,
             fell_back: None,
+            account_dsid: bound_dsid.map(str::to_owned),
         };
         // `removed` counts the assets that were in the library until now.
         for a in &paired {

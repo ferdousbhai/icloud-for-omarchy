@@ -44,4 +44,4 @@ pub mod store;
 pub mod testing;
 mod transport;
 
-pub use transport::SessionTransport;
+pub use transport::{PinnedSession, SessionTransport};

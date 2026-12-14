@@ -1,4 +1,5 @@
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use icloud_session::{Error, Response, Result, Session};
 use serde_json::Value;
@@ -9,9 +10,45 @@ use serde_json::Value;
 /// `SignInRequired` or a daemon failure so that the next call reconnects
 /// and a later sign-in is picked up without restarting. In icloud-session's
 /// mock mode the same transport talks to an app's fake server.
-#[derive(Default)]
 pub struct SessionTransport {
     session: Mutex<Option<Session>>,
+    epoch: Arc<AtomicU64>,
+}
+
+impl Default for SessionTransport {
+    fn default() -> Self {
+        Self {
+            session: Mutex::new(None),
+            epoch: Arc::new(AtomicU64::new(0)),
+        }
+    }
+}
+
+/// A single-account session snapshot pinned to one [`SessionTransport`] epoch.
+/// Unlike [`SessionTransport::with`], a pinned session never silently reconnects
+/// to a replacement account after [`SessionTransport::reset`].
+#[derive(Clone)]
+pub struct PinnedSession {
+    session: Session,
+    epoch: u64,
+    transport_epoch: Arc<AtomicU64>,
+}
+
+impl PinnedSession {
+    /// True while the parent transport has not been reset since this pin was taken.
+    pub fn is_current(&self) -> bool {
+        self.transport_epoch.load(Ordering::SeqCst) == self.epoch
+    }
+
+    /// The bound session handle, or `None` once the parent transport was reset.
+    pub fn session(&self) -> Option<&Session> {
+        self.is_current().then_some(&self.session)
+    }
+
+    /// The Apple account DSID bound to this session.
+    pub fn dsid(&self) -> &str {
+        self.session.dsid()
+    }
 }
 
 impl SessionTransport {
@@ -38,10 +75,29 @@ impl SessionTransport {
         result
     }
 
-    /// Drops the connection, and with it the account it was for (after a
-    /// different Apple ID signed in, say).
+    /// Connects if needed and returns a handle pinned to that single `Session`
+    /// and current reset epoch. Any subsequent [`SessionTransport::reset`]
+    /// invalidates the returned handle instead of swapping it to a new account.
+    pub fn pin(&self) -> Result<PinnedSession> {
+        let mut guard = self.session.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_none() {
+            *guard = Some(Session::connect()?);
+        }
+        let session = guard.as_ref().expect("just connected").clone();
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        Ok(PinnedSession {
+            session,
+            epoch,
+            transport_epoch: Arc::clone(&self.epoch),
+        })
+    }
+
+    /// Drops the connection and advances the reset epoch, invalidating any
+    /// in-flight [`PinnedSession`] bound to the prior account.
     pub fn reset(&self) {
-        *self.session.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        let mut guard = self.session.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = None;
+        self.epoch.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Base URL of a `webservices` entry (`ckdatabasews`, `contacts`,

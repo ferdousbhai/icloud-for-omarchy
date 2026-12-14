@@ -31,8 +31,12 @@ use super::{Relabel, relabel};
 
 pub enum Msg {
     TransportReady(Result<Arc<dyn Transport>>),
-    SyncProgress(Progress),
-    SyncDone(Result<Report>),
+    SyncProgress(u64, Progress),
+    SyncDone {
+        generation: u64,
+        account_dsid: Option<String>,
+        result: Result<Report>,
+    },
     Download(thumbs::Event),
     Upload(UploadMsg),
     /// icloud-sessiond's sign-in state changed (or was first read).
@@ -184,6 +188,8 @@ pub struct App {
     connecting: Cell<bool>,
     syncing: Cell<bool>,
     sync_again: Cell<bool>,
+    /// Bumped on sign-out and account switch; stale sync messages are discarded.
+    sync_gen: Cell<u64>,
     pub last_sync: Cell<Option<Instant>>,
     pub album: RefCell<Option<String>>,
     pub textures: RefCell<Textures>,
@@ -404,6 +410,7 @@ pub fn build(application: &gtk::Application) -> Rc<App> {
         connecting: Cell::new(false),
         syncing: Cell::new(false),
         sync_again: Cell::new(false),
+        sync_gen: Cell::new(0),
         last_sync: Cell::new(None),
         album: RefCell::new(None),
         textures: RefCell::new(Textures::default()),
@@ -642,17 +649,26 @@ impl App {
                 self.set_idle();
                 self.fail(&tr("Could not connect to iCloud"), &e);
             }
-            Msg::SyncProgress(p) => self.status.set(move || match p {
-                Progress::Albums => tr("Syncing albums…"),
-                Progress::Assets(n) => trn("Syncing… {n} photos", n as i64),
-                Progress::AlbumMembers { done, total } => omui::tr!(
-                    "Syncing album {} of {}…",
-                    i18n::format_int(done as i64 + 1),
-                    i18n::format_int(total as i64)
-                ),
-                Progress::Changes(n) => trn("Syncing {n} changes…", n as i64),
-            }),
-            Msg::SyncDone(result) => self.on_sync_done(result),
+            Msg::SyncProgress(generation, p) => {
+                if generation != self.sync_gen.get() {
+                    return;
+                }
+                self.status.set(move || match p {
+                    Progress::Albums => tr("Syncing albums…"),
+                    Progress::Assets(n) => trn("Syncing… {n} photos", n as i64),
+                    Progress::AlbumMembers { done, total } => omui::tr!(
+                        "Syncing album {} of {}…",
+                        i18n::format_int(done as i64 + 1),
+                        i18n::format_int(total as i64)
+                    ),
+                    Progress::Changes(n) => trn("Syncing {n} changes…", n as i64),
+                });
+            }
+            Msg::SyncDone {
+                generation,
+                account_dsid,
+                result,
+            } => self.on_sync_done(generation, account_dsid, result),
             Msg::Download(e) => self.on_download(e),
             Msg::Upload(m) => super::upload::on_msg(self, m),
             Msg::SignIn(s) => self.on_sign_in_state(s),
@@ -706,6 +722,24 @@ impl App {
         self.transport.borrow().clone()
     }
 
+    /// Invalidates any in-flight sync and cached session on sign-out or account
+    /// switch. When `new_dsid` is given (an account switch), clears prior-account
+    /// rows and decoded thumbnails immediately before syncing the new account.
+    pub(super) fn invalidate_account_sync(self: &Rc<Self>, new_dsid: Option<&str>) {
+        self.sync_gen.set(self.sync_gen.get().wrapping_add(1));
+        if let Some(t) = self.transport() {
+            t.reset();
+        }
+        if let Some(dsid) = new_dsid {
+            self.reload_gen.set(self.reload_gen.get().wrapping_add(1));
+            *self.textures.borrow_mut() = Textures::default();
+            if let Ok(mut cat) = Catalog::open(&self.dirs.catalog()) {
+                let _ = cat.switch_account(dsid);
+            }
+            self.load_snapshot();
+        }
+    }
+
     pub fn sync(self: &Rc<Self>) {
         // Not connected (the first try failed: keyring locked, daemon not
         // up yet): connect again; a sync follows once that works.
@@ -718,18 +752,39 @@ impl App {
             return;
         }
         self.set_busy(true, || tr("Syncing…"));
+        let generation = self.sync_gen.get();
+        let account_dsid = self.account_dsid.borrow().clone();
         let (tx, dirs) = (self.tx.clone(), self.dirs.clone());
         std::thread::spawn(move || {
             let ptx = tx.clone();
             let result = sync::run(&*t, &dirs, false, &move |p| {
-                let _ = ptx.send_blocking(Msg::SyncProgress(p));
+                let _ = ptx.send_blocking(Msg::SyncProgress(generation, p));
             });
-            let _ = tx.send_blocking(Msg::SyncDone(result));
+            let _ = tx.send_blocking(Msg::SyncDone {
+                generation,
+                account_dsid,
+                result,
+            });
         });
     }
 
-    fn on_sync_done(self: &Rc<Self>, result: Result<Report>) {
+    fn on_sync_done(self: &Rc<Self>, generation: u64, expected_dsid: Option<String>, result: Result<Report>) {
         self.syncing.set(false);
+        let current_dsid = self.account_dsid.borrow().clone();
+        if is_stale_sync_result(
+            generation,
+            self.sync_gen.get(),
+            expected_dsid.as_deref(),
+            current_dsid.as_deref(),
+            &result,
+        ) {
+            if self.sync_again.replace(false) {
+                self.sync();
+            } else {
+                self.set_idle();
+            }
+            return;
+        }
         self.last_sync.set(Some(Instant::now()));
         self.set_idle();
         match result {
@@ -856,12 +911,16 @@ impl App {
         if !self.textures.borrow_mut().loading.insert(id.to_owned()) {
             return;
         }
+        let reload_gen = self.reload_gen.get();
         let (a, id, path) = (self.clone(), id.to_owned(), path.to_owned());
         glib::spawn_future_local(async move {
             let tex = gio::spawn_blocking(move || decode::texture(&path).ok())
                 .await
                 .ok()
                 .flatten();
+            if a.reload_gen.get() != reload_gen {
+                return;
+            }
             let mut textures = a.textures.borrow_mut();
             textures.loading.remove(&id);
             match tex {
@@ -1226,6 +1285,29 @@ fn filter_snapshot_with(
     }
 }
 
+/// Returns true when a completed sync's generation, expected account, reported
+/// account, or `AccountChanged` error no longer matches the window's active account.
+fn is_stale_sync_result(
+    sync_gen: u64,
+    current_gen: u64,
+    expected_dsid: Option<&str>,
+    current_dsid: Option<&str>,
+    result: &Result<Report>,
+) -> bool {
+    if sync_gen != current_gen {
+        return true;
+    }
+    if expected_dsid.is_some() && current_dsid.is_some() && expected_dsid != current_dsid {
+        return true;
+    }
+    match result {
+        Ok(report) => {
+            report.account_dsid.is_some() && current_dsid.is_some() && report.account_dsid.as_deref() != current_dsid
+        }
+        Err(e) => e.is_account_changed(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1433,5 +1515,55 @@ mod tests {
         let notice = filter_snapshot_with(&mut s, "~ beach", |_, _| Some(vec!["c".into()]));
         assert_eq!(notice, Notice::MeaningOnly);
         assert_eq!(s.tiles.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["c"]);
+    }
+
+    #[test]
+    fn stale_sync_results_are_discarded_after_account_switch() {
+        let report_for = |dsid: Option<&str>| {
+            Ok(Report {
+                mode: icloud_photos::sync::Mode::Full,
+                assets: 1,
+                removed: 0,
+                albums: 0,
+                fell_back: None,
+                account_dsid: dsid.map(str::to_owned),
+            })
+        };
+        assert!(!is_stale_sync_result(
+            3,
+            3,
+            Some("111"),
+            Some("111"),
+            &report_for(Some("111"))
+        ));
+        assert!(is_stale_sync_result(
+            2,
+            3,
+            Some("111"),
+            Some("111"),
+            &report_for(Some("111"))
+        ));
+        assert!(is_stale_sync_result(
+            3,
+            3,
+            Some("111"),
+            Some("222"),
+            &report_for(Some("111"))
+        ));
+        assert!(is_stale_sync_result(3, 3, None, Some("222"), &report_for(Some("111"))));
+        assert!(is_stale_sync_result(
+            3,
+            3,
+            Some("111"),
+            Some("111"),
+            &Err(Error::AccountChanged)
+        ));
+        assert!(!is_stale_sync_result(
+            3,
+            3,
+            Some("111"),
+            Some("111"),
+            &Err(Error::Other("net".into()))
+        ));
     }
 }

@@ -376,3 +376,36 @@ fn find_kind(kind: Shown) -> Find {
         ..Find::default()
     }
 }
+
+#[test]
+fn switch_account_clears_legacy_unowned_catalog_before_binding_owner() {
+    use icloud_photos::catalog::{ACCOUNT_DSID_KEY, LAST_SYNC_KEY, SYNC_TOKEN_KEY};
+
+    // Fresh empty catalog records owner without claiming rows were cleared.
+    let mut empty = Catalog::open_in_memory().unwrap();
+    assert!(!empty.switch_account("111").unwrap());
+    assert_eq!(empty.meta(ACCOUNT_DSID_KEY).unwrap().as_deref(), Some("111"));
+    assert!(!empty.switch_account("111").unwrap());
+
+    // Legacy catalog with cached assets/albums/sync token and no account marker
+    // must be cleared before adopting the authenticated DSID.
+    let mut legacy = Catalog::open_in_memory().unwrap();
+    legacy.upsert_asset(&asset("OLD1", 100)).unwrap();
+    legacy.set_meta(SYNC_TOKEN_KEY, Some("OLD-TOKEN")).unwrap();
+    legacy.set_meta(LAST_SYNC_KEY, Some("12345")).unwrap();
+    assert_eq!(legacy.meta(ACCOUNT_DSID_KEY).unwrap(), None);
+
+    assert!(legacy.switch_account("222").unwrap());
+    assert_eq!(legacy.meta(ACCOUNT_DSID_KEY).unwrap().as_deref(), Some("222"));
+    assert_eq!(legacy.count().unwrap(), 0);
+    assert_eq!(legacy.meta(SYNC_TOKEN_KEY).unwrap(), None);
+    assert_eq!(legacy.meta(LAST_SYNC_KEY).unwrap(), None);
+
+    // Switching from one recorded account to another clears prior rows too.
+    legacy.upsert_asset(&asset("A2", 200)).unwrap();
+    legacy.set_meta(SYNC_TOKEN_KEY, Some("TOK-222")).unwrap();
+    assert!(legacy.switch_account("333").unwrap());
+    assert_eq!(legacy.meta(ACCOUNT_DSID_KEY).unwrap().as_deref(), Some("333"));
+    assert_eq!(legacy.count().unwrap(), 0);
+    assert_eq!(legacy.meta(SYNC_TOKEN_KEY).unwrap(), None);
+}
