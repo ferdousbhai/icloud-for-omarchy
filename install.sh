@@ -43,7 +43,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 REPO=icloud-for-omarchy
-RELEASE_TAG=v0.21.2
+RELEASE_TAG=v0.21.3
 PINNED_RELEASES=https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/$RELEASE_TAG
 UPDATES_RELEASES=https://github.com/ferdousbhai/icloud-for-omarchy/releases/latest/download
 RELEASES=${ICLOUD_RELEASES:-$PINNED_RELEASES}

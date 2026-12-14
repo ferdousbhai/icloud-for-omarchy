@@ -212,6 +212,18 @@ impl Viewer {
         self.ids.borrow().get(self.index.get()).cloned()
     }
 
+    /// Clears any displayed photo and item list on sign-out or account switch.
+    pub fn clear(&self) {
+        self.ids.borrow_mut().clear();
+        self.index.set(0);
+        self.sharp.set(false);
+        self.picture.set_paintable(None::<&gtk::gdk::Paintable>);
+        self.title.set_title("");
+        self.title.set_subtitle("");
+        self.info.set_label("");
+        self.spinner.set_visible(false);
+    }
+
     fn step(&self, app: &Rc<App>, delta: isize) {
         let len = self.ids.borrow().len();
         let i = self.index.get() as isize + delta;

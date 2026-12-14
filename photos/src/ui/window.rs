@@ -84,6 +84,7 @@ impl Textures {
 
 /// What a reload shows, read off the main loop.
 struct Snapshot {
+    owner: Option<String>,
     albums: Vec<icloud_photos::catalog::AlbumRow>,
     total: i64,
     album: Option<String>,
@@ -94,6 +95,19 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    fn empty(columns: usize, first_sync: bool) -> Self {
+        Self {
+            owner: None,
+            albums: Vec::new(),
+            total: 0,
+            album: None,
+            tiles: Vec::new(),
+            rows: Vec::new(),
+            columns,
+            first_sync,
+        }
+    }
+
     /// The album's name, which is the user's and never translated, or All Photos.
     fn title(&self) -> String {
         self.album
@@ -207,6 +221,8 @@ pub struct App {
     pub sign_out_reason: RefCell<Option<String>>,
     /// The signed-in Apple account's DSID, to spot account switches.
     pub account_dsid: RefCell<Option<String>>,
+    /// True after sign-out until the daemon reports signed-in again.
+    pub signed_out: Cell<bool>,
     pub upload: RefCell<Option<super::upload::UploadUi>>,
     /// The desktop's file chooser (the portal's), for uploads and the originals' folder.
     pub picker: Rc<dyn omui::FilePicker>,
@@ -422,6 +438,7 @@ pub fn build(application: &gtk::Application) -> Rc<App> {
         sign_in_pending: Cell::new(false),
         sign_out_reason: RefCell::new(None),
         account_dsid: RefCell::new(None),
+        signed_out: Cell::new(false),
         upload: RefCell::new(None),
         picker: Rc::new(omui::PortalFilePicker::new()),
         main_menu: menu,
@@ -703,7 +720,19 @@ impl App {
         self.update_status();
     }
 
-    fn update_status(&self) {
+    fn catalog_matches_account(&self, cat: &Catalog) -> bool {
+        if self.signed_out.get() {
+            return false;
+        }
+        let owner = cat.meta(icloud_photos::catalog::ACCOUNT_DSID_KEY).ok().flatten();
+        snapshot_matches_account(owner.as_deref(), self.account_dsid.borrow().as_deref())
+    }
+
+    pub(super) fn update_status(&self) {
+        if !self.catalog_matches_account(&self.cat) {
+            self.status.set(|| trn("{n} items", 0));
+            return;
+        }
         let count = self.cat.count().unwrap_or(0);
         let when = self
             .cat
@@ -722,21 +751,39 @@ impl App {
         self.transport.borrow().clone()
     }
 
+    /// Clears the visible library, viewer, and cached textures immediately so
+    /// prior-account photos never remain shown across sign-out or account switch.
+    fn clear_view(&self, first_sync: bool) {
+        self.reload_gen.set(self.reload_gen.get().wrapping_add(1));
+        self.nav.pop();
+        self.viewer.clear();
+        *self.textures.borrow_mut() = Textures::default();
+        self.want_open.borrow_mut().clear();
+        self.want_toast.borrow_mut().clear();
+        self.search_notice.set(|| Notice::None.text());
+        self.apply_snapshot(Snapshot::empty(self.grid.columns(), first_sync));
+        self.status.set(|| trn("{n} items", 0));
+    }
+
     /// Invalidates any in-flight sync and cached session on sign-out or account
-    /// switch. When `new_dsid` is given (an account switch), clears prior-account
-    /// rows and decoded thumbnails immediately before syncing the new account.
+    /// switch. Clears the previous view at the account boundary before touching
+    /// the catalog, and skips reloading if the catalog switch fails.
     pub(super) fn invalidate_account_sync(self: &Rc<Self>, new_dsid: Option<&str>) {
         self.sync_gen.set(self.sync_gen.get().wrapping_add(1));
         if let Some(t) = self.transport() {
             t.reset();
         }
+        self.clear_view(new_dsid.is_some());
         if let Some(dsid) = new_dsid {
-            self.reload_gen.set(self.reload_gen.get().wrapping_add(1));
-            *self.textures.borrow_mut() = Textures::default();
-            if let Ok(mut cat) = Catalog::open(&self.dirs.catalog()) {
-                let _ = cat.switch_account(dsid);
+            match Catalog::open(&self.dirs.catalog()).and_then(|mut cat| cat.switch_account(dsid)) {
+                Ok(_) => {
+                    self.load_snapshot();
+                    self.update_status();
+                }
+                Err(e) => {
+                    eprintln!("icloud-photos: failed to switch catalog to new account: {e}");
+                }
             }
-            self.load_snapshot();
         }
     }
 
@@ -809,6 +856,9 @@ impl App {
     }
 
     pub fn queue_all_originals(&self) {
+        if !self.catalog_matches_account(&self.cat) {
+            return;
+        }
         if let (Some(d), Ok(ids)) = (self.downloader.borrow().as_ref(), self.cat.missing_originals()) {
             for id in ids {
                 d.enqueue(&id, Job::Original, Priority::Background);
@@ -818,23 +868,27 @@ impl App {
 
     /// Re-read albums and the current grid from the catalog: query it (and
     /// chunk the grid rows) on a worker thread with its own connection, then
-    /// apply the result on the main loop. Falls back to the main-loop
-    /// connection when the catalog is not on disk.
-    fn load_snapshot(self: &Rc<Self>) {
-        let generation = self.reload_gen.get() + 1;
+    /// apply the result on the main loop only after verifying catalog ownership
+    /// for the active account. Falls back to the main-loop connection when the
+    /// catalog is not on disk.
+    pub(super) fn load_snapshot(self: &Rc<Self>) {
+        let columns = self.grid.columns();
+        if self.signed_out.get() {
+            self.clear_view(false);
+            return;
+        }
+        let generation = self.reload_gen.get().wrapping_add(1);
         self.reload_gen.set(generation);
-        let (path, album, columns) = (self.dirs.catalog(), self.album.borrow().clone(), self.grid.columns());
+        let (path, album) = (self.dirs.catalog(), self.album.borrow().clone());
         let query = self.search_query.borrow().clone();
+        let expected_dsid = self.account_dsid.borrow().clone();
         self.search_hint.set_visible(!query.is_empty());
         self.search_notice.set(|| Notice::Searching.text());
         let a = self.clone();
         glib::spawn_future_local(async move {
             let snap = gio::spawn_blocking(move || {
                 Catalog::open(&path).ok().map(|cat| {
-                    let has_query = !query.trim().trim_start_matches('~').trim().is_empty();
-                    let mut snap = snapshot_rows(&cat, album, columns, !has_query);
-                    let notice = filter_snapshot(&mut snap, &query);
-                    (snap, notice)
+                    snapshot_for_account(&cat, expected_dsid.as_deref(), album, columns, &query, filter_snapshot)
                 })
             })
             .await
@@ -843,14 +897,28 @@ impl App {
             if a.reload_gen.get() != generation {
                 return;
             }
+            if a.signed_out.get() {
+                a.clear_view(false);
+                return;
+            }
+            let current_dsid = a.account_dsid.borrow().clone();
             let (snap, notice) = snap.unwrap_or_else(|| {
                 let query = a.search_query.borrow();
-                let has_query = !query.trim().trim_start_matches('~').trim().is_empty();
-                let mut snap = snapshot_rows(&a.cat, a.album.borrow().clone(), columns, !has_query);
                 // Do not run inference on the main loop for an in-memory catalog.
-                let notice = filter_snapshot_with(&mut snap, &query, |_, _| None);
-                (snap, notice)
+                snapshot_for_account(
+                    &a.cat,
+                    current_dsid.as_deref(),
+                    a.album.borrow().clone(),
+                    columns,
+                    &query,
+                    |snap, q| filter_snapshot_with(snap, q, |_, _| None),
+                )
             });
+            if !snapshot_matches_account(snap.owner.as_deref(), current_dsid.as_deref()) {
+                a.search_notice.set(|| Notice::None.text());
+                a.apply_snapshot(Snapshot::empty(columns, true));
+                return;
+            }
             a.search_notice.set(move || notice.text());
             a.apply_snapshot(snap);
         });
@@ -940,6 +1008,9 @@ impl App {
     }
 
     fn on_download(self: &Rc<Self>, e: thumbs::Event) {
+        if !self.catalog_matches_account(&self.cat) {
+            return;
+        }
         match (e.job, e.result.map(|f| (f.path, f.live_error))) {
             (Job::Thumb, Ok((path, _))) => self.load_texture(&e.id, &path),
             (Job::Medium, Ok((path, _))) => self.viewer.on_medium(self, &e.id, &path),
@@ -997,6 +1068,9 @@ impl App {
 
     /// Download the original (then optionally open it).
     pub fn fetch_original(&self, id: &str, open: bool) {
+        if !self.catalog_matches_account(&self.cat) {
+            return;
+        }
         if let Ok(Some(row)) = self.cat.asset(id)
             && let Some(p) = row.local_path.filter(|p| p.exists())
         {
@@ -1021,6 +1095,9 @@ impl App {
     }
 
     pub fn delete(self: &Rc<Self>, id: &str) {
+        if !self.catalog_matches_account(&self.cat) {
+            return;
+        }
         let Some(row) = self.cat.asset(id).ok().flatten() else {
             return;
         };
@@ -1151,7 +1228,43 @@ fn snapshot(cat: &Catalog, album: Option<String>, columns: usize) -> Snapshot {
     snapshot_rows(cat, album, columns, true)
 }
 
+/// Returns true when a snapshot's catalog owner matches the window's active
+/// account. When `current_dsid` is known (`Some`), only a snapshot owned by
+/// that exact DSID may be shown; unowned or prior-account snapshots are rejected.
+fn snapshot_matches_account(snapshot_owner: Option<&str>, current_dsid: Option<&str>) -> bool {
+    match current_dsid {
+        Some(dsid) => snapshot_owner == Some(dsid),
+        None => true,
+    }
+}
+
+/// Builds a snapshot for `expected_dsid`, returning an empty snapshot whenever
+/// the catalog is not owned by that account (for example after a failed
+/// `Catalog::switch_account`).
+fn snapshot_for_account(
+    cat: &Catalog,
+    expected_dsid: Option<&str>,
+    album: Option<String>,
+    columns: usize,
+    query: &str,
+    filter: impl FnOnce(&mut Snapshot, &str) -> Notice,
+) -> (Snapshot, Notice) {
+    let owner = cat.meta(icloud_photos::catalog::ACCOUNT_DSID_KEY).ok().flatten();
+    if !snapshot_matches_account(owner.as_deref(), expected_dsid) {
+        return (Snapshot::empty(columns, true), Notice::None);
+    }
+    let has_query = !query.trim().trim_start_matches('~').trim().is_empty();
+    let mut snap = snapshot_rows(cat, album, columns, !has_query);
+    let owner_after = cat.meta(icloud_photos::catalog::ACCOUNT_DSID_KEY).ok().flatten();
+    if owner_after != owner || !snapshot_matches_account(snap.owner.as_deref(), expected_dsid) {
+        return (Snapshot::empty(columns, true), Notice::None);
+    }
+    let notice = filter(&mut snap, query);
+    (snap, notice)
+}
+
 fn snapshot_rows(cat: &Catalog, mut album: Option<String>, columns: usize, build_rows: bool) -> Snapshot {
+    let owner = cat.meta(icloud_photos::catalog::ACCOUNT_DSID_KEY).ok().flatten();
     let albums = cat.albums().unwrap_or_default();
     if album.as_ref().is_some_and(|c| !albums.iter().any(|a| &a.id == c)) {
         album = None;
@@ -1175,6 +1288,7 @@ fn snapshot_rows(cat: &Catalog, mut album: Option<String>, columns: usize, build
         Vec::new()
     };
     Snapshot {
+        owner,
         albums,
         total,
         album,
@@ -1488,6 +1602,7 @@ mod tests {
             make_row("d", "IMG_0004.HEIC"),
         ]);
         let snap_of = || Snapshot {
+            owner: None,
             albums: Vec::new(),
             total: 4,
             album: None,
@@ -1565,5 +1680,80 @@ mod tests {
             Some("111"),
             &Err(Error::Other("net".into()))
         ));
+    }
+
+    #[test]
+    fn snapshot_for_account_rejects_foreign_and_unowned_catalogs_after_failed_switch() {
+        let mut cat = Catalog::open_in_memory().unwrap();
+        let make_asset = |id: &str, filename: &str| icloud_photos::cloudkit::Asset {
+            id: id.into(),
+            change_tag: None,
+            created: 1_789_905_600,
+            deleted: false,
+            details: Default::default(),
+            master: icloud_photos::cloudkit::MasterInfo {
+                master_id: format!("m-{id}"),
+                filename: filename.into(),
+                size: 100,
+                width: 100,
+                height: 100,
+                kind: icloud_photos::cloudkit::Kind::Photo,
+                original: None,
+                thumb: None,
+                medium: None,
+                live: None,
+            },
+        };
+        let album = Album {
+            id: "album-a".into(),
+            name: "Account A".into(),
+            position: 0,
+            is_folder: false,
+            deleted: false,
+        };
+
+        // Unowned legacy catalog rows must not leak once an account DSID is known.
+        cat.upsert_album(&album).unwrap();
+        cat.upsert_asset(&make_asset("legacy-1", "IMG_LEGACY.JPG")).unwrap();
+        let mut filter_called = false;
+        let (snap, notice) = snapshot_for_account(&cat, Some("222"), None, 4, "legacy", |_, _| {
+            filter_called = true;
+            Notice::FilenamesOnly
+        });
+        assert!(
+            !filter_called,
+            "filter must not run on an unowned catalog for another account"
+        );
+        assert_eq!(notice, Notice::None);
+        assert!(snap.tiles.is_empty());
+        assert!(snap.albums.is_empty());
+        assert_eq!(snap.total, 0);
+        assert!(snap.owner.is_none());
+
+        // Catalog owned by account 111 (simulating a failed switch_account("222")).
+        cat.switch_account("111").unwrap();
+        cat.upsert_album(&album).unwrap();
+        cat.upsert_asset(&make_asset("a-1", "IMG_ACCOUNT_A.JPG")).unwrap();
+        let (snap, notice) = snapshot_for_account(&cat, Some("222"), Some("album-a".into()), 4, "account", |_, _| {
+            filter_called = true;
+            Notice::FilenamesOnly
+        });
+        assert!(!filter_called, "filter must not run on previous account's catalog");
+        assert_eq!(notice, Notice::None);
+        assert!(snap.tiles.is_empty());
+        assert!(snap.albums.is_empty());
+        assert_eq!(snap.total, 0);
+        assert!(!snapshot_matches_account(Some("111"), Some("222")));
+        assert!(!snapshot_matches_account(None, Some("222")));
+
+        // Once the catalog switches cleanly to 222, its own rows are visible.
+        cat.switch_account("222").unwrap();
+        cat.upsert_asset(&make_asset("b-1", "IMG_ACCOUNT_B.JPG")).unwrap();
+        let (snap, notice) = snapshot_for_account(&cat, Some("222"), None, 4, "", |_, _| Notice::None);
+        assert_eq!(notice, Notice::None);
+        assert_eq!(snap.owner.as_deref(), Some("222"));
+        assert_eq!(snap.tiles.len(), 1);
+        assert_eq!(snap.tiles[0].id, "b-1");
+        assert!(snapshot_matches_account(snap.owner.as_deref(), Some("222")));
     }
 }

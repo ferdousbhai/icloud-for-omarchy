@@ -127,7 +127,8 @@ impl App {
             if self.sign_in_pending.get() {
                 return;
             }
-            // Invalidate any in-flight sync tied to the signed-out session.
+            // Invalidate any in-flight sync and clear the view on sign-out.
+            self.signed_out.set(true);
             self.invalidate_account_sync(None);
             let was_signing_in = self.signing_in.replace(false);
             if was_signing_in {
@@ -140,13 +141,15 @@ impl App {
         }
         self.sign_in_pending.set(false);
         self.signing_in.set(false);
+        let was_signed_out = self.signed_out.replace(false);
         let prev_dsid = self.account_dsid.borrow().clone();
-        let switched = prev_dsid.is_some() && s.dsid.is_some() && prev_dsid != s.dsid;
+        let catalog_dsid = self.cat.meta(icloud_photos::catalog::ACCOUNT_DSID_KEY).ok().flatten();
+        let switched = account_switched(prev_dsid.as_deref(), catalog_dsid.as_deref(), s.dsid.as_deref());
         if s.dsid.is_some() {
             *self.account_dsid.borrow_mut() = s.dsid;
         }
-        // Signed in. Refresh if the banner was waiting or the account changed.
-        if self.banner.is_revealed() || switched {
+        // Signed in. Refresh if the banner was waiting, we were signed out, or the account changed.
+        if self.banner.is_revealed() || was_signed_out || switched {
             self.banner.set_revealed(false);
             self.set_banner(BannerView::SignIn(None));
             if switched {
@@ -157,11 +160,17 @@ impl App {
                 } else {
                     self.load_transport();
                 }
-            } else if let Some(t) = self.transport() {
-                t.reset();
-                self.sync();
             } else {
-                self.load_transport();
+                if was_signed_out {
+                    self.load_snapshot();
+                    self.update_status();
+                }
+                if let Some(t) = self.transport() {
+                    t.reset();
+                    self.sync();
+                } else {
+                    self.load_transport();
+                }
             }
         }
     }
@@ -175,9 +184,19 @@ impl App {
     }
 }
 
+/// Returns true when the active Apple account differs from the window's prior
+/// account or from the catalog's recorded owner (including an unowned legacy
+/// catalog on disk).
+pub(super) fn account_switched(prev_dsid: Option<&str>, catalog_dsid: Option<&str>, next_dsid: Option<&str>) -> bool {
+    let Some(next) = next_dsid else {
+        return false;
+    };
+    prev_dsid.is_some_and(|prev| prev != next) || catalog_dsid != Some(next)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::BannerView;
+    use super::{BannerView, account_switched};
 
     #[test]
     fn the_banner_says_why_then_what_to_do() {
@@ -186,5 +205,17 @@ mod tests {
         assert_eq!(button.as_deref(), Some("Sign In"));
         assert_eq!(BannerView::SigningIn.text().1, None);
         assert_eq!(BannerView::DidNotFinish.text().1.as_deref(), Some("Try Again"));
+    }
+
+    #[test]
+    fn account_switch_detects_in_session_and_startup_owner_changes() {
+        assert!(account_switched(Some("111"), Some("111"), Some("222")));
+        assert!(account_switched(Some("111"), Some("222"), Some("222")));
+        assert!(account_switched(Some("222"), Some("111"), Some("222")));
+        assert!(!account_switched(Some("111"), Some("111"), Some("111")));
+        assert!(account_switched(None, Some("111"), Some("222")));
+        assert!(account_switched(None, None, Some("222")));
+        assert!(!account_switched(None, Some("222"), Some("222")));
+        assert!(!account_switched(Some("111"), Some("111"), None));
     }
 }
