@@ -856,9 +856,9 @@ pub const CSS: &str = "\
 .device-marker {
   padding: 7px;
   border-radius: 999px;
-  background-color: alpha(@om_bg, 0.85);
+  background-color: alpha(@om_elevated, 0.92);
   color: @om_text;
-  box-shadow: 0 1px 4px alpha(black, 0.45);
+  box-shadow: 0 4px 16px alpha(@om_shadow, 0.85);
 }
 .device-marker.selected { padding: 9px; background-color: @om_accent; color: @om_accent_fg; }
 .device-marker.stale { opacity: 0.6; }
@@ -867,11 +867,11 @@ row.om-row .row-side > image.warning { color: @om_warning; }
 row.om-row .row-side > image.device { color: @om_accent; }
 row.om-row .row-side > image.device.dim-label { color: @om_dim_text; }
 map-scale label, map-license label {
-  background-color: alpha(@om_bg, 0.8);
+  background-color: alpha(@om_elevated, 0.88);
   color: @om_text;
-  padding: 3px;
+  padding: 3px 6px;
 }
-map-scale label { border: 2px solid alpha(@om_text, 0.6); border-top: none; }
+map-scale label { border: 2px solid alpha(@om_text, 0.45); border-top: none; }
 map-license label { font-size: x-small; border-radius: var(--om-radius-small); }
 map-scale, map-license { margin: 6px; }
 ";

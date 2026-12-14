@@ -33,7 +33,7 @@ icloud-app = { path = "app" }
 icloud-app-ui = { path = "app/ui" }
 # The look, the Omarchy theme, the icons and the widgets of the windows, and
 # the runner of their QA scripts (bin/qa). None of them loads libadwaita.
-omui = { git = "https://github.com/ferdousbhai/omui", rev = "b9aef53c9ae26f8fe44e30f346a55b1f4aef9e84" } # v0.7.1
+omui = { git = "https://github.com/ferdousbhai/omui", rev = "cb2ee3edab959e51fff0de90a6cb2ad0e46a012e" }
 async-channel = "2"
 base64 = "0.23"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }

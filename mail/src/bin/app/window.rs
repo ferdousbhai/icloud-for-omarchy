@@ -2017,28 +2017,35 @@ pub const CSS: &str = "\
 .sidebar-row .mailbox-icon { color: @om_dim_text; }
 .sidebar-row:selected .mailbox-icon { color: @om_accent; }
 .keys-hint { padding: 6px 16px 10px; }
-.mail-search { margin: 6px 12px 6px; }
+.mail-search { margin: 8px 12px 6px; }
 .threadlist > row {
-  border-bottom: 1px solid alpha(@om_border, 0.35);
-  border-left: 2px solid transparent;
-  border-radius: 0;
-  padding: 10px 14px;
+  border: none;
+  border-radius: var(--om-radius-small);
+  margin: 1px 8px;
+  padding: 11px 12px;
 }
-.threadlist > row:dir(rtl) { border-left: none; border-right: 2px solid transparent; }
-.threadlist > row:hover { background: alpha(@om_text, 0.04); }
-.threadlist > row:selected { background: alpha(@om_accent, 0.12); border-left-color: @om_accent; }
-.threadlist > row:selected:dir(rtl) { border-right-color: @om_accent; }
+.threadlist > row:hover { background: alpha(@om_text, 0.045); }
+.threadlist > row:selected, .threadlist > row:selected:hover {
+  background-color: alpha(@om_text, 0.08);
+  background-image: linear-gradient(@om_accent, @om_accent);
+  background-position: 0 50%;
+  background-repeat: no-repeat;
+  background-size: 2px 18px;
+}
+.threadlist > row:selected:dir(rtl), .threadlist > row:selected:hover:dir(rtl) { background-position: 100% 50%; }
+.threadlist > row:focus:focus-visible { outline: none; }
+.threadlist > row:not(:selected):focus:focus-visible { box-shadow: inset 0 0 0 1px alpha(@om_accent, 0.5); }
 .threadlist .sender { font-weight: 500; }
-.threadlist .unread .sender { font-weight: 700; }
+.threadlist .unread .sender { font-weight: 600; }
 .unread-dot { color: @om_accent; }
 .snippet, .time { color: @om_dim_text; }
-.time { font-size: 0.9em; }
-.mail-inner > * > * { border-color: alpha(@om_border, 0.6); }
-.compose textview { padding: 10px; }
+.time { font-size: 0.82em; }
+.mail-inner > * > * { border-color: alpha(@om_text, 0.07); }
+.compose textview { padding: 12px 14px; }
 .compose .error { color: @om_danger; }
 .compose .attachment-chip {
-  background: @om_muted;
-  border: 1px solid alpha(@om_border, 0.6);
+  background: @om_raised;
+  border: 1px solid alpha(@om_text, 0.09);
   border-radius: var(--om-radius);
   padding: 0 0 0 8px;
 }

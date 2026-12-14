@@ -22,10 +22,10 @@ pub const CSS: &str = "
 .photo-grid, .photo-grid > row { background: none; padding: 0; }
 .photo-grid > row:hover { background: none; }
 button.tile { padding: 0; border: 1px solid transparent; border-radius: var(--om-radius-small); min-width: 0; min-height: 0; }
-button.tile:focus-visible { border-color: @om_accent; outline: none; }
-.tile-picture { border-radius: var(--om-radius-small); background-color: alpha(currentColor, 0.08); }
-.tile-badge { color: @om_text; background-color: alpha(@om_bg, 0.75); border-radius: 999px; padding: 3px; }
-.viewer { background-color: @om_bg; }
+button.tile:focus-visible { box-shadow: inset 0 0 0 2px @om_accent; outline: none; }
+.tile-picture { border-radius: var(--om-radius-small); background-color: alpha(@om_text, 0.06); }
+.tile-badge { color: @om_text; background-color: alpha(@om_elevated, 0.82); border-radius: 999px; padding: 3px; }
+.viewer { background-color: @om_panel; }
 ";
 
 /// Text that is built again after each switch of language: what a widget

@@ -920,44 +920,44 @@ fn shortcuts() -> omui::ShortcutOverlay {
 /// button, in the colour of its calendar (the classes `cal-<n>`, written as the calendars arrive) or else the
 /// theme's accent. Corners are omui's variables.
 pub const CSS: &str = "\
-.period-bar { padding: 6px 12px; border-bottom: 1px solid alpha(@om_border, 0.6); }
-.period-bar .period { font-weight: 700; font-size: 1.15em; padding: 0 8px; }
-.period-line { padding: 6px 16px; border-bottom: 1px solid alpha(@om_border, 0.6); }
-.period-line .period { font-weight: 700; font-size: 1.15em; }
-.weekday-head { color: @om_dim_text; font-size: 0.85em; padding: 6px 8px; }
-.month-day { border-top: 1px solid alpha(@om_border, 0.5); border-right: 1px solid alpha(@om_border, 0.5); padding: 2px 4px 4px; min-height: 64px; }
-.month-day.other-month button.day-number { color: @om_dim_text; }
-.month-day.other-month { background: alpha(@om_text, 0.015); }
+.period-bar { padding: 8px 14px; border-bottom: 1px solid alpha(@om_text, 0.07); }
+.period-bar .period { font-weight: 500; font-size: 1.25em; letter-spacing: -0.01em; padding: 0 8px; }
+.period-line { padding: 8px 16px; border-bottom: 1px solid alpha(@om_text, 0.07); }
+.period-line .period { font-weight: 500; font-size: 1.25em; letter-spacing: -0.01em; }
+.weekday-head { color: @om_dim_text; font-size: 0.74em; font-weight: 600; letter-spacing: 0.08em; padding: 8px 8px 6px; text-transform: uppercase; }
+.month-day { border-top: 1px solid alpha(@om_text, 0.06); border-right: 1px solid alpha(@om_text, 0.06); padding: 4px 6px 6px; min-height: 64px; }
+.month-day.other-month button.day-number { color: alpha(@om_text, 0.36); }
+.month-day.other-month { background: alpha(@om_text, 0.018); }
 button.day-number { padding: 1px 7px; min-height: 0; font-weight: 600; border-radius: 999px; }
 .month-day.today button.day-number { background: @om_accent; color: @om_accent_fg; }
-button.more { padding: 0 4px; min-height: 0; color: @om_dim_text; font-size: 0.85em; }
-.week-day { border-right: 1px solid alpha(@om_border, 0.5); padding: 4px; }
-.week-day.today { background: alpha(@om_accent, 0.04); }
-button.day-head { color: @om_dim_text; font-weight: 650; padding: 2px 4px 8px; }
+button.more { padding: 0 4px; min-height: 0; color: @om_dim_text; font-size: 0.82em; }
+.week-day { border-right: 1px solid alpha(@om_text, 0.06); padding: 4px; }
+.week-day.today { background: alpha(@om_accent, 0.045); }
+button.day-head { color: @om_dim_text; font-weight: 600; padding: 2px 4px 8px; }
 .week-day.today button.day-head { color: @om_accent; }
-.agenda { padding: 4px 16px 16px; }
-.notes-field { border: 1px solid @om_border; border-radius: var(--om-radius-small); }
-.agenda-day { color: @om_accent; font-weight: 650; padding: 14px 4px 4px; }
+.agenda { padding: 6px 18px 18px; }
+.notes-field { background: @om_raised; border: 1px solid alpha(@om_text, 0.09); border-radius: var(--om-radius-small); }
+.agenda-day { color: @om_dim_text; font-size: 0.78em; font-weight: 600; letter-spacing: 0.08em; padding: 16px 4px 6px; text-transform: uppercase; }
 button.event {
   background: alpha(@om_accent, 0.10);
   border: none;
-  border-left: 3px solid @om_accent;
+  border-left: 2px solid @om_accent;
   border-radius: var(--om-radius-small);
   margin: 2px 0;
   padding: 6px 8px;
 }
-button.event:hover { background: alpha(@om_accent, 0.18); }
+button.event:hover { background: alpha(@om_accent, 0.16); }
 button.event > box { border-spacing: 0; }
-button.event.chip { padding: 1px 4px; margin: 1px 0; min-height: 0; font-size: 0.9em; }
-button.event.all-day { background: alpha(@om_accent, 0.22); }
+button.event.chip { padding: 2px 5px; margin: 1px 0; min-height: 0; font-size: 0.88em; }
+button.event.all-day { background: alpha(@om_accent, 0.20); }
 .event-title { font-weight: 600; }
 .event-time { color: @om_dim_text; }
-.calendar-row { padding: 2px 8px; }
-.sidebar-heading { color: @om_dim_text; font-size: 0.85em; font-weight: 650; padding: 12px 14px 4px; }
+.calendar-row { padding: 3px 8px; }
+.sidebar-heading { color: @om_dim_text; font-size: 0.76em; font-weight: 600; letter-spacing: 0.08em; padding: 14px 14px 4px; text-transform: uppercase; }
 .sidebar calendar { margin: 8px; }
 .period-bar .period:dir(rtl) { padding: 0 8px; }
-.month-day:dir(rtl), .week-day:dir(rtl) { border-right: none; border-left: 1px solid alpha(@om_border, 0.5); }
-button.event:dir(rtl) { border-left: none; border-right: 3px solid @om_accent; }
+.month-day:dir(rtl), .week-day:dir(rtl) { border-right: none; border-left: 1px solid alpha(@om_text, 0.06); }
+button.event:dir(rtl) { border-left: none; border-right: 2px solid @om_accent; }
 ";
 
 fn build(app: &gtk::Application, banner: SignInBanner) -> Window {

@@ -61,36 +61,43 @@ const AUTOSAVE: Duration = Duration::from_millis(1500);
 /// Over omui's stylesheet: the panes, the note rows and badges, the editor,
 /// the status line.
 pub const CSS: &str = "
-.note-pane { background: @om_bg; border-right: 1px solid alpha(@om_border, 0.6); }
-.note-pane:dir(rtl) { border-right: none; border-left: 1px solid alpha(@om_border, 0.6); }
-.pane-title { font-size: 1.3em; font-weight: 700; margin: 12px 20px 0 20px; }
-.pane-caption { margin: 14px 18px 6px 18px; font-size: 0.8em; font-weight: 700; }
-.list-summary { margin: 0 20px 4px 20px; }
+.note-pane { background: @om_panel; border-right: 1px solid alpha(@om_text, 0.07); }
+.note-pane:dir(rtl) { border-right: none; border-left: 1px solid alpha(@om_text, 0.07); }
+.pane-title { font-size: 1.25em; font-weight: 500; letter-spacing: -0.01em; margin: 14px 20px 2px 20px; }
+.pane-caption { color: @om_dim_text; margin: 14px 18px 6px 18px; font-size: 0.76em; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.list-summary { margin: 0 20px 6px 20px; }
 .folder-list, .note-tree { background: none; }
 .note-list { background: none; padding: 0 8px; }
-.note-list > row { padding: 9px 12px; border-bottom: 1px solid alpha(@om_border, 0.3); }
-.note-list > row:selected { border-bottom-color: transparent; }
+.note-list > row { border: none; border-radius: var(--om-radius-small); margin: 1px 0; padding: 10px 12px; }
+.note-list > row:selected, .note-list > row:selected:hover {
+  background-color: alpha(@om_text, 0.08);
+  background-image: linear-gradient(@om_accent, @om_accent);
+  background-position: 0 50%;
+  background-repeat: no-repeat;
+  background-size: 2px 16px;
+}
+.note-list > row:selected:dir(rtl), .note-list > row:selected:hover:dir(rtl) { background-position: 100% 50%; }
 .tree-row { border-spacing: 6px; }
-.note-tree > row.current { background: alpha(@om_accent, 0.18); }
+.note-tree > row.current { background: alpha(@om_text, 0.08); }
 button.chevron { min-width: 12px; min-height: 12px; padding: 0; }
 button.chevron image { -gtk-icon-size: 12px; color: @om_dim_text; }
 .badges { margin-top: 2px; }
-.badge.muted { background: alpha(@om_text, 0.08); color: @om_dim_text; }
-.drag-note { background: @om_surface; border: 1px solid @om_accent; border-radius: var(--om-radius-small); padding: 4px 10px; }
-entry.note-title { font-size: 1.6em; font-weight: 700; background: none; border-color: transparent; }
-entry.note-title:focus-within { border-color: alpha(@om_border, 0.6); }
-.conflict-card { padding: 12px; border-radius: var(--om-radius); }
-.warning-card { background: alpha(@om_warning, 0.12); }
+.badge.muted { background: alpha(@om_text, 0.07); color: @om_dim_text; }
+.drag-note { background: @om_elevated; border: 1px solid alpha(@om_accent, 0.7); border-radius: var(--om-radius-small); padding: 4px 10px; box-shadow: 0 8px 24px alpha(@om_shadow, 0.7); }
+entry.note-title { font-size: 1.55em; font-weight: 600; letter-spacing: -0.015em; background: none; border-color: transparent; box-shadow: none; }
+entry.note-title:focus-within { background: transparent; border-color: alpha(@om_text, 0.14); box-shadow: none; }
+.conflict-card { padding: 14px; border-radius: var(--om-radius); }
+.warning-card { background: alpha(@om_warning, 0.10); }
 .warning-card image.warning { color: @om_warning; -gtk-icon-size: 18px; }
-button.version-card { padding: 12px; border-radius: var(--om-radius); background: @om_bg; border: 1px solid alpha(@om_border, 0.6); }
-button.version-card:hover { background: alpha(@om_text, 0.04); }
-button.version-card.picked { border: 2px solid @om_accent; background: alpha(@om_accent, 0.08); }
+button.version-card { padding: 14px; border-radius: var(--om-radius); background: @om_raised; border: 1px solid alpha(@om_text, 0.08); }
+button.version-card:hover { background: mix(@om_raised, @om_text, 0.03); }
+button.version-card.picked { border: 2px solid @om_accent; background: alpha(@om_accent, 0.07); }
 image.unpicked { opacity: 0.3; }
 .conflict-line { padding: 2px 6px; border-radius: var(--om-radius-tiny); }
-.changed-line { background: alpha(@om_accent, 0.14); box-shadow: inset 2px 0 @om_accent; }
+.changed-line { background: alpha(@om_accent, 0.12); box-shadow: inset 2px 0 @om_accent; }
 .changed-line:dir(rtl) { box-shadow: inset -2px 0 @om_accent; }
-.status-bar { border-top: 1px solid alpha(@om_border, 0.6); padding: 3px 14px; border-spacing: 8px; }
-.status-bar label { font-size: 0.85em; }
+.status-bar { background: @om_panel; border-top: 1px solid alpha(@om_text, 0.07); padding: 4px 16px; border-spacing: 8px; }
+.status-bar label { font-size: 0.82em; }
 .notice { color: @om_accent; }
 .pane-grip { min-width: 5px; }
 .unsaved { color: @om_warning; }
