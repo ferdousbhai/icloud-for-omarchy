@@ -34,12 +34,12 @@ product() {
 }
 # --- products ---
 product icloud 'iCloud for Omarchy' 'Apple Notes, Reminders, Calendar, Photos, Find My, Mail and Contacts as native apps and iCloud Drive as a synced folder, on one iCloud sign in' icloud \
-  https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.20.0/install.sh \
-  60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61 \
+  https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.21.2/install.sh \
+  9168e4cd1cb4fdfb54d6f7e3fcce8e8d4d7917deb31a1005d40da90c53e593e4 \
   ''
 product recall 'Recall' 'Search your documents, screenshots, photos, recordings and code by meaning, locally' recall \
-  https://github.com/ferdousbhai/recall-for-omarchy/releases/download/v0.7.2/install.sh \
-  dc0de2c3fe21d3ebdc2e38be77c77d0c4991b16fbdc042228d5a987ae7137781 \
+  https://github.com/ferdousbhai/recall-for-omarchy/releases/download/v0.8.10/install.sh \
+  e393c7b630f84bc7d06860f4557c26a0da7816203aa9ac155a262f0fb204df78 \
   'Add Recall? It adds search by meaning to these apps and to your files (about 865 MB of models).'
 # --- end products ---
 
@@ -100,7 +100,7 @@ install_one() {
     echo "${FROM[$id]} is not the file expected (its SHA-256 differs); not running it." >&2
     return 1
   fi
-  bash "$script" </dev/null || { rm -f "$script"; return 1; }
+  bash "$script" "${INSTALLER_ARGS[@]}" </dev/null || { rm -f "$script"; return 1; }
   rm -f "$script"
   # Omarchy's package helper skips a package it cannot find without failing.
   PATH="$PATH:/usr/bin" command -v "${CLI[$id]}" >/dev/null
@@ -134,10 +134,12 @@ set_up() {
 # runs nothing at all.
 main() {
   local arg id all=0 yes=0 wanted=() installed=() failed=()
+  INSTALLER_ARGS=()
   for arg in "$@"; do
     case $arg in
       --all) all=1 ;;
       -y|--yes) yes=1 ;;
+      --with-skill|--pin-release) INSTALLER_ARGS+=("$arg") ;;
       # Exit 1, as every failure of Omarchy's command lines does.
       -*) echo "Unknown option: $arg" >&2; exit 1 ;;
       *)

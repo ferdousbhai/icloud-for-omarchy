@@ -5,8 +5,9 @@
 #   sudo bash install.sh                  # every app
 #   sudo bash install.sh icloud-photos    # just one app
 #
-# The README gives the two lines that download a release's copy of this file
-# and run it only if its SHA-256 is the one written there.
+# The README gives the command that runs it: one root shell downloads a
+# release's copy of this file to a file of its own, checks its SHA-256 against
+# the one written there, and runs that same file.
 #
 # With no arguments it installs DEFAULT_PACKAGES below: every app
 # (icloud-notes, icloud-photos, icloud-findmy, icloud-drive, icloud-reminders,
@@ -18,17 +19,34 @@
 # app (bin/make-installers writes them).
 #
 # Every step is idempotent, so re-running is safe. It trusts the
-# package-signing key (checked against the fingerprint pinned below), adds
-# the one [icloud-for-omarchy] repository that holds every package,
+# package-signing key from this release (checked against the fingerprint pinned
+# below), adds the one [icloud-for-omarchy] repository that holds every package,
 # installs an Omarchy hook that restores it after `omarchy refresh pacman`
 # rewrites /etc/pacman.conf, removes the [icloud-notes] repository earlier
-# Notes releases used, and installs the packages. It brings an app that was
-# already installed up to the repository's version, and installs the agent
-# skill for the desktop user (`icloud skill remove` takes it out).
+# Notes releases used, installs the packages from this release's signed
+# repository, and then points the repository at signed latest releases so
+# `omarchy update` brings future versions (pass `--pin-release` to stay on this
+# release). Coding-agent skill registration is opt-in (`--with-skill`, or run
+# `icloud skill install`).
 set -euo pipefail
 
+TMPFILES=()
+cleanup() {
+  local f
+  for f in ${TMPFILES[@]+"${TMPFILES[@]}"}; do
+    [[ -n $f && ( -e $f || -L $f ) ]] || continue
+    rm -f "$f" 2>/dev/null || { (( EUID != 0 )) && sudo rm -f "$f" 2>/dev/null; } || true
+  done
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 REPO=icloud-for-omarchy
-RELEASES=${ICLOUD_RELEASES:-https://github.com/ferdousbhai/icloud-for-omarchy/releases/latest/download}
+RELEASE_TAG=v0.21.2
+PINNED_RELEASES=https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/$RELEASE_TAG
+UPDATES_RELEASES=https://github.com/ferdousbhai/icloud-for-omarchy/releases/latest/download
+RELEASES=${ICLOUD_RELEASES:-$PINNED_RELEASES}
 SIGNING_KEY_FINGERPRINT=52130299581DAD685226900CA89CA1A6A1E74251
 PACKAGES=(icloud icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-contacts icloud-calendar)
 # What a run with no arguments installs: every app, which is all but
@@ -46,12 +64,25 @@ OLD_REPOS=(icloud-notes)
 # Works as root (`sudo bash`) or as a desktop user (sudo inside). Other
 # installers carry copies, each pinned by its repository's test; a copy
 # is only as safe as its last port, so carry a change to every one.
+write_signed_repo_conf() {
+  local name="$1" release="$2"
+  local conf="/etc/pacman.d/$name.conf" sudo='' conf_tmp
+  (( EUID == 0 )) || sudo=sudo
+  conf_tmp="$($sudo mktemp "$conf.XXXXXX")"
+  TMPFILES+=("$conf_tmp")
+  printf '[%s]\nSigLevel = Required DatabaseRequired\nServer = %s\n' "$name" "$release" | $sudo tee "$conf_tmp" >/dev/null
+  $sudo chmod 644 "$conf_tmp"
+  $sudo mv -f "$conf_tmp" "$conf"
+}
+
 add_signed_repo() {
   local name="$1" release="$2" fingerprint="$3"
-  local conf="/etc/pacman.d/$name.conf" include="Include = /etc/pacman.d/$name.conf"
-  local sudo='' key user home hook_dir as_user
+  local include="Include = /etc/pacman.d/$name.conf"
+  local sudo='' key user home uid='' hook_dir
+  local -a as_user=()
   (( EUID == 0 )) || sudo=sudo
   key="$(mktemp)"
+  TMPFILES+=("$key")
   if ! curl -fsSL "$release/$name-signing-key.asc" -o "$key"; then
     rm -f "$key"
     echo "Could not download the package-signing key from $release." >&2
@@ -72,15 +103,20 @@ add_signed_repo() {
   $sudo pacman-key --add "$key"
   $sudo pacman-key --lsign-key "$fingerprint"
   rm -f "$key"
-  printf '[%s]\nSigLevel = Required DatabaseRequired\nServer = %s\n' "$name" "$release" | $sudo tee "$conf" >/dev/null
+  write_signed_repo_conf "$name" "$release"
   # ARM updates replace [omarchy] and everything below its header up to
   # the next section. Keep our Include before repository sections so it
   # cannot be mistaken for part of [omarchy], even on an existing install.
-  restore_repo_include() {
-    local include=$1 temporary sudo=''
-    (( EUID == 0 )) || sudo=sudo
+  # Runs in a subshell so its EXIT trap is self-contained when serialized into
+  # the hook and never replaces the installer's own trap.
+  restore_repo_include() (
+    local repo_include=$1 temporary='' new='' run_sudo=''
+    (( EUID == 0 )) || run_sudo=sudo
+    trap '[[ -z $temporary ]] || rm -f "$temporary" 2>/dev/null || true; [[ -z $new || ( ! -e $new && ! -L $new ) ]] || $run_sudo rm -f "$new" 2>/dev/null || true' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     temporary=$(mktemp)
-    awk -v repo_include="$include" '
+    awk -v repo_include="$repo_include" '
       $0 == repo_include { next }
       !added && /^[[:space:]]*\[/ && !/^[[:space:]]*\[options\]/ {
         print repo_include
@@ -90,38 +126,44 @@ add_signed_repo() {
       END { if (!added) print repo_include }
     ' /etc/pacman.conf > "$temporary"
     if ! cmp -s "$temporary" /etc/pacman.conf; then
-      # Whole or not at all: a new file beside it, renamed over it. Where that
-      # cannot be (pacman.conf is itself a mount), written in place as before.
-      local new=/etc/pacman.conf.new.$$
-      # A link (a managed dotfile) is written through, not replaced by a file.
-      if [[ -L /etc/pacman.conf ]] || ! { $sudo install -m 644 "$temporary" "$new" && $sudo mv -f "$new" /etc/pacman.conf; } 2>/dev/null; then
-        $sudo rm -f "$new" 2>/dev/null || true
-        $sudo tee /etc/pacman.conf < "$temporary" >/dev/null
+      # Whole or not at all: a new file beside it, preserving ownership and
+      # permissions, renamed over it. A symlink (a managed dotfile) or a
+      # bind-mounted pacman.conf is written in place instead.
+      if [[ ! -L /etc/pacman.conf ]] && new="$($run_sudo mktemp /etc/pacman.conf.XXXXXX 2>/dev/null)"; then
+        if $run_sudo tee "$new" < "$temporary" >/dev/null 2>&1 \
+          && $run_sudo chown --reference=/etc/pacman.conf "$new" 2>/dev/null \
+          && $run_sudo chmod --reference=/etc/pacman.conf "$new" 2>/dev/null \
+          && $run_sudo mv -f "$new" /etc/pacman.conf 2>/dev/null; then
+          exit 0
+        fi
+        $run_sudo rm -f "$new" 2>/dev/null || true
       fi
+      $run_sudo tee /etc/pacman.conf < "$temporary" >/dev/null
     fi
-    rm -f "$temporary"
-  }
+  )
   restore_repo_include "$include"
   user="${SUDO_USER:-${USER:-$(id -un)}}"
-  home="$(getent passwd "$user" | cut -d: -f6)" || home=''   # no such account: no hook
+  home="$(getent passwd -- "$user" | cut -d: -f6)" || home=''   # no such account: no hook
   if [[ -n $home && -d $home/.config/omarchy ]]; then
     # The home is the user's: write there as them, so a symlink in it cannot
     # turn root's write onto a system file.
-    as_user=()
-    if (( EUID == 0 )) && [[ $(id -u "$user") != 0 ]]; then
-      as_user=(runuser -u "$user" --)
+    if (( EUID == 0 )); then
+      uid="$(id -u -- "$user" 2>/dev/null)" || uid=''
+      [[ -z $uid || $uid == 0 ]] || as_user=(runuser -u "$user" --)
     fi
-    hook_dir="$home/.config/omarchy/hooks/pre-refresh-pacman.d"
-    "${as_user[@]}" mkdir -p "$hook_dir"
-    # The user's shell reads the pipe it inherits (root's pipe cannot be
-    # reopened by path once runuser drops privileges), and mv replaces the
-    # hook file, never writing through a link there.
-    {
-      printf '%s\n' '#!/bin/bash' 'set -euo pipefail' \
-        "# Restore the [$name] repository before Omarchy's ARM source rewrite."
-      declare -f restore_repo_include
-      printf 'restore_repo_include %q\n' "$include"
-    } | "${as_user[@]}" bash -c 'umask 022; t=$(mktemp "$1.XXXXXX") && cat >"$t" && chmod 755 "$t" && mv -fT "$t" "$1"' _ "$hook_dir/$name"
+    if (( EUID != 0 )) || [[ -n $uid ]]; then
+      hook_dir="$home/.config/omarchy/hooks/pre-refresh-pacman.d"
+      "${as_user[@]}" mkdir -p "$hook_dir"
+      # The user's shell reads the pipe it inherits (root's pipe cannot be
+      # reopened by path once runuser drops privileges), and mv replaces the
+      # hook file, never writing through a link there.
+      {
+        printf '%s\n' '#!/bin/bash' 'set -euo pipefail' \
+          "# Restore the [$name] repository before Omarchy's ARM source rewrite."
+        declare -f restore_repo_include
+        printf 'restore_repo_include %q\n' "$include"
+      } | "${as_user[@]}" bash -c 'set -euo pipefail; umask 022; t=$(mktemp "$1.XXXXXX"); trap '\''rm -f "$t"'\'' EXIT; cat >"$t" && chmod 755 "$t" && mv -fT "$t" "$1"' _ "$hook_dir/$name"
+    fi
   fi
   $sudo pacman -Sy
 }
@@ -133,10 +175,10 @@ add_signed_repo() {
 # entries go: pacman would otherwise keep syncing them, and a repository
 # listed first wins for a package in both.
 remove_old_repos() {
-  local sudo='' name conf include user home hook rest
+  local sudo='' name conf include user home hook rest uid=''
   (( EUID == 0 )) || sudo=sudo
   user="${SUDO_USER:-${USER:-$(id -un)}}"
-  home="$(getent passwd "$user" | cut -d: -f6)"
+  home="$(getent passwd -- "$user" | cut -d: -f6)" || home=''
   for name in "${OLD_REPOS[@]}"; do
     conf="/etc/pacman.d/$name.conf"
     include="Include = $conf"
@@ -154,7 +196,10 @@ remove_old_repos() {
     $sudo rm -f "$conf"
     if [[ -n $hook ]]; then
       # The hook is in the user's home: remove it as them under sudo.
-      if (( EUID == 0 )) && [[ $(id -u "$user") != 0 ]]; then
+      if (( EUID == 0 )); then
+        uid="$(id -u -- "$user" 2>/dev/null)" || uid=''
+      fi
+      if (( EUID == 0 )) && [[ -n $uid && $uid != 0 ]]; then
         runuser -u "$user" -- rm -f "$hook"
       else
         rm -f "$hook"
@@ -173,7 +218,7 @@ start_timer() {
   local timer=$1 what=$2 on=$3 user uid
   local start_cmd="systemctl --user daemon-reload && systemctl --user start $timer"
   user="${SUDO_USER:-${USER:-$(id -un)}}"
-  uid="$(id -u "$user" 2>/dev/null)" || return 0
+  uid="$(id -u -- "$user" 2>/dev/null)" || return 0
   if (( uid == 0 )) || [[ ! -S /run/user/$uid/bus ]]; then
     echo "$what starts at your next login (or now: $start_cmd)."
     return 0
@@ -190,12 +235,23 @@ start_timer() {
 # Everything runs from main, called on the last line, so a file cut short
 # runs nothing at all.
 main() {
-  local pkg sudo='' wanted=("$@") user home
+  local pkg sudo='' user home uid='' with_skill=0 pin_release=0
+  local -a wanted=()
   (( EUID == 0 )) || sudo=sudo
   if ! command -v pacman >/dev/null; then
     echo "pacman not found: this installer is for Omarchy and other Arch Linux systems." >&2
     exit 1
   fi
+
+  while (( $# )); do
+    case $1 in
+      --with-skill) with_skill=1; shift ;;
+      --pin-release) pin_release=1; shift ;;
+      --) shift; wanted+=("$@"); break ;;
+      -*) echo "Unknown option '$1'. Usage: install.sh [--with-skill] [--pin-release] [packages...]" >&2; exit 1 ;;
+      *) wanted+=("$1"); shift ;;
+    esac
+  done
 
   (( ${#wanted[@]} )) || wanted=("${DEFAULT_PACKAGES[@]}")
   for pkg in "${wanted[@]}"; do
@@ -256,6 +312,12 @@ main() {
     $sudo pacman -Syu --needed --noconfirm "${wanted[@]}"
   fi
 
+  # Initial installation used this release's pinned repository; now point future
+  # `omarchy update` runs at signed latest releases unless `--pin-release` was asked.
+  if (( ! pin_release )) && [[ -z ${ICLOUD_RELEASES:-} && $RELEASES == "$PINNED_RELEASES" ]]; then
+    write_signed_repo_conf "$REPO" "$UPDATES_RELEASES"
+  fi
+
   if [[ " ${wanted[*]} " == *" icloud-notes "* ]]; then
     start_timer icloud-notes-background.timer "Background sync" "every minute while Notes is closed"
   fi
@@ -266,17 +328,19 @@ main() {
     start_timer icloud-calendar-background.timer "Event notifications" "at each event's alerts"
   fi
 
-  # The agent skill for `icloud`, which it carries, for the desktop user and
-  # as them: coding agents then know the commands. A skill of that name
-  # icloud did not install is left alone.
+  # Coding-agent skill registration is opt-in (--with-skill), written for and
+  # as the desktop user. A skill of that name icloud did not install is left alone.
   local as_user=() skill=''
-  user="${SUDO_USER:-${USER:-$(id -un)}}"
-  home="$(getent passwd "$user" | cut -d: -f6)" || home=''
-  if (( EUID == 0 )) && [[ -n $home && $(id -u "$user") != 0 ]]; then
-    as_user=(runuser -u "$user" --)
-  fi
-  if [[ -n $home ]] && "${as_user[@]}" env HOME="$home" PATH="$PATH:/usr/bin" icloud skill install >/dev/null 2>&1; then
-    skill=1
+  if (( with_skill )); then
+    user="${SUDO_USER:-${USER:-$(id -un)}}"
+    home="$(getent passwd -- "$user" | cut -d: -f6)" || home=''
+    if (( EUID == 0 )) && [[ -n $home ]]; then
+      uid="$(id -u -- "$user" 2>/dev/null)" || uid=''
+      [[ -z $uid || $uid == 0 ]] || as_user=(runuser -u "$user" --)
+    fi
+    if [[ -n $home ]] && "${as_user[@]}" env HOME="$home" PATH="$PATH:/usr/bin" icloud skill install >/dev/null 2>&1; then
+      skill=1
+    fi
   fi
 
   echo
@@ -294,7 +358,9 @@ main() {
     esac
   done
   echo 'Every app, and iCloud Mail, Calendar and Contacts, from a terminal: icloud --help'
-  if [[ -n $skill ]]; then
+  if (( ! with_skill )); then
+    echo 'Optional coding-agent skill: icloud skill install'
+  elif [[ -n $skill ]]; then
     echo 'Coding agents have the icloud skill (take it out with: icloud skill remove)'
   else
     echo 'The agent skill was not installed. To see why: icloud skill install'

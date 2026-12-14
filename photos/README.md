@@ -8,8 +8,8 @@ Needs an Apple ID with Advanced Data Protection off and Access iCloud Data on th
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.20.0/install.sh &&
-  echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f" icloud-photos'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.21.2/install.sh &&
+  echo "9168e4cd1cb4fdfb54d6f7e3fcce8e8d4d7917deb31a1005d40da90c53e593e4  $f" | sha256sum -c && bash "$f" icloud-photos'
 ```
 
 See the root [README](../README.md#install) for installer details and uninstalling. From source: `bin/build icloud-photos && target/release/icloud photos open`.

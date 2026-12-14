@@ -121,8 +121,8 @@ Manual dry check (writes nothing): `cargo run -p icloud --bin icloud-session-sig
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.20.0/install.sh &&
-  echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f" icloud'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.21.2/install.sh &&
+  echo "9168e4cd1cb4fdfb54d6f7e3fcce8e8d4d7917deb31a1005d40da90c53e593e4  $f" | sha256sum -c && bash "$f" icloud'
 ```
 
 For local dev without packaging: `bin/dev-install` installs release binaries to `~/.local/bin` and a user D-Bus service into `~/.local/share/dbus-1/services/` (`bin/dev-uninstall` reverts; neither touches your session).

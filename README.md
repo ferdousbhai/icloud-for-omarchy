@@ -18,8 +18,8 @@ Native GTK4 desktop apps and one scriptable `icloud` CLI for Apple Notes, Photos
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.20.0/install.sh &&
-  echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f"'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.21.2/install.sh &&
+  echo "9168e4cd1cb4fdfb54d6f7e3fcce8e8d4d7917deb31a1005d40da90c53e593e4  $f" | sha256sum -c && bash "$f"'
 ```
 
 | Directory | Package | Role |
@@ -76,7 +76,7 @@ Each app uses one name (`icloud-notes`, `icloud-photos`, `icloud-findmy`, `iclou
 
 All commands share one contract: text on a TTY, JSON envelope (`{"ok":true,"data",...}`) when piped or with `--json`, `--quiet` for bare `data`, JSON errors on stderr, and exit 0 (ok) / 1 (failure). Full reference: [docs/CLI.md](docs/CLI.md).
 
-`install.sh` installs the agent skill ([docs/skills/icloud/SKILL.md](docs/skills/icloud/SKILL.md)) to `~/.agents/skills/icloud` (linked into `~/.claude/skills` for Claude Code), equivalent to `icloud skill install` (`icloud skill remove` removes it).
+Coding-agent skill registration is opt-in: pass `--with-skill` to `install.sh` or run `icloud skill install` to install ([docs/skills/icloud/SKILL.md](docs/skills/icloud/SKILL.md)) into `~/.agents/skills/icloud` (linked into `~/.claude/skills` for Claude Code; `icloud skill remove` removes it).
 
 ## Security
 
@@ -91,8 +91,8 @@ All commands share one contract: text on a TTY, JSON envelope (`{"ok":true,"data
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.20.0/install.sh &&
-  echo "60544d906478b2b1884f80a234bad2833bbac8a69d9172abe50b7a8addb1aa61  $f" | sha256sum -c && bash "$f"'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.21.2/install.sh &&
+  echo "9168e4cd1cb4fdfb54d6f7e3fcce8e8d4d7917deb31a1005d40da90c53e593e4  $f" | sha256sum -c && bash "$f"'
 ```
 
 Root downloads the release `install.sh` to a private temp file, verifies its SHA-256, and executes that file. By default it installs all eight apps plus `icloud` (iCloud Drive stays off until `icloud drive start`). To install a subset, pass package names after `bash "$f"`, e.g. `bash "$f" icloud-photos icloud-findmy'` or `bash "$f" icloud'`.
@@ -101,13 +101,13 @@ To install this suite, optionally add [Recall](https://github.com/ferdousbhai/re
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.20.0/install-everything.sh &&
-  echo "d7af5d658df1d644282e64d0a2e554273362f12019ef26c41e6de0933cc807fa  $f" | sha256sum -c && bash "$f"'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.21.2/install-everything.sh &&
+  echo "00a87b69166f8dd2f281b2284ea97ebdd17cfbf1a3bfb6e6dd5e8d80bd564ca9  $f" | sha256sum -c && bash "$f"'
 ```
 
 `install-everything.sh` downloads each product's pinned release `install.sh` and verifies its SHA-256 before running it. Pass `icloud` or `recall` to install one product; non-interactive runs skip Recall and print `icloud auth sign-in`. Project page: <https://ferdousbhai.com/icloud>.
 
-`install.sh` pins and trusts the signing key, configures `[icloud-for-omarchy]` (or `[icloud-for-omarchy-aarch64]` on ARM) in `/etc/pacman.d/`, adds an Omarchy `pre-refresh-pacman` hook so `omarchy refresh pacman` preserves the repo, installs packages (`omarchy-pkg-add` on Omarchy, `pacman -Syu` on plain Arch), migrates older `[icloud-notes]`/`icloud-session` setups, and installs the agent skill as your user. Re-running it is safe and upgrades installed apps; ongoing updates arrive with `omarchy update`. Per-app installers (`install-<app>.sh`) are also attached to every GitHub release.
+`install.sh` pins and trusts the signing key from this release, configures `[icloud-for-omarchy]` (or `[icloud-for-omarchy-aarch64]` on ARM) in `/etc/pacman.d/`, adds an Omarchy `pre-refresh-pacman` hook so `omarchy refresh pacman` preserves the repo, installs packages from this release (`omarchy-pkg-add` on Omarchy, `pacman -Syu` on plain Arch), migrates older `[icloud-notes]`/`icloud-session` setups, and then points the repo at signed latest releases for ongoing `omarchy update` (pass `--pin-release` to stay on this release, or `--with-skill` to register the coding-agent skill). Re-running it is safe and upgrades installed apps. Per-app installers (`install-<app>.sh`) are also attached to every GitHub release.
 
 Photos saves originals to `~/Pictures/<year>/<month>/` (first run migrates legacy `~/Pictures/icloud-photos/`; see [photos/README.md](photos/README.md#your-files)).
 
