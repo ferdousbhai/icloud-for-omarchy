@@ -107,7 +107,12 @@ impl Transport for Server {
                                     if v.as_object().is_some_and(|o| o.is_empty()) {
                                         dest.remove(k);
                                     } else {
-                                        dest.insert(k.clone(), v.clone());
+                                        // Answered with its type, which an update leaves out.
+                                        let mut field = v.clone();
+                                        if let Some(kind) = dest.get(k).and_then(|f| f.get("type")) {
+                                            field["type"] = kind.clone();
+                                        }
+                                        dest.insert(k.clone(), field);
                                     }
                                 }
                             }
@@ -449,4 +454,64 @@ fn trashing_a_note_updates_parent_and_allows_deleting_the_folder() {
         updates[0]["record"]["parent"],
         json!({ "recordName": "TrashFolder-CloudKit" })
     );
+}
+
+/// Builds before 0.20 moved and trashed notes without their `parent`, which
+/// still names the folder they left: the push corrects it, and only it, so
+/// iCloud lets the folder go.
+#[test]
+fn notes_that_left_the_folder_with_a_stale_parent_do_not_keep_it() {
+    for edited in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        let mut trashed = skipped_note("TRASHED-1", "Note");
+        trashed["fields"]["Folder"]["value"]["recordName"] = json!("TrashFolder-CloudKit");
+        trashed["fields"]["TextDataEncrypted"] = json!({ "value": "bm90IGEgbm90ZQ==", "type": "ENCRYPTED_BYTES" });
+        trashed["parent"] = json!({ "recordName": FOLDER });
+        let (mut c, _) = clone_with(&[trashed]);
+        let records = c.interactions[0].response.body.as_mut().unwrap()["zones"][0]["records"]
+            .as_array_mut()
+            .unwrap();
+        let note = records
+            .iter_mut()
+            .find(|r| r["recordType"] == "Note" && r["recordName"] != "TRASHED-1")
+            .unwrap();
+        note["parent"] = json!({ "recordName": FOLDER });
+        let note = note["recordName"].as_str().unwrap().to_owned();
+        let records = records.clone();
+        run_clone_with(
+            &replay(c, vault.with_extension("clone.json")),
+            &vault,
+            &mut NoProgress,
+            &CloneOptions::default(),
+        )
+        .unwrap();
+        let token = read_clone_state(&vault).unwrap().unwrap().sync_token.unwrap();
+        std::fs::remove_dir(vault.join("Private")).unwrap();
+        if edited {
+            // Its edit goes up first, in the same push, and changes its tag.
+            let file = vault.join("Test Note.md");
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, format!("{}\nOne more line\n", text.trim_end())).unwrap();
+        }
+
+        let updates = push_and_assert_folder_deleted(&vault, token, records);
+        let reparented: Vec<_> = updates
+            .iter()
+            .filter(|op| op["record"]["fields"] == json!({}))
+            .map(|op| (&op["record"]["recordName"], &op["record"]["parent"]["recordName"]))
+            .collect();
+        assert_eq!(updates.len(), 2 + usize::from(edited), "{updates:?}");
+        assert_eq!(reparented.len(), 2, "{updates:?}");
+        assert!(reparented.contains(&(&json!(note), &json!("DefaultFolder-CloudKit"))));
+        assert!(reparented.contains(&(&json!("TRASHED-1"), &json!("TrashFolder-CloudKit"))));
+        // Tracked at the version this push made, not one to pull again.
+        let sent = updates
+            .iter()
+            .rfind(|op| op["record"]["recordName"] == json!(note))
+            .unwrap();
+        let sent = sent["record"]["recordChangeTag"].as_str().unwrap();
+        let state = read_clone_state(&vault).unwrap().unwrap();
+        assert_eq!(state.notes[&note].record_change_tag, format!("{sent}-u"));
+    }
 }

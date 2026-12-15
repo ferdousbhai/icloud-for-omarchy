@@ -94,7 +94,7 @@ start_stand_in() {
   case $1 in
   notes)
     # Six notes: two in Notes, the default folder (the top of the vault), the rest in three folders; three of them
-    # tracked by the engine; the stub engine finds no sync due.
+    # tracked by the engine; the stub engine finds no sync due, and one asked for takes two seconds.
     put .icloud-notes/state.json 9 '{"layoutVersion":4,"titleMode":"in-body",'\
 '"folders":{"DefaultFolder-CloudKit":{"name":"Notes","dirName":""}},"notes":{'\
 '"a":{"file":"Groceries.md","recordChangeTag":"t","modificationDate":0},'\
@@ -106,7 +106,8 @@ start_stand_in() {
     put Recipes/Desserts/Brownies.md 12 $'# Brownies\ndark chocolate, a pinch of salt\n'
     put "Work/Quarterly plan.md" 1 $'# Quarterly plan\nship the one-pane sidebar\n'
     stand_in=("ICLOUD_NOTES_VAULT=$root/vault" "ICLOUD_NOTES_SYNC_BIN=$repo/notes/tests/stubs/icloud-notes-sync"
-      "ICLOUD_NOTES_SYNC_REAL=$target/debug/icloud-notes-sync" ICLOUD_NOTES_SYNC_STUB_STEP=idle)
+      "ICLOUD_NOTES_SYNC_REAL=$target/debug/icloud-notes-sync" ICLOUD_NOTES_SYNC_STUB_STEP=idle
+      ICLOUD_NOTES_SYNC_STUB_SLEEP=2)
     ;;
   photos) fake fake_cloudkit --port 0 -- 'Fake CloudKit with [0-9]* assets at ' ;;
   findmy) fake fake_findme 127.0.0.1:0 -- 'Fake Find My on ' ;;

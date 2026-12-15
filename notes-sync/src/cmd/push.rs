@@ -64,7 +64,7 @@ use crate::vault::folders::{PlannedFolder, plan_folder_creates, relocate_note_at
 use crate::vault::history::{
     VersionSnapshotInput, history_record_names, record_version, recording_suppressed, without_recording,
 };
-use crate::vault::layout::{PreviousLayout, StateDirInfo, note_dir_of, state_dir_index};
+use crate::vault::layout::{PreviousLayout, StateDirInfo, note_dir_of, reference_record_name, state_dir_index};
 use crate::vault::local::{
     LocalFileState, LocalNote, apply_note_file_times, local_file_state, modification_date_of, mtime_ms,
     read_local_note, read_text, split_options, write_note_file,
@@ -228,6 +228,9 @@ pub enum Action {
         record_name: String,
         dir: String,
         record: Option<Box<CloudKitRecord>>,
+        /// Notes in other folders whose CloudKit `parent` is still this one
+        /// ([`reparent_notes`]).
+        left_behind: Vec<String>,
     },
     Move {
         record_name: String,
@@ -643,8 +646,7 @@ pub(super) fn untracked_in_folders(
         } else {
             "Folder"
         };
-        let Some(folder) = crate::vault::layout::reference_record_name(record.fields.get(field).map(|f| &f.value))
-        else {
+        let Some(folder) = reference_record_name(record.fields.get(field).map(|f| &f.value)) else {
             continue;
         };
         let syncable = match record.record_type.as_str() {
@@ -883,9 +885,7 @@ fn settle_pending_creates<T: Transport>(
                 file,
                 record_change_tag: record.record_change_tag.clone().unwrap_or_default(),
                 modification_date: modification_date_of(record),
-                folder_record_name: crate::vault::layout::reference_record_name(
-                    record.fields.get("Folder").map(|f| &f.value),
-                ),
+                folder_record_name: reference_record_name(record.fields.get("Folder").map(|f| &f.value)),
                 shared_zone_owner: create.shared_zone_owner,
                 ..Default::default()
             },
@@ -2333,6 +2333,7 @@ fn plan_push(
     // when deleting.)
     let mut kept_folders: HashSet<String> = HashSet::new();
     let mut unsyncable_in: HashMap<String, usize> = HashMap::new();
+    let mut left_behind: HashMap<String, Vec<String>> = HashMap::new();
     if !folder_deletes.is_empty() {
         match state.sync_token.as_deref() {
             Some(_) => {
@@ -2341,6 +2342,14 @@ fn plan_push(
                 // being trashed or moved by this push.
                 (kept_folders, unsyncable_in) =
                     untracked_in_folders(&zone.records, &state.notes, state.folders.as_ref(), title_mode);
+                for record in zone.records.iter().filter(|r| !r.is_deleted()) {
+                    if let Some((parent, _)) = stale_parent(record) {
+                        left_behind
+                            .entry(parent.to_owned())
+                            .or_default()
+                            .push(record.record_name.clone());
+                    }
+                }
             }
             None => kept_folders.extend(folder_deletes.iter().map(|(_, rn)| rn.clone())),
         }
@@ -2386,6 +2395,7 @@ fn plan_push(
                     .get(record_name)
                     .filter(|r| !r.is_deleted())
                     .map(|r| Box::new(r.clone())),
+                left_behind: left_behind.remove(record_name).unwrap_or_default(),
             },
         ));
     }
@@ -2414,7 +2424,7 @@ fn moved_there_unchanged(
     folder_record_name: &str,
     title_mode: TitleMode,
 ) -> Result<bool, Error> {
-    let folder = crate::vault::layout::reference_record_name(record.fields.get("Folder").map(|f| &f.value));
+    let folder = reference_record_name(record.fields.get("Folder").map(|f| &f.value));
     if folder.as_deref() != Some(folder_record_name) {
         return Ok(false);
     }
@@ -3655,6 +3665,60 @@ fn trash_update(record_name: &str, record: &CloudKitRecord) -> RecordUpdate {
     }
 }
 
+/// A note's CloudKit `parent` and the folder the note is in, when they
+/// differ. Moving or trashing a note here left `parent` behind before 0.20.
+fn stale_parent(record: &CloudKitRecord) -> Option<(&str, String)> {
+    let parent = record.parent_record_name.as_deref()?;
+    let folder = reference_record_name(record.fields.get("Folder").map(|f| &f.value))?;
+    (parent != folder).then_some((parent, folder))
+}
+
+/// Points the notes `names` whose CloudKit `parent` is still the folder
+/// `left` at the folder they are in: iCloud refuses to delete a folder that
+/// is any record's `parent` (VALIDATING_REFERENCE_ERROR). Looked up again,
+/// as this push may have written them since the plan. Returns the first
+/// refusal.
+fn reparent_notes<T: Transport>(
+    db: &Database<T>,
+    state: &mut CloneState,
+    left: &str,
+    names: &[String],
+) -> Result<Option<String>, Error> {
+    let private = note_zone(None);
+    let updates: Vec<RecordUpdate> = db
+        .lookup_records(&private, names)?
+        .iter()
+        .filter(|record| !record.is_deleted())
+        .filter_map(|record| {
+            let (_, folder) = stale_parent(record).filter(|(parent, _)| *parent == left)?;
+            Some(RecordUpdate {
+                record_name: record.record_name.clone(),
+                record_type: record.record_type.clone(),
+                record_change_tag: record.record_change_tag.clone().unwrap_or_default(),
+                fields: UpdateFields::new(),
+                parent_record_name: Some(folder),
+            })
+        })
+        .collect();
+    let mut refused = None;
+    for (update, result) in updates.iter().zip(db.update_records_independently(&private, &updates)?) {
+        match &result {
+            // Only `parent` changed: a note tracked at the version before
+            // this is tracked at this one.
+            RecordUpdateResult::Ok(record) => {
+                if let Some(entry) = state.notes.get_mut(&update.record_name)
+                    && entry.record_change_tag == update.record_change_tag
+                    && let Some(tag) = &record.record_change_tag
+                {
+                    entry.record_change_tag = tag.clone();
+                }
+            }
+            rejected => refused = refused.or_else(|| rejection(rejected)),
+        }
+    }
+    Ok(refused)
+}
+
 /// Runs one entry's action - icloud-md's `execute()`.
 fn execute<T: Transport>(
     action: &Action,
@@ -3757,6 +3821,7 @@ fn execute<T: Transport>(
             record_name,
             dir,
             record,
+            left_behind,
         } => {
             let still_holds = state
                 .notes
@@ -3772,6 +3837,14 @@ fn execute<T: Transport>(
             if still_holds > 0 {
                 return Ok(ExecuteOutcome::failed(format!(
                     "{dir}/: kept - {still_holds} note(s) or folder(s) in it couldn't be removed"
+                )));
+            }
+            if record.is_some()
+                && !left_behind.is_empty()
+                && let Some(failure) = reparent_notes(db, state, record_name, left_behind)?
+            {
+                return Ok(ExecuteOutcome::failed(format!(
+                    "{dir}/: server rejected moving a note out of it: {failure}"
                 )));
             }
             if let Some(record) = record

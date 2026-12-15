@@ -185,9 +185,12 @@ pub fn update(ui: &Ui) {
     let formatting = unlocked && ui.editor.view.is_editable() && !ui.conflicts.picker.is_visible();
     let has_targets = !move_targets(b.folders(), b.current_folder()).is_empty();
     let cloned = b.vault().cloned();
+    // A sync never touches a file it finds new here, so adding does not wait
+    // for one; only for the clone, which fills the vault.
+    let adding = cloned || !syncing;
     for (name, on) in [
-        ("new-note", !syncing),
-        ("new-folder", !syncing),
+        ("new-note", adding),
+        ("new-folder", adding),
         ("delete-note", note && !syncing),
         ("rename-note", unlocked && !syncing),
         ("move-note", unlocked && !syncing && has_targets),
@@ -284,13 +287,11 @@ fn shown(ui: &Ui, result: Result<(), Refusal>) {
 }
 
 fn new_note(ui: &Rc<Ui>) {
-    if ui.backend.borrow().sync_running() {
+    // Before the question: edits that cannot be saved yet keep their note open.
+    if !ui.flush_edits() {
         return;
     }
     prompt(ui, &tr("New note"), &tr("Note title"), "", "", |ui, title| {
-        if !ui.flush_edits() {
-            return;
-        }
         ui.backend.borrow_mut().new_note(title);
         ui.load_editor();
         ui.show_vault();

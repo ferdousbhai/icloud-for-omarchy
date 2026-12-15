@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -1239,7 +1239,12 @@ impl Backend {
         } else {
             format!("# {}\n", &file[..file.len() - 3])
         };
-        if !path.exists() && !write_text(&path, &body) {
+        // Never over a file already there, which a running sync may have
+        // written a moment ago: that one is opened.
+        let made = fs::File::options().write(true).create_new(true).open(&path);
+        if let Err(e) = made.and_then(|mut file| file.write_all(body.as_bytes()))
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
             return;
         }
         self.rebuild_notes();

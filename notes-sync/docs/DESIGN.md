@@ -58,6 +58,7 @@ Notes stops in-flight syncs on window close, so mid-run kills are normal. Core c
 - Deleting a tracked file pushes to Recently Deleted even if the remote change tag moved (remote edit survives in Recently Deleted). Pull leaves a missing tracked file absent (updating base/tag and logging a note) unless an untracked file carries its `apple-note-id` (local move/rename: pull merges remote edits into the moved file and migrates attachments).
 - Remote folder renames rename the whole local directory (`pull::rename_folder_dirs`, `retarget_tracked_paths`) under `pendingDirs`. Pull never overwrites untracked files (`renameat2` `RENAME_NOREPLACE`, `vault::local::rename_no_replace`); colliding notes/attachments get ` 2` suffixes and attachment links update before moving files.
 - Locally deleted/renamed folders are not recreated by pull (`pull::folder_dirs_deleted_here`) unless a brand-new remote note lands in them or the folder still holds unsyncable (locked/undecodable) remote notes.
+- iCloud refuses to delete a folder that is any record's CloudKit `parent`. Moves and trashes send `parent` with `Folder`; notes moved before 0.20 kept the old one, so `push::reparent_notes` corrects those just before the folder's delete. A delete that keeps failing is costly: push and pull each list the whole private zone while a folder directory is missing here.
 - Tests: `tests/integration/cmd_local_delete.rs`, `vault_folders.rs`, `cmd_push_folder_delete.rs`, `tests/crash_points.rs`.
 
 ### What a push never takes on trust
