@@ -210,21 +210,36 @@ pub fn start_sign_in(notify: &dyn Fn(SignInState)) -> Result<()> {
     Ok(())
 }
 
+/// An update from [`watch_sign_in`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SignInEvent {
+    /// Authoritative sign-in state reported by `icloud-sessiond`.
+    State(SignInState),
+    /// Authoritative session status became unavailable (failed daemon refresh
+    /// or closed bus); callers must stop treating any prior account as confirmed.
+    Unavailable,
+}
+
 /// Reports the sign-in state on a long-lived background thread: once on
-/// connecting to icloud-sessiond (and on every reconnect), then after every
-/// change. In mock mode reports the fake server's initial sign-in state once.
-pub fn watch_sign_in(notify: Box<dyn Fn(SignInState) + Send>) {
+/// connecting to icloud-sessiond (and on every reconnect), after every change,
+/// and with [`SignInEvent::Unavailable`] whenever authoritative status is lost.
+/// In mock mode reports the fake server's initial sign-in state once.
+pub fn watch_sign_in(notify: Box<dyn Fn(SignInEvent) + Send>) {
     std::thread::Builder::new()
         .name("sign-in watch".into())
         .spawn(move || {
             if is_mock() {
-                if let Ok(s) = sign_in_state() {
-                    notify(s);
+                match sign_in_state() {
+                    Ok(s) => notify(SignInEvent::State(s)),
+                    Err(_) => notify(SignInEvent::Unavailable),
                 }
                 return;
             }
-            icloud_session::watch_forever(|s| {
-                notify(state(s));
+            icloud_session::watch_forever_events(|event| {
+                match event {
+                    icloud_session::WatchEvent::Status(s) => notify(SignInEvent::State(state(s))),
+                    icloud_session::WatchEvent::Unavailable => notify(SignInEvent::Unavailable),
+                }
                 true
             })
         })

@@ -8,8 +8,8 @@ Needs an Apple ID with Advanced Data Protection off, Access iCloud Data on the W
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.21.4/install.sh &&
-  echo "5ab186316985280032b0599fdac501f627137604329315499a97bc5ff40aff93  $f" | sha256sum -c && bash "$f" icloud-findmy'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.21.6/install.sh &&
+  echo "24dfe23fde7c359ecd7ae67205c9791620ea10283ee10d48af695de06bafd422  $f" | sha256sum -c && bash "$f" icloud-findmy'
 ```
 
 See the root [README](../README.md#install) for installer details and uninstalling.

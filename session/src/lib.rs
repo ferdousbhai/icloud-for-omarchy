@@ -506,6 +506,17 @@ pub fn watch() -> Result<Watch> {
 const WATCH_RETRY_MIN: Duration = Duration::from_secs(2);
 const WATCH_RETRY_MAX: Duration = Duration::from_secs(60);
 
+/// An event from [`Watch::next_event`] or [`watch_forever_events`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchEvent {
+    /// Authoritative sign-in status read from `icloud-sessiond`.
+    Status(Status),
+    /// Authoritative status was lost (daemon refresh failed or the bus
+    /// connection closed); callers must not treat a previously confirmed
+    /// account as active until a fresh [`WatchEvent::Status`] arrives.
+    Unavailable,
+}
+
 /// Calls `f` with the status on every (re)connect to the daemon, then after
 /// every change, until `f` returns false. A [`watch`] outlives
 /// icloud-sessiond exiting when idle or being restarted, and ends only when
@@ -514,33 +525,97 @@ const WATCH_RETRY_MAX: Duration = Duration::from_secs(60);
 /// bus or the daemon cannot be reached. An outage is reported once on
 /// stderr. Blocks: run it on its own thread. In mock mode it returns at once.
 pub fn watch_forever(mut f: impl FnMut(Status) -> bool) {
+    watch_forever_events(|event| match event {
+        WatchEvent::Status(status) => f(status),
+        WatchEvent::Unavailable => true,
+    });
+}
+
+/// Like [`watch_forever`], but also reports [`WatchEvent::Unavailable`]
+/// whenever authoritative status is lost (a failed daemon refresh, a closed
+/// bus, or an unreachable daemon) and delivers a fresh [`WatchEvent::Status`]
+/// once authoritative status is re-established. Blocks: run it on its own
+/// thread. In mock mode it returns at once.
+pub fn watch_forever_events(mut f: impl FnMut(WatchEvent) -> bool) {
     if mock_url().is_some() {
         return;
     }
-    let (mut retry, mut reported) = (WATCH_RETRY_MIN, false);
+    watch_loop_with(
+        || {
+            let mut w = watch()?;
+            let first = w.current().cloned();
+            let updates = std::iter::from_fn(move || w.next_event());
+            Ok((first, updates))
+        },
+        std::thread::sleep,
+        &mut f,
+    );
+}
+
+fn watch_loop_with<W>(
+    mut connect: impl FnMut() -> Result<(Option<Status>, W)>,
+    mut sleep: impl FnMut(Duration),
+    f: &mut impl FnMut(WatchEvent) -> bool,
+) where
+    W: Iterator<Item = WatchEvent>,
+{
+    let (mut retry, mut reported, mut unavailable_sent) = (WATCH_RETRY_MIN, false, false);
     loop {
         let started = Instant::now();
-        match watch() {
-            Ok(mut watch) => {
+        match connect() {
+            Ok((first, updates)) => {
                 reported = false;
-                let first = watch.current().cloned();
-                for status in first.into_iter().chain(&mut watch) {
-                    if !f(status) {
+                if let Some(status) = first {
+                    unavailable_sent = false;
+                    if !f(WatchEvent::Status(status)) {
+                        return;
+                    }
+                }
+                for event in updates {
+                    match event {
+                        WatchEvent::Status(status) => {
+                            unavailable_sent = false;
+                            if !f(WatchEvent::Status(status)) {
+                                return;
+                            }
+                        }
+                        WatchEvent::Unavailable => {
+                            if !unavailable_sent {
+                                unavailable_sent = true;
+                                if !f(WatchEvent::Unavailable) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+                // The watch stream ended (e.g. bus connection closed): stop
+                // treating the prior status as authoritative until reconnect.
+                if !unavailable_sent {
+                    unavailable_sent = true;
+                    if !f(WatchEvent::Unavailable) {
                         return;
                     }
                 }
             }
-            Err(e) if !reported => {
-                reported = true;
-                eprintln!("icloud-session: sign-in status unavailable: {e}");
+            Err(e) => {
+                if !reported {
+                    reported = true;
+                    eprintln!("icloud-session: sign-in status unavailable: {e}");
+                }
+                if !unavailable_sent {
+                    unavailable_sent = true;
+                    if !f(WatchEvent::Unavailable) {
+                        return;
+                    }
+                }
             }
-            Err(_) => {}
         }
         // A watch that lasted a while ended normally: reconnect promptly.
         if started.elapsed() > WATCH_RETRY_MAX {
             retry = WATCH_RETRY_MIN;
         }
-        std::thread::sleep(retry);
+        sleep(retry);
         retry = (retry * 2).min(WATCH_RETRY_MAX);
     }
 }
@@ -566,8 +641,7 @@ pub fn watch_on(conn: &Connection) -> Result<Watch> {
             conn: conn.clone(),
             changes: Some(changes),
             owners: Some(owners),
-            last: status_from(&props),
-            props,
+            state: WatchState::new(props),
         }),
     })
 }
@@ -582,19 +656,87 @@ enum Event {
     /// The daemon left the bus.
     OwnerGone,
     /// A daemon took the name. It announces every property right after,
-    /// so nothing is read here: a read now would see the state as of now,
-    /// and the older changes still queued behind this event would then be
-    /// replayed on top of it (a closed window reported open again).
+    /// so nothing is read here while status is already authoritative: a read
+    /// now would see the state as of now, and older changes still queued
+    /// behind this event would then be replayed on top of it (a closed window
+    /// reported open again). When authoritative status was previously lost,
+    /// we re-read immediately so callers recover even if the daemon starts
+    /// with unchanged properties.
     OwnerAppeared,
+}
+
+enum WatchInput {
+    OwnerGone,
+    OwnerAppeared,
+    Changed {
+        changed: Vec<(String, OwnedVariant)>,
+        invalidated: bool,
+    },
+}
+
+struct WatchState {
+    /// The daemon's properties as last heard, and the authoritative status
+    /// they make (`None` when a daemon refresh failed and status is unknown).
+    props: HashMap<String, OwnedVariant>,
+    last: Option<Status>,
+}
+
+impl WatchState {
+    fn new(props: HashMap<String, OwnedVariant>) -> Self {
+        let last = Some(status_from(&props));
+        Self { props, last }
+    }
+
+    fn invalidate(&mut self) -> Option<WatchEvent> {
+        self.props.clear();
+        self.last.take().map(|_| WatchEvent::Unavailable)
+    }
+
+    fn apply(
+        &mut self,
+        input: WatchInput,
+        refresh: impl FnOnce() -> Result<HashMap<String, OwnedVariant>>,
+    ) -> Option<WatchEvent> {
+        match input {
+            WatchInput::OwnerAppeared => {
+                if self.last.is_some() {
+                    return None;
+                }
+                let fresh = refresh().ok()?;
+                self.props = fresh;
+            }
+            WatchInput::OwnerGone => match refresh() {
+                Ok(fresh) => self.props = fresh,
+                Err(_) => return self.invalidate(),
+            },
+            WatchInput::Changed { changed, invalidated } => {
+                if self.last.is_none() || invalidated {
+                    match refresh() {
+                        Ok(fresh) => self.props = fresh,
+                        Err(_) => return self.invalidate(),
+                    }
+                } else {
+                    for (name, value) in changed {
+                        self.props.insert(name, value);
+                    }
+                }
+            }
+        }
+        let next = status_from(&self.props);
+        if self.last.as_ref() != Some(&next) {
+            self.last = Some(next.clone());
+            Some(WatchEvent::Status(next))
+        } else {
+            None
+        }
+    }
 }
 
 struct WatchInner {
     conn: Connection,
     changes: Option<zbus::fdo::PropertiesChangedStream>,
     owners: Option<zbus::fdo::NameOwnerChangedStream>,
-    /// The daemon's properties as last heard, and the status they make.
-    props: HashMap<String, OwnedVariant>,
-    last: Status,
+    state: WatchState,
 }
 
 impl WatchInner {
@@ -631,9 +773,40 @@ impl WatchInner {
 }
 
 impl Watch {
-    /// The status as of the last yielded change (or the start of the watch).
+    /// The authoritative status as of the last yielded change (or the start of
+    /// the watch), or `None` while status is unavailable.
     pub fn current(&self) -> Option<&Status> {
-        self.inner.as_ref().map(|w| &w.last)
+        self.inner.as_ref().and_then(|w| w.state.last.as_ref())
+    }
+
+    /// Waits for the next authoritative status change or unavailability event,
+    /// returning `None` when the bus connection closes (or in mock mode).
+    pub fn next_event(&mut self) -> Option<WatchEvent> {
+        let w = self.inner.as_mut()?;
+        loop {
+            let input = match zbus::block_on(w.next_event())? {
+                Event::OwnerAppeared => WatchInput::OwnerAppeared,
+                Event::OwnerGone => WatchInput::OwnerGone,
+                Event::Changed(signal) => {
+                    let Ok(args) = signal.args() else { continue };
+                    if args.interface_name().as_str() != INTERFACE {
+                        continue;
+                    }
+                    let changed = args
+                        .changed_properties()
+                        .iter()
+                        .filter_map(|(name, value)| OwnedVariant::try_from(value).ok().map(|v| (name.to_string(), v)))
+                        .collect();
+                    WatchInput::Changed {
+                        changed,
+                        invalidated: !args.invalidated_properties().is_empty(),
+                    }
+                }
+            };
+            if let Some(ev) = w.state.apply(input, || read_props(&w.conn)) {
+                return Some(ev);
+            }
+        }
     }
 }
 
@@ -641,37 +814,9 @@ impl Iterator for Watch {
     type Item = Status;
 
     fn next(&mut self) -> Option<Status> {
-        let w = self.inner.as_mut()?;
-        loop {
-            match zbus::block_on(w.next_event())? {
-                Event::OwnerAppeared => continue,
-                Event::OwnerGone => match read_props(&w.conn) {
-                    Ok(fresh) => w.props = fresh,
-                    // No daemon to ask: its window went with it.
-                    Err(_) => drop(w.props.remove("SigningIn")),
-                },
-                Event::Changed(signal) => {
-                    let Ok(args) = signal.args() else { continue };
-                    if args.interface_name().as_str() != INTERFACE {
-                        continue;
-                    }
-                    for (name, value) in args.changed_properties() {
-                        if let Ok(value) = OwnedVariant::try_from(value) {
-                            w.props.insert(name.to_string(), value);
-                        }
-                    }
-                    if !args.invalidated_properties().is_empty()
-                        && let Ok(fresh) = read_props(&w.conn)
-                    {
-                        w.props = fresh;
-                    }
-                }
-            }
-            let next = status_from(&w.props);
-            if next != w.last {
-                w.last = next.clone();
-                return Some(next);
-            }
+        match self.next_event()? {
+            WatchEvent::Status(status) => Some(status),
+            WatchEvent::Unavailable => None,
         }
     }
 }
@@ -1815,5 +1960,115 @@ mod tests {
     fn redacted_url_omits_query_and_userinfo() {
         let u = url::Url::parse("https://user:secret@cvws.icloud-content.com:443/B/asset?o=signed-token").unwrap();
         assert_eq!(super::redacted_url(&u), "https://cvws.icloud-content.com/B/asset");
+    }
+
+    fn signed_in_props(dsid: &str) -> std::collections::HashMap<String, zbus::OwnedVariant> {
+        let mut props = std::collections::HashMap::new();
+        props.insert("SignedIn".into(), zbus::OwnedVariant::from(true));
+        props.insert("Dsid".into(), zbus::Variant::from(dsid).try_to_owned().unwrap());
+        props
+    }
+
+    #[test]
+    fn watch_state_invalidates_on_failed_daemon_refresh_and_reconfirms_same_account() {
+        use super::{WatchEvent, WatchInput, WatchState};
+
+        let mut state = WatchState::new(signed_in_props("111"));
+        assert_eq!(state.last.as_ref().and_then(|s| s.dsid.as_deref()), Some("111"));
+
+        // Daemon leaves bus and refresh fails: prior account must be invalidated.
+        let ev = state.apply(WatchInput::OwnerGone, || Err(Error::Service("daemon gone".into())));
+        assert_eq!(ev, Some(WatchEvent::Unavailable));
+        assert!(state.last.is_none());
+        assert!(state.props.is_empty());
+
+        // Repeated failure while already unavailable does not emit duplicates.
+        let ev = state.apply(WatchInput::OwnerGone, || Err(Error::Service("still gone".into())));
+        assert_eq!(ev, None);
+
+        // Partial property change while unavailable must refresh full props, not
+        // fabricate a partial status; failing refresh stays unavailable.
+        let ev = state.apply(
+            WatchInput::Changed {
+                changed: vec![("SigningIn".into(), zbus::OwnedVariant::from(false))],
+                invalidated: false,
+            },
+            || Err(Error::Service("unreachable".into())),
+        );
+        assert_eq!(ev, None);
+        assert!(state.last.is_none());
+
+        // Daemon returns with the SAME account: fresh authoritative status is emitted.
+        let ev = state.apply(WatchInput::OwnerAppeared, || Ok(signed_in_props("111")));
+        assert!(matches!(
+            ev,
+            Some(WatchEvent::Status(ref s)) if s.signed_in && s.dsid.as_deref() == Some("111")
+        ));
+
+        // Invalidated properties whose refresh fails also invalidate status.
+        let ev = state.apply(
+            WatchInput::Changed {
+                changed: vec![],
+                invalidated: true,
+            },
+            || Err(Error::Service("refresh failed".into())),
+        );
+        assert_eq!(ev, Some(WatchEvent::Unavailable));
+        assert!(state.last.is_none());
+
+        // Subsequent signal with working refresh restores authoritative status.
+        let ev = state.apply(
+            WatchInput::Changed {
+                changed: vec![],
+                invalidated: false,
+            },
+            || Ok(signed_in_props("222")),
+        );
+        assert!(matches!(
+            ev,
+            Some(WatchEvent::Status(ref s)) if s.signed_in && s.dsid.as_deref() == Some("222")
+        ));
+    }
+
+    #[test]
+    fn watch_loop_notifies_unavailable_on_closed_bus_and_connect_error_then_reconfirms() {
+        use super::{WatchEvent, status_from, watch_loop_with};
+
+        let account_a = status_from(&signed_in_props("111"));
+        let mut attempts = 0usize;
+        let mut sleeps = 0usize;
+        let mut seen = Vec::new();
+        let a_first = account_a.clone();
+        let a_reconnected = account_a.clone();
+
+        watch_loop_with(
+            move || {
+                attempts += 1;
+                match attempts {
+                    // Initial connection delivers Status(111), then bus closes (empty iterator).
+                    1 => Ok((Some(a_first.clone()), Vec::<WatchEvent>::new().into_iter())),
+                    // Reconnect attempt fails while daemon/bus is unavailable.
+                    2 => Err(Error::Service("bus closed".into())),
+                    // Reconnect succeeds with the SAME account; Photos needs fresh confirmation.
+                    _ => Ok((Some(a_reconnected.clone()), Vec::<WatchEvent>::new().into_iter())),
+                }
+            },
+            |_| sleeps += 1,
+            &mut |ev| {
+                seen.push(ev);
+                // Stop after receiving the fresh confirmation on reconnect.
+                seen.len() < 3
+            },
+        );
+
+        assert_eq!(
+            seen,
+            vec![
+                WatchEvent::Status(account_a.clone()),
+                WatchEvent::Unavailable,
+                WatchEvent::Status(account_a),
+            ]
+        );
+        assert_eq!(sleeps, 2);
     }
 }

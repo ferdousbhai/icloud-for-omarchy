@@ -29,7 +29,7 @@ Blocking API (`ureq` + `rustls`/`aws-lc-rs`, `zbus::block_on`, no tokio; cheap t
 - `s.webservices()` -> map of Apple's service keys (`ckdatabasews`, `findme`, ...) to URLs from `/validate`.
 - `s.get`, `post_json`, `post_file` (streams with `Content-Length`), `download` (atomic + fsync for originals), `download_cache` (atomic, no fsync), `get_bytes`. Attaches cookies, `Origin`/`Referer: https://www.icloud.com`, and client query params.
 - **Automatic retry:** 401/421 on an Apple service host triggers `ReportSignInRequired()` and retries once if still signed in. `findme` host requests use `FindMySession()`, merge cookies via `MergeFindMyCookiesFor`, and retry HTTP 450 once if `ReportFindMyAuthRequired()` re-authorized.
-- Top-level helpers: `sign_in()`, `authorize_find_my()`, `sign_out()`, `status()`, `watch()`, `watch_forever(f)` (exponential backoff 2 s..60 s), `sign_in_required_message()`, plus `*_on(&conn)` variants and `Session::mock(url)`.
+- Top-level helpers: `sign_in()`, `authorize_find_my()`, `sign_out()`, `status()`, `watch()`, `watch_forever(f)` / `watch_forever_events(f)` (exponential backoff 2 s..60 s, reporting `WatchEvent::Unavailable` when authoritative status is lost), `sign_in_required_message()`, plus `*_on(&conn)` variants and `Session::mock(url)`.
 - Shared CLI modules (feature `clap`): `cli` (`EXIT_OK`/`EXIT_ERROR`, `confirm`) and `output` (`OutputFlags`, `Response`, `CliError`, `session_failure`, `http_failure`, shared hints).
 - `Error` (`#[non_exhaustive]`): `SignInRequired`, `FindMyAuthRequired`, `Http { status, body }`, `Network`, `Offline`, `BadResponse`, `KeyringUnavailable`, `Service`, `Daemon { name, message }`, `Io`.
 
@@ -121,8 +121,8 @@ Manual dry check (writes nothing): `cargo run -p icloud --bin icloud-session-sig
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.21.4/install.sh &&
-  echo "5ab186316985280032b0599fdac501f627137604329315499a97bc5ff40aff93  $f" | sha256sum -c && bash "$f" icloud'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.21.6/install.sh &&
+  echo "24dfe23fde7c359ecd7ae67205c9791620ea10283ee10d48af695de06bafd422  $f" | sha256sum -c && bash "$f" icloud'
 ```
 
 For local dev without packaging: `bin/dev-install` installs release binaries to `~/.local/bin` and a user D-Bus service into `~/.local/share/dbus-1/services/` (`bin/dev-uninstall` reverts; neither touches your session).

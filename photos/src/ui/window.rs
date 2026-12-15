@@ -41,6 +41,9 @@ pub enum Msg {
     Upload(UploadMsg),
     /// icloud-sessiond's sign-in state changed (or was first read).
     SignIn(SignInState),
+    /// Session watcher lost authoritative status (failed daemon refresh or
+    /// closed bus); invalidate cached content until reconfirmed.
+    SignInUnavailable,
     /// The sign-in window could not be opened.
     SignInFailed(Error),
 }
@@ -691,6 +694,7 @@ impl App {
             Msg::Download(e) => self.on_download(e),
             Msg::Upload(m) => super::upload::on_msg(self, m),
             Msg::SignIn(s) => self.on_sign_in_state(s),
+            Msg::SignInUnavailable => self.on_sign_in_unavailable(),
             Msg::SignInFailed(e) => self.on_sign_in_failed(&e),
         }
     }
@@ -1800,5 +1804,20 @@ mod tests {
         assert_eq!(snap.tiles.len(), 1);
         assert_eq!(snap.tiles[0].id, "b-1");
         assert!(snapshot_matches_account(snap.owner.as_deref(), Some("222")));
+
+        // Session status becomes unavailable: active account clears to None and
+        // cached content for 222 is rejected until fresh confirmation arrives.
+        let (snap, notice) = snapshot_for_account(&cat, None, None, 4, "", |_, _| Notice::None);
+        assert_eq!(notice, Notice::None);
+        assert!(snap.tiles.is_empty());
+        assert!(snap.owner.is_none());
+        assert!(!snapshot_matches_account(Some("222"), None));
+
+        // Fresh matching account confirmation re-allows cached content for 222.
+        let (snap, notice) = snapshot_for_account(&cat, Some("222"), None, 4, "", |_, _| Notice::None);
+        assert_eq!(notice, Notice::None);
+        assert_eq!(snap.owner.as_deref(), Some("222"));
+        assert_eq!(snap.tiles.len(), 1);
+        assert_eq!(snap.tiles[0].id, "b-1");
     }
 }

@@ -17,7 +17,7 @@
 
 use std::rc::Rc;
 
-use icloud_photos::session;
+use icloud_photos::session::{self, SignInEvent};
 use icloud_photos::transport::{Error, SignInState};
 use omui::{i18n, tr};
 
@@ -60,8 +60,12 @@ impl App {
     /// Starts the watch thread; call once.
     pub(super) fn watch_sign_in(&self) {
         let tx = self.tx.clone();
-        session::watch_sign_in(Box::new(move |s| {
-            let _ = tx.send_blocking(Msg::SignIn(s));
+        session::watch_sign_in(Box::new(move |event| {
+            let msg = match event {
+                SignInEvent::State(s) => Msg::SignIn(s),
+                SignInEvent::Unavailable => Msg::SignInUnavailable,
+            };
+            let _ = tx.send_blocking(msg);
         }));
     }
 
@@ -156,12 +160,8 @@ impl App {
         let newly_confirmed = prev_dsid.is_none();
         *self.account_dsid.borrow_mut() = Some(next_dsid.clone());
         // Signed in. Refresh if the banner was waiting, we were signed out,
-        // the account changed, or the daemon just confirmed the active account at startup.
+        // the account changed, or the daemon just confirmed the active account.
         if self.banner.is_revealed() || was_signed_out || switched || newly_confirmed {
-            let need_sync = self.banner.is_revealed()
-                || was_signed_out
-                || switched
-                || (newly_confirmed && self.transport().is_some());
             self.banner.set_revealed(false);
             self.set_banner(BannerView::SignIn(None));
             if switched {
@@ -176,16 +176,23 @@ impl App {
                     self.load_snapshot();
                     self.update_status();
                 }
-                if need_sync {
-                    if let Some(t) = self.transport() {
-                        t.reset();
-                        self.sync();
-                    } else {
-                        self.load_transport();
-                    }
+                if let Some(t) = self.transport() {
+                    t.reset();
+                    self.sync();
+                } else {
+                    self.load_transport();
                 }
             }
         }
+    }
+
+    /// Authoritative session status became unavailable (failed daemon refresh or
+    /// closed bus): stop treating the previously confirmed account as active and
+    /// clear the view until a fresh matching account confirmation arrives.
+    pub(super) fn on_sign_in_unavailable(self: &Rc<Self>) {
+        self.signing_in.set(false);
+        *self.account_dsid.borrow_mut() = None;
+        self.invalidate_account_sync(None);
     }
 
     pub(super) fn on_sign_in_failed(&self, e: &Error) {
