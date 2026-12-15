@@ -816,7 +816,9 @@ impl Iterator for Watch {
     fn next(&mut self) -> Option<Status> {
         match self.next_event()? {
             WatchEvent::Status(status) => Some(status),
-            WatchEvent::Unavailable => None,
+            // No daemon to ask: its window went with it and the prior account
+            // can no longer be treated as confirmed.
+            WatchEvent::Unavailable => Some(status_from(&HashMap::new())),
         }
     }
 }

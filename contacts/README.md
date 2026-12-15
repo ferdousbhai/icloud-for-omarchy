@@ -8,8 +8,8 @@ GTK4 iCloud Contacts window (`icloud-contacts`, launcher entry **Contacts**) and
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.21.6/install.sh &&
-  echo "24dfe23fde7c359ecd7ae67205c9791620ea10283ee10d48af695de06bafd422  $f" | sha256sum -c && bash "$f" icloud-contacts'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.21.7/install.sh &&
+  echo "c008d31efb452ce2a3c4b0efbfd8f63342c5f2aac7bc9085d75ab223a72f1030  $f" | sha256sum -c && bash "$f" icloud-contacts'
 ```
 
 See the root [README](../README.md#install) for installer details and uninstalling. Launch via **Contacts** or `icloud contacts open`.
