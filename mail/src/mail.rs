@@ -80,27 +80,51 @@ pub fn list(ctx: &Ctx, a: &ListArgs) -> Outcome {
     let mut threads = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let want = a.paging.size(a.limit as usize);
-    // With --all, page after page (iCloud gives at most 200 at a time) up to the cap.
+    // Page after page (iCloud gives at most LIST_LIMIT at a time) until `want` threads are gathered.
+    let mut overlap = 0usize;
     let next = loop {
-        let page = (want - threads.len()).min(200) as u32;
+        let remaining = want - threads.len();
+        let page = (remaining + overlap).min(crate::service::LIST_LIMIT as usize) as u32;
         let (more, older) = thread_page(ctx, a, before, page)?;
         let mut added = 0;
+        let mut leftover = false;
         for t in more {
-            if seen.insert(t.id.clone()) {
+            if !seen.insert(t.id.clone()) {
+                continue;
+            }
+            if threads.len() < want {
                 threads.push(t);
                 added += 1;
+            } else {
+                leftover = true;
             }
         }
-        if !a.paging.all || threads.len() >= want || older.is_none() || (before.is_some() && older >= before) {
+        if threads.len() >= want {
+            break if leftover {
+                threads.last().map(|t| t.last_at)
+            } else {
+                older
+            };
+        }
+        if older.is_none() || (before.is_some() && older >= before) {
             break older;
         }
         // `before` is exclusive, so step back to `oldest + 1` and dedupe to avoid skipping
         // same-timestamp threads across a page boundary; fall back to `older` if that wouldn't progress.
         let next_before = older.and_then(|o| o.checked_add(1));
         before = match (before, next_before) {
-            (Some(prev), Some(cand)) if cand < prev && added > 0 => Some(cand),
-            (None, Some(cand)) => Some(cand),
-            _ => older,
+            (Some(prev), Some(cand)) if cand < prev && added > 0 => {
+                overlap = 1;
+                Some(cand)
+            }
+            (None, Some(cand)) if added > 0 => {
+                overlap = 1;
+                Some(cand)
+            }
+            _ => {
+                overlap = 0;
+                older
+            }
         };
     };
     let where_ = match folder {

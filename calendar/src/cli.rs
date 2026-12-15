@@ -187,7 +187,7 @@ struct ListArgs {
     /// First day, or a day of the week (YYYY-MM-DD, today, tomorrow, +N, -N).
     #[arg(long, default_value = "today", allow_hyphen_values = true)]
     from: String,
-    /// How many days, 1 to 366 (with --range days).
+    /// How many days, 1 to 3660 (with --range days).
     #[arg(long, default_value_t = 7)]
     days: u32,
     /// How many events a page.
@@ -210,7 +210,7 @@ struct SearchArgs {
     /// The day after the last one looked at, in the same form; default one year ahead.
     #[arg(long, allow_hyphen_values = true)]
     before: Option<String>,
-    /// How many events a page, 1 to 500.
+    /// How many events a page.
     #[arg(long, short = 'n', default_value_t = 20)]
     limit: usize,
     #[command(flatten)]
@@ -279,8 +279,8 @@ const WEB: &str = "https://www.icloud.com/calendar/";
 /// The window's package and binary name (`icloud-calendar-app`), for `open`.
 const WINDOW: &str = "icloud-calendar";
 
-/// The longest window a search reads, in days: ten years.
-const SEARCH_DAYS: i64 = 3660;
+/// The longest window `list` or `search` reads, in days: ten years.
+const MAX_DAYS: u32 = 3660;
 
 type Outcome = Result<Response, CliError>;
 
@@ -375,8 +375,8 @@ impl Ctx {
                 (Range::days(monday, 7), format!("the week of {monday}"))
             }
             Span::Days => {
-                if !(1..=366).contains(&a.days) {
-                    return Err(usage(format!("--days must be 1 to 366, not {}", a.days)));
+                if !(1..=MAX_DAYS).contains(&a.days) {
+                    return Err(usage(format!("--days must be 1 to {MAX_DAYS}, not {}", a.days)));
                 }
                 (Range::days(from, a.days), format!("{} days from {from}", a.days))
             }
@@ -411,8 +411,8 @@ impl Ctx {
     }
 
     fn search(&self, a: SearchArgs) -> Outcome {
-        if !(1..=500).contains(&a.limit) {
-            return Err(usage(format!("--limit must be 1 to 500, not {}", a.limit)));
+        if a.limit == 0 {
+            return Err(usage("--limit must be at least 1, not 0"));
         }
         let words: Vec<String> = a
             .words
@@ -436,7 +436,7 @@ impl Ctx {
                 "--since ({since}) must be before --before ({before}); give both to look outside the year back and the year ahead"
             )));
         }
-        if days > SEARCH_DAYS {
+        if days > i64::from(MAX_DAYS) {
             return Err(usage(format!(
                 "{since} to {before} is more than ten years; give a shorter --since and --before"
             )));

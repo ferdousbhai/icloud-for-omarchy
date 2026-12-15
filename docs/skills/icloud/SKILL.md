@@ -116,7 +116,7 @@ Ids: thread `t...` (mailbox-specific), message `t.../m...`, attachment `a...`, d
 - Send (only when asked): `draft send ID --yes`, `send --to A --subject S -m TEXT --yes`, `reply THREAD -m TEXT [-a] --yes`, `forward THREAD --to A [-m TEXT] --yes`. `--dry-run` previews without sending. `address list` lists valid `--from` addresses.
 - `watch`: JSONL stream of incoming Inbox threads (push-driven + 15-min fallback; `--interval` 30 s without push). `open [ID]`: opens Mail window (or icloud.com without `icloud-mail`); only when asked (opening marks read).
 
-Limits: only Inbox, Archive, Sent, Drafts (no custom folders, Junk, Trash, VIP, flags); thread-level ops only; plain text writes; max 200 threads/request, 50 drafts, 14 MB attachments/message. Inline-image drafts and multi-draft threads cannot be edited/deleted here (`usage`). Stateless: nothing cached, no offline mode.
+Limits: only Inbox, Archive, Sent, Drafts (no custom folders, Junk, Trash, VIP, flags); thread-level ops only; plain text writes; max 200 threads/request (paged automatically), 14 MB attachments/message. Inline-image drafts and multi-draft threads cannot be edited/deleted here (`usage`). Stateless: nothing cached, no offline mode.
 
 ## Calendar: `icloud calendar`
 

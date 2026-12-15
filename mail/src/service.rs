@@ -48,8 +48,9 @@
 //!   tried on the real service that day): `POST <mccgateway>/mailws2/v1/geqs/query` or
 //!   `.../message/list` whose body is the query alone, `{domain, predicate, properties, limit?,
 //!   orderby?}` (a `sessionHeaders` beside it, or the query wrapped in `query`, is answered `400
-//!   malformed request body`) → `{domainObjects}`. A predicate is `{type: "eq"|"in", expression:
-//!   {property} | {type: "fieldOf", property, value}, value, and?: [predicate]}`; every query leaves
+//!   malformed request body`) → `{domainObjects}`. A predicate is `{type: "eq"|"in"|"lt"|"gt", expression:
+//!   {property} | {type: "fieldOf", property, value}, value, and?: [predicate]}` (`stateInternalDate`
+//!   compares in milliseconds in predicates and returns seconds in `domainObjects`); every query leaves
 //!   out `flags` `DELETED`. The mailboxes are domain `mailbox` (`isMboxDeleted` false) →
 //!   `[{identifier, name}]`, `name` the full path. Messages are domain `email` → `[{uid (a number),
 //!   appleThrid (the conversation: `thread/search`'s threadId), stateInternalDate (seconds),
@@ -111,10 +112,10 @@ const ANYFIELD: &str = "anyfield";
 pub const TRASH: &str = "Deleted Messages";
 /// Where iCloud Mail keeps drafts, its own and the ones written here.
 pub const DRAFTS: &str = "Drafts";
-/// Most drafts one listing reads.
-const DRAFT_LIMIT: u32 = 50;
-/// Most threads one listing asks for.
-const LIST_LIMIT: u32 = 200;
+/// Page size for `message/list` and `message/preview` when listing drafts.
+const DRAFT_PAGE: u32 = 50;
+/// Most threads one `thread/search` request returns.
+pub(crate) const LIST_LIMIT: u32 = 200;
 fn mailbox_for(folder: &str) -> Option<&'static str> {
     Some(match folder {
         "inbox" => INBOX,
@@ -304,7 +305,7 @@ fn draft_entry(o: &Value) -> Option<(Value, String)> {
         "bcc": header("bcc"),
         "subject": str_of(&o["subject"]),
         // In seconds.
-        "date": (o["stateInternalDate"].as_f64().unwrap_or(0.0) * 1000.0) as i64,
+        "date": (o["stateInternalDate"].as_f64().unwrap_or(0.0) * 1000.0).round() as i64,
         "parts": parts,
         "previewId": o["previewId"],
     });
@@ -481,8 +482,14 @@ impl Mail {
         Ok(list.iter().filter_map(|t| self.summary(t, mailbox, &own)).collect())
     }
 
-    /// Of these threads, those with an attached file of the kind, a few read at a time.
-    fn with_attachment(&self, list: Vec<ThreadSummary>, kind: AttachmentKind) -> Result<Vec<ThreadSummary>> {
+    /// Of these threads, those with an attached file of the kind, a few read at a time, stopping once
+    /// `limit` matching threads are found when given.
+    fn with_attachment_upto(
+        &self,
+        list: Vec<ThreadSummary>,
+        kind: AttachmentKind,
+        limit: Option<usize>,
+    ) -> Result<Vec<ThreadSummary>> {
         let has = |t: &ThreadSummary| -> Result<bool> {
             let (_, r) = self.thread_ref(&t.id)?;
             Ok(self.thread_messages(&r.f, &r.t)?.iter().any(|m| {
@@ -510,6 +517,12 @@ impl Mail {
                     Err(e) if e.is_not_found() => {}
                     Err(e) => return Err(e),
                 }
+            }
+            if let Some(want) = limit
+                && out.len() >= want
+            {
+                out.truncate(want);
+                break;
             }
         }
         Ok(out)
@@ -730,10 +743,11 @@ impl Mail {
             .ok_or_else(|| not_found(format!("{id} isn't an iCloud Mail draft ID (draft:<uid>)")))
     }
 
-    /// The drafts in the Drafts mailbox, newest first, at most [`DRAFT_LIMIT`], each with the conversation it lies
-    /// in (`message/list`, as the app lists a mailbox); `only` narrows them to one value of a field (`uid`,
-    /// `appleThrid`). iCloud's `thread/get` gives no draft, so its entry is made from this.
-    fn draft_entries(&self, only: Option<(&str, Value)>) -> Result<Vec<(Value, String)>> {
+    /// The drafts in the Drafts mailbox, newest first, paging backwards over `stateInternalDate` (`lt`,
+    /// in milliseconds as icloud.com's Mail app sends it) until exhausted or `max` entries are gathered.
+    /// `only` narrows them to one value of a field (`uid`, `appleThrid`). iCloud's `thread/get` gives no
+    /// draft, so its entry is made from this.
+    fn draft_entries(&self, only: Option<(&str, Value)>, max: Option<usize>) -> Result<Vec<(Value, String)>> {
         let drafts = self
             .mailboxes()?
             .into_iter()
@@ -741,29 +755,72 @@ impl Mail {
             .map(|(id, _)| id)
             .ok_or_else(|| unavailable("this account's iCloud Mail has no Drafts mailbox"))?;
         let in_drafts = json!({ "type": "eq", "expression": { "property": "mboxRef" }, "value": drafts });
-        let predicate = match only {
-            Some((field, value)) => {
-                json!({ "type": "in", "expression": { "property": field }, "value": [value], "and": [undeleted(), in_drafts] })
-            }
-            None => {
-                let mut p = in_drafts;
-                p["and"] = json!([undeleted()]);
-                p
-            }
-        };
         let header = |name: &str| json!({ "type": "fieldOf", "property": "rfc822HeaderBytes", "value": name, "decoder": "encodedWords", "alias": name.to_ascii_lowercase() });
-        let list = self.query(
-            "message/list",
-            json!({
-                "domain": "email",
-                "predicate": predicate,
-                "properties": ["uid", "appleThrid", "stateInternalDate", "previewId", "parts",
-                    header("From"), header("To"), header("Cc"), header("Bcc"), header("Subject")],
-                "limit": DRAFT_LIMIT,
-                "orderby": { "expressions": [{ "property": "stateInternalDate", "type": "property" }], "ascending": false },
-            }),
-        )?;
-        Ok(list.iter().filter_map(draft_entry).collect())
+        let properties = json!([
+            "uid",
+            "appleThrid",
+            "stateInternalDate",
+            "previewId",
+            "parts",
+            header("From"),
+            header("To"),
+            header("Cc"),
+            header("Bcc"),
+            header("Subject")
+        ]);
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut before: Option<i64> = None;
+        loop {
+            let mut and = match only {
+                Some(_) => vec![undeleted(), in_drafts.clone()],
+                None => vec![undeleted()],
+            };
+            if let Some(b) = before {
+                and.push(json!({ "type": "lt", "expression": { "property": "stateInternalDate" }, "value": b }));
+            }
+            let predicate = match &only {
+                Some((field, value)) => {
+                    json!({ "type": "in", "expression": { "property": field }, "value": [value], "and": and })
+                }
+                None => {
+                    let mut p = in_drafts.clone();
+                    p["and"] = json!(and);
+                    p
+                }
+            };
+            let list = self.query(
+                "message/list",
+                json!({
+                    "domain": "email",
+                    "predicate": predicate,
+                    "properties": properties,
+                    "limit": DRAFT_PAGE,
+                    "orderby": { "expressions": [{ "property": "stateInternalDate", "type": "property" }], "ascending": false },
+                }),
+            )?;
+            let full = list.len() >= DRAFT_PAGE as usize;
+            let oldest = list
+                .iter()
+                .filter_map(|o| o["stateInternalDate"].as_f64())
+                .map(|s| (s * 1000.0).round() as i64)
+                .min();
+            let mut added = 0;
+            for entry in list.iter().filter_map(draft_entry) {
+                if seen.insert(str_of(&entry.0["uid"])) {
+                    out.push(entry);
+                    added += 1;
+                }
+            }
+            if !full || max.is_some_and(|want| out.len() >= want) {
+                break;
+            }
+            let Some(next) = oldest.and_then(|o| step_before(before, o, added)) else {
+                break;
+            };
+            before = Some(next);
+        }
+        Ok(out)
     }
 
     /// The thread each conversation's mail lies in outside Drafts and Trash, as a thread ID: what a reply's
@@ -773,32 +830,34 @@ impl Mail {
             return Ok(HashMap::new());
         }
         let mailboxes = self.mailboxes()?;
-        let list = self.query(
-            "message/list",
-            json!({
-                "domain": "email",
-                "predicate": { "type": "in", "expression": { "property": "appleThrid" }, "value": threads, "and": [undeleted()] },
-                "properties": ["appleThrid", "mboxRef"],
-            }),
-        )?;
         let mut out = HashMap::new();
-        for m in &list {
-            let (Some(thread), Some(name)) = (
-                m["appleThrid"].as_str(),
-                m["mboxRef"]["id"].as_str().and_then(|id| mailboxes.get(id)),
-            ) else {
-                continue;
-            };
-            if name != DRAFTS && name != TRASH {
-                out.entry(thread.to_string()).or_insert_with(|| {
-                    encode(
-                        't',
-                        &ThreadRef {
-                            f: name.clone(),
-                            t: thread.to_string(),
-                        },
-                    )
-                });
+        for chunk in threads.chunks(DRAFT_PAGE as usize) {
+            let list = self.query(
+                "message/list",
+                json!({
+                    "domain": "email",
+                    "predicate": { "type": "in", "expression": { "property": "appleThrid" }, "value": chunk, "and": [undeleted()] },
+                    "properties": ["appleThrid", "mboxRef"],
+                }),
+            )?;
+            for m in &list {
+                let (Some(thread), Some(name)) = (
+                    m["appleThrid"].as_str(),
+                    m["mboxRef"]["id"].as_str().and_then(|id| mailboxes.get(id)),
+                ) else {
+                    continue;
+                };
+                if name != DRAFTS && name != TRASH {
+                    out.entry(thread.to_string()).or_insert_with(|| {
+                        encode(
+                            't',
+                            &ThreadRef {
+                                f: name.clone(),
+                                t: thread.to_string(),
+                            },
+                        )
+                    });
+                }
             }
         }
         Ok(out)
@@ -810,20 +869,26 @@ impl Mail {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
-        let data = self.call(
-            "message/preview",
-            Some(DRAFTS),
-            json!({ "folder": DRAFTS, "previewIds": ids }),
-        )?;
-        let list = data["result"].as_array().ok_or_else(|| unexpected("message/preview"))?;
-        // Each is named `Drafts/<uid>`.
-        Ok(list
-            .iter()
-            .filter_map(|p| {
-                let uid = p["messageGuid"].as_str()?.rsplit('/').next()?;
-                Some((uid.to_string(), p["preview"].as_str()?.to_string()))
-            })
-            .collect())
+        let mut out = HashMap::new();
+        for chunk in ids.chunks(DRAFT_PAGE as usize) {
+            let data = self.call(
+                "message/preview",
+                Some(DRAFTS),
+                json!({ "folder": DRAFTS, "previewIds": chunk }),
+            )?;
+            let list = data["result"].as_array().ok_or_else(|| unexpected("message/preview"))?;
+            // Each is named `Drafts/<uid>`.
+            for p in list {
+                let Some(uid) = p["messageGuid"].as_str().and_then(|g| g.rsplit('/').next()) else {
+                    continue;
+                };
+                let Some(preview) = p["preview"].as_str() else {
+                    continue;
+                };
+                out.insert(uid.to_string(), preview.to_string());
+            }
+        }
+        Ok(out)
     }
 
     /// A draft from its entry; its text is read separately.
@@ -848,7 +913,7 @@ impl Mail {
         let missing = || not_found(format!("no iCloud Mail draft {uid} (sent or deleted?)"));
         // iCloud's uids are numbers.
         let n: u64 = uid.parse().map_err(|_| missing())?;
-        self.draft_entries(Some(("uid", json!(n))))?
+        self.draft_entries(Some(("uid", json!(n))), Some(1))?
             .into_iter()
             .find(|(m, _)| str_of(&m["uid"]) == uid)
             .ok_or_else(missing)
@@ -1090,15 +1155,7 @@ impl Mail {
         .collect();
         let any = q.any.as_deref().map(search::plain_words).unwrap_or_default();
         let none = q.none.as_deref().map(search::plain_words).unwrap_or_default();
-        // Several requests are narrowed against each other, so each asks for all a request gives.
-        let narrowed = all.len() + any.len() + none.len() > 1 || q.attachment.is_some();
-        let tq = ThreadQuery {
-            before: q.before,
-            since: q.since,
-            limit: if narrowed { LIST_LIMIT } else { q.limit },
-            ..Default::default()
-        };
-        let ids = |list: &[ThreadSummary]| list.iter().map(|t| t.id.clone()).collect::<HashSet<String>>();
+        let want = q.limit.max(1) as usize;
         let mut notes = Vec::new();
         // Seen on the service itself (2026-12-04): a text of several words finds them in any order.
         if q.exact.as_deref().is_some_and(|e| e.split_whitespace().count() > 1) {
@@ -1106,57 +1163,142 @@ impl Mail {
         }
         let mut out = Vec::new();
         for mailbox in mailboxes {
-            let mut list: Option<Vec<ThreadSummary>> = None;
-            let mut keep = |found: Vec<ThreadSummary>| {
-                list = Some(match list.take() {
-                    None => found,
-                    Some(mut list) => {
-                        let found = ids(&found);
-                        list.retain(|t| found.contains(&t.id));
-                        list
-                    }
-                });
-            };
-            for (field, text) in &all {
-                keep(self.search_mailbox(mailbox, &tq, Some((field, text)))?);
-            }
-            if !any.is_empty() {
-                let mut one = Vec::new();
-                for word in &any {
-                    let found = self.search_mailbox(mailbox, &tq, Some((ANYFIELD, word)))?;
-                    let have = ids(&one);
-                    one.extend(found.into_iter().filter(|t| !have.contains(&t.id)));
-                }
-                keep(one);
-            }
-            let mut list = match list {
-                Some(list) => list,
-                None => self.search_mailbox(mailbox, &tq, None)?,
-            };
-            for word in &none {
-                let found = self.search_mailbox(mailbox, &tq, Some((ANYFIELD, word)))?;
-                if found.len() as u32 >= LIST_LIMIT {
-                    notes.push(format!(
-                        "iCloud Mail: --none left out only the newest {LIST_LIMIT} threads with \"{word}\" in {}",
-                        folder_for(mailbox)
-                    ));
-                }
-                let found = ids(&found);
-                list.retain(|t| !found.contains(&t.id));
-            }
-            match q.attachment {
-                None => {}
-                Some(AttachmentKind::Any) => list.retain(|t| t.has_attachments),
-                Some(kind) => {
-                    list.retain(|t| t.has_attachments);
-                    list = self.with_attachment(list, kind)?;
-                }
-            }
-            out.extend(list);
+            out.extend(self.search_mailbox_for(mailbox, q, &all, &any, &none, want)?);
         }
         out.sort_by_key(|t| std::cmp::Reverse(t.last_at));
-        out.truncate(q.limit.max(1) as usize);
+        out.truncate(want);
         Ok(Found { threads: out, notes })
+    }
+
+    /// Searches one mailbox, paging `thread/search` backwards via `before` cursors until `want` matching
+    /// threads are gathered or the mailbox is exhausted. Multi-term queries advance time-windowed cursors
+    /// (leapfrogging past exhausted bounds) and evaluate `--none` strictly over each candidate window.
+    fn search_mailbox_for(
+        &self,
+        mailbox: &str,
+        q: &SearchQuery,
+        all: &[(&str, String)],
+        any: &[String],
+        none: &[String],
+        want: usize,
+    ) -> Result<Vec<ThreadSummary>> {
+        let narrowed = all.len() + any.len() + none.len() > 1 || q.attachment.is_some();
+        if !narrowed {
+            let text = all.first().map(|(f, t)| (*f, t.as_str()));
+            let mut stream = SearchStream::new(mailbox, text, q.since, q.before);
+            let first_limit = (want as u32).min(LIST_LIMIT);
+            while !stream.exhausted && stream.items.len() < want {
+                let limit = if stream.unstarted { first_limit } else { LIST_LIMIT };
+                stream.fetch_page(self, limit, None, None)?;
+            }
+            return Ok(stream.items);
+        }
+
+        let mut groups: Vec<TermGroup<'_>> = all
+            .iter()
+            .map(|(f, t)| TermGroup::one(SearchStream::new(mailbox, Some((*f, t.as_str())), q.since, q.before)))
+            .collect();
+        if !any.is_empty() {
+            groups.push(TermGroup(
+                any.iter()
+                    .map(|w| SearchStream::new(mailbox, Some((ANYFIELD, w.as_str())), q.since, q.before))
+                    .collect(),
+            ));
+        }
+        if groups.is_empty() {
+            groups.push(TermGroup::one(SearchStream::new(mailbox, None, q.since, q.before)));
+        }
+
+        // Prime every positive group with its first page, propagating exhausted time bounds immediately.
+        let mut init_cap: Option<i64> = None;
+        let mut init_floor: Option<i64> = None;
+        for g in &mut groups {
+            g.fetch_next(self, LIST_LIMIT, init_cap, init_floor)?;
+            if g.is_exhausted() {
+                let Some((cap, floor)) = g.tighten_bounds(None, init_cap, init_floor) else {
+                    return Ok(Vec::new());
+                };
+                (init_cap, init_floor) = (cap, floor);
+            }
+        }
+
+        let mut confirmed = Vec::new();
+        let mut evaluated = HashSet::new();
+        loop {
+            let watermark = groups.iter().filter_map(TermGroup::known_above).max();
+            let mut candidates = Vec::new();
+            let anchor = groups
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, g)| g.len())
+                .map_or(0, |(i, _)| i);
+            groups[anchor].for_each_item(|t| {
+                if watermark.is_none_or(|w| t.last_at >= w)
+                    && evaluated.insert(t.id.clone())
+                    && groups.iter().all(|g| g.contains(&t.id))
+                {
+                    candidates.push(t.clone());
+                }
+            });
+            candidates.sort_by_key(|t| std::cmp::Reverse(t.last_at));
+            if q.attachment.is_some() {
+                candidates.retain(|t| t.has_attachments);
+            }
+            if !candidates.is_empty() && !none.is_empty() {
+                let min_ts = candidates.iter().map(|t| t.last_at).min().unwrap_or(i64::MIN);
+                let max_ts = candidates.iter().map(|t| t.last_at).max().unwrap_or(i64::MAX);
+                let win_since = Some(
+                    q.since
+                        .map_or(min_ts.saturating_sub(1), |s| s.max(min_ts.saturating_sub(1))),
+                );
+                let win_before = Some(
+                    q.before
+                        .map_or(max_ts.saturating_add(1), |b| b.min(max_ts.saturating_add(1))),
+                );
+                for word in none {
+                    let mut excl = SearchStream::new(mailbox, Some((ANYFIELD, word.as_str())), win_since, win_before);
+                    while !excl.exhausted {
+                        excl.fetch_page(self, LIST_LIMIT, None, None)?;
+                    }
+                    candidates.retain(|t| !excl.ids.contains(&t.id));
+                    if candidates.is_empty() {
+                        break;
+                    }
+                }
+            }
+            if let Some(kind) = q.attachment
+                && kind != AttachmentKind::Any
+                && !candidates.is_empty()
+            {
+                let need = want.saturating_sub(confirmed.len());
+                candidates = self.with_attachment_upto(candidates, kind, Some(need))?;
+            }
+            confirmed.extend(candidates);
+            if confirmed.len() >= want || watermark.is_none() {
+                break;
+            }
+            let mut cap_before: Option<i64> = None;
+            let mut floor_since: Option<i64> = None;
+            for g in &groups {
+                if g.is_exhausted() {
+                    let Some((cap, floor)) = g.tighten_bounds(watermark, cap_before, floor_since) else {
+                        return Ok(confirmed);
+                    };
+                    (cap_before, floor_since) = (cap, floor);
+                }
+            }
+            let Some(next_idx) = groups
+                .iter()
+                .enumerate()
+                .filter_map(|(i, g)| g.known_above().map(|k| (i, k)))
+                .max_by_key(|(_, k)| *k)
+                .map(|(i, _)| i)
+            else {
+                break;
+            };
+            groups[next_idx].fetch_next(self, LIST_LIMIT, cap_before, floor_since)?;
+        }
+        Ok(confirmed)
     }
 
     /// A thread whole, never marking it read.
@@ -1313,7 +1455,16 @@ impl Mail {
     }
 
     pub fn drafts(&self) -> Result<Vec<Draft>> {
-        let entries = self.draft_entries(None)?;
+        self.drafts_upto(None)
+    }
+
+    /// Drafts newest first, stopping once `max` entries have been gathered when given (for paged listings).
+    pub(crate) fn drafts_upto(&self, max: Option<usize>) -> Result<Vec<Draft>> {
+        let mut entries = self.draft_entries(None, max)?;
+        entries.sort_by_key(|(m, _)| std::cmp::Reverse(m["date"].as_i64().unwrap_or(0)));
+        if let Some(want) = max {
+            entries.truncate(want);
+        }
         let mut threads: Vec<String> = entries.iter().map(|(_, t)| t.clone()).collect();
         threads.sort();
         threads.dedup();
@@ -1404,7 +1555,7 @@ impl Mail {
         let uid = self.draft_uid(id)?;
         let (_, thread) = self.find_draft(uid)?;
         let others: Vec<String> = self
-            .draft_entries(Some(("appleThrid", json!(thread))))?
+            .draft_entries(Some(("appleThrid", json!(thread))), None)?
             .iter()
             .map(|(m, _)| str_of(&m["uid"]))
             .filter(|other| other != uid)
@@ -1459,6 +1610,182 @@ impl Mail {
             .append_pair("dsid", &dsid)
             .append_pair("filename", "message.eml");
         Ok(self.get_bytes(url.as_str())?.bytes)
+    }
+}
+
+/// Cursor-paged `thread/search` stream for one mailbox and one optional `(field, text)` term.
+struct SearchStream<'a> {
+    mailbox: &'a str,
+    text: Option<(&'a str, &'a str)>,
+    since: Option<i64>,
+    before: Option<i64>,
+    items: Vec<ThreadSummary>,
+    ids: HashSet<String>,
+    exhausted: bool,
+    /// When `Some(w)`, every matching thread with `last_at >= w` has already been fetched.
+    /// `None` once `exhausted`.
+    known_above: Option<i64>,
+    unstarted: bool,
+}
+
+impl<'a> SearchStream<'a> {
+    fn new(mailbox: &'a str, text: Option<(&'a str, &'a str)>, since: Option<i64>, before: Option<i64>) -> Self {
+        Self {
+            mailbox,
+            text,
+            since,
+            before,
+            items: Vec::new(),
+            ids: HashSet::new(),
+            exhausted: false,
+            known_above: None,
+            unstarted: true,
+        }
+    }
+
+    fn fetch_page(&mut self, mail: &Mail, limit: u32, cap_before: Option<i64>, floor_since: Option<i64>) -> Result<()> {
+        if self.exhausted {
+            return Ok(());
+        }
+        if let Some(cap) = cap_before {
+            self.before = Some(self.before.map_or(cap, |b| b.min(cap)));
+        }
+        let eff_since = match (self.since, floor_since) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        if let (Some(s), Some(b)) = (eff_since, self.before)
+            && b <= s
+        {
+            self.unstarted = false;
+            self.exhausted = true;
+            self.known_above = None;
+            return Ok(());
+        }
+        let page = mail.search_mailbox(
+            self.mailbox,
+            &ThreadQuery {
+                before: self.before,
+                since: eff_since,
+                limit,
+                ..Default::default()
+            },
+            self.text,
+        )?;
+        self.unstarted = false;
+        let page_limit = limit.clamp(1, LIST_LIMIT) as usize;
+        let full = page.len() >= page_limit;
+        let oldest = page.iter().map(|t| t.last_at).min();
+        let mut added = 0usize;
+        for t in page {
+            if self.ids.insert(t.id.clone()) {
+                self.items.push(t);
+                added += 1;
+            }
+        }
+        if !full {
+            self.exhausted = true;
+            self.known_above = None;
+            return Ok(());
+        }
+        match oldest.and_then(|o| step_before(self.before, o, added)) {
+            Some(next) if eff_since.is_none_or(|s| next > s) => {
+                self.before = Some(next);
+                self.known_above = Some(next);
+            }
+            _ => {
+                self.exhausted = true;
+                self.known_above = None;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Steps an exclusive `before` / `lt` cursor backwards past `oldest`: tries `oldest + 1` first so
+/// same-timestamp entries across a page boundary are deduped rather than skipped, falling back to
+/// `oldest` when `oldest + 1` would not make progress. Returns `None` if no progress is possible.
+fn step_before(prev: Option<i64>, oldest: i64, added: usize) -> Option<i64> {
+    match (prev, oldest.checked_add(1)) {
+        (Some(p), Some(cand)) if cand < p && added > 0 => Some(cand),
+        (None, Some(cand)) if added > 0 => Some(cand),
+        (Some(p), _) if oldest < p => Some(oldest),
+        (None, _) => Some(oldest),
+        _ => None,
+    }
+}
+
+/// One positive constraint in a mailbox search: a single term or the union of `--any` terms.
+struct TermGroup<'a>(Vec<SearchStream<'a>>);
+
+impl<'a> TermGroup<'a> {
+    fn one(stream: SearchStream<'a>) -> Self {
+        Self(vec![stream])
+    }
+
+    fn is_exhausted(&self) -> bool {
+        self.0.iter().all(|s| s.exhausted)
+    }
+
+    fn len(&self) -> usize {
+        self.0.iter().map(|s| s.items.len()).sum()
+    }
+
+    fn known_above(&self) -> Option<i64> {
+        self.0.iter().filter_map(|s| s.known_above).max()
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.0.iter().any(|s| s.ids.contains(id))
+    }
+
+    /// Tightens `(cap_before, floor_since)` from an exhausted group's remaining timestamps below `watermark`.
+    /// Returns `None` if this group has no items left below `watermark` (so the intersection cannot grow).
+    fn tighten_bounds(
+        &self,
+        watermark: Option<i64>,
+        cap_before: Option<i64>,
+        floor_since: Option<i64>,
+    ) -> Option<(Option<i64>, Option<i64>)> {
+        let mut max_below: Option<i64> = None;
+        let mut min_ts: Option<i64> = None;
+        self.for_each_item(|t| {
+            if watermark.is_none_or(|w| t.last_at < w) {
+                max_below = Some(max_below.map_or(t.last_at, |b| b.max(t.last_at)));
+            }
+            min_ts = Some(min_ts.map_or(t.last_at, |l| l.min(t.last_at)));
+        });
+        let cap = max_below?.saturating_add(1);
+        let next_cap = Some(cap_before.map_or(cap, |c| c.min(cap)));
+        let next_floor = min_ts.map(|m| {
+            let fl = m.saturating_sub(1);
+            floor_since.map_or(fl, |f| f.max(fl))
+        });
+        Some((next_cap, next_floor.or(floor_since)))
+    }
+
+    fn for_each_item(&self, mut f: impl FnMut(&ThreadSummary)) {
+        for s in &self.0 {
+            s.items.iter().for_each(&mut f);
+        }
+    }
+
+    fn fetch_next(&mut self, mail: &Mail, limit: u32, cap_before: Option<i64>, floor_since: Option<i64>) -> Result<()> {
+        if self.0.iter().any(|s| s.unstarted) {
+            for s in self.0.iter_mut().filter(|s| s.unstarted) {
+                s.fetch_page(mail, limit, cap_before, floor_since)?;
+            }
+            return Ok(());
+        }
+        if let Some(next) = self
+            .0
+            .iter_mut()
+            .filter(|s| !s.exhausted)
+            .max_by_key(|s| s.known_above.unwrap_or(i64::MIN))
+        {
+            next.fetch_page(mail, limit, cap_before, floor_since)?;
+        }
+        Ok(())
     }
 }
 

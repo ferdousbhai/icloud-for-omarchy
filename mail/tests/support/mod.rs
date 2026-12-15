@@ -189,6 +189,7 @@ fn holds(p: &Value, m: &FMessage) -> Option<bool> {
             .as_array()?
             .iter()
             .any(|t| t.as_str() == Some(m.thread.as_str())),
+        ("lt", None, "stateInternalDate") => m.date < p["value"].as_i64()?,
         _ => return None,
     };
     let mut all = this;

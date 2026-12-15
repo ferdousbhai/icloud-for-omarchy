@@ -228,6 +228,19 @@ fn calendars_and_the_events_of_a_range_are_read_from_the_web_calendar() {
         0
     );
 
+    // Multi-year spans up to ten years (3660 days) work; 0 and > 3660 are usage errors.
+    assert_eq!(
+        ids(&env.json(&["list", "--from", "2026-10-12", "--days", "731"])),
+        ["home/standup~20261013T080000Z", "home/dentist", "home/trip"]
+    );
+    assert_eq!(
+        ids(&env.json(&["list", "--from", "2026-10-12", "--days", "3660"])),
+        ["home/standup~20261013T080000Z", "home/dentist", "home/trip"]
+    );
+    for bad in ["0", "3661"] {
+        assert_eq!(env.fails(&["list", "--days", bad])["code"], "usage", "--days {bad}");
+    }
+
     // Today, and this week: an event at noon today (UTC, as the command is run).
     let noon = utc_at(utc_day(0), 12);
     env.add("now", "Now", noon, json!({}));
@@ -714,10 +727,13 @@ fn search_finds_events_by_their_words() {
     let v = env.json(&["search", "checkup", "--since", "-40", "--before", "today"]);
     assert_eq!(ids(&v), ["home/past"]);
 
+    // --limit above 500 is allowed (matching `calendar list` and --all).
+    assert_eq!(ids(&search(&env, &["--limit", "600"])).len(), 3);
+    assert_eq!(ids(&search(&env, &["--all", "--limit", "600"])).len(), 3);
+
     // A window that is none.
     for wrong in [
         &["search", "--limit", "0"][..],
-        &["search", "--limit", "501"],
         &["search", "--since", "2026-10-02", "--before", "2026-10-02"],
         &["search", "--since", "2000-01-01", "--before", "2026-10-02"],
         &["search", "--since", "someday"],
@@ -930,7 +946,7 @@ fn days_dates_and_lengths_out_of_range_are_refused() {
     };
     for args in [
         vec!["list", "--days", "0"],
-        vec!["list", "--days", "367"],
+        vec!["list", "--days", "3661"],
         vec!["list", "--from", "+999999999999"],
         vec!["list", "--from", "+99999999999999999999"],
         vec!["list", "--from", "next week"],

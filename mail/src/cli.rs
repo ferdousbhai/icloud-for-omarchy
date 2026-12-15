@@ -183,7 +183,7 @@ pub struct ListArgs {
     /// Which mailbox: the Inbox, the Archive, Sent, or the three together
     #[arg(long, short = 'f', value_enum, default_value_t = Folder::Inbox)]
     pub mailbox: Folder,
-    /// Maximum number of threads a page (iCloud gives at most 200 a mailbox)
+    /// Maximum number of threads a page
     #[arg(long, short = 'n', default_value_t = 25)]
     pub limit: u32,
     /// Only threads with mail before this time (Unix ms)
@@ -438,7 +438,7 @@ pub struct ForwardArgs {
 
 #[derive(Subcommand)]
 pub enum DraftCommand {
-    /// List the drafts in iCloud Mail's Drafts mailbox, newest first (the newest 50)
+    /// List the drafts in iCloud Mail's Drafts mailbox, newest first
     List {
         /// Maximum number of drafts a page
         #[arg(long, short = 'n', default_value_t = 50)]

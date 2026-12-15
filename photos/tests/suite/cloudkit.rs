@@ -164,6 +164,78 @@ fn albums_flatten_folders_and_skip_root_and_deleted() {
 }
 
 #[test]
+fn albums_traverse_deep_folders_and_guard_against_cycles() {
+    use base64::Engine;
+    fn b64(s: &str) -> String {
+        base64::engine::general_purpose::STANDARD.encode(s)
+    }
+    fn folder(id: &str, name: &str) -> Value {
+        json!({
+            "recordName": id,
+            "recordType": "CPLAlbum",
+            "fields": {
+                "albumNameEnc": { "value": b64(name) },
+                "albumType": { "value": 3 }
+            }
+        })
+    }
+    fn album(id: &str, name: &str) -> Value {
+        json!({
+            "recordName": id,
+            "recordType": "CPLAlbum",
+            "fields": {
+                "albumNameEnc": { "value": b64(name) },
+                "albumType": { "value": 0 }
+            }
+        })
+    }
+
+    // 12 nested folders (past the old depth 8 cap) leading to a leaf album.
+    let t = FixtureTransport::new(move |call| {
+        let parent = call.filter("parentId").and_then(Value::as_str);
+        let recs = match parent {
+            None => vec![folder("F0", "Level 0")],
+            Some("F11") => vec![album("A-DEEP", "Deep Album")],
+            Some(p) => {
+                let n: usize = p.strip_prefix('F').unwrap().parse().unwrap();
+                vec![folder(&format!("F{}", n + 1), &format!("Level {}", n + 1))]
+            }
+        };
+        Ok(json!({ "records": recs }))
+    });
+    let ck = CloudKit::connect(&t).unwrap();
+    let albums = ck.albums().unwrap();
+    assert_eq!(
+        albums.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+        vec!["Deep Album"]
+    );
+
+    // Cyclic folders (FA -> FB -> FA and self-cycle FC -> FC) terminate without repeating queries.
+    let t = FixtureTransport::new(move |call| {
+        let parent = call.filter("parentId").and_then(Value::as_str);
+        let recs = match parent {
+            None => vec![folder("FA", "A"), folder("FC", "C")],
+            Some("FA") => vec![folder("FB", "B")],
+            Some("FB") => vec![folder("FA", "A"), album("A-IN-CYCLE", "Inside Cycle")],
+            Some("FC") => vec![folder("FC", "C")],
+            _ => vec![],
+        };
+        Ok(json!({ "records": recs }))
+    });
+    let ck = CloudKit::connect(&t).unwrap();
+    let albums = ck.albums().unwrap();
+    assert_eq!(
+        albums.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
+        vec!["Inside Cycle"]
+    );
+    assert_eq!(
+        t.calls().len(),
+        4,
+        "root + FA + FB + FC queried once each, no redundant cycle queries"
+    );
+}
+
+#[test]
 fn album_members_use_relations_or_assets() {
     let t = FixtureTransport::new(library);
     let ck = CloudKit::connect(&t).unwrap();

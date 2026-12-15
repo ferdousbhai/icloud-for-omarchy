@@ -161,7 +161,7 @@ Pre-`icloud` standalone commands (`icloud-<app>`) are removed, not aliased. Repl
   - `watch` streams due items as JSONL (driven by Apple push WebSocket, falling back to `--interval`). `leave` removes `.nosync` and hands the folder to Omacloud; `background` continues firing local due-date notifications offline.
 - **`mail`:**
   - Stateless on disk (no offline mode). Thread IDs (`t...`) include mailbox context, so archiving changes the thread's ID; `draft edit` returns a new `draft:N` ID.
-  - `search` issues one server query per term/refinement and intersects results (capped at newest 200 per mailbox query); server caveats appear in `meta.notes` (e.g. `--exact` matches words in any order).
+  - `search` issues one server query per term/refinement and intersects results across pages; server caveats appear in `meta.notes` (e.g. `--exact` matches words in any order).
   - Message bodies come from `-m TEXT`, `--message-file`, piped stdin (`-m -`), or `$VISUAL`/`$EDITOR` on a TTY (plain text only). `watch` listens on Apple's push WebSocket (15-min safety poll; `--interval 30` s without push).
 - **`calendar`:**
   - Stateless except notifier cache `~/.local/share/icloud-calendar/notify.json`. Event IDs: `<calendar>/<event>` (recurring occurrence: `<calendar>/<event>~<start>`).

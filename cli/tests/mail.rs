@@ -888,6 +888,179 @@ fn search_asks_a_field_at_a_time() {
 }
 
 #[test]
+fn list_and_search_page_past_200_threads() {
+    let h = home();
+    {
+        let mut st = h.mail.state.lock().unwrap();
+        st.messages.clear();
+        // 260 INBOX threads; threads 250..=260 are older than the newest 200.
+        // Put a timestamp tie across the 200th-thread boundary (i = 60 and i = 61).
+        for i in 1..=260i64 {
+            let from = if i == 3 || i == 6 {
+                "Bob Lee <bob@example.com>"
+            } else {
+                "Alice <alice@example.com>"
+            };
+            let date = if i == 60 { T0 + 61 * 1000 } else { T0 + i * 1000 };
+            let mut m = FMessage::new(
+                &format!("{}", 1000 + i),
+                "INBOX",
+                &format!("t-{i:03}"),
+                from,
+                &format!("Invoice {i:03}"),
+                date,
+            );
+            m.text = if i >= 55 || i == 6 {
+                format!("invoice body spam {i}")
+            } else if i == 2 {
+                "rareword body".into()
+            } else {
+                format!("invoice body clean {i}")
+            };
+            if i == 3 || i == 6 {
+                m.attachment = Some((
+                    "3".into(),
+                    "bill.pdf".into(),
+                    "application/pdf".into(),
+                    b"%PDF-1.4".to_vec(),
+                ));
+            }
+            st.messages.push(m);
+        }
+    }
+
+    // `list --limit 250` pages past 200 without requiring --all.
+    let v = h.json(&["list", "--limit", "250"]);
+    assert_eq!(ids(&v).len(), 250);
+    let token = v["meta"]["next_page_token"].as_str().unwrap().to_string();
+    let rest = h.json(&["list", "--limit", "250", "--page-token", &token]);
+    assert_eq!(ids(&rest).len(), 10);
+    assert!(rest["meta"].get("next_page_token").is_none());
+    // Requesting more than total returns everything with no next token.
+    let all = h.json(&["list", "--limit", "300"]);
+    assert_eq!(ids(&all).len(), 260);
+    assert!(all["meta"].get("next_page_token").is_none());
+
+    // Single-term search pages past 200 with --limit, --page-token, and --all.
+    let v = h.json(&["search", "invoice", "--in", "inbox", "--limit", "250"]);
+    assert_eq!(ids(&v).len(), 250);
+    assert_eq!(v["meta"]["next_page_token"], "o250");
+    let page2 = h.json(&[
+        "search",
+        "invoice",
+        "--in",
+        "inbox",
+        "--limit",
+        "250",
+        "--page-token",
+        "o250",
+    ]);
+    assert_eq!(ids(&page2).len(), 10);
+    assert!(page2["meta"].get("next_page_token").is_none());
+    let all = h.json(&["search", "invoice", "--in", "inbox", "--all"]);
+    assert_eq!(ids(&all).len(), 260);
+
+    // Multi-term intersection finds older matches past the newest 200 threads.
+    let v = h.json(&["search", "invoice", "--from", "bob", "--in", "inbox"]);
+    assert_eq!(subjects(&v), ["Invoice 006", "Invoice 003"]);
+    assert!(v["meta"].get("notes").is_none(), "{v}");
+
+    // --none excludes matches past the newest 200 matching threads without a truncation note.
+    let v = h.json(&["search", "invoice", "--from", "bob", "--none", "spam", "--in", "inbox"]);
+    assert_eq!(subjects(&v), ["Invoice 003"]);
+    assert!(v["meta"].get("notes").is_none(), "{v}");
+
+    // --attachment pdfs pages past 200 to find older PDF matches.
+    let v = h.json(&["search", "invoice", "--attachment", "pdfs", "--in", "inbox"]);
+    assert_eq!(subjects(&v), ["Invoice 006", "Invoice 003"]);
+
+    // --any pages past 200 too.
+    let v = h.json(&["search", "--any", "clean rareword", "--in", "inbox"]);
+    assert_eq!(ids(&v).len(), 25);
+    assert_eq!(v["meta"]["next_page_token"], "o25");
+    let v = h.json(&["search", "--any", "invoice rareword", "--in", "inbox", "--all"]);
+    assert_eq!(ids(&v).len(), 260);
+}
+
+#[test]
+fn drafts_page_past_50_with_previews_and_answered_threads() {
+    let h = home();
+    {
+        let mut st = h.mail.state.lock().unwrap();
+        // Seed 120 drafts in Drafts (3 pages of 50), with a timestamp tie at the 50/51 boundary
+        // and reply drafts beyond #50 referencing an Inbox conversation ("t-lunch").
+        for i in 1..=120i64 {
+            let date = if i == 70 { T0 + 71 * 1000 } else { T0 + i * 1000 };
+            let thread = if i == 5 {
+                "t-lunch".to_string()
+            } else {
+                format!("draft-thread-{i}")
+            };
+            let mut m = FMessage::new(
+                &format!("{}", 2000 + i),
+                "Drafts",
+                &thread,
+                "Ann Example <ann@icloud.com>",
+                &format!("Draft {i:03}"),
+                date,
+            );
+            m.to = vec!["Bob Lee <bob@example.com>".into()];
+            m.text = format!("Preview body {i:03}");
+            st.messages.push(m);
+        }
+    }
+
+    // --limit 120 returns all 120 drafts, newest first, including previews and thread_id past #50.
+    let v = h.json(&["draft", "list", "--limit", "120"]);
+    assert_eq!(ids(&v).len(), 120);
+    assert!(v["meta"].get("next_page_token").is_none());
+    let oldest = v["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["subject"] == "Draft 005")
+        .expect("older draft #5 must be present");
+    assert_eq!(oldest["snippet"], "Preview body 005");
+    assert!(
+        oldest["thread_id"].as_str().is_some_and(|t| t.starts_with('t')),
+        "reply draft beyond 50 keeps answered thread_id: {oldest}"
+    );
+
+    // Paging with --limit 60 and --page-token o60 reaches all 120 drafts.
+    let p1 = h.json(&["draft", "list", "--limit", "60"]);
+    assert_eq!(ids(&p1).len(), 60);
+    assert_eq!(p1["meta"]["next_page_token"], "o60");
+    let p2 = h.json(&["draft", "list", "--limit", "60", "--page-token", "o60"]);
+    assert_eq!(ids(&p2).len(), 60);
+    assert!(p2["meta"].get("next_page_token").is_none());
+    let all = h.json(&["draft", "list", "--all"]);
+    assert_eq!(ids(&all).len(), 120);
+
+    // delete_draft checks sibling drafts past the 50-draft page boundary too.
+    {
+        let mut st = h.mail.state.lock().unwrap();
+        for i in 1..=55i64 {
+            let mut m = FMessage::new(
+                &format!("{}", 3000 + i),
+                "Drafts",
+                "t-many-siblings",
+                "Ann Example <ann@icloud.com>",
+                &format!("Sibling {i}"),
+                T0 + i * 1000,
+            );
+            m.to = vec!["Bob Lee <bob@example.com>".into()];
+            st.messages.push(m);
+        }
+    }
+    let e = h.fails(&["draft", "delete", "draft:3055", "--yes"], "usage");
+    let msg = e["message"].as_str().unwrap();
+    assert!(
+        msg.contains("draft:3001") && msg.contains("deletes a conversation's drafts together"),
+        "oldest sibling past 50 must be detected: {msg}"
+    );
+}
+
+#[test]
 fn drafts_are_in_the_drafts_mailbox_and_sent_only_when_asked() {
     let h = home();
     std::fs::write(h.path("report.pdf"), [0x25, 0x50, 0x44, 0x46, 0x00, 0xff, 0x10]).unwrap();

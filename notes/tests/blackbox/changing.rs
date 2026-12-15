@@ -785,8 +785,8 @@ fn attach_refuses_and_changes_nothing() {
     let empty = source("empty.txt", b"");
     let (message, _) = w.json(["attachment", "add", "alpha", &empty]).fails("error");
     assert_eq!(message, format!("{empty} is empty: there is nothing to attach"));
-    // A name the engine would not take: control characters, or over 190 bytes.
-    let long = format!("{}.txt", "n".repeat(187));
+    // A name the engine would not take: control characters, or over 200 bytes.
+    let long = format!("{}.txt", "n".repeat(197));
     for name in ["tab\tname.txt", long.as_str()] {
         let (message, hint) = w
             .json(["attachment", "add", "alpha", &source(name, b"x")])
@@ -794,18 +794,25 @@ fn attach_refuses_and_changes_nothing() {
         assert_eq!(
             message,
             format!(
-                "\"{name}\" cannot be an attachment's name: rename the file first (no control characters, at most 190 bytes)"
+                "\"{name}\" cannot be an attachment's name: rename the file first (no control characters, at most 200 bytes)"
             )
         );
         assert_eq!(hint, USAGE_HINT);
     }
-    // 190 bytes is still a name.
+    // 200 bytes is still a name, matching notes-sync's ceiling.
     w.write("Work/Spare.md", "# Spare\n");
-    let longest = format!("{}.txt", "n".repeat(186));
-    w.json(["attachment", "add", "Work/Spare.md", &source(&longest, b"x")])
-        .ok();
+    let longest = format!("{}.txt", "n".repeat(196));
+    let longest_src = source(&longest, b"x");
+    w.json(["attachment", "add", "Work/Spare.md", &longest_src]).ok();
     assert_eq!(w.read("Notes/Alpha.md"), ALPHA);
     assert!(!w.exists("Notes/attachments"));
+    assert_eq!(names(&w.path("Work/attachments")), [longest.as_str(), "pic.png"]);
+    // Attaching the same 200-byte name again would deduplicate to 202 bytes ("... 2.txt"), which is refused.
+    let (message, hint) = w
+        .json(["attachment", "add", "Work/Spare.md", &longest_src])
+        .fails("usage");
+    assert!(message.contains("at most 200 bytes"), "{message}");
+    assert_eq!(hint, USAGE_HINT);
     assert_eq!(names(&w.path("Work/attachments")), [longest.as_str(), "pic.png"]);
 }
 

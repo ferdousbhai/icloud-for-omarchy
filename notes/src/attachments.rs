@@ -286,10 +286,18 @@ pub fn attachment_link(name: &str) -> String {
     format!("{}[{text}](attachments/{encoded})", if image { "!" } else { "" })
 }
 
+/// The longest attachment file name the sync engine accepts (notes-sync
+/// `MAX_ATTACHMENT_NAME_BYTES`).
+pub const MAX_ATTACHMENT_NAME_BYTES: usize = 200;
+
 /// Whether a file's name can be an attachment's: one plain name, as the
-/// engine wants it (no control characters, at most 190 bytes).
+/// engine wants it (no control characters, at most [`MAX_ATTACHMENT_NAME_BYTES`] bytes).
 pub fn is_plain_name(name: &str) -> bool {
-    !name.is_empty() && name.len() <= 190 && name.chars().all(|c| (c as u32) >= 0x20 && c != '\u{7f}')
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= MAX_ATTACHMENT_NAME_BYTES
+        && !name.chars().any(|c| c == '/' || c.is_control())
 }
 
 #[cfg(test)]
@@ -375,5 +383,15 @@ mod tests {
         let names: Vec<(&str, bool)> = found.iter().map(|a| (a.name.as_str(), a.image)).collect();
         assert_eq!(names, [("pic.PNG", true), ("doc.pdf", false)]);
         assert_eq!(found[0].path, folder.join("attachments/pic.PNG"));
+    }
+
+    #[test]
+    fn plain_name_matches_notes_sync_ceiling() {
+        assert!(is_plain_name(&"a".repeat(191)));
+        assert!(is_plain_name(&"a".repeat(MAX_ATTACHMENT_NAME_BYTES)));
+        assert!(!is_plain_name(&"a".repeat(MAX_ATTACHMENT_NAME_BYTES + 1)));
+        for bad in ["", ".", "..", "a/b", "a\tb", "a\u{7f}b", "a\u{85}b"] {
+            assert!(!is_plain_name(bad), "{bad:?}");
+        }
     }
 }

@@ -468,25 +468,42 @@ fn the_windows_search_reads_the_first_notes_and_hands_them_to_recall() {
         fs::write(vault.join(format!("N{n}.md")), format!("# Note {n}\nneedle\n")).unwrap();
     }
     let mut b = Backend::with_engine(Vault::at(vault.to_string_lossy()), Role::App, None);
-    // The command line searches every note, to its 100 answers.
-    assert_eq!(b.search_vault("needle").len(), 100);
-    // The window reads no more than its share, says so, and hands what it
-    // read to Recall; `~` asks Recall alone, with the same text matches.
-    // Without Recall it stops at its 100 answers, as the command line does.
+    // The full vault search finds every matching note without a 100-hit cap;
+    // search_vault_upto stops when the caller asks for fewer.
+    assert_eq!(b.search_vault("needle").len(), most + 1);
+    assert_eq!(b.search_vault_upto("needle", 100).len(), 100);
+    // The window reads no more than its share, says so whether or not Recall is present,
+    // and keeps every hit among the scanned notes.
     let found = b.search_window("needle", true);
     assert!(found.truncated);
-    assert_eq!((found.hits.len(), found.read.len()), (100, most));
+    assert_eq!((found.hits.len(), found.read.len()), (most, most));
     assert_eq!(
         found.read[0].text,
         format!("# Note {}\nneedle\n", found.read[0].path[1..].trim_end_matches(".md"))
     );
     let alone = b.search_window("~ needle", false);
-    assert!(!alone.truncated && alone.read.is_empty());
+    assert!(alone.truncated && alone.read.is_empty());
     assert_eq!(alone.hits, found.hits);
     assert!(
         b.search_window("~n", false).hits.is_empty(),
         "one character is no query"
     );
+}
+
+#[test]
+fn search_finds_matches_past_one_megabyte_in_large_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    fs::create_dir_all(&vault).unwrap();
+    let mut big = String::from("# Big\n");
+    big.push_str(&"a".repeat(1024 * 1024 + 128));
+    big.push_str("\ntailneedle\n");
+    fs::write(vault.join("Big.md"), big).unwrap();
+    let mut b = Backend::with_engine(Vault::at(vault.to_string_lossy()), Role::App, None);
+    assert_eq!(b.search_vault("tailneedle").len(), 1);
+    let win = b.search_window("tailneedle", false);
+    assert_eq!(win.hits.len(), 1);
+    assert!(!win.truncated);
 }
 
 #[test]

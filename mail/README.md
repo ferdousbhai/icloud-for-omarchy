@@ -72,7 +72,7 @@ icloud mail open [THREAD|DRAFT]
 
 - **IDs:** thread `t...` (mailbox-specific; archiving gives a new ID), message `t.../m...`, attachment `a...`, draft `draft:<N>` (`draft edit` returns a new ID; newly attached files get an empty attachment `id` until `draft show`).
 - **Body input:** `-m TEXT`, `--message-file FILE`, piped stdin (`-m -`), or `$VISUAL`/`$EDITOR` on a TTY. Plain text only.
-- **`search`:** iCloud Mail accepts one term/field per request, so multi-term and refined searches run separate queries and intersect locally (capped at newest 200 per mailbox query); server caveats appear in `meta.notes` (e.g. `--exact` matches words in any order).
+- **`search`:** iCloud Mail accepts one term/field per request, so multi-term and refined searches run separate queries and intersect locally across pages; server caveats appear in `meta.notes` (e.g. `--exact` matches words in any order).
 - **`watch`:** streams raw JSONL for incoming Inbox threads (`{source:"mail", id, at, from, subject, text, unread}`) and Inbox removals (`change:"deleted"`). Woken by Apple's push WebSocket (`websocket.push.apple.com`) plus 15-min safety poll (falls back to `--interval 30` s without push).
 - **`GHOST_SOURCES`:** `list`, `search`, `draft list`, `show`, and `draft show` emit `mail:<id>` lines.
 
@@ -87,6 +87,6 @@ Nothing is cached or stored on disk (no offline mode). Temporary files for `$EDI
 - **Mailboxes & ops:** only Inbox, Archive, Sent, and Drafts (no custom folders, Junk, Trash, VIP, or flags). Operations act on whole threads; `forward` forwards only the latest message.
 - **Composition:** plain text only (existing rich drafts keep HTML until body text is replaced); no signatures, inline images, Hide My Email, Mail Drop, send later, undo send, rules, auto-replies, or Trash restore/empty.
 - **Draft quirks:** drafts containing inline images cannot be edited here (`usage`); deleting one of multiple drafts on the same thread is refused (`usage`, iCloud groups conversation drafts).
-- **Bounds:** max 200 threads per mailbox request (page with `--page-token`), newest 50 drafts, 14 MB total attachments per message, 64 MB max download size.
+- **Bounds:** max 200 threads per server request (CLI pages automatically; continue with `--page-token`), 14 MB total attachments per message, 64 MB max download size.
 - **Window omissions:** no Bcc field (CLI only via `--bcc`) and no desktop notifications (build on `icloud mail watch`). Without `icloud-mail`, `open` opens icloud.com Mail root rather than the specific thread.
 - **Undocumented Apple API:** upstream changes can break endpoints until updated.

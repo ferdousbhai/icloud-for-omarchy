@@ -592,12 +592,41 @@ impl<'t> CloudKit<'t> {
 
     /// User albums, folders flattened (folders themselves are dropped).
     pub fn albums(&self) -> Result<Vec<Album>> {
+        enum Work {
+            Folder(Option<String>),
+            Album(Album),
+        }
         let mut out = Vec::new();
-        self.albums_under(None, &mut out, 0)?;
+        let mut out_ids = HashSet::new();
+        let mut visited_folders = HashSet::new();
+        let mut stack = vec![Work::Folder(None)];
+        while let Some(item) = stack.pop() {
+            match item {
+                Work::Album(album) => {
+                    if out_ids.insert(album.id.clone()) {
+                        out.push(album);
+                    }
+                }
+                Work::Folder(parent) => {
+                    let records = self.album_records(parent.as_deref())?;
+                    let mut children = Vec::new();
+                    for album in records.iter().filter_map(Album::from_record).filter(|a| !a.deleted) {
+                        if album.is_folder {
+                            if visited_folders.insert(album.id.clone()) {
+                                children.push(Work::Folder(Some(album.id)));
+                            }
+                        } else {
+                            children.push(Work::Album(album));
+                        }
+                    }
+                    stack.extend(children.into_iter().rev());
+                }
+            }
+        }
         Ok(out)
     }
 
-    fn albums_under(&self, parent: Option<&str>, out: &mut Vec<Album>, depth: usize) -> Result<()> {
+    fn album_records(&self, parent: Option<&str>) -> Result<Vec<Record>> {
         let filters = parent.map(|p| vec![string_filter("parentId", p)]).unwrap_or_default();
         let mut records = Vec::new();
         let mut cont: Option<String> = None;
@@ -611,16 +640,7 @@ impl<'t> CloudKit<'t> {
                 None => break,
             }
         }
-        for album in records.iter().filter_map(Album::from_record).filter(|a| !a.deleted) {
-            if album.is_folder {
-                if depth < 8 {
-                    self.albums_under(Some(&album.id), out, depth + 1)?;
-                }
-            } else if !out.iter().any(|a: &Album| a.id == album.id) {
-                out.push(album);
-            }
-        }
-        Ok(())
+        Ok(records)
     }
 
     /// Page through an asset list index, calling `each` per page.

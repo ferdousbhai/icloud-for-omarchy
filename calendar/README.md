@@ -41,7 +41,7 @@ See [docs/CLI.md](../docs/CLI.md) for the full schema, output contract (`--json`
 
 ```sh
 icloud calendar calendar list
-icloud calendar list --range today                      # or --range week, or --from DAY --days N (1..366)
+icloud calendar list --range today                      # or --range week, or --from DAY --days N (1..3660)
 icloud calendar search dentist --since 2026-01-01 --before 2026-07-01
 icloud calendar show home/1F2E3D4C-0000-4000-8000-000000000000
 icloud calendar add --calendar home --title Lunch --start "tomorrow 12:30" --length 45m --location "Corner cafe"

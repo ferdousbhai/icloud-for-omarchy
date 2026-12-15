@@ -32,10 +32,6 @@ const CHANGED_ON_DISK: &str = "The note changed on disk. Look it over, then try 
 const SCAN_LIMIT: usize = 2 * 1024 * 1024;
 /// How much of a note is read for its title alone, and to find its id.
 const HEAD_LIMIT: usize = 64 * 1024;
-/// How much of a note a search reads.
-const SEARCH_LIMIT: usize = 1024 * 1024;
-/// The most notes a search answers with.
-const SEARCH_HITS: usize = 100;
 /// The most notes the window's search reads: it searches on every key.
 pub const WINDOW_SEARCH_NOTES: usize = 2000;
 /// The most the sync engine uploads as one attachment (notes-sync
@@ -976,19 +972,20 @@ impl Backend {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        if !attachments::is_plain_name(&name) {
-            return Err(Refusal::new(
+        let invalid_name = |bad: &str| {
+            Refusal::new(
                 "usage",
                 format!(
-                    "\"{name}\" cannot be an attachment's name: rename the file first (no control characters, at most \
-                     190 bytes)"
+                    "\"{bad}\" cannot be an attachment's name: rename the file first (no control characters, at most \
+                     {} bytes)",
+                    attachments::MAX_ATTACHMENT_NAME_BYTES
                 ),
-            ));
+            )
+        };
+        if !attachments::is_plain_name(&name) {
+            return Err(invalid_name(&name));
         }
         let dir = note_path.parent().unwrap_or(Path::new("")).join("attachments");
-        if fs::create_dir_all(&dir).is_err() {
-            return Err(Refusal::error(format!("could not create {}", dir.display())));
-        }
         // Never over a file that is there: "name 2.ext", as a pull names a
         // second attachment of the same name.
         let (stem, extension) = match name.rfind('.') {
@@ -999,7 +996,13 @@ impl Backend {
         let mut n = 2;
         while fs::symlink_metadata(dir.join(&stored)).is_ok() {
             stored = format!("{stem} {n}{extension}");
+            if !attachments::is_plain_name(&stored) {
+                return Err(invalid_name(&stored));
+            }
             n += 1;
+        }
+        if fs::create_dir_all(&dir).is_err() {
+            return Err(Refusal::error(format!("could not create {}", dir.display())));
         }
         let path = dir.join(&stored);
         copy_file(source_path, &path)
@@ -1629,15 +1632,15 @@ impl Backend {
 
     // ---- searching -----------------------------------------------------------------
 
-    /// The notes whose text or title holds `query`, ignoring case: at most
-    /// 100, each with the line that matched.
+    /// Every note whose text or title holds `query`, ignoring case, each with
+    /// the line that matched.
     pub fn search_vault(&mut self, query: &str) -> Vec<SearchHit> {
-        self.search_vault_upto(query, SEARCH_HITS)
+        self.search(query.trim(), None, false, None).hits
     }
 
-    /// [`Backend::search_vault`], stopping at `most` hits instead of 100 (the command line's pages).
+    /// [`Backend::search_vault`], stopping at `most` hits (the command line's pages).
     pub fn search_vault_upto(&mut self, query: &str, most: usize) -> Vec<SearchHit> {
-        self.search(query.trim(), None, false, most).hits
+        self.search(query.trim(), None, false, Some(most)).hits
     }
 
     /// The window's search, which runs on every key: the text matches of
@@ -1648,10 +1651,16 @@ impl Backend {
     pub fn search_window(&mut self, query: &str, read_all: bool) -> WindowSearch {
         let query = query.trim();
         let query = query.strip_prefix('~').map_or(query, str::trim);
-        self.search(query, Some(WINDOW_SEARCH_NOTES), read_all, SEARCH_HITS)
+        self.search(query, Some(WINDOW_SEARCH_NOTES), read_all, None)
     }
 
-    fn search(&mut self, query: &str, most_notes: Option<usize>, read_all: bool, most_hits: usize) -> WindowSearch {
+    fn search(
+        &mut self,
+        query: &str,
+        most_notes: Option<usize>,
+        read_all: bool,
+        most_hits: Option<usize>,
+    ) -> WindowSearch {
         let mut found = WindowSearch::default();
         if utf16_len(query) < 2 {
             return found;
@@ -1660,7 +1669,7 @@ impl Backend {
         let mode = self.vault_title_mode();
         let mut scanned = 0;
         for_each_note_file(self.vault.path(), &mut |relative, path| {
-            if found.hits.len() >= most_hits && !read_all {
+            if most_hits.is_some_and(|most| found.hits.len() >= most) && !read_all {
                 return false;
             }
             if most_notes == Some(scanned) {
@@ -1668,7 +1677,7 @@ impl Backend {
                 return false;
             }
             scanned += 1;
-            let text = read_text(path, Some(SEARCH_LIMIT));
+            let text = read_text(path, None);
             let (folder, file) = split_path(relative);
             let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
             if read_all {
@@ -1688,7 +1697,7 @@ impl Backend {
                     },
                     hit: hit.clone(),
                 });
-                if found.hits.len() >= most_hits
+                if most_hits.is_some_and(|most| found.hits.len() >= most)
                     || !contains_folded(&text, &needle) && !contains_folded(&preview.title, &needle)
                 {
                     return true;

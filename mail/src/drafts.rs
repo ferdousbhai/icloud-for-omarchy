@@ -114,7 +114,8 @@ fn create(ctx: &Ctx, a: &DraftCreateArgs) -> Outcome {
 }
 
 fn list(ctx: &Ctx, limit: usize, paging: &icloud_app::page::Paging) -> Outcome {
-    let page = paging.page(ctx.mail.drafts().map_err(failure)?, limit)?;
+    let want = paging.want(limit)?;
+    let page = paging.page(ctx.mail.drafts_upto(Some(want)).map_err(failure)?, limit)?;
     let drafts = &page.items;
     sources::say_drafts(How::Listed, drafts);
     let rows: Vec<_> = drafts.iter().map(Draft::summary).collect();

@@ -30,6 +30,9 @@ fn clock(t: &Time) -> String {
 
 /// Events grouped by local day; an event spanning days shows on each.
 pub fn agenda(events: &[Event], range: &Range) -> String {
+    if events.is_empty() {
+        return "No events.".into();
+    }
     let local = TimeZone::system();
     let first = range.start.to_zoned_datetime(local.clone()).date();
     let last = (range.end - SignedDuration::from_secs(1))
