@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read as _};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -3224,11 +3224,13 @@ fn cli_sign_in_ends_when_the_daemon_dies() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let conn = env.conn();
-    wait_until("the window to open", Duration::from_secs(5), || {
-        env.daemon_running(&conn) && prop::<bool>(&conn, "SigningIn")
-    });
-    env.kill_daemon(&conn);
+    // It says so once the daemon has answered it; one that dies before that
+    // is a daemon that could not be reached.
+    let mut stderr = BufReader::new(cli.stderr.take().unwrap());
+    let mut note = String::new();
+    stderr.read_line(&mut note).unwrap();
+    assert!(note.contains("\"Sign in to iCloud\" window"), "{note}");
+    env.kill_daemon(&env.conn());
     let started = Instant::now();
     let status = loop {
         if let Some(status) = cli.try_wait().unwrap() {
@@ -3240,7 +3242,8 @@ fn cli_sign_in_ends_when_the_daemon_dies() {
         }
         thread::sleep(Duration::from_millis(5));
     };
-    let out = cli.wait_with_output().unwrap();
+    let mut out = cli.wait_with_output().unwrap();
+    stderr.read_to_end(&mut out.stderr).unwrap();
     assert_eq!(status.code(), Some(1), "{}", String::from_utf8_lossy(&out.stderr));
     // Only the error, on stderr (piped: a machine mode); it says still signed out.
     let err = machine_error(&out);
