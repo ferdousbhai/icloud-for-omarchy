@@ -87,7 +87,7 @@ fn with_notes(mut s: CloneState, notes: Vec<(&str, NoteEntry)>) -> CloneState {
 }
 
 fn plan(dir: &Path) -> BuildPushPlanResult {
-    match build_push_plan(&no_network(), dir, &mut |_| {}) {
+    match build_push_plan(&no_network(), dir, &mut |_| {}, None) {
         Ok(p) => p,
         Err(e) => panic!("plan failed: {e}"),
     }
@@ -98,7 +98,7 @@ fn plan_entries(dir: &Path) -> Vec<PlanEntry> {
 }
 
 fn plan_err(dir: &Path) -> Error {
-    match build_push_plan(&no_network(), dir, &mut |_| {}) {
+    match build_push_plan(&no_network(), dir, &mut |_| {}, None) {
         Ok(_) => panic!("expected the plan to fail"),
         Err(e) => e,
     }
@@ -1115,7 +1115,7 @@ fn notes_put_in_an_attachments_directory_are_reported() {
     );
 }
 
-// --- local_changes: what the Notes app's background timer asks every minute
+// --- local_changes: what there is to commit
 
 /// Every path under the vault with its contents, to show a check wrote nothing.
 fn snapshot(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
@@ -1136,63 +1136,47 @@ fn snapshot(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     out
 }
 
+/// The changes as (kind, file).
+fn changed(dir: &Path) -> Vec<(PlanEntryKind, String)> {
+    let changes = local_changes(dir).unwrap().changes;
+    changes.into_iter().map(|c| (c.kind, c.file)).collect()
+}
+
+/// Found with no connector at all, and without writing a byte.
 #[test]
-fn local_changes_nothing_to_push_in_a_clean_vault() {
+fn local_changes_are_found_without_icloud_or_a_write() {
     let dir = tempfile::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     write_base_copy(dir.path(), "REC1", "Hello").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", "Hello");
-    let r = local_changes(dir.path()).unwrap();
-    assert!(
-        !r.pending && r.files.is_empty() && r.newest_change_ms.is_none(),
-        "{r:?}"
+    assert_eq!(changed(dir.path()), []);
+
+    write_vault_file(dir.path(), "Notes/Tracked.md", "Hello edited");
+    write_vault_file(dir.path(), "Brand New/Note.md", "Hi");
+    let before = snapshot(dir.path());
+    assert_eq!(
+        changed(dir.path()),
+        [
+            (PlanEntryKind::Update, "Notes/Tracked.md".to_owned()),
+            (PlanEntryKind::Create, "Brand New/Note.md".to_owned()),
+            (PlanEntryKind::CreateFolder, "Brand New".to_owned()),
+        ]
+    );
+    assert_eq!(snapshot(dir.path()), before, "local_changes wrote to the vault");
+    assert_unbound(dir.path());
+
+    std::fs::remove_file(dir.path().join("Notes/Tracked.md")).unwrap();
+    std::fs::remove_dir_all(dir.path().join("Brand New")).unwrap();
+    assert_eq!(
+        changed(dir.path()),
+        [(PlanEntryKind::Delete, "Notes/Tracked.md".to_owned())]
     );
 }
 
-/// What push --dry-run would connect for (here: an unbound account) is
-/// pending, found with no connector at all, and without writing a byte.
+/// A change iCloud would not take as it is cannot be committed: it is
+/// listed apart, with why.
 #[test]
-fn local_changes_an_edit_is_pending_with_its_file_and_time() {
-    let dir = tempfile::tempdir().unwrap();
-    write_clone_state(dir.path(), &state()).unwrap();
-    write_base_copy(dir.path(), "REC1", "Hello").unwrap();
-    write_vault_file(dir.path(), "Notes/Tracked.md", "Hello edited");
-    let before = snapshot(dir.path());
-    let r = local_changes(dir.path()).unwrap();
-    assert_eq!(snapshot(dir.path()), before, "local_changes wrote to the vault");
-    assert!(r.pending, "{r:?}");
-    assert_eq!(r.files, vec!["Notes/Tracked.md".to_owned()]);
-    let mtime = std::fs::metadata(dir.path().join("Notes/Tracked.md"))
-        .unwrap()
-        .modified()
-        .unwrap()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
-    assert_eq!(r.newest_change_ms, Some(mtime));
-    assert_unbound(dir.path());
-}
-
-#[test]
-fn local_changes_new_and_deleted_files_and_folders_are_pending() {
-    let dir = tempfile::tempdir().unwrap();
-    write_clone_state(dir.path(), &state()).unwrap();
-    write_base_copy(dir.path(), "REC1", "Hello").unwrap();
-    // The tracked note's file is gone: a delete, timed by its directory.
-    let r = local_changes(dir.path()).unwrap();
-    assert!(r.pending && r.files == vec!["Notes/Tracked.md".to_owned()], "{r:?}");
-    assert!(r.newest_change_ms.is_some());
-    write_vault_file(dir.path(), "Notes/Tracked.md", "Hello");
-    write_vault_file(dir.path(), "Brand New/Note.md", "Hi");
-    let r = local_changes(dir.path()).unwrap();
-    assert!(r.pending, "{r:?}");
-    assert_eq!(r.files, vec!["Brand New".to_owned(), "Brand New/Note.md".to_owned()]);
-}
-
-/// A change the plan refuses by itself is sent by no push: not pending, so
-/// the timer does not sync for it every minute.
-#[test]
-fn local_changes_a_refused_change_is_not_pending() {
+fn local_changes_lists_a_refused_change_apart() {
     let dir = tempfile::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     write_base_copy(dir.path(), "REC1", "Hello").unwrap();
@@ -1203,20 +1187,11 @@ fn local_changes_a_refused_change_is_not_pending() {
     );
     write_vault_file(dir.path(), "Notes/Empty.md", "");
     let r = local_changes(dir.path()).unwrap();
-    assert!(!r.pending && r.files.is_empty(), "{r:?}");
-}
-
-/// A push cut off after it created notes leaves them to settle with
-/// iCloud, which the next push does: pending.
-#[test]
-fn local_changes_a_cut_off_push_is_pending() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = state();
-    s.extra.insert("pendingCreates".into(), serde_json::json!({}));
-    write_clone_state(dir.path(), &s).unwrap();
-    write_base_copy(dir.path(), "REC1", "Hello").unwrap();
-    write_vault_file(dir.path(), "Notes/Tracked.md", "Hello");
-    assert!(local_changes(dir.path()).unwrap().pending);
+    assert_eq!(r.changes, []);
+    let mut refused: Vec<&str> = r.refused.iter().map(|e| e.file.as_str()).collect();
+    refused.sort_unstable();
+    assert_eq!(refused, ["Notes/Empty.md", "Notes/Tracked.md"]);
+    assert!(r.refused.iter().all(|e| e.reason.is_some()));
 }
 
 #[test]

@@ -20,7 +20,7 @@
 # background is the engine's step with its decision taken from
 # ICLOUD_NOTES_SYNC_STUB_STEP (the real decision is unit-tested in
 # notes-sync): due (the default) or changes syncs, exactly as sync below,
-# with "synced":true and "step" beside the halves; settling, idle,
+# with "synced":true and "step" beside the halves; idle,
 # signed_out or session_unavailable answers {"synced":false,"step"}, exit 0.
 #
 # ICLOUD_NOTES_SYNC_STUB_EXIT=1 (with ICLOUD_NOTES_SYNC_STUB_ERROR=CODE,
@@ -39,11 +39,16 @@
 # runs but has a change refused by iCloud: its result with the failed entry,
 # exit 1, and in a sync the half's error `push_rejected` beside the result.
 # ICLOUD_NOTES_SYNC_STUB_PUSH_SKIPPED=1: a push (alone, or as a sync's half)
-# that left one change for the next push (outcome.skipped): it worked.
-# ICLOUD_NOTES_SYNC_STUB_TOO_MANY=1: a push (alone, or as a sync's half)
+# that did not send one change yet (outcome.skipped): it worked.
+# ICLOUD_NOTES_SYNC_STUB_TOO_MANY=1: a commit (alone, or a sync's first half)
 # refuses to delete most of the vault (too_many_deletions, exit 1, with the
-# engine's message and hint) unless it is run with --yes; a sync's pull runs
-# all the same. --yes is taken by push and sync, and logged ("sync --yes").
+# engine's message and hint) unless it is run with --yes; the sync goes on
+# all the same.
+# ICLOUD_NOTES_SYNC_STUB_UNCOMMITTED=JSON: the changes nobody committed, for
+# sync, background and commit to list, until a commit takes everything (".",
+# or commit with no --file), which leaves .icloud-notes/stub-committed.
+# A commit takes what --commit (sync, background) or --file (commit) names.
+# The log gets a run's verb and its --commit, --file, --message and --yes.
 # ICLOUD_NOTES_SYNC_STUB_GATE=FILE: a sync, pull or push waits while FILE
 # exists, so a test decides when it ends (and changes the vault meanwhile).
 orig=("$@")
@@ -51,12 +56,17 @@ gate() {
   [ -n "${ICLOUD_NOTES_SYNC_STUB_GATE:-}" ] || return 0
   while [ -e "$ICLOUD_NOTES_SYNC_STUB_GATE" ]; do sleep 0.02; done
 }
-quiet="" json="" styled="" ids="" count="" yes="" records=""
+quiet="" json="" styled="" ids="" count="" yes="" records="" message="" dry="" logged=""
+files=()
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --) shift; args+=("$@"); break ;;
-    --yes) yes=1 ;;
+    --yes) yes=1; logged+=" --yes" ;;
+    --commit|--file) files+=("$2"); logged+=" $1 $2"; shift ;;
+    --message) message=$2; logged+=" $1 $2"; shift ;;
+    --committed) ;;
+    --dry-run) dry=1 ;;
     --records) records=1 ;;
     --quiet) quiet=1 ;;
     --json) json=1 ;;
@@ -138,11 +148,40 @@ rejected_message='Apple refused the iCloud session although icloud-sessiond stil
 refused_message='Notes/Big.md: server rejected the delete: BAD_REQUEST'
 refused_result='{"dryRun":false,"pushed":0,"entries":[{"kind":"delete","file":"Notes/Big.md","resolution":"ready","outcome":{"succeeded":false,"message":"'"$refused_message"'"}}],"unchanged":1,"notices":[]}'
 refused_lines='["'"$refused_message"'","Pushed 0 note(s)"]'
-skipped_message='Notes/Alpha.md: changed here while it was being pushed - left for the next push'
+skipped_message='Notes/Alpha.md: changed here while it was being pushed - not sent yet'
 skipped_result='{"dryRun":false,"pushed":0,"entries":[{"kind":"update","file":"Notes/Alpha.md","resolution":"ready","outcome":{"succeeded":true,"message":"'"$skipped_message"'","skipped":true}}],"unchanged":1,"notices":[]}'
 skipped_lines='["'"$skipped_message"'","Pushed 0 note(s)"]'
-too_many_message='5 of the 6 notes tracked here have no file any more (or an empty one). Pushing that would move them all to Recently Deleted, so nothing was pushed.'
-too_many_hint='If the files went missing by accident (a folder moved, a disk not mounted, a sync tool'"'"'s mistake), put them back and sync again; \"icloud notes sync --dry-run\" lists what would be deleted. To delete them, run \"icloud notes sync --only push --yes\".'
+too_many_message='5 of the 6 notes tracked here have no file any more (or an empty one). Sending that would move them all to Recently Deleted, so nothing was sent.'
+too_many_hint='If the files went missing by accident (a folder moved, a disk not mounted, a sync tool'"'"'s mistake), put them back and sync again; \"icloud notes commit --dry-run\" lists what would be deleted. To delete them, run \"icloud notes commit --yes\".'
+
+stub_log() {
+  [ -n "${ICLOUD_NOTES_SYNC_STUB_LOG:-}" ] && echo "$1$logged" >> "$ICLOUD_NOTES_SYNC_STUB_LOG"
+  return 0
+}
+uncommitted() {
+  if [ -e .icloud-notes/stub-committed ]; then echo "[]"; else echo "${ICLOUD_NOTES_SYNC_STUB_UNCOMMITTED:-[]}"; fi
+}
+# The changes this run commits: an edit of each file named, or all there are.
+committed() {
+  local file entries=""
+  case " ${files[*]} " in "  " | *" . "*) uncommitted; return ;; esac
+  for file in "${files[@]}"; do entries+="${entries:+,}{\"kind\":\"update\",\"file\":\"$file\"}"; done
+  echo "[$entries]"
+}
+take_everything() {
+  case " ${files[*]} " in "  " | *" . "*) touch .icloud-notes/stub-committed ;; esac
+}
+commit_half="" commit_failed=""
+make_commit() {
+  [ "${#files[@]}" -gt 0 ] || return 0
+  if [ -n "${ICLOUD_NOTES_SYNC_STUB_TOO_MANY:-}" ] && [ -z "$yes" ]; then
+    commit_failed=1
+    commit_half="\"commit\":{\"ok\":false,\"exit_code\":1,\"error\":{\"code\":\"too_many_deletions\",\"message\":\"$too_many_message\",\"hint\":\"$too_many_hint\"}},"
+  else
+    take_everything
+    commit_half="\"commit\":{\"ok\":true,\"exit_code\":0,\"result\":{},\"lines\":[\"Committed: ${message:-stub}\"]},"
+  fi
+}
 
 if [ "$1" = "vault-info" ]; then
   # ICLOUD_NOTES_SYNC_STUB_VAULT_INFO_LOG: a file each vault-info appends a line to.
@@ -150,13 +189,27 @@ if [ "$1" = "vault-info" ]; then
   # ICLOUD_NOTES_SYNC_STUB_VAULT_INFO_FAIL: vault-info gives no answer (as a crash would).
   [ -n "${ICLOUD_NOTES_SYNC_STUB_VAULT_INFO_FAIL:-}" ] && exit 1
   exec "${ICLOUD_NOTES_SYNC_REAL:?the suite names the real engine}" "${orig[@]}"
+elif [ "$1" = "commit" ]; then
+  [ -n "$dry" ] || stub_log commit
+  stub_fail
+  entries=$(committed)
+  if [ -n "$dry" ]; then
+    result "{\"message\":\"\",\"committed\":$entries,\"refused\":[],\"uncommitted\":[],\"unsent\":[],\"notices\":[]}" "stub commit"
+    exit 0
+  fi
+  if [ -n "${ICLOUD_NOTES_SYNC_STUB_TOO_MANY:-}" ] && [ -z "$yes" ]; then
+    fail too_many_deletions "$too_many_message" "$too_many_hint"
+  fi
+  take_everything
+  result "{\"message\":\"${message:-stub}\",\"committed\":$entries,\"refused\":[],\"uncommitted\":$(uncommitted),\"unsent\":$entries,\"notices\":[]}" "stub commit"
 elif [ "$1" = "sync" ] || [ "$1" = "background" ]; then
   step=""
+  make_commit
   if [ "$1" = background ]; then
     step="${ICLOUD_NOTES_SYNC_STUB_STEP:-due}"
     case "$step" in
       due | changes) ;;
-      *) result "{\"synced\":false,\"step\":\"$step\"}"; exit 0 ;;
+      *) result "{\"synced\":false,\"step\":\"$step\",$commit_half\"uncommitted\":$(uncommitted)}"; exit "${commit_failed:-0}" ;;
     esac
   fi
   # Push, then pull, in one run: {push, pull, vault_info}, each half
@@ -171,11 +224,11 @@ elif [ "$1" = "sync" ] || [ "$1" = "background" ]; then
   # (and its exit_code 1); the run exits 1 when either half failed, and a
   # push failing sign_in_required, session_rejected, offline or network
   # leaves the pull out.
-  [ -n "${ICLOUD_NOTES_SYNC_STUB_LOG:-}" ] && echo "$1${yes:+ --yes}" >> "$ICLOUD_NOTES_SYNC_STUB_LOG"
+  stub_log "$1"
   [ -n "${ICLOUD_NOTES_SYNC_STUB_SLEEP:-}" ] && sleep "$ICLOUD_NOTES_SYNC_STUB_SLEEP"
   gate
   stub_fail
-  code=0
+  code=${commit_failed:-0}
   half() { # half VERB: prints that half's JSON
     local forced
     [ "$1" = push ] && forced="${ICLOUD_NOTES_SYNC_STUB_PUSH_FAIL:-}" || forced="${ICLOUD_NOTES_SYNC_STUB_PULL_FAIL:-}"
@@ -191,10 +244,6 @@ elif [ "$1" = "sync" ] || [ "$1" = "background" ]; then
     if [ "$1" = push ] && [ -n "${ICLOUD_NOTES_SYNC_STUB_PUSH_REFUSED:-}" ]; then
       printf '{"ok":false,"exit_code":1,"result":%s,"lines":%s,"error":{"code":"push_rejected","message":"%s"}}' \
         "$refused_result" "$refused_lines" "$refused_message"
-      return
-    fi
-    if [ "$1" = push ] && [ -n "${ICLOUD_NOTES_SYNC_STUB_TOO_MANY:-}" ] && [ -z "$yes" ]; then
-      printf '{"ok":false,"exit_code":1,"error":{"code":"too_many_deletions","message":"%s","hint":"%s"}}' "$too_many_message" "$too_many_hint"
       return
     fi
     if [ "$1" = push ] && [ -n "${ICLOUD_NOTES_SYNC_STUB_PUSH_SKIPPED:-}" ]; then
@@ -229,7 +278,7 @@ elif [ "$1" = "sync" ] || [ "$1" = "background" ]; then
   esac
   case "$push_json$pull_json" in *'"ok":false'*) code=1 ;; esac
   info=$("$ICLOUD_NOTES_SYNC_REAL" --quiet vault-info . 2>/dev/null) || info=null
-  result "{${step:+\"synced\":true,\"step\":\"$step\",}\"push\":$push_json,\"pull\":$pull_json,\"vault_info\":${info:-null}}"
+  result "{${step:+\"synced\":true,\"step\":\"$step\",}\"push\":$push_json,\"pull\":$pull_json,$commit_half\"uncommitted\":$(uncommitted),\"vault_info\":${info:-null}}"
   exit "$code"
 elif [ "$1" = "status" ]; then
   stub_fail
@@ -239,7 +288,7 @@ elif [ "$1" = "status" ]; then
     "Would update A.md"
   echo "Checked 5 notes." >&2
   exit 0
-elif [ "$1" = "push" ] && [ "$2" = "--dry-run" ]; then
+elif [ "$1" = "push" ] && [ -n "$dry" ]; then
   # What icloud notes sync --dry-run passes through.
   result '{"entries":[{"kind":"update","file":"Notes/Alpha.md","resolution":"ready"}],"unchanged":1,"notices":[],"dryRun":true}' \
     "Would update Notes/Alpha.md"
@@ -287,7 +336,7 @@ elif [ "$1" = "diff" ]; then
   exit 0
 elif [ "$1" = "pull" ] || [ "$1" = "push" ]; then
   # ICLOUD_NOTES_SYNC_STUB_LOG: a file each pull/push appends its verb to.
-  [ -n "${ICLOUD_NOTES_SYNC_STUB_LOG:-}" ] && echo "$1${yes:+ --yes}" >> "$ICLOUD_NOTES_SYNC_STUB_LOG"
+  stub_log "$1"
   # ICLOUD_NOTES_SYNC_STUB_SLEEP: seconds a run takes.
   # ICLOUD_NOTES_SYNC_STUB_EXPIRED: 1 refuses every run, or "pull"/"push"
   # only that one (a push with nothing to send never asks iCloud).
@@ -334,9 +383,6 @@ elif [ "$1" = "pull" ] || [ "$1" = "push" ]; then
   if [ "$1" = push ] && [ -n "${ICLOUD_NOTES_SYNC_STUB_PUSH_REFUSED:-}" ]; then
     result "$refused_result" "$refused_message" "{\"lines\":$refused_lines}"
     exit 1
-  fi
-  if [ "$1" = push ] && [ -n "${ICLOUD_NOTES_SYNC_STUB_TOO_MANY:-}" ] && [ -z "$yes" ]; then
-    fail too_many_deletions "$too_many_message" "$too_many_hint"
   fi
   if [ "$1" = push ] && [ -n "${ICLOUD_NOTES_SYNC_STUB_PUSH_SKIPPED:-}" ]; then
     result "$skipped_result" "$skipped_message" "{\"lines\":$skipped_lines}"

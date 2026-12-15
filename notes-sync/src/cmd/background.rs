@@ -6,14 +6,12 @@
 //! - It syncs when the last sync is `every` old (15 minutes by default; the
 //!   window asks for a minute while it is in front), or there was none:
 //!   the pull cadence, and what retries a failure.
-//! - It syncs sooner when the vault has local changes to push
-//!   ([`push::local_changes`], no network) made after the last sync
-//!   started. A change that sync left behind (iCloud refused it, or it
-//!   failed) is not sent again every minute: it waits for the next due
-//!   sync, or a new edit.
-//! - Never while one of those changes is younger than [`SETTLE_MS`]: the
-//!   file is likely still being written (an editor's autosave, an agent
-//!   mid-edit), and each push is a version in iCloud. The next run sends it.
+//! - It syncs sooner to send what was committed after the last sync started
+//!   (`vault::commits`). A commit that sync left behind (iCloud refused it,
+//!   or it failed) is not sent again every minute: it waits for the next due
+//!   sync, or a new commit.
+//! - What changed here and was not committed is nobody's business but the
+//!   user's: it neither goes nor makes a sync due.
 //!
 //! Each sync (`sync` or this) is recorded, when it started and whether it
 //! worked, in `background.json` beside the vault's state. A sync that is
@@ -25,11 +23,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::push::LocalChanges;
+use crate::vault::commits::Committed;
 use crate::vault::state::state_dir;
 
-/// A change this young (ms) is left for the next run.
-pub const SETTLE_MS: i64 = 10_000;
 /// The default `every`: the pull cadence while nothing asks for more.
 pub const DEFAULT_EVERY_SECS: u64 = 15 * 60;
 /// The record's file name, in the vault's state directory.
@@ -62,10 +58,8 @@ pub struct LastRun {
 pub enum Step {
     /// The last sync is `every` old, or there was none: sync.
     Due,
-    /// Local changes made since the last sync started: sync.
+    /// A commit made since the last sync started: sync.
     Changes,
-    /// A local change is younger than [`SETTLE_MS`]: nothing now.
-    Settling,
     /// Nothing to do.
     Idle,
 }
@@ -76,16 +70,9 @@ impl Step {
     }
 }
 
-/// The decision at `now_ms`, from the last sync and the vault's local
-/// changes (see the module docs).
-pub fn decide(now_ms: i64, last: Option<LastRun>, changes: &LocalChanges, every_ms: i64) -> Step {
-    // A time ahead of the clock (skew, a copied file) is no edit in progress.
-    if changes.pending
-        && let Some(changed) = changes.newest_change_ms
-        && (0..SETTLE_MS).contains(&(now_ms - changed))
-    {
-        return Step::Settling;
-    }
+/// The decision at `now_ms`, from the last sync and what waits to be sent
+/// (see the module docs).
+pub fn decide(now_ms: i64, last: Option<LastRun>, committed: &Committed, every_ms: i64) -> Step {
     let Some(last) = last else {
         return Step::Due;
     };
@@ -93,12 +80,7 @@ pub fn decide(now_ms: i64, last: Option<LastRun>, changes: &LocalChanges, every_
     if now_ms - last.last_run_ms >= every_ms || now_ms < last.last_run_ms {
         return Step::Due;
     }
-    // No time at all is a cut-off push to settle: sent unless the last
-    // sync failed.
-    let new_since = changes
-        .newest_change_ms
-        .map_or(last.last_ok, |changed| changed > last.last_run_ms);
-    if changes.pending && new_since {
+    if !committed.changes.is_empty() && committed.at > last.last_run_ms {
         Step::Changes
     } else {
         Step::Idle
@@ -148,11 +130,11 @@ mod tests {
     const MIN: i64 = 60 * 1000;
     const EVERY: i64 = 15 * MIN;
 
-    fn changes(pending: bool, changed_ago: Option<i64>) -> LocalChanges {
-        LocalChanges {
-            pending,
-            files: if pending { vec!["Notes/A.md".into()] } else { Vec::new() },
-            newest_change_ms: changed_ago.map(|ago| NOW - ago),
+    /// Something committed `ago`, and not sent.
+    fn committed(ago: i64) -> Committed {
+        Committed {
+            at: NOW - ago,
+            changes: [("a".to_owned(), Default::default())].into_iter().collect(),
         }
     }
 
@@ -165,67 +147,41 @@ mod tests {
         })
     }
 
-    fn step(last: Option<LastRun>, changes: &LocalChanges) -> Step {
-        decide(NOW, last, changes, EVERY)
+    fn step(last: Option<LastRun>, committed: &Committed) -> Step {
+        decide(NOW, last, committed, EVERY)
     }
 
     #[test]
     fn never_run_is_due() {
-        assert_eq!(step(None, &changes(false, None)), Step::Due);
+        assert_eq!(step(None, &Committed::default()), Step::Due);
     }
 
     #[test]
     fn a_last_sync_every_old_is_due_failed_or_not() {
-        assert_eq!(step(last(EVERY, true), &changes(false, None)), Step::Due);
-        assert_eq!(step(last(20 * MIN, false), &changes(false, None)), Step::Due);
-        assert_eq!(step(last(EVERY - 1, true), &changes(false, None)), Step::Idle);
-    }
-
-    #[test]
-    fn every_is_the_callers() {
+        let nothing = Committed::default();
+        assert_eq!(step(last(EVERY, true), &nothing), Step::Due);
+        assert_eq!(step(last(20 * MIN, false), &nothing), Step::Due);
+        assert_eq!(step(last(EVERY - 1, true), &nothing), Step::Idle);
         // The window in front asks for a minute.
-        assert_eq!(decide(NOW, last(MIN, true), &changes(false, None), MIN), Step::Due);
-        assert_eq!(decide(NOW, last(MIN - 1, true), &changes(false, None), MIN), Step::Idle);
+        assert_eq!(decide(NOW, last(MIN, true), &nothing, MIN), Step::Due);
+        assert_eq!(decide(NOW, last(MIN - 1, true), &nothing, MIN), Step::Idle);
     }
 
     #[test]
-    fn a_change_since_the_last_sync_is_sent_at_once() {
-        assert_eq!(step(last(2 * MIN, true), &changes(true, Some(30_000))), Step::Changes);
+    fn a_commit_since_the_last_sync_is_sent_at_once() {
+        assert_eq!(step(last(2 * MIN, true), &committed(1)), Step::Changes);
+        assert_eq!(step(last(2 * MIN, false), &committed(MIN)), Step::Changes);
     }
 
     #[test]
-    fn a_change_the_last_sync_left_waits_for_the_next_due_one() {
-        // Refused by iCloud (the sync failed), or left by a sync that worked.
-        assert_eq!(step(last(2 * MIN, false), &changes(true, Some(3 * MIN))), Step::Idle);
-        assert_eq!(step(last(2 * MIN, true), &changes(true, Some(3 * MIN))), Step::Idle);
+    fn a_commit_the_last_sync_left_waits_for_the_next_due_one() {
+        assert_eq!(step(last(2 * MIN, false), &committed(3 * MIN)), Step::Idle);
+        assert_eq!(step(last(EVERY, false), &committed(30 * MIN)), Step::Due);
     }
 
     #[test]
-    fn after_a_failed_sync_a_new_edit_is_sent() {
-        assert_eq!(step(last(2 * MIN, false), &changes(true, Some(MIN))), Step::Changes);
-    }
-
-    #[test]
-    fn a_change_younger_than_ten_seconds_waits_even_when_due() {
-        assert_eq!(step(last(2 * MIN, true), &changes(true, Some(9_000))), Step::Settling);
-        assert_eq!(step(None, &changes(true, Some(9_000))), Step::Settling);
-        assert_eq!(step(last(20 * MIN, true), &changes(true, Some(0))), Step::Settling);
-        assert_eq!(
-            step(last(2 * MIN, true), &changes(true, Some(SETTLE_MS))),
-            Step::Changes
-        );
-    }
-
-    #[test]
-    fn a_cut_off_push_with_no_time_is_sent_unless_the_last_sync_failed() {
-        assert_eq!(step(last(2 * MIN, true), &changes(true, None)), Step::Changes);
-        assert_eq!(step(last(2 * MIN, false), &changes(true, None)), Step::Idle);
-    }
-
-    #[test]
-    fn times_ahead_of_the_clock_neither_settle_nor_put_off_for_good() {
-        assert_eq!(step(last(2 * MIN, true), &changes(true, Some(-5 * MIN))), Step::Changes);
-        assert_eq!(step(last(-5 * MIN, true), &changes(false, None)), Step::Due);
+    fn a_clock_set_back_does_not_put_a_sync_off_for_good() {
+        assert_eq!(step(last(-5 * MIN, true), &Committed::default()), Step::Due);
     }
 
     #[test]

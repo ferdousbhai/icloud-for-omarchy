@@ -107,7 +107,7 @@ fn a_note_written_before_the_pull_failed_stays_tracked() {
     assert_eq!(audio_file.media_file_checksum, "");
     let audio_file = audio_file.file.clone();
     let no_network = FnConnector(|| -> Result<Remote, Error> { panic!("network: the plan found a change") });
-    let plan = build_push_plan(&no_network, &vault, &mut |_| {}).unwrap();
+    let plan = build_push_plan(&no_network, &vault, &mut |_| {}, None).unwrap();
     let entries: Vec<_> = plan.entries.iter().map(|e| (&e.entry.file, e.entry.kind)).collect();
     assert!(entries.is_empty(), "{entries:?}");
 
@@ -337,7 +337,7 @@ fn notes_written_before_the_pull_was_killed_are_not_pushed_as_new() {
     assert_eq!(untracked.len(), 1, "{untracked:?}");
     std::fs::remove_file(vault.join(untracked[0])).unwrap();
     let no_network = FnConnector(|| -> Result<Remote, Error> { panic!("network: the plan found a change") });
-    let plan = build_push_plan(&no_network, &vault, &mut |_| {}).unwrap();
+    let plan = build_push_plan(&no_network, &vault, &mut |_| {}, None).unwrap();
     let entries: Vec<_> = plan.entries.iter().map(|e| (&e.entry.file, e.entry.kind)).collect();
     assert!(entries.is_empty(), "{entries:?}");
 
@@ -393,7 +393,7 @@ fn a_tracked_note_that_became_undecodable_stays_tracked_and_is_not_pushed_as_new
     assert_eq!(state.notes.get(record_name).map(|e| &e.file), Some(&entry.file));
     assert_eq!(std::fs::read_to_string(vault.join(&entry.file)).unwrap(), text);
     let no_network = FnConnector(|| -> Result<Remote, Error> { panic!("network: the plan found a change") });
-    let plan = build_push_plan(&no_network, &vault, &mut |_| {}).unwrap();
+    let plan = build_push_plan(&no_network, &vault, &mut |_| {}, None).unwrap();
     let entries: Vec<_> = plan.entries.iter().map(|e| (&e.entry.file, e.entry.kind)).collect();
     assert!(entries.is_empty(), "{entries:?}");
 }
@@ -430,7 +430,7 @@ fn a_pull_adopts_the_files_an_earlier_pull_left_untracked() {
     tracked.sort();
     assert_eq!(tracked, written);
     let no_network = FnConnector(|| -> Result<Remote, Error> { panic!("network: the plan found a change") });
-    let plan = build_push_plan(&no_network, &vault, &mut |_| {}).unwrap();
+    let plan = build_push_plan(&no_network, &vault, &mut |_| {}, None).unwrap();
     assert!(plan.entries.is_empty(), "nothing to create");
 }
 

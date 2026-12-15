@@ -31,7 +31,7 @@ fn new_makes_a_note_in_the_default_folder_title_first() {
         made.ok(),
         json!({"action": "new", "path": "Notes/Groceries.md", "folder": "Notes", "file": "Groceries.md", "title": "Groceries"})
     );
-    assert_eq!(made.summary(), "Created Notes/Groceries.md");
+    assert_eq!(made.summary(), "Created Notes/Groceries.md; not committed");
     assert_eq!(w.read("Notes/Groceries.md"), "# Groceries\nbread\ncheese\n");
     // No body: the title line alone. A body's own final newline is kept as one.
     assert_eq!(w.json(["add", "Bare"]).ok()["path"], "Notes/Bare.md");
@@ -177,7 +177,7 @@ fn write_replaces_the_body_and_keeps_the_id_block() {
         wrote.ok(),
         json!({"action": "write", "path": "Notes/Alpha.md", "changed": true})
     );
-    assert_eq!(wrote.summary(), "Wrote Notes/Alpha.md");
+    assert_eq!(wrote.summary(), "Wrote Notes/Alpha.md; not committed");
     assert_eq!(
         w.read("Notes/Alpha.md"),
         "---\napple-note-id: id-a\n---\n# Alpha\nreplaced\n"
@@ -244,7 +244,7 @@ fn write_never_empties_a_note_unasked() {
     let empty = w.scratch().join("empty.txt");
     fs::write(&empty, "").unwrap();
     let hint = "To delete it, use `icloud notes delete NOTE --yes`; to empty it anyway, pass --yes.";
-    let message = "the text is empty, and the next push would delete Notes/Alpha.md in iCloud";
+    let message = "the text is empty, which once committed would delete Notes/Alpha.md in iCloud";
     for source in [
         vec!["--body", ""],
         vec!["--stdin"],
@@ -286,7 +286,7 @@ fn write_asks_before_dropping_an_attachment() {
         .fails("usage");
     assert_eq!(
         message,
-        "the text no longer links the attachment pic.png of Work/Pics.md, and the next push would remove it on all your devices"
+        "the text no longer links the attachment pic.png of Work/Pics.md, which once committed would remove it on all your devices"
     );
     assert_eq!(
         hint,
@@ -295,7 +295,7 @@ fn write_asks_before_dropping_an_attachment() {
     let (message, hint) = w.json(["edit", "pics", "--body", "# Pics\n", "--force"]).fails("usage");
     assert_eq!(
         message,
-        "the text no longer links the attachments pic.png, two.pdf of Work/Pics.md, and the next push would remove them on \
+        "the text no longer links the attachments pic.png, two.pdf of Work/Pics.md, which once committed would remove them on \
          all your devices"
     );
     assert!(hint.ends_with("pass --yes to remove the attachments."), "{hint}");
@@ -399,7 +399,10 @@ fn rename_retitles_the_first_line_of_an_in_body_note() {
         renamed.ok(),
         json!({"action": "rename", "path": "Notes/Alpha.md", "from": "Notes/Alpha.md", "title": "Q1/Q2 plan"})
     );
-    assert_eq!(renamed.summary(), "Renamed Notes/Alpha.md to \"Q1/Q2 plan\"");
+    assert_eq!(
+        renamed.summary(),
+        "Renamed Notes/Alpha.md to \"Q1/Q2 plan\"; not committed"
+    );
     // The file keeps its name; the heading keeps its marks.
     assert_eq!(
         w.read("Notes/Alpha.md"),
@@ -454,7 +457,7 @@ fn rename_renames_the_file_in_a_filename_vault() {
         renamed.ok(),
         json!({"action": "rename", "path": "Renamed.md", "from": "Old.md", "title": "Re/named"})
     );
-    assert_eq!(renamed.summary(), "Renamed Old.md to \"Re/named\"");
+    assert_eq!(renamed.summary(), "Renamed Old.md to \"Re/named\"; not committed");
     assert_eq!(w.read("Renamed.md"), "---\napple-note-id: id-o\n---\ntext\n");
     assert!(!w.exists("Old.md"));
     // Its own name again is nothing to do.
@@ -484,7 +487,7 @@ fn move_puts_a_note_in_another_folder() {
         moved.ok(),
         json!({"action": "move", "path": "Work/Alpha.md", "from": "Notes/Alpha.md"})
     );
-    assert_eq!(moved.summary(), "Moved Notes/Alpha.md to Work/Alpha.md");
+    assert_eq!(moved.summary(), "Moved Notes/Alpha.md to Work/Alpha.md; not committed");
     assert_eq!(w.read("Work/Alpha.md"), ALPHA);
     assert!(!w.exists("Notes/Alpha.md"));
     // To the root, and where it already is.
@@ -497,7 +500,7 @@ fn move_puts_a_note_in_another_folder() {
         (&stays["path"], &stays["from"]),
         (&json!("Alpha.md"), &json!("Alpha.md"))
     );
-    // A note's attachments stay where they are: the next push moves them.
+    // A note's attachments stay where they are: the next sync moves them.
     assert_eq!(
         w.json(["edit", "pics", "--folder", "Notes"]).ok()["path"],
         "Notes/Pics.md"
@@ -535,7 +538,7 @@ fn delete_moves_a_note_to_the_trash_when_told_to() {
     assert_eq!(w.read("Notes/Alpha.md"), ALPHA);
     let deleted = w.run(["delete", "alpha", "--yes"]);
     assert_eq!(deleted.ok(), json!({"action": "delete", "path": "Notes/Alpha.md"}));
-    assert_eq!(deleted.summary(), "Moved Notes/Alpha.md to the trash");
+    assert_eq!(deleted.summary(), "Moved Notes/Alpha.md to the trash; not committed");
     assert!(!w.exists("Notes/Alpha.md"));
     // The desktop's trash: the file, and where it came from.
     assert_eq!(fs::read_to_string(w.trash().join("files/Alpha.md")).unwrap(), ALPHA);
@@ -569,7 +572,7 @@ fn toggle_ticks_unticks_and_plants_a_checkbox() {
         ticked.ok(),
         json!({"action": "toggle", "path": "Notes/Alpha.md", "line": 2, "text": "- [x] milk"})
     );
-    assert_eq!(ticked.summary(), "Line 2 of Notes/Alpha.md: - [x] milk");
+    assert_eq!(ticked.summary(), "Line 2 of Notes/Alpha.md: - [x] milk; not committed");
     assert_eq!(w.json(["edit", "alpha", "--toggle", "3"]).ok()["text"], "- [ ] eggs");
     assert_eq!(
         w.read("Notes/Alpha.md"),
@@ -643,7 +646,10 @@ fn attach_copies_the_file_beside_the_note_and_links_it() {
             "link": "![photo.PNG](attachments/photo.PNG)",
         })
     );
-    assert_eq!(attached.summary(), "Attached photo.PNG to Notes/Alpha.md");
+    assert_eq!(
+        attached.summary(),
+        "Attached photo.PNG to Notes/Alpha.md; not committed"
+    );
     assert_eq!(fs::read(w.path("Notes/attachments/photo.PNG")).unwrap(), png);
     assert_eq!(
         w.read("Notes/Alpha.md"),
@@ -881,7 +887,10 @@ fn detach_takes_the_link_out_and_leaves_the_file() {
         detached.ok(),
         json!({"action": "detach", "path": "Work/Pics.md", "file": "Work/attachments/pic.png"})
     );
-    assert_eq!(detached.summary(), "Removed the attachment pic.png from Work/Pics.md");
+    assert_eq!(
+        detached.summary(),
+        "Removed the attachment pic.png from Work/Pics.md; not committed"
+    );
     assert_eq!(
         w.read("Work/Pics.md"),
         "---\napple-note-id: id-p\n---\n# Pics\nsee [two](attachments/two.pdf) here\n"
@@ -1009,7 +1018,7 @@ fn new_folder_makes_a_directory() {
     let Some(w) = World::seeded() else { return };
     let made = w.run(["folder", "add", " Archive ", "--in", "work"]);
     assert_eq!(made.ok(), json!({"action": "new-folder", "folder": "Work/Archive"}));
-    assert_eq!(made.summary(), "Created folder Work/Archive");
+    assert_eq!(made.summary(), "Created folder Work/Archive; not committed");
     assert!(w.path("Work/Archive").is_dir());
     assert_eq!(w.json(["folder", "add", "Top/level"]).ok()["folder"], "Toplevel");
     assert_eq!(
@@ -1052,7 +1061,10 @@ fn rename_folder_renames_it_where_it_is() {
         renamed.ok(),
         json!({"action": "rename-folder", "folder": "Work/Kept", "from": "Work/Archive"})
     );
-    assert_eq!(renamed.summary(), "Renamed folder Work/Archive to Work/Kept");
+    assert_eq!(
+        renamed.summary(),
+        "Renamed folder Work/Archive to Work/Kept; not committed"
+    );
     assert_eq!(w.read("Work/Kept/Old.md"), "# Old\n");
     assert!(!w.exists("Work/Archive"));
     // Its own name is nothing to do.
@@ -1115,7 +1127,7 @@ fn delete_folder_moves_it_to_the_trash_when_told_to() {
     assert!(w.exists("Work/Beta.md"));
     let deleted = w.run(["folder", "delete", "work", "--yes"]);
     assert_eq!(deleted.ok(), json!({"action": "delete-folder", "folder": "Work"}));
-    assert_eq!(deleted.summary(), "Moved folder Work to the trash");
+    assert_eq!(deleted.summary(), "Moved folder Work to the trash; not committed");
     assert!(!w.exists("Work"));
     assert!(w.trash().join("files/Work/Beta.md").is_file());
     assert!(w.trash().join("info/Work.trashinfo").is_file());

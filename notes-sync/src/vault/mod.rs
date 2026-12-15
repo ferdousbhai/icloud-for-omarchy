@@ -7,6 +7,8 @@
 //! | state | the state directory and state.json |
 //! | migrate | layout migrations |
 //! | base | last-synced bodies (merge bases) |
+//! | commits | what is committed here and not in iCloud yet |
+//! | gitlog | the vault's history, as a git repository |
 //! | history | version snapshots, tracked-file resolution |
 //! | epoch | whole-note epochs |
 //! | layout | folder tree and note placement |
@@ -19,8 +21,10 @@
 
 pub mod attachments;
 pub mod base;
+pub mod commits;
 pub mod epoch;
 pub mod folders;
+pub mod gitlog;
 pub mod history;
 pub mod layout;
 pub mod local;

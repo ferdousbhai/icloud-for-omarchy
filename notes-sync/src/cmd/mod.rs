@@ -2,6 +2,7 @@
 
 pub mod background;
 pub mod clone;
+pub mod commit;
 pub mod diff;
 pub mod errors;
 pub mod history;

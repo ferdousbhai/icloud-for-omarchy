@@ -167,7 +167,7 @@ fn a_recreated_file_keeps_its_note_id_and_the_title_its_name_cannot_carry() {
     let envelope = split_frontmatter(&text, split_options(TitleMode::Filename));
     assert_eq!(read_note_id(&envelope.frontmatter).as_deref(), Some(record), "{text}");
     assert_eq!(read_note_title(&envelope.frontmatter).as_deref(), Some(title), "{text}");
-    let plan = build_push_plan(&common::no_network(), dir.path(), &mut |_| {}).unwrap();
+    let plan = build_push_plan(&common::no_network(), dir.path(), &mut |_| {}, None).unwrap();
     let entries: Vec<_> = plan.entries.iter().map(|e| (&e.entry.file, e.entry.kind)).collect();
     assert!(entries.is_empty(), "{entries:?}");
 }

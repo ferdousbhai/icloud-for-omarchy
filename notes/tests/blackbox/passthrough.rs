@@ -48,14 +48,13 @@ fn the_engines_commands_run_the_engine_in_the_vault() {
         recorded(&w, &["diff", "Notes/Alpha", "e9"]).1,
         argv(v, "--json diff -- Notes/Alpha.md e9")
     );
-    assert_eq!(recorded(&w, &["sync", "--dry-run"]).1, argv(v, "--json push --dry-run"));
     assert_eq!(
-        recorded(&w, &["sync", "--dry-run", "--yes"]).1,
-        argv(v, "--json push --dry-run --yes")
+        recorded(&w, &["sync", "--dry-run"]).1,
+        argv(v, "--json push --dry-run --committed")
     );
     assert_eq!(
-        recorded(&w, &["sync", "--yes", "--dry-run"]).1,
-        argv(v, "--json push --dry-run --yes")
+        recorded(&w, &["commit", "--dry-run", "--yes", "-m", "Why", "alpha"]).1,
+        argv(v, "--json commit --file Notes/Alpha.md --message Why --yes --dry-run")
     );
 }
 

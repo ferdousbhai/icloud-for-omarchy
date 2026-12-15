@@ -49,7 +49,7 @@ icloud leave [APP...]                                            leave iCloud fo
 | `sync` | reconcile local state with iCloud | write |
 | `export` | write PDF, vCard, original, attachment, or `.eml` | read |
 
-App-specific verbs exist only where no shared verb fits (`mail send|reply|forward|draft send`, `notes resolve|recover|revert|history|diff|clone`, `photos previews|undelete|copy|wallpaper|config|prune`, `findmy locate|sound|lost-mode|history|prune`, `drive start|stop`, `auth sign-in|sign-out|validate`, and `leave`). Service/timer entrypoints (`calendar background`, `notes background`, `reminders background`, `drive run`) are hidden from `--help` and marked `"hidden": true` in `icloud schema`.
+App-specific verbs exist only where no shared verb fits (`mail send|reply|forward|draft send`, `notes commit|resolve|recover|revert|history|diff|clone`, `photos previews|undelete|copy|wallpaper|config|prune`, `findmy locate|sound|lost-mode|history|prune`, `drive start|stop`, `auth sign-in|sign-out|validate`, and `leave`). Service/timer entrypoints (`calendar background`, `notes background`, `reminders background`, `drive run`) are hidden from `--help` and marked `"hidden": true` in `icloud schema`.
 
 **Global and contract flags:**
 
@@ -140,8 +140,10 @@ Pre-`icloud` standalone commands (`icloud-<app>`) are removed, not aliased. Repl
 - **`auth` & `leave`:** `icloud auth password add` reads from TTY without echo or from stdin (pipe from `bw`/`op`), verifying via one Find My sign-in before storing. `icloud leave [notes|reminders|drive|photos]` checks Omacloud prerequisites for every target folder before mutating anything; `--dry-run` returns per-app state (`ready`, `left`, `not_used`, `not_installed`, `omacloud`) without changes.
 - **`notes`:**
   - `NOTE` accepts a vault path (`.md` optional), `apple-note-id`, or unique case-insensitive title. `F`: `""` = All Notes, `.` = default Notes folder at vault root (cannot be renamed, deleted, or hold subfolders).
-  - Mutating commands take the vault flock: fail immediately with `vault_busy` while the Notes window is open, wait up to 30 s (`--wait`) for a background sync. Reads (`status`, `list`, `search`, `show`, `folder list`, `history`, `diff`, `sync --only push --dry-run`) take no lock.
-  - Edits auto-sync via `icloud notes background` (1-min timer, after 10 s quiet; see [notes/README.md](../notes/README.md#background-sync)). Deleting >3 tracked own notes that are >50% of the vault aborts push with `too_many_deletions` until `sync --yes`. Dropping an attachment link in `edit` requires `--yes` (`--force` does not bypass it).
+  - Mutating commands take the vault flock: fail immediately with `vault_busy` while the Notes window is open, wait up to 30 s (`--wait`) for a background sync. Reads (`status`, `list`, `search`, `show`, `folder list`, `history`, `diff`, `sync --dry-run`) take no lock, nor does `commit`.
+  - Only committed changes reach iCloud: `commit [NOTE...] -m WHY` records the named notes and folders (every change when none is named) and syncs; `--push` on a mutating command commits that change and syncs. While the Notes window holds the vault, `commit` still succeeds (no `sync` in its data) and the window sends it within a minute. `status` lists `uncommitted` and `unsent`; `sync` lists what it left as `uncommitted`. Remote changes arrive via `icloud notes background` (1-min timer; see [notes/README.md](../notes/README.md#background-sync)).
+  - Commits and pulled changes are kept in a local bare git repository, `.icloud-notes/history.git` ([the history](../notes/README.md#the-history)).
+  - Committing the deletion of >3 tracked own notes that are >50% of the vault fails with `too_many_deletions` until `commit --yes`. Dropping an attachment link in `edit` requires `--yes` (`--force` does not bypass it).
   - `leave` runs a final sync, moves engine state to `~/.local/share/icloud-notes/left-icloud-state/`, removes `.nosync`, and triggers `omacloud sync`; subsequent iCloud ops fail with `left_icloud`.
 - **`photos`:**
   - `list`/`search` query the local SQLite catalog offline (`sync` first for fresh items). Hidden items are omitted.
@@ -190,6 +192,7 @@ icloud notes --quiet sync && icloud notes show --quiet "Groceries" | jq -r .body
 icloud notes add --quiet "Meeting" --folder Work --body "- agenda" --push
 icloud notes edit --quiet Groceries --append --body "- [ ] jam"
 icloud notes resolve --quiet "Work/Plan.md" --choices local,both --push
+icloud notes commit Groceries.md Work -m "Merge the two shopping lists"
 
 # Photos: export album or search by place/meaning
 icloud photos --quiet sync

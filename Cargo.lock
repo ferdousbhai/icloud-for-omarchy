@@ -1104,6 +1104,7 @@ dependencies = [
  "icu_collator",
  "icu_properties",
  "indexmap",
+ "jiff",
  "markdown",
  "rustix",
  "serde",

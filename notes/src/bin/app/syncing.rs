@@ -1,16 +1,18 @@
-//! Syncing from the window, as Notes does: changes reach iCloud on their
-//! own, and changes made elsewhere come in, through one step, the engine's
-//! `background` (the same decision the timer makes while the window is
-//! closed). It syncs when local changes wait, once none changed for a
-//! while, and when the last sync is `pull_every` old. iCloud does not tell a
+//! Syncing from the window, as Notes does: what is changed in the window
+//! reaches iCloud on its own, and changes made elsewhere come in, through one
+//! step, the engine's `background` (the same decision the timer makes while
+//! the window is closed). It commits what the window changed (the open note
+//! once it is left, `icloud_notes::commit`), and syncs when a commit waits
+//! and when the last sync is `pull_every` old. What other programs changed
+//! stays here until it is committed (the banner's Commit…). iCloud does not tell a
 //! web client that something changed, so a phone's edit is fetched by the
 //! step: every minute while the window is active, every 15 minutes while it
 //! is on screen but not active, and slower after each failed pull. A window
 //! nobody can see (hidden, minimised, on another workspace) asks iCloud
 //! nothing and runs no step on the timer: a change in the vault (a save
 //! here, a file another program wrote, which the window's file monitors
-//! see) still starts the step, which then only sends it, and the pull put
-//! off runs as the window comes back.
+//! see) still starts the step, which then only sends what is committed, and
+//! the pull put off runs as the window comes back.
 //! The engine runs on a worker thread; what it did comes back to the main
 //! loop.
 
@@ -78,11 +80,12 @@ impl Ui {
         // the front, once the last sync is a minute old.
         let weak = Rc::downgrade(self);
         self.window.connect_is_active_notify(move |window| {
-            if let Some(ui) = weak.upgrade()
-                && window.is_active()
-            {
+            let Some(ui) = weak.upgrade() else { return };
+            if window.is_active() {
                 ui.refresh_sign_in();
                 ui.sync_if_due(60);
+            } else {
+                ui.commit_soon();
             }
         });
         // Back on screen without the keyboard (its workspace shown on another
@@ -239,6 +242,13 @@ impl Ui {
         self.soon.replace(Some(source));
     }
 
+    /// The open note is left: what was typed in it goes to iCloud now.
+    pub fn commit_soon(self: &Rc<Self>) {
+        if self.backend.borrow().has_edits_to_commit() {
+            self.sync_soon();
+        }
+    }
+
     /// Edits the latest copy: opening a note, focusing the editor or typing
     /// into an untouched note pulls first when the last pull is over a
     /// minute old. The editor waits, read-only, until the pull is in.
@@ -263,9 +273,9 @@ impl Ui {
     }
 
     /// A sync asked for (Sync now): both directions, whatever is due.
-    pub fn sync_now(self: &Rc<Self>, delete_missing: bool) {
+    pub fn sync_now(self: &Rc<Self>) {
         if self.flush_edits() {
-            self.run(Kind::Sync { delete_missing });
+            self.run(Kind::Sync);
         }
     }
 
@@ -277,6 +287,7 @@ impl Ui {
             if b.sync_running() {
                 return;
             }
+            b.set_writing(self.window.is_active());
             b.begin(kind)
         };
         self.started(kind, started);
@@ -394,6 +405,7 @@ impl Ui {
         self.freshening.set(false);
         self.last_sync.set(Some(Instant::now()));
         let runs: Vec<Run> = chains.into_iter().flatten().collect();
+        self.deletions_refused.borrow_mut().clear();
         for run in &runs {
             let code = run.error.get("code").and_then(|c| c.as_str()).unwrap_or_default();
             let error_message = run.error.get("message").and_then(|m| m.as_str()).unwrap_or_default();
@@ -406,12 +418,10 @@ impl Ui {
                     };
                     self.poll_failures.set(failures);
                 }
+                "commit" if code == "too_many_deletions" => {
+                    self.deletions_refused.replace(error_message.to_string());
+                }
                 "push" => {
-                    if run.ok {
-                        self.deletions_refused.borrow_mut().clear();
-                    } else if code == "too_many_deletions" {
-                        self.deletions_refused.replace(error_message.to_string());
-                    }
                     if let Some(refused) = push_refused_statuses(&run.result) {
                         self.statuses.replace(refused);
                     }
@@ -442,7 +452,7 @@ impl Ui {
                         Box::new(|| tr("Sync paused. Sign in to iCloud to resume."))
                     }
                     "offline" | "network" => Box::new(|| tr("Offline. Notes syncs again once iCloud can be reached.")),
-                    "too_many_deletions" => Box::new(|| tr("Nothing pushed: most of the notes' files are gone.")),
+                    "too_many_deletions" => Box::new(|| tr("Nothing sent: most of the notes' files are gone.")),
                     "" => Box::new(move || ended(command, Ended::Exited(exit))),
                     _ => Box::new(move || ended(command, Ended::Failed)),
                 })
@@ -648,8 +658,8 @@ fn under_way(kind: Kind) -> String {
     match kind {
         Kind::Clone => tr("Clone…"),
         Kind::Pull => tr("Pull…"),
-        Kind::Push { .. } => tr("Push…"),
-        Kind::Sync { .. } | Kind::Background { .. } => tr("Sync…"),
+        Kind::Push => tr("Push…"),
+        Kind::Sync | Kind::Background { .. } => tr("Sync…"),
     }
 }
 
@@ -667,6 +677,7 @@ fn ended(command: &str, how: Ended) -> String {
     match (command, how) {
         ("push", Ended::Done) => tr("Push done."),
         ("pull", Ended::Done) => tr("Pull done."),
+        ("commit", Ended::Exited(_) | Ended::Failed) => tr("Commit failed. See log."),
         (_, Ended::Done) => tr("Clone done."),
         ("push", Ended::Exited(code)) => tr!("Push failed (exit {}). See log.", code),
         ("pull", Ended::Exited(code)) => tr!("Pull failed (exit {}). See log.", code),

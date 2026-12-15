@@ -6,7 +6,7 @@ use std::path::Path;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use super::remote::{Connector, DefaultConnector, resolve_folder_account};
+use super::remote::{Connector, resolve_folder_account};
 use super::report::{LISTING_INDENT, labelled_line, remark_line};
 use super::{
     Error, LeftAnywhere, NoticeLevel, OTHER_ZONES_RECORD_NAME, PENDING_DIRS_KEY, SyncNotice, SyncProgress,
@@ -146,15 +146,6 @@ fn remarks_for(leading: &[PullChangeRemark], unpublishable_reason: Option<&str>)
     if remarks.is_empty() { None } else { Some(remarks) }
 }
 
-/// `runPull`.
-pub fn run_pull(
-    target_dir: &Path,
-    progress: &mut dyn SyncProgress,
-    on_status: &mut dyn FnMut(&str),
-) -> Result<PullSummary, Error> {
-    run_pull_with(&DefaultConnector, target_dir, progress, on_status)
-}
-
 /// One source of records: the private zone or one shared zone.
 struct Source<'a> {
     records: &'a [CloudKitRecord],
@@ -172,7 +163,7 @@ struct Tracked {
     unshared: Vec<String>,
 }
 
-/// `runPull` over an explicit connector.
+/// `runPull`.
 pub fn run_pull_with(
     connector: &dyn Connector,
     target_dir: &Path,
@@ -348,7 +339,7 @@ pub fn run_pull_with(
     // the notes moved one by one, below.
     let moves = rename_folder_dirs(target_dir, &state, &layout, &pending_dirs)?;
     let moved_with_dirs = retarget_tracked_paths(target_dir, &moves, &mut tracked);
-    let deleted_here = folder_dirs_deleted_here(db, target_dir, &state, &layout, &changes, &tracked, title_mode)?;
+    let deleted_here = folder_dirs_deleted_here(target_dir, &state, &layout);
     for dir in layout.all_dirs.iter().filter(|dir| !deleted_here.contains(*dir)) {
         std::fs::create_dir_all(target_dir.join(dir))?;
     }
@@ -816,7 +807,7 @@ pub fn run_pull_with(
                     summary.notices.push(SyncNotice {
                         level: NoticeLevel::Info,
                         message: format!(
-                            "{}: deleted here and changed in iCloud since - the next push moves it to Recently Deleted",
+                            "{}: deleted here and changed in iCloud since - pushing the deletion moves it to Recently Deleted",
                             existing.file
                         ),
                     });
@@ -1343,24 +1334,13 @@ pub fn rename_for_remote_title(
 /// The directories of this account's own folders (not the default one)
 /// that were deleted or renamed here since the last pull: the folder's
 /// directory is gone, at its old path and at the one the layout gives it
-/// now. A pull leaves them gone, so that the next push deletes the folder
-/// (or sends the rename) as the user did it: a local delete wins over a
-/// pull. Made again, empty, the directory would keep the folder in iCloud.
-/// Except a folder that holds notes push can neither send nor delete
-/// (locked or unreadable ones, which the vault never tracks): its delete is
-/// refused, and its directory comes back. A note this pull writes into one
-/// makes it again too. Only when there is such a directory is the private
-/// zone listed whole, as push lists it to delete a folder.
-fn folder_dirs_deleted_here<T: Transport>(
-    db: &Database<T>,
-    target_dir: &Path,
-    state: &CloneState,
-    layout: &VaultLayout,
-    changes: &crate::cloudkit::ZoneChanges,
-    tracked: &Tracked,
-    title_mode: TitleMode,
-) -> Result<HashSet<String>, Error> {
-    let gone: Vec<(String, String)> = crate::vault::layout::state_dir_index(PreviousLayout::of(state))
+/// now. A pull leaves them gone, so that the push of that commit deletes the
+/// folder (or sends the rename) as the user did it: a local delete wins over
+/// a pull. Made again, empty, the directory would keep the folder in iCloud.
+/// A note this pull writes into one makes it again, and so does a push whose
+/// delete is refused, for a folder that still holds notes in iCloud.
+fn folder_dirs_deleted_here(target_dir: &Path, state: &CloneState, layout: &VaultLayout) -> HashSet<String> {
+    crate::vault::layout::state_dir_index(PreviousLayout::of(state))
         .into_iter()
         .filter_map(|(old, info)| match info {
             crate::vault::layout::StateDirInfo::Folder {
@@ -1370,28 +1350,11 @@ fn folder_dirs_deleted_here<T: Transport>(
             } if folder_record_name != crate::doc::encode::DEFAULT_FOLDER_RECORD_NAME => {
                 let now = layout.folder_dirs.get(&folder_record_name)?;
                 (!old.is_empty() && !target_dir.join(&old).exists() && !target_dir.join(now).exists())
-                    .then(|| (folder_record_name, now.clone()))
+                    .then(|| now.clone())
             }
             _ => None,
         })
-        .collect();
-    if gone.is_empty() {
-        return Ok(HashSet::new());
-    }
-    let listed;
-    let records = if changes.resynced_from_scratch {
-        &changes.records
-    } else {
-        listed = db.fetch_all_note_records(None, &mut |_| {})?;
-        &listed.records
-    };
-    let (_, unsyncable_in) =
-        super::push::untracked_in_folders(records, &tracked.notes, state.folders.as_ref(), title_mode);
-    Ok(gone
-        .into_iter()
-        .filter(|(folder, _)| !unsyncable_in.contains_key(folder))
-        .map(|(_, dir)| dir)
-        .collect())
+        .collect()
 }
 
 /// The directory moves a pull makes for folders (and sharers' homes) whose
@@ -1826,7 +1789,7 @@ fn handle_remote_deletion(
         .table_attachments
         .retain(|_, a| a.note_record_name != record_name);
     let remark = match gone {
-        Gone::Deleted => format!("{what}, but has local edits - kept as a new note, which the next push creates"),
+        Gone::Deleted => format!("{what}, but has local edits - kept as a new note, to commit again"),
         Gone::Unshared => {
             tracked.unshared.push(record_name.to_owned());
             format!("{what}, but has local edits - kept here as a file that is not synced")

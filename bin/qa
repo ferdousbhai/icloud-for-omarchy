@@ -17,7 +17,8 @@
 # command that cannot answer within omui's five seconds: a script <name>.after beside it then checks what the app
 # left (bash, with QA_ROOT the run's scratch root, its home/, config/, data/... and QA_FAKE_LOG the fake's output). A script's `shot`s are written under
 # target/qa/<app>/, the app's working directory. A script <name>.args beside it holds the arguments the window's
-# binary is started with, one a line (`open` and an item's id: what `icloud-<app> open ID` hands it).
+# binary is started with, one a line (`open` and an item's id: what `icloud-<app> open ID` hands it), and a <name>.env
+# what its environment has besides the stand-in's, one NAME=VALUE a line.
 # Several apps (or scripts) named, or none, run side by side (one for every two processors), each in a run of its own
 # on a display of its own (omui's runner picks one nothing else holds); what each printed follows in the order they
 # were named.
@@ -137,8 +138,9 @@ fi
 (( ICLOUD_QA_WEBKIT_NO_SANDBOX )) && webkit=(WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1)
 
 run() {
-  local app=$1 script=$2 status=0 args=()
+  local app=$1 script=$2 status=0 args=() own=()
   [[ ! -f ${script%.jsonl}.args ]] || mapfile -t args < "${script%.jsonl}.args"
+  [[ ! -f ${script%.jsonl}.env ]] || mapfile -t own < "${script%.jsonl}.env"
   # The root omui's runner makes the app's home and XDG directories in (OMUI_QA_ROOT): the stand-in's files are put
   # in it first, and what the app left is read from it once it ends.
   root=$(mktemp -d /tmp/icloud-qa.XXXXXX)
@@ -147,7 +149,7 @@ run() {
   mkdir -p "$shots"
   # In the background and waited for, so that a signal runs the trap; omui's runner stops the app and its display.
   # It prints each command beside its answer, and the app's output: kept, and shown below when the run failed.
-  env -C "$shots" LC_ALL=C.UTF-8 TZ=UTC "${stand_in[@]}" "${webkit[@]}" OMUI_QA_ROOT="$root" \
+  env -C "$shots" LC_ALL=C.UTF-8 TZ=UTC "${stand_in[@]}" "${webkit[@]}" "${own[@]}" OMUI_QA_ROOT="$root" \
     OMUI_QA_TIMEOUT="${QA_TIMEOUT:-120}" "$ICLOUD_QA_OMUI" "$target/debug/icloud-$app-app" "$script" "${args[@]}" \
     > "$root/app.log" 2>&1 &
   qa_pid=$!

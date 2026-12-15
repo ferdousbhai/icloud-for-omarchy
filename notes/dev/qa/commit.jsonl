@@ -1,0 +1,21 @@
+# What another program changed in the notes: the banner counts it, and Commit… lists it and sends it with the reason.
+{"do":"wait","role":"list-item","name":"Notes","visible":true}
+{"do":"wait","role":"label","name":"2 changes made outside Notes are not in iCloud yet.","visible":true}
+{"do":"shot","path":"commit-banner.png"}
+{"do":"click","role":"button","name":"Commit…"}
+{"do":"wait","dialog":"Commit these changes?"}
+{"do":"wait","role":"label","name":"Recipes/Pancakes.md","visible":true}
+{"do":"wait","role":"label","name":"Trip.md → Trip ideas.md","visible":true}
+{"do":"shot","path":"commit-dialog.png"}
+# Escape leaves them as they are.
+{"do":"key","keys":"Escape"}
+{"do":"wait","dialog":null}
+{"do":"click","role":"button","name":"Commit…"}
+{"do":"wait","dialog":"Commit these changes?"}
+{"do":"wait","role":"text-box","name":"What changed, and why","focused":true}
+{"do":"type","text":"Sort the trip notes"}
+{"do":"key","keys":"Return"}
+{"do":"wait","dialog":null}
+{"do":"wait","role":"label","name":"Synced.","visible":true}
+{"do":"wait","role":"label","name":"2 changes made outside Notes are not in iCloud yet.","visible":false}
+{"do":"quit"}

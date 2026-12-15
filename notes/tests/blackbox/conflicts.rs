@@ -17,7 +17,10 @@ fn resolve_takes_a_side_for_each_block() {
         resolved.ok(),
         json!({"action": "resolve", "path": "Work/Beta.md", "choices": ["local", "both"]})
     );
-    assert_eq!(resolved.summary(), "Resolved 2 conflict block(s) in Work/Beta.md");
+    assert_eq!(
+        resolved.summary(),
+        "Resolved 2 conflict block(s) in Work/Beta.md; not committed"
+    );
     assert_eq!(
         w.read("Work/Beta.md"),
         format!("{BETA_HEAD}mine 1\nmiddle\nmine 2\ntheirs 2\n")
@@ -147,7 +150,10 @@ fn recover_strip_keeps_every_line_after_a_backup() {
         data,
         json!({"action": "recover", "path": "Work/Tangle.md", "how": "strip", "backup": backup, "message": message})
     );
-    assert_eq!(recovered.summary(), message);
+    assert_eq!(
+        recovered.summary(),
+        format!("{}; not committed", message.trim_end_matches('.'))
+    );
     assert_eq!(
         w.read("Work/Tangle.md"),
         "---\napple-note-id: id-u\n---\n# Tangle\na\nb\nc\nd\n"

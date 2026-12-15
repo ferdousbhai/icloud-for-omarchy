@@ -16,6 +16,7 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::{Map, Value};
 
 use crate::attachments::{self, Attachment, attachments_for};
+use crate::commit::{Commit, Uncommitted};
 use crate::engine::{self, VaultInfo};
 use crate::files::{for_each_note_file, modified_ms, note_folders, os_error_text, read_text, write_text};
 use crate::lock::{Taken, VaultLock};
@@ -228,6 +229,10 @@ pub struct Backend {
     following: bool,
     events: Vec<Event>,
 
+    pub(crate) next_commit: Commit,
+    pub(crate) uncommitted: Vec<Uncommitted>,
+    /// The open note is being worked on ([`Backend::set_writing`]).
+    pub(crate) writing: bool,
     pub(crate) sync: crate::sync::State,
 }
 
@@ -296,6 +301,9 @@ impl Backend {
             merging: false,
             following: false,
             events: Vec::new(),
+            next_commit: Commit::default(),
+            uncommitted: Vec::new(),
+            writing: false,
             sync: crate::sync::State::default(),
         };
         backend.refresh();
@@ -325,7 +333,12 @@ impl Backend {
             Role::Cli => "the icloud notes command line (pid",
             Role::Background => "a background sync (icloud notes background, pid",
         };
-        self.lock.try_lock(&format!("{owner} {})", std::process::id()))
+        let had = self.holds_lock();
+        let taken = self.lock.try_lock(&format!("{owner} {})", std::process::id()));
+        if taken == Taken::Locked && !had {
+            self.read_edited();
+        }
+        taken
     }
 
     pub fn unlock_vault(&mut self) {
@@ -784,8 +797,33 @@ impl Backend {
         let message = why(&title, name.strip_suffix(".md").unwrap_or(&name));
         self.append_log(&message);
         self.events.push(Event::EditsKeptAsNote(message));
-        self.events.push(Event::VaultChanged);
+        self.changed_current_note();
         true
+    }
+
+    /// `path` was changed here: worth a sync, which commits it.
+    fn changed(&mut self, path: &Path) {
+        let path = self.vault_path(path);
+        self.touch(&path);
+        self.events.push(Event::VaultChanged);
+    }
+
+    fn changed_current_note(&mut self) {
+        if let Some(path) = self.note_absolute_path() {
+            self.changed(&path);
+        }
+    }
+
+    /// `path` from the vault's root, where a note of "Notes" is at the top.
+    fn vault_path(&self, path: &Path) -> String {
+        let inside = path.strip_prefix(self.vault.path()).unwrap_or(path);
+        inside.to_string_lossy().into_owned()
+    }
+
+    /// The open note's file from the vault's root, "" when none is open.
+    pub(crate) fn open_file(&self) -> String {
+        self.note_absolute_path()
+            .map_or_else(String::new, |path| self.vault_path(&path))
     }
 
     /// Shows `folder` (vault-relative, "" for every note); the open note closes.
@@ -921,7 +959,7 @@ impl Backend {
         self.queued_save = None;
         self.load_current_note();
         self.rebuild_notes(); // a save bumps mtime, which reorders the list
-        self.events.push(Event::VaultChanged);
+        self.changed_current_note();
         true
     }
 
@@ -1018,7 +1056,7 @@ impl Backend {
     }
 
     /// The attachments the open note has that a save of `body` would no
-    /// longer link (and so remove, at the next push).
+    /// longer link (and so remove in iCloud).
     pub fn removed_attachments(&self, body: &str) -> Vec<String> {
         let Some(path) = self.note_absolute_path() else {
             return Vec::new();
@@ -1100,7 +1138,7 @@ impl Backend {
         self.load_current_note();
         self.rebuild_notes();
         if !syncmodel::has_conflict_markers(&merged) {
-            self.events.push(Event::VaultChanged); // a clean merge syncs as any edit
+            self.changed_current_note(); // a clean merge syncs as any edit
         }
         true
     }
@@ -1249,9 +1287,10 @@ impl Backend {
         }
         self.rebuild_notes();
         self.open_note(&file);
+        self.changed_current_note();
     }
 
-    /// Moves the open note to the trash; the next push moves it to Recently
+    /// Moves the open note to the trash; the next sync moves it to Recently
     /// Deleted in iCloud.
     pub fn delete_current_note(&mut self) -> Result<(), Refusal> {
         let path = self
@@ -1261,6 +1300,7 @@ impl Backend {
             return Err(Refusal::error("Could not move the note to the trash."));
         }
         self.lost_note = None; // deleted here on purpose: its edits go with it
+        self.changed_current_note();
         self.close_note();
         self.rebuild_notes();
         Ok(())
@@ -1329,11 +1369,12 @@ impl Backend {
         self.rebuild_notes();
         let note = self.current_note.clone();
         self.open_note(&note);
+        self.changed_current_note();
         Ok(())
     }
 
     /// Moves the open note to another existing folder (vault-relative, ""
-    /// for the root), as a mv on disk does: the next push moves it in Notes,
+    /// for the root), as a mv on disk does: the next sync moves it in Notes,
     /// and takes its attachment files along.
     pub fn move_current_note(&mut self, folder: &str) -> Result<(), Refusal> {
         let Some(path) = self.note_absolute_path() else {
@@ -1370,7 +1411,7 @@ impl Backend {
         self.rebuild_folders(); // the counts
         let note = self.current_note.clone();
         self.show_note(folder, &note);
-        self.events.push(Event::VaultChanged);
+        self.changed_current_note();
         Ok(())
     }
 
@@ -1522,7 +1563,7 @@ impl Backend {
         self.load_current_note();
         self.rebuild_notes();
         if !syncmodel::has_conflict_markers(&self.note_content) {
-            self.events.push(Event::VaultChanged);
+            self.changed_current_note();
         }
         let shown = backup
             .strip_prefix(self.vault.path())
@@ -1571,7 +1612,7 @@ impl Backend {
         }
         self.load_current_note();
         self.rebuild_notes();
-        self.events.push(Event::VaultChanged);
+        self.changed_current_note();
         Ok(())
     }
 
@@ -1583,7 +1624,10 @@ impl Backend {
         if clean.is_empty() || !Self::unsynced_name_reason(&clean, true).is_empty() {
             return;
         }
-        let _ = fs::create_dir_all(self.vault.folder(&self.current_folder).join(clean));
+        let path = self.vault.folder(&self.current_folder).join(clean);
+        if fs::create_dir_all(&path).is_ok() {
+            self.changed(&path);
+        }
         self.rebuild_folders();
     }
 
@@ -1613,6 +1657,7 @@ impl Backend {
         if fs::rename(self.vault.folder(&self.current_folder), self.vault.folder(&target)).is_err() {
             return Err(Refusal::error("Could not rename the folder."));
         }
+        self.changed(&self.vault.folder(&target));
         self.current_folder = target;
         self.refresh();
         Ok(())
@@ -1630,6 +1675,7 @@ impl Backend {
         if move_to_trash(&self.vault.folder(&self.current_folder)).is_err() {
             return Err(Refusal::error("Could not move the folder to the trash."));
         }
+        self.changed(&self.vault.folder(&self.current_folder));
         self.set_current_folder("");
         self.rebuild_folders();
         Ok(())

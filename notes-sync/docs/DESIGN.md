@@ -25,9 +25,19 @@ Read-only commands (`status`, `push --dry-run`, `history`, `diff`, `vault-info`)
 
 Mutating commands (`clone`, `pull`, `push`, `sync`, `restore`) acquire an exclusive flock on `$XDG_RUNTIME_DIR/icloud-notes-<FNV-1a-64(canonical_vault)>.lock` (beside the vault if no runtime dir; shared with `notes/src/lock.rs`). Waits up to `--wait SECS` (30 s) for another engine run, fails immediately with `vault_busy` if held by the Notes window. Callers holding the lock pass it via `ICLOUD_NOTES_LOCK_FD` (verified against the vault's lock inode before reuse). `vault-info` exposes layout/state metadata so `notes/` never parses `state.json` directly.
 
+### Commits: what goes to iCloud, and the git history
+
+Pull is automatic, push is deliberate. `commit` (`src/cmd/commit.rs`) writes `.icloud-notes/committed.json` (`vault/commits.rs`): record name (or `new:<file>`) -> the version committed (file, text, folder title). A `--committed` push plans every local change as before and keeps those whose version is still the committed one, so a note edited again after its commit waits for another commit; folders a kept note needs go with it, and a deleted folder goes once everything that was in it has. After a push or pull the set is settled: what iCloud has is dropped, and a committed note that a pull merged into is committed as merged.
+
+- **Two locks:** the Notes window holds the vault lock for as long as it is open, and an agent must be able to commit meanwhile. So `commit` takes only `commit.lock`, which push, pull and restore hold as well, from before they plan to after they settle. Order is always vault lock, then `commit.lock`. Both writers of `committed.json` are behind it.
+- **`history.git`** (`vault/gitlog.rs`): a bare repository written only with `git fast-import`, with no worktree, hooks, remote or user git configuration. HEAD's tree is the vault's notes as last committed or synced. A commit adds the committed texts; a pull (and a plain push) then compares HEAD with the `base/` copies and adds one commit per changed note, by `iCloud` and dated by the note's modification date, leaving out notes committed and not sent. The first run imports the snapshots `history/` still holds. It is a record only: nothing is ever read back from it, so without `git`, or with a broken repository, a commit or sync still works and warns.
+- The per-note snapshots in `history/` stay: merges, epochs and `diff` use them.
+- **Mass deletion** is asked about when it is committed, so a `--committed` push does not ask again.
+- Tests: `tests/integration/cmd_commit.rs`, `cli_lock.rs` (`background_decides_with_no_lock_and_no_network`).
+
 ### sync, progress, and network errors
 
-`sync` (`src/cmd/sync.rs`) runs push then pull over one `SharedConnector` and one lock. Pull runs unless push failed with auth or network error. If push refuses a move because the note changed remotely, pull merges it into the moved file and a second push sends the move in the same `sync`. Returns `{push, pull, vault_info}` and exits `1` if either half failed. Machine-mode progress prints `icloud-notes:progress:<fetch|process-start|process|process-done>` on stderr.
+`sync` (`src/cmd/sync.rs`) runs push then pull over one `SharedConnector` and one lock. Pull runs unless push failed with auth or network error. If push refuses a move because the note changed remotely, pull merges it into the moved file and a second push sends the move in the same `sync`. Returns `{push, pull, vault_info, uncommitted}` and exits `1` if either half failed. Machine-mode progress prints `icloud-notes:progress:<fetch|process-start|process|process-done>` on stderr.
 
 ### Notes whose text is a separate asset
 
@@ -74,7 +84,7 @@ Notes stops in-flight syncs on window close, so mid-run kills are normal. Core c
 
 ### Most of the vault's files gone
 
-`push::too_many_deletions` aborts push before sending anything if planned deletions (missing/empty tracked own notes; shared notes excluded) are **>3 AND >50%** of tracked own notes (`too_many_deletions`, exit 1; pull still runs in `sync`). Override with `push --yes` / `sync --yes`. Tests: `tests/integration/cmd_push_guards.rs`.
+`push::too_many_deletions` aborts a commit (or a push of everything) before anything is sent if planned deletions (missing/empty tracked own notes; shared notes excluded) are **>3 AND >50%** of tracked own notes (`too_many_deletions`, exit 1; pull still runs in `sync`). Override with `commit --yes` (`push --yes`, `sync --yes`). Tests: `tests/integration/cmd_push_guards.rs`.
 
 ### A tracked note this build can no longer decode
 

@@ -3,7 +3,7 @@
 use crate::schema::Effect::{Delete, Read, Write};
 use crate::schema::{App, Record};
 
-const RUNS: &str = "{ok, runs: [{command, ok, exit_code, result}], log, error?}: result is icloud-notes-sync's data for that half, or {error: {code, message, ...}}; a sync that ran but failed prints this with error and exits 1";
+const RUNS: &str = "{ok, runs: [{command, ok, exit_code, result}], log, uncommitted?, error?}: uncommitted ([{kind, file, previousFile?}]) is what changed here and no one committed, so it was not sent; result is icloud-notes-sync's data for that part (commit, only when it failed; push; pull), or {error: {code, message, ...}}; a sync that ran but failed prints this with error and exits 1";
 
 pub const APP: App = App {
     name: "notes",
@@ -12,7 +12,7 @@ pub const APP: App = App {
     records: &[
         Record::new("notes.status", Read)
             .local()
-            .data("{vault, cloned, title_mode, sync_tool, sign_in_known, signed_in, apple_id, sign_in_days_left, lock: {held_by, app_open}, notes, folders, flagged: {FLAG: [path]}, last_sync, problem: {code, message} | null}; signed out, the same and exit 1; --count the number of notes"),
+            .data("{vault, cloned, title_mode, sync_tool, sign_in_known, signed_in, apple_id, sign_in_days_left, lock: {held_by, app_open}, notes, folders, flagged: {FLAG: [path]}, last_sync, problem: {code, message} | null, uncommitted: [{kind, file, previousFile?}] | null, unsent: [...] | null}: uncommitted is what `commit` would take, unsent what is committed and not in iCloud yet; signed out, the same and exit 1; --count the number of notes"),
         Record::new("notes.list", Read)
             .local()
             .data("[{path, folder, file, title, snippet, modified, modified_ms, id, flags}]: path is the note's id; --ids-only the paths")
@@ -42,10 +42,14 @@ pub const APP: App = App {
         Record::new("notes.export", Read)
             .local()
             .data("{action: \"export-pdf\", path, pdf}: the PDF is written next to the note"),
+        Record::new("notes.commit", Write)
+            .native()
+            .data("{message, committed: [{kind, file, previousFile?}], refused: [{kind, file, resolution, reason}], uncommitted: [{kind, file, previousFile?}], notices, sync?}: refused is what iCloud cannot take as it is, uncommitted what was left out; no sync when nothing waited for one, or when the Notes window (or another sync) has the notes and sends it; --ids-only and --count what was committed")
+            .errors(&["sync_tool_missing", "left_icloud", "too_many_deletions"]),
         Record::new("notes.sync", Write)
             .native()
             .data(RUNS)
-            .errors(&["sync_failed", "sync_tool_missing", "left_icloud", "too_many_deletions"]),
+            .errors(&["sync_failed", "sync_tool_missing", "left_icloud"]),
         Record::new("notes.clone", Write)
             .data(RUNS)
             .errors(&["already_cloned", "sync_failed", "sync_tool_missing", "left_icloud", "account_mismatch"]),

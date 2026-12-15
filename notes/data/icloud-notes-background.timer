@@ -1,5 +1,5 @@
 [Unit]
-Description=Sync Notes (icloud-notes) with iCloud: local edits within a minute, a full sync every 15 minutes
+Description=Sync Notes (icloud-notes) with iCloud: commits within a minute, a full sync every 15 minutes
 Documentation=https://github.com/ferdousbhai/icloud-for-omarchy/tree/main/notes#background-sync
 
 [Timer]

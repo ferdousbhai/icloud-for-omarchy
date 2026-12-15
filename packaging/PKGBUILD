@@ -205,7 +205,8 @@ package_icloud-findmy() {
 package_icloud-notes() {
   pkgdesc='Apple Notes on Omarchy, synced with iCloud'
   license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
-  depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme')
+  # git: the vault's local history (.icloud-notes/history.git), written with git fast-import.
+  depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme' 'git')
   provides=('icloud-notes-sync')
   replaces=('icloud-notes-sync')
   conflicts=('icloud-notes-sync')

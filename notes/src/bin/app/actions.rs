@@ -315,7 +315,7 @@ fn delete_note(ui: &Rc<Ui>) {
         return;
     }
     let body = tr!(
-        "Move \"{}\" to the trash? The next Push moves it to Recently Deleted in iCloud.",
+        "Move \"{}\" to the trash? The next sync moves it to Recently Deleted in iCloud.",
         lists::note_label(&file)
     );
     let weak = Rc::downgrade(ui);
@@ -431,7 +431,7 @@ fn move_note(ui: &Rc<Ui>) {
     dialog.present(&ui.window);
 }
 
-/// Moves the open note to `folder`, as a mv does: the next push moves it in iCloud.
+/// Moves the open note to `folder`, as a mv does: the next sync moves it in iCloud.
 pub fn move_open_note(ui: &Rc<Ui>, folder: &str) {
     if !ui.flush_edits() {
         return;
@@ -467,7 +467,7 @@ fn rename_folder(ui: &Rc<Ui>) {
         &tr("Rename folder"),
         &tr("Folder name"),
         &lists::folder_label(&current),
-        &tr("The next Push renames the folder in iCloud too."),
+        &tr("The next sync renames the folder in iCloud too."),
         |ui, name| {
             if !ui.flush_edits() {
                 return;
@@ -489,7 +489,7 @@ fn delete_folder(ui: &Rc<Ui>) {
         return;
     }
     let body = omui::trn!(
-        "Move \"{}\" and its {n} notes to the trash? The next Push moves the notes to Recently Deleted in iCloud and deletes the folder there.",
+        "Move \"{}\" and its {n} notes to the trash? The next sync moves the notes to Recently Deleted in iCloud and deletes the folder there.",
         count,
         lists::folder_label(&folder)
     );

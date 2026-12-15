@@ -4,7 +4,7 @@
 //! text as a link (an embed for images), so the links are the full list.
 //! The links themselves must stay as written: each stands for its
 //! attachment, and one gone from the text removes the attachment at the
-//! next push.
+//! next sync.
 
 use std::collections::HashSet;
 use std::fs;

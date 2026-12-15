@@ -148,11 +148,18 @@ fn text_mode_prints_the_commands_own_text() {
     assert_eq!(text(&["search", "EGGS"]), "Notes/Alpha.md\tAlpha\teggs\n");
     assert_eq!(text(&["show", "alpha"]), "# Alpha\n- [ ] milk\n- eggs\nplain line\n");
     // A change's one line is its summary; toggle prints the line it changed.
-    assert_eq!(text(&["add", "Texted"]), "Created Notes/Texted.md\n");
-    assert_eq!(text(&["edit", "alpha", "--toggle", "3"]), "- [ ] eggs\n");
+    let not_committed = "Not committed: `icloud notes commit -m WHY` sends it to iCloud.\n";
+    assert_eq!(
+        text(&["add", "Texted"]),
+        format!("Created Notes/Texted.md\n{not_committed}")
+    );
+    assert_eq!(
+        text(&["edit", "alpha", "--toggle", "3"]),
+        format!("- [ ] eggs\n{not_committed}")
+    );
     assert_eq!(
         text(&["edit", "texted", "--folder", "Work"]),
-        "Moved Notes/Texted.md to Work/Texted.md\n"
+        format!("Moved Notes/Texted.md to Work/Texted.md\n{not_committed}")
     );
     // Nothing to print is the summary.
     assert_eq!(text(&["search", "no such text"]), "0 notes matching \"no such text\"\n");

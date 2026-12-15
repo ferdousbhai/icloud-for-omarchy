@@ -294,7 +294,12 @@ fn run_binary(scenario: &Scenario) -> Run {
 fn vault_files(vault: &Path) -> BTreeMap<String, Vec<u8>> {
     all_files(vault)
         .into_iter()
-        .filter(|(k, _)| k != ".nosync")
+        // What the reference never had: the hold on Omacloud, and the commits.
+        .filter(|(k, _)| {
+            k != ".nosync"
+                && k != &format!("{STATE_DIR}/commit.lock")
+                && !k.starts_with(&format!("{STATE_DIR}/history.git/"))
+        })
         .map(|(k, v)| {
             let v = if k == format!("{STATE_DIR}/state.json") {
                 normalize_generator(&v)

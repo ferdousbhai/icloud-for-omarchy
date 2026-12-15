@@ -56,10 +56,13 @@ fn a_terminal_gets_text_without_being_asked() {
     );
 }
 
+const NOT_COMMITTED: &str = "Not committed: `icloud notes commit -m WHY` sends it to iCloud.\n";
+
 #[test]
 fn delete_asks_and_takes_only_a_yes() {
     let Some(w) = World::seeded() else { return };
-    let question = "Move \"Notes/Alpha.md\" to the trash? The next push moves it to Recently Deleted in iCloud. [y/N] ";
+    let question =
+        "Move \"Notes/Alpha.md\" to the trash? Once committed, it goes to Recently Deleted in iCloud. [y/N] ";
     for answer in ["n\n", "\n", "maybe\n"] {
         assert_eq!(
             on_a_terminal(&w, &["delete", "alpha"], answer),
@@ -70,19 +73,25 @@ fn delete_asks_and_takes_only_a_yes() {
     }
     assert_eq!(
         on_a_terminal(&w, &["delete", "alpha"], "y\n"),
-        (0, format!("{question}Moved Notes/Alpha.md to the trash\n"))
+        (
+            0,
+            format!("{question}Moved Notes/Alpha.md to the trash\n{NOT_COMMITTED}")
+        )
     );
     assert!(!w.exists("Notes/Alpha.md"));
     let (code, out) = on_a_terminal(&w, &["delete", "Twin.md"], " YES \n");
     assert_eq!(
-        (code, out.ends_with("Moved Twin.md to the trash\n")),
+        (
+            code,
+            out.ends_with(&format!("Moved Twin.md to the trash\n{NOT_COMMITTED}"))
+        ),
         (0, true),
         "{out}"
     );
     // --yes asks nothing; a machine mode cannot ask, terminal or not.
     assert_eq!(
         on_a_terminal(&w, &["delete", "Notes/Twin.md", "--yes"], ""),
-        (0, "Moved Notes/Twin.md to the trash\n".into())
+        (0, format!("Moved Notes/Twin.md to the trash\n{NOT_COMMITTED}"))
     );
     let (code, out) = on_a_terminal(&w, &["--json", "delete", "beta"], "y\n");
     assert_eq!(code, 1);
@@ -102,19 +111,19 @@ fn the_other_destructive_commands_ask_in_their_own_words() {
     };
     asked(
         &["edit", "alpha", "--body", ""],
-        "Empty Notes/Alpha.md? The next push moves it to Recently Deleted in iCloud.",
+        "Empty Notes/Alpha.md? Once committed, it goes to Recently Deleted in iCloud.",
     );
     asked(
         &["edit", "pics", "--body", "# Pics\n"],
-        "Remove the attachment pic.png from Work/Pics.md? The next push removes it on all your devices.",
+        "Remove the attachment pic.png from Work/Pics.md? Once committed, it will be gone on all your devices.",
     );
     asked(
         &["attachment", "delete", "pics", "pic.png"],
-        "Remove the attachment pic.png from Work/Pics.md? The next push removes it on all your devices.",
+        "Remove the attachment pic.png from Work/Pics.md? Once committed, it will be gone on all your devices.",
     );
     asked(
         &["folder", "delete", "Work"],
-        "Move \"Work\" and its 4 note(s) to the trash? The next push moves the notes to Recently Deleted in iCloud.",
+        "Move \"Work\" and its 4 note(s) to the trash? Once committed, the notes go to Recently Deleted in iCloud.",
     );
     asked(
         &["revert", "alpha"],
@@ -126,7 +135,9 @@ fn the_other_destructive_commands_ask_in_their_own_words() {
     assert_eq!(
         (
             code,
-            out.ends_with("Removed the attachment pic.png from Work/Pics.md\n")
+            out.ends_with(&format!(
+                "Removed the attachment pic.png from Work/Pics.md\n{NOT_COMMITTED}"
+            ))
         ),
         (0, true),
         "{out}"

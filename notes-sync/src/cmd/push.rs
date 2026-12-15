@@ -14,7 +14,7 @@ use super::plan::{
     PlanEntry, PlanEntryKind, PlanResolution, PrepareRefusal, Refusal, RetitleRefusal, SharedWriteRefusal,
     TextUpdateRefusal, count_unchanged_notes,
 };
-use super::remote::{Connector, DefaultConnector, Remote, resolve_folder_account};
+use super::remote::{Connector, Remote, resolve_folder_account};
 use super::{Error, NoticeLevel, PENDING_DIRS_KEY, SyncNotice, is_in_trash, is_purged, unshared_note_ids};
 use crate::cloudkit::{
     CloudKitRecord, CreateExtras, Database, NoteZone, RecordOp, RecordUpdate, RecordUpdateResult, Transport,
@@ -59,6 +59,7 @@ use crate::vault::attachments::{
 use crate::vault::base::{
     merge_base, read_base_copy, read_sent_copy, remove_base_copy, write_base_copy, write_sent_copy,
 };
+use crate::vault::commits::{Committed, Version};
 use crate::vault::epoch::record_epoch;
 use crate::vault::folders::{PlannedFolder, plan_folder_creates, relocate_note_attachments};
 use crate::vault::history::{
@@ -87,6 +88,9 @@ pub struct PushOptions {
     /// Push even when most of the vault's notes would be deleted
     /// ([`too_many_deletions`]).
     pub allow_deletes: bool,
+    /// Send only what was committed (`vault::commits`), which is how the
+    /// Notes app pushes; else every change here.
+    pub committed: bool,
 }
 
 /// More than a few deletions that are also most of the notes tracked: what
@@ -95,6 +99,17 @@ pub struct PushOptions {
 /// The rule icloud-reminders' folder uses for a list.
 pub fn too_many_deletions(deletions: usize, tracked: usize) -> bool {
     deletions > 3 && deletions * 2 > tracked
+}
+
+/// What a dry run says where `command` itself would refuse.
+pub(super) fn too_many_notice(deletions: usize, total: usize, command: &str) -> SyncNotice {
+    SyncNotice {
+        level: NoticeLevel::Warn,
+        message: format!(
+            "{deletions} of the {total} notes tracked here have no file any more (or an empty one): a {command} \
+             refuses to delete that many unless it is run with --yes"
+        ),
+    }
 }
 
 /// `ExecuteOutcome`.
@@ -121,7 +136,7 @@ impl ExecuteOutcome {
     fn changed_since_planned(file: &str) -> Self {
         ExecuteOutcome {
             succeeded: true,
-            message: format!("{file}: changed here while it was being pushed - left for the next push"),
+            message: format!("{file}: changed here while it was being pushed - not sent yet"),
             skipped: true,
         }
     }
@@ -1195,74 +1210,113 @@ pub fn build_push_plan(
     connector: &dyn Connector,
     target_dir: &Path,
     on_status: &mut dyn FnMut(&str),
+    committed: Option<&Committed>,
 ) -> Result<BuildPushPlanResult, Error> {
-    match plan_push(Some(connector), target_dir, on_status)? {
+    match plan_push(Some(connector), target_dir, on_status, committed)? {
         Planned::Plan(plan) => Ok(plan),
-        Planned::NeedsRemote(_) => unreachable!("a plan with a connector connects when it needs to"),
+        Planned::Local(_) => unreachable!("a plan with a connector connects when it needs to"),
     }
 }
 
-/// What a push would send, found from the vault alone (`background`). See
-/// [`local_changes`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+/// One change made here that iCloud does not have: what a commit marks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct LocalChanges {
-    /// Whether a push has anything to send (or a cut-off push to settle).
-    /// A change the plan refuses on its own (conflict markers, an empty new
-    /// file, a note someone else shares, ...) is none: a push would not
-    /// send it either.
-    pub pending: bool,
-    /// The vault-relative note files and folder directories concerned,
-    /// sorted: written, created, moved from and to, deleted, renamed.
-    pub files: Vec<String>,
-    /// The newest modification time (ms since the epoch) among them; a path
-    /// that is gone counts its parent directory's. None when none is on disk.
-    pub newest_change_ms: Option<i64>,
+pub struct LocalChange {
+    /// What the change is to, whatever happens to its file meanwhile: the
+    /// note's or folder's record name, or a path for one iCloud has not seen.
+    #[serde(skip)]
+    pub key: String,
+    pub kind: PlanEntryKind,
+    pub file: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_file: Option<String>,
+    #[serde(skip)]
+    pub version: Version,
 }
 
-/// Whether the next push has something to send, from the vault alone: the
-/// plan `push --dry-run` makes, stopped where it would first connect to
-/// iCloud (to settle a cut-off push, or to look up the records it changes).
-/// It takes no connector, so it cannot connect; it takes no lock and writes
-/// nothing (a preview's read: a vault that needs migrating is read where it
-/// is). `background` asks this every minute (`cmd::background`).
+impl LocalChange {
+    fn new(key: String, kind: PlanEntryKind, file: &str, text: Option<&str>) -> Self {
+        LocalChange {
+            key,
+            kind,
+            file: file.to_owned(),
+            previous_file: None,
+            version: Version {
+                file: file.to_owned(),
+                text: text.map(str::to_owned),
+                title: None,
+            },
+        }
+    }
+
+    fn from(mut self, previous_file: &str) -> Self {
+        self.previous_file = Some(previous_file.to_owned());
+        self
+    }
+
+    /// Whether it is to a folder itself, which holds no text.
+    pub fn is_folder(&self) -> bool {
+        matches!(
+            self.kind,
+            PlanEntryKind::CreateFolder | PlanEntryKind::RenameFolder | PlanEntryKind::DeleteFolder
+        )
+    }
+
+    /// Whether the change is to `path`, or to something in it.
+    pub fn touches(&self, path: &str) -> bool {
+        [Some(&self.file), self.previous_file.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|file| path.is_empty() || is_in_dir(file, path))
+    }
+}
+
+/// Whether `file` is `dir`, or somewhere in it.
+pub(crate) fn is_in_dir(file: &str, dir: &str) -> bool {
+    file.strip_prefix(dir)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// What changed here since the last sync, found from the vault alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalChanges {
+    pub changes: Vec<LocalChange>,
+    /// The changes a push would refuse as they are (conflict markers, an
+    /// empty new file, a note someone else shares, ...), with why.
+    pub refused: Vec<PlanEntry>,
+    pub notices: Vec<SyncNotice>,
+    /// A pull was cut short, and nothing can be told until one has finished.
+    pub unfinished_pull: bool,
+    /// The notes of this account that are tracked.
+    pub own: usize,
+}
+
+/// The plan `push --dry-run` makes, stopped where it would first connect to
+/// iCloud. It takes no connector, so it cannot connect, and writes nothing.
 pub fn local_changes(target_dir: &Path) -> Result<LocalChanges, Error> {
-    let planned = without_recording(|| plan_push(None, target_dir, &mut |_| {}))?;
-    let Planned::NeedsRemote(mut files) = planned else {
-        return Ok(LocalChanges::default());
-    };
-    files.sort();
-    files.dedup();
-    let newest_change_ms = files
-        .iter()
-        .filter_map(|file| {
-            let path = target_dir.join(file);
-            let path = if path.exists() {
-                path
-            } else {
-                target_dir.join(note_dir_of(file))
-            };
-            std::fs::metadata(path).ok().and_then(|m| m.modified().ok())
-        })
-        .max()
-        .map(|t| match t.duration_since(std::time::UNIX_EPOCH) {
-            Ok(d) => d.as_millis() as i64,
-            Err(e) => -(e.duration().as_millis() as i64),
-        });
-    Ok(LocalChanges {
-        pending: true,
-        files,
-        newest_change_ms,
-    })
+    match without_recording(|| plan_push(None, target_dir, &mut |_| {}, None))? {
+        Planned::Local(changes) => Ok(changes),
+        Planned::Plan(plan) => Ok(LocalChanges {
+            changes: Vec::new(),
+            own: own_notes(&plan.state),
+            unfinished_pull: plan.state.extra.contains_key(PENDING_DIRS_KEY),
+            refused: plan.entries.into_iter().map(|e| e.entry).collect(),
+            notices: plan.notices,
+        }),
+    }
+}
+
+/// The notes tracked that nobody else shares.
+fn own_notes(state: &CloneState) -> usize {
+    state.notes.values().filter(|n| n.shared_zone_owner.is_none()).count()
 }
 
 // A return value, moved once: boxing the plan buys nothing.
 #[allow(clippy::large_enum_variant)]
 enum Planned {
     Plan(BuildPushPlanResult),
-    /// Planning got to where it needs iCloud with no connector: the files
-    /// it would send.
-    NeedsRemote(Vec<String>),
+    /// Planning got to where it needs iCloud with no connector.
+    Local(LocalChanges),
 }
 
 /// [`build_push_plan`]; with no connector, only its local half.
@@ -1270,6 +1324,7 @@ fn plan_push(
     connector: Option<&dyn Connector>,
     target_dir: &Path,
     on_status: &mut dyn FnMut(&str),
+    committed: Option<&Committed>,
 ) -> Result<Planned, Error> {
     // A preview (status, push --dry-run) writes nothing, a migration included:
     // it reads a layout 3 vault where it is.
@@ -1290,10 +1345,9 @@ fn plan_push(
     // created without getting to record it.
     let mut connected: Option<Remote> = None;
     let mut settled_away: Vec<String> = Vec::new();
-    if state.extra.contains_key(PENDING_CREATES_KEY) {
-        let Some(connector) = connector else {
-            return Ok(Planned::NeedsRemote(Vec::new()));
-        };
+    if let Some(connector) = connector
+        && state.extra.contains_key(PENDING_CREATES_KEY)
+    {
         let remote = resolve_folder_account(connector, target_dir, state.account.as_ref())?;
         settled_away = settle_pending_creates(&remote.db, target_dir, &mut state)?;
         if !recording_suppressed() {
@@ -1625,7 +1679,7 @@ fn plan_push(
     }
 
     // --- folder directories renamed or deleted here
-    let (folder_renames, folder_deletes) = plan_folder_dir_changes(
+    let (mut folder_renames, mut folder_deletes) = plan_folder_dir_changes(
         &dir_index,
         &dirs_on_disk,
         &state.notes,
@@ -1658,7 +1712,7 @@ fn plan_push(
         .chain(untracked.iter().map(|u| note_dir_of(&u.file)))
         .chain(dirs_on_disk.iter().cloned())
         .collect();
-    let folder_plan = plan_folder_creates(wanted.iter().map(String::as_str), &dir_index, &mut rt::random_uuid);
+    let mut folder_plan = plan_folder_creates(wanted.iter().map(String::as_str), &dir_index, &mut rt::random_uuid);
     let folder_refusals: HashMap<String, super::plan::FolderRefusal> = folder_plan
         .refusals
         .iter()
@@ -1813,6 +1867,78 @@ fn plan_push(
         });
     }
 
+    let mut changes: Vec<LocalChange> = Vec::new();
+    changes.extend(update_candidates.iter().map(|c| {
+        let mut change = LocalChange::new(
+            c.record_name.clone(),
+            PlanEntryKind::Update,
+            &c.entry.file,
+            Some(&c.local_text),
+        );
+        change.version.title = c.requested_title.clone();
+        change
+    }));
+    changes.extend(
+        delete_candidates
+            .iter()
+            .map(|(rn, e)| LocalChange::new(rn.clone(), PlanEntryKind::Delete, &e.file, None)),
+    );
+    changes.extend(create_candidates.iter().map(|c| {
+        LocalChange::new(
+            format!("new:{}", c.file),
+            PlanEntryKind::Create,
+            &c.file,
+            Some(&c.local_text),
+        )
+    }));
+    changes.extend(ready_moves.iter().map(|m| {
+        let text = untracked
+            .iter()
+            .find(|u| u.file == m.to_file)
+            .map(|u| u.local_text.as_str());
+        LocalChange::new(m.record_name.clone(), PlanEntryKind::Move, &m.to_file, text).from(&m.entry.file)
+    }));
+    changes.extend(folder_plan.folders.iter().map(|f| {
+        LocalChange::new(
+            format!("new:{}/", f.dir_path),
+            PlanEntryKind::CreateFolder,
+            &f.dir_path,
+            None,
+        )
+    }));
+    changes.extend(
+        folder_renames
+            .iter()
+            .map(|r| LocalChange::new(r.record_name.clone(), PlanEntryKind::RenameFolder, &r.to, None).from(&r.from)),
+    );
+    changes.extend(
+        folder_deletes
+            .iter()
+            .map(|(dir, rn)| LocalChange::new(rn.clone(), PlanEntryKind::DeleteFolder, dir, None)),
+    );
+
+    // --- only what was committed, as it was, goes to iCloud
+    if let Some(committed) = committed {
+        let (sent, left): (Vec<&LocalChange>, Vec<&LocalChange>) =
+            changes.iter().partition(|c| committed.holds(&c.key, &c.version));
+        let keys: HashSet<&str> = sent.iter().map(|c| c.key.as_str()).collect();
+        // A note goes to iCloud with the folders it needs there.
+        let needed = |dir: &str| sent.iter().any(|c| is_in_dir(&c.file, dir));
+        // A folder goes once everything that was in it has.
+        let emptied = |dir: &str| {
+            !left
+                .iter()
+                .any(|c| is_in_dir(c.previous_file.as_ref().unwrap_or(&c.file), dir))
+        };
+        update_candidates.retain(|c| keys.contains(c.record_name.as_str()));
+        delete_candidates.retain(|(rn, _)| keys.contains(rn.as_str()));
+        create_candidates.retain(|c| keys.contains(format!("new:{}", c.file).as_str()));
+        ready_moves.retain(|m| keys.contains(m.record_name.as_str()));
+        folder_plan.folders.retain(|f| needed(&f.dir_path));
+        folder_renames.retain(|r| needed(&r.to));
+        folder_deletes.retain(|(dir, rn)| keys.contains(rn.as_str()) && emptied(dir));
+    }
+
     if update_candidates.is_empty()
         && delete_candidates.is_empty()
         && create_candidates.is_empty()
@@ -1835,21 +1961,13 @@ fn plan_push(
         (Some(remote), _) => remote,
         (None, Some(connector)) => resolve_folder_account(connector, target_dir, state.account.as_ref())?,
         (None, None) => {
-            let files = update_candidates
-                .iter()
-                .map(|c| c.entry.file.clone())
-                .chain(delete_candidates.iter().map(|(_, e)| e.file.clone()))
-                .chain(create_candidates.iter().map(|c| c.file.clone()))
-                .chain(
-                    ready_moves
-                        .iter()
-                        .flat_map(|m| [m.entry.file.clone(), m.to_file.clone()]),
-                )
-                .chain(folder_plan.folders.iter().map(|f| f.dir_path.clone()))
-                .chain(folder_renames.iter().flat_map(|r| [r.from.clone(), r.to.clone()]))
-                .chain(folder_deletes.iter().map(|(dir, _)| dir.clone()))
-                .collect();
-            return Ok(Planned::NeedsRemote(files));
+            return Ok(Planned::Local(LocalChanges {
+                changes,
+                refused: entries.into_iter().map(|e| e.entry).collect(),
+                notices,
+                unfinished_pull: false,
+                own: own_notes(&state),
+            }));
         }
     };
     let db = &remote.db;
@@ -2384,6 +2502,10 @@ fn plan_push(
                 )
                 .into(),
             );
+            // It stays a folder in iCloud, so it is one here again.
+            if !recording_suppressed() {
+                std::fs::create_dir_all(target_dir.join(dir))?;
+            }
             continue;
         }
         entries.push(ExecutablePlanEntry::with(
@@ -4323,15 +4445,6 @@ fn execute<T: Transport>(
 }
 
 /// `runPush`.
-pub fn run_push(
-    target_dir: &Path,
-    on_status: &mut dyn FnMut(&str),
-    options: &PushOptions,
-) -> Result<PushResult, Error> {
-    run_push_with(&DefaultConnector, target_dir, on_status, options)
-}
-
-/// `runPush` over an explicit connector.
 pub fn run_push_with(
     connector: &dyn Connector,
     target_dir: &Path,
@@ -4339,15 +4452,16 @@ pub fn run_push_with(
     options: &PushOptions,
 ) -> Result<PushResult, Error> {
     let dry_run = options.dry_run;
+    let committed = options.committed.then(|| Committed::read(target_dir));
     let BuildPushPlanResult {
         mut state,
         entries,
         notices,
         remote,
     } = if dry_run {
-        without_recording(|| build_push_plan(connector, target_dir, on_status))?
+        without_recording(|| build_push_plan(connector, target_dir, on_status, committed.as_ref()))?
     } else {
-        build_push_plan(connector, target_dir, on_status)?
+        build_push_plan(connector, target_dir, on_status, committed.as_ref())?
     };
     let serialized: Vec<PlanEntry> = entries.iter().map(|e| e.entry.clone()).collect();
     let unchanged = count_unchanged_notes(&serialized, state.notes.len());
@@ -4363,23 +4477,14 @@ pub fn run_push_with(
         .count();
     // Measured against the account's own notes: one that someone else
     // shares is never deleted from here, however many of those there are.
-    let own = state
-        .notes
-        .values()
-        .filter(|entry| entry.shared_zone_owner.is_none())
-        .count();
-    if !options.allow_deletes && too_many_deletions(deletions, own) {
+    let own = own_notes(&state);
+    // What is committed was asked about then.
+    if !options.allow_deletes && !options.committed && too_many_deletions(deletions, own) {
         let total = state.notes.len();
         if !dry_run {
             return Err(Error::TooManyDeletions { deletions, total });
         }
-        notices.push(SyncNotice {
-            level: NoticeLevel::Warn,
-            message: format!(
-                "{deletions} of the {total} notes tracked here have no file any more (or an empty one): a push \
-                 refuses to delete that many unless it is run with --yes"
-            ),
-        });
+        notices.push(too_many_notice(deletions, total, "push"));
     }
 
     if entries.is_empty() {

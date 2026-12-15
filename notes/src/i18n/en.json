@@ -19,6 +19,10 @@
   "Clone my notes": "Clone my notes",
   "Clone…": "Clone…",
   "Close the window": "Close the window",
+  "Commit": "Commit",
+  "Commit failed. See log.": "Commit failed. See log.",
+  "Commit these changes?": "Commit these changes?",
+  "Commit…": "Commit…",
   "Could not open the iCloud sign-in: icloud-session is not available.": "Could not open the iCloud sign-in: icloud-session is not available.",
   "Could not save the note. Your edits are still in the editor.": "Could not save the note. Your edits are still in the editor.",
   "Delete a link to remove its attachment": "Delete a link to remove its attachment",
@@ -68,11 +72,11 @@
   "Matches by meaning · local Recall": "Matches by meaning · local Recall",
   "Merged your edits with a change from another device.": "Merged your edits with a change from another device.",
   "More": "More",
-  "Move \"{}\" and its {n} notes to the trash? The next Push moves the notes to Recently Deleted in iCloud and deletes the folder there.": {
-    "one": "Move \"{}\" and its {n} note to the trash? The next Push moves the note to Recently Deleted in iCloud and deletes the folder there.",
-    "other": "Move \"{}\" and its {n} notes to the trash? The next Push moves the notes to Recently Deleted in iCloud and deletes the folder there."
+  "Move \"{}\" and its {n} notes to the trash? The next sync moves the notes to Recently Deleted in iCloud and deletes the folder there.": {
+    "one": "Move \"{}\" and its {n} note to the trash? The next sync moves the note to Recently Deleted in iCloud and deletes the folder there.",
+    "other": "Move \"{}\" and its {n} notes to the trash? The next sync moves the notes to Recently Deleted in iCloud and deletes the folder there."
   },
-  "Move \"{}\" to the trash? The next Push moves it to Recently Deleted in iCloud.": "Move \"{}\" to the trash? The next Push moves it to Recently Deleted in iCloud.",
+  "Move \"{}\" to the trash? The next sync moves it to Recently Deleted in iCloud.": "Move \"{}\" to the trash? The next sync moves it to Recently Deleted in iCloud.",
   "Move \"{}\" to:": "Move \"{}\" to:",
   "Move note": "Move note",
   "Move to…": "Move to…",
@@ -85,7 +89,7 @@
   "Note history": "Note history",
   "Note title": "Note title",
   "Notes": "Notes",
-  "Nothing pushed: most of the notes' files are gone.": "Nothing pushed: most of the notes' files are gone.",
+  "Nothing sent: most of the notes' files are gone.": "Nothing sent: most of the notes' files are gone.",
   "Nothing to sync: everything matches iCloud.": "Nothing to sync: everything matches iCloud.",
   "Offline": "Offline",
   "Offline. Notes syncs again once iCloud can be reached.": "Offline. Notes syncs again once iCloud can be reached.",
@@ -145,7 +149,7 @@
   "Syncing…": "Syncing…",
   "Sync…": "Sync…",
   "The diff failed. See the log.": "The diff failed. See the log.",
-  "The next Push renames the folder in iCloud too.": "The next Push renames the folder in iCloud too.",
+  "The next sync renames the folder in iCloud too.": "The next sync renames the folder in iCloud too.",
   "The sync engine (icloud-notes-sync) is missing. Reinstall icloud-notes (sudo pacman -S icloud-notes) and restart to enable sync.": "The sync engine (icloud-notes-sync) is missing. Reinstall icloud-notes (sudo pacman -S icloud-notes) and restart to enable sync.",
   "This computer": "This computer",
   "This downloads all your Apple Notes into ~/Documents/Notes as Markdown, one file per note with the title as its first line, like in Notes. Apple's own sign-in window opens first (password and 2FA stay on Apple's pages); the sign-in is shared with the other iCloud apps. Apple Notes must not use Advanced Data Protection, because icloud-notes-sync cannot decrypt it.": "This downloads all your Apple Notes into ~/Documents/Notes as Markdown, one file per note with the title as its first line, like in Notes. Apple's own sign-in window opens first (password and 2FA stay on Apple's pages); the sign-in is shared with the other iCloud apps. Apple Notes must not use Advanced Data Protection, because icloud-notes-sync cannot decrypt it.",
@@ -162,6 +166,7 @@
   "Wait for the sync to finish, then move the note.": "Wait for the sync to finish, then move the note.",
   "Wait for the sync to finish, then rename the note.": "Wait for the sync to finish, then rename the note.",
   "Waiting for {} to finish…": "Waiting for {} to finish…",
+  "What changed, and why": "What changed, and why",
   "Your edits to this note could not be saved (Ctrl+S shows why). Keep editing to fix that, or discard them and close.": "Your edits to this note could not be saved (Ctrl+S shows why). Keep editing to fix that, or discard them and close.",
   "Your iCloud sign-in ends in {n} days. Sign in again now to keep syncing without a pause.": {
     "one": "Your iCloud sign-in ends in {n} day. Sign in again now to keep syncing without a pause.",
@@ -188,6 +193,7 @@
   "new": "new",
   "new folder": "new folder",
   "no id": "no id",
+  "not committed": "not committed",
   "push refused": "push refused",
   "read-only": "read-only",
   "ready": "ready",
@@ -199,6 +205,10 @@
     "other": "searched the first {n} notes"
   },
   "tables": "tables",
+  "{n} changes made outside Notes are not in iCloud yet.": {
+    "one": "{n} change made outside Notes is not in iCloud yet.",
+    "other": "{n} changes made outside Notes are not in iCloud yet."
+  },
   "{n} lines differ": {
     "one": "{n} line differs",
     "other": "{n} lines differ"

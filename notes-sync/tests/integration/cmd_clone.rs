@@ -240,7 +240,7 @@ fn assert_nothing_to_push(vault: &Path) {
     use icloud_notes_sync::cmd::push::build_push_plan;
     // Anything to push would look the note up first.
     let no_network = FnConnector(|| -> Result<Remote, Error> { panic!("network: the plan found a change") });
-    let plan = build_push_plan(&no_network, vault, &mut |_| {}).unwrap();
+    let plan = build_push_plan(&no_network, vault, &mut |_| {}, None).unwrap();
     let entries: Vec<_> = plan.entries.iter().map(|e| (&e.entry.file, e.entry.kind)).collect();
     assert!(entries.is_empty(), "{entries:?}");
 }

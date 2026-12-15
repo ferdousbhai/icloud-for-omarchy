@@ -1413,6 +1413,9 @@ impl Ui {
             return;
         }
         self.backend.borrow_mut().set_current_folder(folder);
+        if let Some(ui) = self.me.upgrade() {
+            ui.commit_soon();
+        }
         if self.narrow.get() {
             self.reveal_current();
         }
@@ -1459,6 +1462,9 @@ impl Ui {
         }
         if self.backend.borrow().current_path() != before {
             self.conflicts.as_text.set(false);
+            if let Some(ui) = self.me.upgrade() {
+                ui.commit_soon();
+            }
         }
         if self.narrow.get() {
             self.reveal_current();

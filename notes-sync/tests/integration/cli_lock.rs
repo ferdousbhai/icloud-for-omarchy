@@ -275,11 +275,6 @@ fn snapshot(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     out
 }
 
-fn set_mtime(path: &Path, ago: Duration) {
-    let file = OpenOptions::new().write(true).open(path).unwrap();
-    file.set_modified(std::time::SystemTime::now() - ago).unwrap();
-}
-
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -287,13 +282,14 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-/// `background`, which the Notes app runs every minute: while the open app
-/// holds the lock and with no session bus to reach icloud-session through
-/// (so no way to the network), it decides from the vault alone, writes
-/// nothing when nothing is due, and leaves a layout 3 vault where it is. A
-/// change made since the last sync is due; with icloud-session out of reach
-/// it is skipped before the lock is taken, and recorded as a failed sync,
-/// so the same change waits for the next due one.
+/// `background`, which the Notes app runs every minute, and `commit`: while
+/// the open app holds the lock and with no session bus to reach
+/// icloud-session through (so no way to the network), both work from the
+/// vault alone; a background with nothing due writes nothing, and leaves a
+/// layout 3 vault where it is. A change is listed and nothing more until it is
+/// committed; then a sync is due. With icloud-session out of reach that one is
+/// skipped before the lock is taken, and recorded as a failed sync, so the
+/// same commit waits for the next due one.
 #[test]
 fn background_decides_with_no_lock_and_no_network() {
     let tmp = tempfile::tempdir().unwrap();
@@ -316,31 +312,46 @@ fn background_decides_with_no_lock_and_no_network() {
     )
     .unwrap();
     let _app = hold(&lock_path(tmp.path(), &vault), "Notes (pid 4242)");
-    let background = || {
+    let run = |args: &[&str]| {
         let o = engine(tmp.path())
             .env(
                 "DBUS_SESSION_BUS_ADDRESS",
                 "unix:path=/nonexistent/icloud-notes-test-bus",
             )
             .env_remove("ICLOUD_SESSION_MOCK")
-            .args(["--quiet", "background"])
+            .arg("--quiet")
+            .args(args)
             .arg(&vault)
             .output()
             .unwrap();
         assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
         serde_json::from_slice::<Value>(&o.stdout).unwrap()
     };
+    let background = || run(&["background"]);
     let before = snapshot(&vault);
-    assert_eq!(background(), serde_json::json!({"synced": false, "step": "idle"}));
+    assert_eq!(
+        background(),
+        serde_json::json!({"synced": false, "step": "idle", "uncommitted": []})
+    );
     assert_eq!(snapshot(&vault), before, "a run with nothing to do wrote to the vault");
 
     std::fs::write(vault.join("Notes/A.md"), "body edited\n").unwrap();
-    assert_eq!(background(), serde_json::json!({"synced": false, "step": "settling"}));
-
-    set_mtime(&vault.join("Notes/A.md"), Duration::from_secs(30));
+    let edited = serde_json::json!([{"kind": "update", "file": "Notes/A.md"}]);
     assert_eq!(
         background(),
-        serde_json::json!({"synced": false, "step": "session_unavailable"})
+        serde_json::json!({"synced": false, "step": "idle", "uncommitted": edited})
+    );
+
+    assert!(!vault.join(".icloud-notes").exists(), "background migrated the vault");
+
+    std::fs::rename(vault.join(".icloud-md"), vault.join(".icloud-notes")).unwrap();
+    let record = vault.join(".icloud-notes/background.json");
+    let committed = run(&["commit", "-m", "Say more"]);
+    assert_eq!(committed["committed"], edited, "{committed}");
+    assert_eq!(committed["message"], "Say more");
+    assert_eq!(
+        background(),
+        serde_json::json!({"synced": false, "step": "session_unavailable", "uncommitted": []})
     );
     let recorded: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
     assert_eq!(recorded["lastOk"], false, "{recorded}");
@@ -348,6 +359,24 @@ fn background_decides_with_no_lock_and_no_network() {
         recorded["lastRunMs"].as_i64().unwrap() > now_ms() - 10_000,
         "{recorded}"
     );
-    assert_eq!(background(), serde_json::json!({"synced": false, "step": "idle"}));
-    assert!(!vault.join(".icloud-notes").exists(), "background migrated the vault");
+    assert_eq!(background()["step"], "idle");
+
+    // It commits what it is told to first, and says so beside the step.
+    std::fs::write(vault.join("Notes/A.md"), "body edited again\n").unwrap();
+    let last = run(&["background", "--commit", "Notes/A.md", "--message", "More still"]);
+    assert_eq!(
+        (&last["step"], &last["commit"]["ok"], &last["uncommitted"]),
+        (
+            &serde_json::json!("session_unavailable"),
+            &serde_json::json!(true),
+            &serde_json::json!([])
+        ),
+        "{last}"
+    );
+    assert_eq!(
+        last["commit"]["lines"],
+        serde_json::json!(["Committed 1 change: More still"])
+    );
+    let nothing = run(&["background", "--commit", "Notes/A.md"]);
+    assert_eq!(nothing["commit"]["lines"], serde_json::json!([]), "{nothing}");
 }

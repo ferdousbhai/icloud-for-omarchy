@@ -591,12 +591,8 @@ fn copy_dir(from: &Path, to: &Path) {
         } else {
             std::fs::copy(entry.path(), &target).unwrap();
             let mtime = entry.metadata().unwrap().modified().unwrap();
-            std::fs::File::options()
-                .write(true)
-                .open(&target)
-                .unwrap()
-                .set_modified(mtime)
-                .unwrap();
+            // Opened to read: the history's objects are read-only.
+            std::fs::File::open(&target).unwrap().set_modified(mtime).unwrap();
         }
     }
 }
@@ -2593,6 +2589,9 @@ fn older_layout(version: u32) -> Start {
     )
     .unwrap();
     start.expect.edits.push((edited, "typed here".into()));
+    // No such vault had commits yet.
+    std::fs::remove_dir_all(vault.join(".icloud-notes/history.git")).unwrap();
+    std::fs::remove_file(vault.join(".icloud-notes/commit.lock")).unwrap();
     std::fs::rename(vault.join(".icloud-notes"), vault.join(".icloud-md")).unwrap();
     let path = vault.join(".icloud-md/state.json");
     let mut state: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();

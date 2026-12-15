@@ -11,7 +11,8 @@ use icloud_session::Status;
 use serde_json::{Map, Value, json};
 
 use crate::backend::Backend;
-use crate::engine::{self, Finished, Running, TOOL};
+use crate::commit::{Commit, Uncommitted};
+use crate::engine::{self, Finished, Running, TOOL, object};
 use crate::lock::Taken;
 use crate::session;
 
@@ -24,20 +25,17 @@ const LOCK_RETRY: Duration = Duration::from_millis(500);
 /// What to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// Push what changed here, then pull, in one engine run. `delete_missing`
-    /// lets the push delete most of the vault (`--yes`).
-    Sync {
-        delete_missing: bool,
-    },
-    /// The engine's step: a sync when one is due (every `every_secs`, or soon
-    /// after a local change), else nothing.
+    /// Commit what changed here, push what is committed, then pull, in one
+    /// engine run.
+    Sync,
+    /// The engine's step: that commit, then a sync when one is due (every
+    /// `every_secs`, or after a commit), else nothing.
     Background {
         every_secs: u32,
     },
     Pull,
-    Push {
-        delete_missing: bool,
-    },
+    /// Push what is committed.
+    Push,
     /// Download every note into the (empty) vault, for the account
     /// icloud-session is signed in to.
     Clone,
@@ -71,7 +69,7 @@ pub enum Started {
 }
 
 /// One finished run, or one half of a sync: what the engine was asked
-/// ("push", "pull", "clone"), whether it worked, its exit code, and its
+/// ("commit" when that failed, "push", "pull", "clone"), whether it worked, its exit code, and its
 /// result (`{error: {...}}` when it failed with one, null when it said nothing).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {
@@ -105,13 +103,8 @@ pub(crate) struct State {
     auth_expired: bool,
     sign_in: Option<Status>,
     finished: Vec<Run>,
-}
-
-fn object(bytes: &[u8]) -> Map<String, Value> {
-    match serde_json::from_slice(bytes) {
-        Ok(Value::Object(map)) => map,
-        _ => Map::new(),
-    }
+    /// What the run commits.
+    pub(crate) commit: Commit,
 }
 
 fn child<'a>(map: &'a Map<String, Value>, key: &str) -> Option<&'a Map<String, Value>> {
@@ -395,7 +388,7 @@ impl Backend {
                     self.sync.retried_after_report = true;
                     self.sync.auth_expired = false;
                     if self.vault.cloned() {
-                        return Some(Kind::Sync { delete_missing: false });
+                        return Some(Kind::Sync);
                     }
                 }
             }
@@ -441,20 +434,15 @@ impl Backend {
         if self.sync.running || self.vault.left_icloud() {
             return Started::Nothing;
         }
-        let (mode, label, args): (Mode, &'static str, Vec<String>) = match kind {
-            Kind::Sync { delete_missing } => (Mode::Sync, "Sync", with_yes(&["--quiet", "sync"], delete_missing)),
+        let (mode, label, mut args): (Mode, &'static str, Vec<String>) = match kind {
+            Kind::Sync => (Mode::Sync, "Sync", words(&["--quiet", "sync", "--committed"])),
             Kind::Background { every_secs } => (
                 Mode::Step,
                 "Sync",
-                vec![
-                    "--quiet".into(),
-                    "background".into(),
-                    "--every".into(),
-                    every_secs.max(1).to_string(),
-                ],
+                words(&["--quiet", "background", "--every", &every_secs.max(1).to_string()]),
             ),
-            Kind::Pull => (Mode::Plain, "Pull", with_yes(&["--json", "pull"], false)),
-            Kind::Push { delete_missing } => (Mode::Plain, "Push", with_yes(&["--json", "push"], delete_missing)),
+            Kind::Pull => (Mode::Plain, "Pull", words(&["--json", "pull"])),
+            Kind::Push => (Mode::Plain, "Push", words(&["--json", "push", "--committed"])),
             Kind::Clone => {
                 // The engine clones the daemon's account (named by dsid) with
                 // the session it takes from the daemon, and never opens a
@@ -474,6 +462,13 @@ impl Backend {
         let tool = self.engine.clone();
         if mode == Mode::Step && tool.is_none() {
             return Started::Nothing; // nothing to decide with (a sync asked for says so)
+        }
+        if mode != Mode::Plain {
+            self.sync.commit = self.take_commit(kind == Kind::Sync);
+            args.extend(self.sync.commit.args());
+            if kind == Kind::Sync && self.sync.commit.allows_deletions() {
+                args.push("--yes".into());
+            }
         }
         self.sync.mode = mode;
         self.sync.label = label;
@@ -580,6 +575,29 @@ impl Backend {
         self.write_queued_save();
     }
 
+    /// Adopts what the run's answer says of commits: the one it was asked to
+    /// make, and what is not committed. The run that failed, when it did.
+    fn finish_commit(&mut self, answer: &Map<String, Value>) {
+        if answer.get("uncommitted").is_some_and(Value::is_array) {
+            self.uncommitted = Uncommitted::list(answer.get("uncommitted"));
+        }
+        let made = child(answer, "commit");
+        if made.and_then(|half| half.get("ok")) == Some(&Value::Bool(true)) {
+            let lines = strings(made.and_then(|half| half.get("lines"))).join("\n");
+            if !lines.is_empty() {
+                self.append_log(&format!("commit:\n{lines}"));
+            }
+            self.commit_ended(true, "");
+            return;
+        }
+        let error = made.and_then(|half| child(half, "error")).cloned().unwrap_or_default();
+        self.commit_ended(false, text(&error, "code"));
+        if !error.is_empty() {
+            self.append_log(&failed_log("commit", &error));
+            self.finish_run("Commit", 1, &compact(&json!({"error": error})), &[]);
+        }
+    }
+
     /// The run ended: logs what it wrote and how it exited, reads its
     /// answer, re-reads the vault where the run may have changed it, and
     /// writes a save that waited for it. Returns its finished runs: a sync's
@@ -593,13 +611,16 @@ impl Backend {
             // (it synced, or failed before it could say) is a sync's run.
             let answer = object(&finished.stdout);
             self.sync.last_step = text(&answer, "step").to_string();
-            skipped = exit_code == 0 && answer.get("synced") == Some(&Value::Bool(false));
+            skipped = answer.get("synced") == Some(&Value::Bool(false));
             let step_log = std::mem::take(&mut self.sync.step_log);
             if !skipped {
                 for line in step_log {
                     self.append_log(&line);
                 }
-                self.sync.mode = Mode::Sync;
+            }
+            self.sync.mode = Mode::Sync;
+            if skipped {
+                self.finish_commit(&answer);
             }
         }
         if !skipped {
@@ -690,6 +711,7 @@ impl Backend {
         self.sync.auth_expired = session_expired || session_rejected || (self.sync.auth_expired && !session_works);
         self.sync.finished.push(Run {
             command: match label {
+                "Commit" => "commit",
                 "Push" => "push",
                 "Pull" => "pull",
                 _ => "clone",
@@ -715,6 +737,7 @@ impl Backend {
     /// re-read, once, and only when the run may have changed it.
     fn finish_sync_halves(&mut self, exit_code: i32, output: &[u8], stderr: &[u8]) {
         let answer = object(output);
+        self.finish_commit(&answer);
         let mut halves: Vec<(&'static str, i32, Vec<u8>)> = Vec::new();
         // Nothing a re-read would show: no half failed but for a sign-in or the network.
         let mut quiet = true;
@@ -819,10 +842,6 @@ impl Backend {
     }
 }
 
-fn with_yes(args: &[&str], yes: bool) -> Vec<String> {
-    let mut args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-    if yes {
-        args.push("--yes".into());
-    }
-    args
+fn words(args: &[&str]) -> Vec<String> {
+    args.iter().map(|arg| arg.to_string()).collect()
 }

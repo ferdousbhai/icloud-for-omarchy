@@ -16,7 +16,7 @@ set -Eeuo pipefail
 #   attach      Groceries with a picture and a PDF attached
 #   bare        an empty vault, not linked to iCloud: the banner and the onboarding dialog
 #   delete      Delete note on Groceries: the question
-#   status      Sync status: what the next push would do
+#   status      Sync status: what is not committed, and what the next sync would send
 #   log         the Sync log after the window's first sync
 #   newnote     New note, its title typed
 #   arrows      from the start, the keys alone: Down, Right, Down (a note the arrows reach opens)

@@ -93,7 +93,10 @@ fn a_sync_with_nothing_to_do_reports_both_halves() {
     );
     assert!(pull["result"]["changes"].is_array());
     let log = data["log"].as_str().unwrap();
-    assert!(log.starts_with("$ icloud-notes-sync --quiet sync\n"), "{log}");
+    assert!(
+        log.starts_with("$ icloud-notes-sync --quiet sync --committed\n"),
+        "{log}"
+    );
     assert!(
         log.contains("pull:\nAlready up to date.") && !log.contains(":progress:"),
         "{log}"
@@ -109,7 +112,23 @@ fn a_local_edit_is_planned_by_the_engines_dry_run() {
     let copy = "Test Note.sync-conflict-20261114-101500-ABCDEF7.md";
     w.write(copy, w.read(NOTE));
     w.write(NOTE, format!("{}\nA line added locally.", w.read(NOTE)));
-    let dry = replay(&w, &["--quiet", "sync", "--dry-run"], "tiny-lookup.json");
+    let dry = || replay(&w, &["--quiet", "sync", "--dry-run"], "tiny-lookup.json");
+    assert_eq!(dry().doc()["entries"], json!([]), "not committed yet");
+    let status = replay(&w, &["status"], "tiny-lookup.json").ok();
+    assert_eq!(
+        (&status["uncommitted"], &status["unsent"]),
+        (&json!([{"kind": "update", "file": NOTE}]), &json!([]))
+    );
+    // Committed while the window holds the vault, which then sends it.
+    {
+        let _held = w.hold_lock("Notes (pid 1)");
+        replay(&w, &["commit", NOTE, "-m", "Say more"], "tiny-lookup.json").ok();
+    }
+    assert_eq!(
+        replay(&w, &["status"], "tiny-lookup.json").ok()["unsent"][0]["file"],
+        NOTE
+    );
+    let dry = dry();
     assert_eq!(dry.code, 0);
     let plan = dry.doc();
     assert_eq!(plan["dryRun"], true);

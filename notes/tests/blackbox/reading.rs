@@ -45,6 +45,8 @@ fn status_reports_the_vault_the_sign_in_and_the_lock() {
             },
             "last_sync": null,
             "problem": null,
+            "uncommitted": [],
+            "unsent": [],
         })
     );
     assert_eq!(status.summary(), "7 notes, signed in as someone@example.com");
@@ -52,7 +54,7 @@ fn status_reports_the_vault_the_sign_in_and_the_lock() {
     assert_eq!(
         text.out,
         format!(
-            "Vault:       {}\nSigned in:   yes, as someone@example.com\nSync tool:   {}\nLast sync:   never\nLock:        free\n\
+            "Vault:       {}\nSigned in:   yes, as someone@example.com\nSync tool:   {}\nLast sync:   never\nChanges:     0 not committed, 0 waiting for a sync\nLock:        free\n\
              Notes:       7 in 2 folders\n  conflict: 2\n  new: 2\n  read-only: 1\n",
             w.vault.display(),
             crate::world::stub_engine().display()

@@ -25,6 +25,7 @@ icloud-app.workspace = true
 icu_collator.workspace = true
 icu_properties.workspace = true
 indexmap = { version = "2", features = ["serde"] }
+jiff.workspace = true
 markdown = "1.0.0"
 rustix = { workspace = true, features = ["fs", "process", "rand"] }
 serde.workspace = true

@@ -171,6 +171,14 @@ impl VaultInfo {
     }
 }
 
+/// The JSON object in `bytes`, empty when it is none.
+pub(crate) fn object(bytes: &[u8]) -> Map<String, Value> {
+    match serde_json::from_slice(bytes) {
+        Ok(Value::Object(map)) => map,
+        _ => Map::new(),
+    }
+}
+
 /// A process's exit code, or the signal that ended it.
 fn exit_code(status: ExitStatus) -> i32 {
     status.code().or(status.signal()).unwrap_or(-1)
@@ -297,6 +305,22 @@ pub fn start(tool: &Path, args: &[String], vault: &Path, lock_fd: RawFd) -> io::
         stderr: drain(child.stderr.take()),
         child,
     })
+}
+
+/// Runs `<tool> <args>` in `vault` without the vault's lock, and waits for its
+/// data (`args` ask for `--quiet`); its error object when it failed, empty
+/// when it gave none.
+pub fn answer(tool: &Path, args: &[String], vault: &Path) -> Result<Map<String, Value>, Map<String, Value>> {
+    let mut command = Command::new(tool);
+    command.args(args).current_dir(vault).stdin(Stdio::null());
+    let output = command.output().map_err(|_| Map::new())?;
+    if output.status.success() {
+        return Ok(object(&output.stdout));
+    }
+    let error = icloud_session::output::error_line(&output.stderr);
+    Err(error
+        .and_then(|line| line.get("error")?.as_object().cloned())
+        .unwrap_or_default())
 }
 
 impl Running {

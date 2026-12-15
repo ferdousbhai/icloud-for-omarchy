@@ -2,7 +2,7 @@
 //! the one place a sync is told to delete most of the vault, Note history
 //! and the Sync log. They are omui's, drawn inside the window.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gtk::prelude::*;
@@ -82,7 +82,7 @@ pub fn clone(ui: &Rc<Ui>) {
     }
 }
 
-/// "Sync status": what the next push would do, note by note, and Sync now.
+/// "Sync status": what a push would do, note by note, and Sync now.
 /// When a sync is already running, shows its status immediately instead of
 /// disabling the button or running a second check against iCloud.
 pub fn sync_status(ui: &Rc<Ui>) {
@@ -163,7 +163,7 @@ fn present_status_dialog(ui: &Rc<Ui>, dialog: &omui::Dialog, can_sync: bool) {
     dialog.connect_response(move |_, id| {
         let Some(ui) = weak.upgrade() else { return };
         match id {
-            "sync" => ui.sync_now(false),
+            "sync" => ui.sync_now(),
             "log" => sync_log(&ui),
             _ => {}
         }
@@ -209,6 +209,31 @@ fn show_status_error(ui: &Rc<Ui>, error: &str) {
     }
     dialog.set_content_size(480, -1);
     present_status_dialog(ui, &dialog, true);
+}
+
+/// One change: what it is, `badge`, and the file.
+fn change_line(kind: &str, badge: Option<&gtk::Label>, file: &str) -> gtk::Box {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    // The engine's words for a change, translated where the window knows them.
+    let kind = match kind {
+        "createFolder" => tr("new folder"),
+        "renameFolder" => tr("rename folder"),
+        "deleteFolder" => tr("delete folder"),
+        other => other.to_string(),
+    };
+    line.append(&omui::badge(&kind, ""));
+    if let Some(badge) = badge {
+        line.append(badge);
+    }
+    line.append(
+        &gtk::Label::builder()
+            .label(file)
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .build(),
+    );
+    line
 }
 
 fn show_status(ui: &Rc<Ui>, parsed: &Map<String, Value>) {
@@ -258,38 +283,21 @@ fn show_status(ui: &Rc<Ui>, parsed: &Map<String, Value>) {
     if !notices.is_empty() {
         column.append(&omui::label(&notices.join("\n"), "warning"));
     }
+    let uncommitted: HashSet<String> = {
+        let b = ui.backend.borrow();
+        b.uncommitted().iter().map(|change| change.file.clone()).collect()
+    };
     for entry in &entries {
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        // The engine's words for a change, translated where the window knows them.
-        let kind = match text_of(entry, "kind") {
-            "createFolder" => tr("new folder"),
-            "renameFolder" => tr("rename folder"),
-            "deleteFolder" => tr("delete folder"),
-            other => other.to_string(),
+        let file = text_of(entry, "file");
+        let (resolution, class) = match text_of(entry, "resolution") {
+            "ready" if uncommitted.contains(file) => (tr("not committed"), "warning"),
+            "ready" => (tr("ready"), "success"),
+            "refused" => (tr("refused"), "error"),
+            "conflict" => (tr("conflict"), "warning"),
+            other => (other.to_string(), "warning"),
         };
-        line.append(&omui::badge(&kind, ""));
-        let resolution = text_of(entry, "resolution");
-        let class = match resolution {
-            "ready" => "success",
-            "refused" => "error",
-            _ => "warning",
-        };
-        let resolution = match resolution {
-            "ready" => tr("ready"),
-            "refused" => tr("refused"),
-            "conflict" => tr("conflict"),
-            other => other.to_string(),
-        };
-        line.append(&omui::badge(&resolution, class));
-        line.append(
-            &gtk::Label::builder()
-                .label(text_of(entry, "file"))
-                .xalign(0.0)
-                .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::Middle)
-                .build(),
-        );
-        column.append(&line);
+        let badge = omui::badge(&resolution, class);
+        column.append(&change_line(text_of(entry, "kind"), Some(&badge), file));
         let reason = text_of(entry, "reason");
         let remark = text_of(entry, "remark");
         if !reason.is_empty() {
@@ -303,7 +311,50 @@ fn show_status(ui: &Rc<Ui>, parsed: &Map<String, Value>) {
     present_status_dialog(ui, &dialog, true);
 }
 
-/// The one place a sync is told to delete most of the vault (`sync --yes`).
+/// "Commit…": what other programs changed here, sent to iCloud with the
+/// reason for it.
+pub fn commit(ui: &Rc<Ui>) {
+    let dialog = omui::Dialog::new(Some(""), None);
+    dialog.set_heading_translated("Commit these changes?");
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .build();
+    let why = gtk::Entry::builder()
+        .placeholder_text(tr("What changed, and why"))
+        .activates_default(true)
+        .build();
+    column.append(&why);
+    for change in ui.backend.borrow().uncommitted() {
+        let file = if change.previous_file.is_empty() {
+            change.file.clone()
+        } else {
+            format!("{} → {}", change.previous_file, change.file)
+        };
+        column.append(&change_line(&change.kind, None, &file));
+    }
+    dialog.set_extra_child(Some(column.upcast_ref()));
+    dialog.set_content_size(480, -1);
+    dialog.add_response("cancel", "");
+    dialog.set_response_translated("cancel", "_Cancel");
+    dialog.add_response("commit", "");
+    dialog.set_response_translated("commit", "Commit");
+    dialog.set_response_appearance("commit", omui::Appearance::Suggested);
+    dialog.set_default_response("commit");
+    dialog.set_close_response("cancel");
+    let weak = Rc::downgrade(ui);
+    let entry = why.clone();
+    dialog.connect_response(move |_, id| {
+        if let (Some(ui), "commit") = (weak.upgrade(), id) {
+            ui.backend.borrow_mut().commit_everything(entry.text().trim());
+            ui.sync_now();
+        }
+    });
+    dialog.present(&ui.window);
+    why.grab_focus();
+}
+
+/// The one place a sync is told to delete most of the vault.
 /// Keeping them is the default: Enter and Escape both leave everything as it is.
 pub fn delete_missing(ui: &Rc<Ui>) {
     let refused = ui.deletions_refused.borrow().clone();
@@ -329,7 +380,8 @@ pub fn delete_missing(ui: &Rc<Ui>) {
     let weak = Rc::downgrade(ui);
     dialog.connect_response(move |_, id| {
         if let (Some(ui), "delete") = (weak.upgrade(), id) {
-            ui.sync_now(true);
+            ui.backend.borrow_mut().allow_deletions();
+            ui.sync_now();
         }
     });
     dialog.present(&ui.window);

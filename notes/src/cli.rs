@@ -43,6 +43,8 @@ use icloud_session::output::{
 use serde_json::{Map, Value, json};
 
 use crate::backend::{Backend, Refusal, Role};
+use crate::commit::Uncommitted;
+use crate::engine;
 use crate::files::os_error_text;
 use crate::files::utf8;
 use crate::help::{self, Spec};
@@ -69,6 +71,9 @@ pub const LIST_PAGE: usize = 500;
 pub const SEARCH_PAGE: usize = 100;
 /// How many folders a `folder list` page holds.
 pub const FOLDER_PAGE: usize = 500;
+
+/// What text mode adds to a change made without `--push`.
+const NOT_COMMITTED: &str = "\nNot committed: `icloud notes commit -m WHY` sends it to iCloud.";
 
 /// How often the background step syncs when nothing changed here.
 const BACKGROUND_EVERY_SECS: u32 = 900;
@@ -101,7 +106,8 @@ fn error(message: impl Into<String>) -> CliError {
 /// The five global output flags, strongest first: they combine, and the
 /// strongest wins (then text on a terminal, the envelope when piped).
 const OUTPUT_FLAGS: [&str; 5] = ["--ids-only", "--count", "--quiet", "--json", "--styled"];
-const VALUED: [&str; 11] = [
+const VALUED: [&str; 12] = [
+    "--message",
     "--page-token",
     "--folder",
     "--flag",
@@ -728,14 +734,14 @@ struct SyncOutcome {
 
 /// What a sync command runs: "sync" (push, then pull, in one engine run),
 /// "pull", "push" or "clone", or "background", the engine's step.
-fn kind_of(what: &str, delete_missing: bool) -> Kind {
+fn kind_of(what: &str) -> Kind {
     match what {
-        "sync" => Kind::Sync { delete_missing },
+        "sync" => Kind::Sync,
         "background" => Kind::Background {
             every_secs: BACKGROUND_EVERY_SECS,
         },
         "pull" => Kind::Pull,
-        "push" => Kind::Push { delete_missing },
+        "push" => Kind::Push,
         _ => Kind::Clone,
     }
 }
@@ -779,8 +785,7 @@ fn weight(code: &str) -> u8 {
 /// sync when one is due: when none is, the outcome is empty (no json, no
 /// failure), or the sign-in's failure when the engine found nobody to sync
 /// as (it asks icloud-session, only when a sync is due).
-/// `delete_missing` is push's and sync's --yes.
-fn run_sync(b: &mut Backend, what: &str, delete_missing: bool) -> SyncOutcome {
+fn run_sync(b: &mut Backend, what: &str) -> SyncOutcome {
     let mut result = SyncOutcome::default();
     let ready = left_failure(b.vault())
         .and_then(|()| need_sync_tool(b).map(drop))
@@ -803,7 +808,7 @@ fn run_sync(b: &mut Backend, what: &str, delete_missing: bool) -> SyncOutcome {
     let mut sign_in_error: Map<String, Value> = Map::new();
     let said =
         |error: &Map<String, Value>, key: &str| error.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
-    for engine_run in b.run(kind_of(what, delete_missing)) {
+    for engine_run in b.run(kind_of(what)) {
         engine_error = Map::new(); // an earlier run's failure no longer decides
         for run in engine_run {
             runs.push(json!({"command": run.command, "ok": run.ok, "exit_code": run.exit_code, "result": run.result}));
@@ -831,7 +836,7 @@ fn run_sync(b: &mut Backend, what: &str, delete_missing: bool) -> SyncOutcome {
     }
 
     let wanted: &[&str] = if halves { &["push", "pull"] } else { &[what] };
-    let ok = !last.is_empty() && wanted.iter().all(|half| last.get(half) == Some(&true));
+    let ok = last.get("commit") != Some(&false) && wanted.iter().all(|half| last.get(half) == Some(&true));
     let log = b.sync_log().to_string();
     result.json = json!({"ok": ok, "runs": runs, "log": log}).as_object().cloned();
     result.text = log;
@@ -873,8 +878,8 @@ fn run_sync(b: &mut Backend, what: &str, delete_missing: bool) -> SyncOutcome {
     result
 }
 
-/// Becomes icloud-notes-sync itself (exec) for push --dry-run, history,
-/// diff, restore and leave, in the vault: its output, errors and exit codes
+/// Becomes icloud-notes-sync itself (exec) for push --dry-run,
+/// commit --dry-run, history, diff, restore and leave, in the vault: its output, errors and exit codes
 /// are this tool's. It speaks the same output contract, so the output flags
 /// are passed on as given (it resolves them the same way); with none,
 /// --styled on a terminal and --json otherwise, which is what this tool
@@ -1004,9 +1009,9 @@ fn refused(r: Refusal) -> CliError {
     }
 }
 
-/// A change's result, and with --push the sync after it: in `sync` (with
-/// `error` when it failed, the change itself done all the same, and the exit
-/// code the sync's).
+/// A change's result, and with --push its commit and the sync after it: in
+/// `sync` (with `error` when it failed, the change itself done all the same,
+/// and the exit code the sync's).
 fn finish(b: &mut Backend, a: &Args, result: Result<Done, CliError>) -> u8 {
     let mut done = match result {
         Ok(done) => done,
@@ -1021,9 +1026,19 @@ fn finish(b: &mut Backend, a: &Args, result: Result<Done, CliError>) -> u8 {
         let id = ["pdf", "path", "folder"].iter().find_map(|key| done.json.get(key));
         done.ids = id.map(|id| vec![id.as_str().unwrap_or_default().to_string()]);
     }
+    // What follows goes on after the sentence a recovery is told in.
+    let told = done.summary.trim_end_matches('.').len();
     let mut sync_failure = None;
     if a.has("--push") {
-        let sync = run_sync(b, "sync", false);
+        done.summary.truncate(told);
+        let files = b.take_edits();
+        let sync = match engine_commit(b, file_args(files)) {
+            Ok(_) => run_sync(b, "sync"),
+            Err(f) => SyncOutcome {
+                failure: Some(f),
+                ..SyncOutcome::default()
+            },
+        };
         if sync.failure.is_none() {
             notify::clear(b.vault().path());
         }
@@ -1046,6 +1061,10 @@ fn finish(b: &mut Backend, a: &Args, result: Result<Done, CliError>) -> u8 {
         if let Some(f) = &sync_failure {
             done.exit = f.exit;
         }
+    } else if b.has_edits_to_commit() && b.vault().cloned() {
+        done.summary.truncate(told);
+        done.summary += "; not committed";
+        done.text += NOT_COMMITTED;
     }
     print_result_with(&done, sync_failure.as_ref(), a.mode)
 }
@@ -1078,6 +1097,8 @@ fn status(b: &mut Backend) -> Done {
     let root = b.vault().root().to_string();
     let tool = b.engine().map(Path::to_path_buf);
     let last_sync = if !left && cloned { b.last_sync() } else { None };
+    // Unknown (null) without an engine to ask, as the rest of the status still is.
+    let waiting = if !left && cloned { waiting(b).ok() } else { None };
     let last_sync_iso = last_sync.as_ref().and_then(|s| s.last_ok_ms()).map(iso);
     let problem = last_sync.as_ref().and_then(|s| s.problem());
     let data = json!({
@@ -1096,6 +1117,8 @@ fn status(b: &mut Backend) -> Done {
         "flagged": flagged,
         "last_sync": last_sync_iso,
         "problem": problem.as_ref().map(|p| json!({"code": p.code, "message": p.message})),
+        "uncommitted": waiting.as_ref().map(|(uncommitted, _)| changes_json(uncommitted)),
+        "unsent": waiting.as_ref().map(|(_, unsent)| changes_json(unsent)),
     });
     let mut lines = vec![
         format!(
@@ -1127,6 +1150,13 @@ fn status(b: &mut Backend) -> Done {
         lines.push(format!("Last sync:   {}", last_sync_iso.as_deref().unwrap_or("never")));
         if let Some(p) = &problem {
             lines.push(format!("Problem:     {}", p.message));
+        }
+        if let Some((uncommitted, unsent)) = &waiting {
+            lines.push(format!(
+                "Changes:     {} not committed, {} waiting for a sync",
+                uncommitted.len(),
+                unsent.len()
+            ));
         }
     }
     lines.push(format!(
@@ -1455,19 +1485,19 @@ fn write(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     if !body.is_empty() && !body.ends_with('\n') {
         body.push('\n');
     }
-    // Notes discards a note left empty, and so does the next push: emptying
+    // Notes discards a note left empty, and so does committing it: emptying
     // one deletes it in iCloud, which is `delete`'s to do (or --yes). Blank
     // lines are no text either: the engine drops them after the ID block.
     if body.chars().all(|c| c == '\n') && b.vault_title_mode() != "filename" {
         confirm_write(
             a,
-            &format!("Empty {path}? The next push moves it to Recently Deleted in iCloud."),
-            format!("the text is empty, and the next push would delete {path} in iCloud"),
+            &format!("Empty {path}? Once committed, it goes to Recently Deleted in iCloud."),
+            format!("the text is empty, which once committed would delete {path} in iCloud"),
             "To delete it, use `icloud notes delete NOTE --yes`; to empty it anyway, pass --yes.".into(),
         )?;
     }
     // A link gone from the text removes its attachment in iCloud at the
-    // next push: never without --yes (or a yes on a terminal).
+    // commit: never without --yes (or a yes on a terminal).
     let removed = b.removed_attachments(&body);
     if !removed.is_empty() {
         let names = removed.join(", ");
@@ -1478,9 +1508,9 @@ fn write(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
         };
         confirm_write(
             a,
-            &format!("Remove the {what} {names} from {path}? The next push removes {it} on all your devices."),
+            &format!("Remove the {what} {names} from {path}? Once committed, {it} will be gone on all your devices."),
             format!(
-                "the text no longer links the {what} {names} of {path}, and the next push would remove {it} on all \
+                "the text no longer links the {what} {names} of {path}, which once committed would remove {it} on all \
                  your devices"
             ),
             format!("Keep the link(s) as `icloud notes show` shows them, or pass --yes to remove the {what}."),
@@ -1533,7 +1563,7 @@ fn delete_note(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     let path = note.path();
     confirm(
         a,
-        &format!("Move \"{path}\" to the trash? The next push moves it to Recently Deleted in iCloud."),
+        &format!("Move \"{path}\" to the trash? Once committed, it goes to Recently Deleted in iCloud."),
     )?;
     open_note(b, &note)?;
     b.delete_current_note().map_err(refused)?;
@@ -1644,7 +1674,7 @@ fn detach(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     }
     confirm(
         a,
-        &format!("Remove the attachment {name} from {path}? The next push removes it on all your devices."),
+        &format!("Remove the attachment {name} from {path}? Once committed, it will be gone on all your devices."),
     )?;
     if !b.save_note(&body, None) {
         return Err(error(format!("could not write {path}")));
@@ -1806,7 +1836,7 @@ fn delete_folder(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     confirm(
         a,
         &format!(
-            "Move \"{folder}\" and its {count} note(s) to the trash? The next push moves the notes to Recently \
+            "Move \"{folder}\" and its {count} note(s) to the trash? Once committed, the notes go to Recently \
              Deleted in iCloud."
         ),
     )?;
@@ -1816,6 +1846,156 @@ fn delete_folder(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
         json!({"action": "delete-folder", "folder": folder}),
         format!("Moved folder {folder} to the trash"),
     ))
+}
+
+/// Runs the engine's `commit`, which takes no vault lock: its data.
+fn engine_commit(b: &Backend, args: Vec<String>) -> Result<Map<String, Value>, CliError> {
+    left_failure(b.vault())?;
+    let tool = need_sync_tool(b)?;
+    let all = ["--quiet".to_string(), "commit".to_string()].into_iter().chain(args);
+    engine::answer(&tool, &all.collect::<Vec<_>>(), b.vault().path()).map_err(|error| {
+        let said = |key: &str| error.get(key).and_then(Value::as_str).unwrap_or_default();
+        if said("code").is_empty() {
+            failure(
+                "error",
+                EXIT_ERROR,
+                "icloud-notes-sync did not commit, and gave no reason",
+            )
+        } else {
+            hinted(failure(said("code"), EXIT_ERROR, said("message")), said("hint"))
+        }
+    })
+}
+
+fn file_args(files: Vec<String>) -> Vec<String> {
+    files.into_iter().flat_map(|file| ["--file".into(), file]).collect()
+}
+
+/// What is not committed, and what is but has not reached iCloud yet.
+fn waiting(b: &Backend) -> Result<(Vec<Uncommitted>, Vec<Uncommitted>), CliError> {
+    let preview = engine_commit(b, vec!["--dry-run".into()])?;
+    Ok((
+        Uncommitted::list(preview.get("committed")),
+        Uncommitted::list(preview.get("unsent")),
+    ))
+}
+
+fn changes_json(changes: &[Uncommitted]) -> Value {
+    let change = |c: &Uncommitted| {
+        let mut change = json!({"kind": c.kind, "file": c.file});
+        if !c.previous_file.is_empty() {
+            change["previousFile"] = json!(c.previous_file);
+        }
+        change
+    };
+    Value::Array(changes.iter().map(change).collect())
+}
+
+fn not_committed(changes: &[Uncommitted]) -> String {
+    let files: Vec<&str> = changes.iter().map(|c| c.file.as_str()).collect();
+    format!("Not committed (`icloud notes commit`): {}", files.join(", "))
+}
+
+/// `commit`'s NOTE as the engine names it: a note, a folder, or either when
+/// it is gone from here and that is the change.
+fn changed_path(b: &mut Backend, arg: &str) -> Result<String, CliError> {
+    if arg == "." {
+        return Ok(arg.into());
+    }
+    let unknown = match resolve_note(b, arg) {
+        Ok(note) => return Ok(note.path()),
+        Err(f) if f.code == "not_found" => f,
+        Err(f) => return Err(f),
+    };
+    let want = arg.trim_start_matches("./").trim_end_matches('/');
+    if b.folders().iter().any(|folder| folder == want) {
+        return Ok(want.into());
+    }
+    let (changes, _) = waiting(b)?;
+    let gone = |path: &str| path == want || path.strip_suffix(".md") == Some(want);
+    let named = changes
+        .iter()
+        .flat_map(|c| [&c.file, &c.previous_file])
+        .find(|path| gone(path));
+    named.cloned().ok_or(unknown)
+}
+
+/// `commit`: what changed here is for iCloud, with the reason. The engine
+/// records it, also while the Notes window holds the vault's lock; then it is
+/// sent by a sync here, or by whoever holds the lock.
+fn commit(b: &mut Backend, a: &Args) -> Result<u8, CliError> {
+    let files: Result<Vec<String>, CliError> = a.positional.iter().map(|note| changed_path(b, note)).collect();
+    let mut args = file_args(files?);
+    if let Some(message) = a.value("--message") {
+        args.extend(["--message".into(), message.into()]);
+    }
+    for switch in ["--yes", "--dry-run"] {
+        if a.has(switch) {
+            args.push(switch.into());
+        }
+    }
+    if a.has("--dry-run") {
+        let args: Vec<&str> = std::iter::once("commit")
+            .chain(args.iter().map(String::as_str))
+            .collect();
+        return Ok(exec_engine(b, a, &args));
+    }
+    let mut data = engine_commit(b, args)?;
+    let committed = Uncommitted::list(data.get("committed"));
+    let unsent = data.remove("unsent");
+    let mut summary = if committed.is_empty() {
+        "Nothing to commit".to_string()
+    } else {
+        let message = data.get("message").and_then(Value::as_str).unwrap_or_default();
+        format!("Committed {}: {message}", plural(committed.len(), "change", "changes"))
+    };
+    let mut text = vec![summary.clone()];
+    for refused in data.get("refused").and_then(Value::as_array).into_iter().flatten() {
+        let said = |key: &str| refused.get(key).and_then(Value::as_str).unwrap_or_default();
+        text.push(format!("Cannot go to iCloud: {} ({})", said("file"), said("reason")));
+    }
+    let left = Uncommitted::list(data.get("uncommitted"));
+    if !left.is_empty() {
+        text.push(not_committed(&left));
+    }
+    let mut failed = None;
+    if !Uncommitted::list(unsent.as_ref()).is_empty() {
+        match take_lock(b, a) {
+            Ok(()) => {
+                let sync = run_sync(b, "sync");
+                match sync.failure {
+                    None => {
+                        notify::clear(b.vault().path());
+                        summary += "; synced";
+                        data.insert("sync".into(), Value::Object(sync.json.unwrap_or_default()));
+                    }
+                    Some(mut f) => {
+                        f.message = format!("committed here, but not synced: {}", f.message);
+                        summary += "; not synced";
+                        data.insert("sync".into(), with_error(sync.json, &f));
+                        failed = Some(f);
+                    }
+                }
+                text.push(sync.text);
+            }
+            // Whoever holds the vault syncs it: the window, or another sync.
+            Err(f) if f.code == "vault_busy" => {
+                summary += "; the next sync sends it";
+                text.push(format!(
+                    "{} holds the notes, and its next sync sends this.",
+                    b.lock_holder()
+                ));
+            }
+            Err(f) => return Err(f),
+        }
+    }
+    let mut done = Done::new(Value::Object(data), text.join("\n"), summary);
+    done.count = Some(committed.len());
+    done.ids = Some(committed.into_iter().map(|c| c.file).collect());
+    if let Some(f) = &failed {
+        done.exit = f.exit;
+    }
+    Ok(print_result_with(&done, failed.as_ref(), a.mode))
 }
 
 fn sync_command(b: &mut Backend, a: &Args, what: &str) -> Result<u8, CliError> {
@@ -1835,7 +2015,7 @@ fn sync_command(b: &mut Backend, a: &Args, what: &str) -> Result<u8, CliError> {
     }
     need_sync_tool(b)?;
     take_lock(b, a)?;
-    let sync = run_sync(b, what, a.has("--yes"));
+    let sync = run_sync(b, what);
     if what == "sync" && sync.failure.is_none() {
         notify::clear(b.vault().path());
     }
@@ -1845,17 +2025,22 @@ fn sync_command(b: &mut Backend, a: &Args, what: &str) -> Result<u8, CliError> {
     };
     // It ran: its result (the runs and the log) whether or not it worked,
     // with the failure in it and its exit code.
+    let left: Vec<Uncommitted> = b.uncommitted().into_iter().cloned().collect();
+    let mut json = json;
+    let mut text = sync.text;
+    if what == "sync" && !left.is_empty() {
+        if let Some(json) = &mut json {
+            json.insert("uncommitted".into(), changes_json(&left));
+        }
+        text += &format!("\n{}", not_committed(&left));
+    }
     let runs = json
         .as_ref()
         .and_then(|json| json.get("runs")?.as_array())
         .map_or(0, Vec::len);
     let mut done = match &failure {
-        Some(f) => Done::new(with_error(json, f), sync.text, format!("{what} failed: {}", f.message)),
-        None => Done::new(
-            Value::Object(json.unwrap_or_default()),
-            sync.text,
-            format!("{what} done"),
-        ),
+        Some(f) => Done::new(with_error(json, f), text, format!("{what} failed: {}", f.message)),
+        None => Done::new(Value::Object(json.unwrap_or_default()), text, format!("{what} done")),
     };
     done.count = Some(runs);
     if let Some(f) = &failure {
@@ -1900,21 +2085,23 @@ fn run_vault_command(a: &Args, cmd: &str, named: Option<&str>, render: Render) -
     if matches!(cmd, "sync" | "pull" | "clone") || (cmd == "push" && !a.has("--dry-run")) {
         return exit(sync_command(b, a, cmd)?);
     }
-    let yes: &[&str] = if a.has("--yes") { &["--yes"] } else { &[] };
     // the engine's own leave: it asks, syncs once more, and hands the vault over
     if cmd == "leave" {
         let root = b.vault().root().to_string();
+        let yes: &[&str] = if a.has("--yes") { &["--yes"] } else { &[] };
         return exit(exec_engine(b, a, &[&["leave", &root], yes].concat()));
     }
     need_cloned(b.vault())?;
-    if matches!(cmd, "push" | "history" | "diff" | "restore") {
+    if matches!(cmd, "commit" | "push" | "history" | "diff" | "restore") {
         left_failure(b.vault())?;
+    }
+    if cmd == "commit" {
+        return exit(commit(b, a)?);
     }
 
     // icloud-notes-sync's own commands, on a resolved note.
     if cmd == "push" {
-        // --yes with it: the preview of what push --yes would send
-        return exit(exec_engine(b, a, &[&["push", "--dry-run"], yes].concat()));
+        return exit(exec_engine(b, a, &["push", "--dry-run", "--committed"]));
     }
     if matches!(cmd, "history" | "diff" | "restore") {
         let path = resolve_note(b, &a.positional[0])?.path();
@@ -2124,7 +2311,7 @@ pub fn run_background_sync() -> u8 {
             return EXIT_ERROR;
         }
     }
-    let sync = run_sync(&mut b, "background", false);
+    let sync = run_sync(&mut b, "background");
     match (&sync.json, &sync.failure) {
         // Nothing due: nothing to say.
         (None, None) => return EXIT_OK,

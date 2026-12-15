@@ -1,6 +1,7 @@
 //! The banners above the panes: a vault not linked to iCloud yet (or no
-//! engine to sync it with), a vault an older release left elsewhere, a push
-//! refused because most of the notes' files are gone, and the iCloud
+//! engine to sync it with), a vault an older release left elsewhere, changes
+//! of other programs that nobody committed, a commit refused because most of
+//! the notes' files are gone, and the iCloud
 //! sign-in when it expired, is too short to last, or lapses within days.
 //! A vault that left iCloud for Omacloud is plain files: none of the iCloud
 //! ones show.
@@ -22,6 +23,8 @@ pub struct Banners {
     /// Its own button is Clone….
     link: omui::Banner,
     vault: omui::Banner,
+    /// Its own button is Commit….
+    uncommitted: omui::Banner,
     /// Its own button is Show them.
     deletions: omui::Banner,
     delete_them: gtk::Button,
@@ -46,19 +49,21 @@ impl Banners {
         let link = banner(name::CLOUD, "accent", Some(""));
         link.set_button_suggested(true);
         let vault = banner(name::WARNING, "warning", None);
+        let uncommitted = banner(name::CLOUD, "accent", Some(""));
         let deletions = banner(name::WARNING, "warning", Some(""));
         let delete_them = deletions.add_button("", false);
         let sync_error = banner(name::WARNING, "error", Some(""));
         let sync_error_log = sync_error.add_button("", false);
         let sign_in = banner(name::WARNING, "warning", Some(""));
         sign_in.set_button_suggested(true);
-        for banner in [&link, &vault, &deletions, &sync_error, &sign_in] {
+        for banner in [&link, &vault, &uncommitted, &deletions, &sync_error, &sign_in] {
             widget.append(&banner.widget);
         }
         Banners {
             widget,
             link,
             vault,
+            uncommitted,
             deletions,
             delete_them,
             sync_error,
@@ -76,6 +81,12 @@ impl Banners {
             }
         });
         let weak = Rc::downgrade(ui);
+        self.uncommitted.connect_button_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                dialogs::commit(&ui);
+            }
+        });
+        let weak = Rc::downgrade(ui);
         self.deletions.connect_button_clicked(move || {
             if let Some(ui) = weak.upgrade() {
                 dialogs::sync_status(&ui);
@@ -90,7 +101,7 @@ impl Banners {
         let weak = Rc::downgrade(ui);
         self.sync_error.connect_button_clicked(move || {
             if let Some(ui) = weak.upgrade() {
-                ui.sync_now(false);
+                ui.sync_now();
             }
         });
         let weak = Rc::downgrade(ui);
@@ -144,6 +155,17 @@ impl Ui {
         banners.vault.set_revealed(!notice.is_empty());
 
         let refused = self.deletions_refused.borrow().clone();
+        let uncommitted = b.uncommitted().len();
+        banners.uncommitted.set_title(&trn!(
+            "{n} changes made outside Notes are not in iCloud yet.",
+            uncommitted as i64
+        ));
+        banners.uncommitted.set_button_label(Some(&tr("Commit…")));
+        banners.uncommitted.set_button_enabled(!syncing);
+        banners
+            .uncommitted
+            .set_revealed(!left && engine && cloned && refused.is_empty() && uncommitted > 0);
+
         // What the engine refused, in its English, then the window's own words.
         banners.deletions.set_title(&tr!(
             "{} If the files went missing by accident (a folder moved, a disk not mounted), put them back and Notes syncs as before.",

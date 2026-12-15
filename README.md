@@ -6,7 +6,7 @@ Native GTK4 desktop apps and one scriptable `icloud` CLI for Apple Notes, Photos
 
 <sub>Screenshots use demo data.</sub>
 
-- **Notes:** Apple Notes as plain Markdown files in `~/Documents/Notes`, synced both ways. Edit, rename, move, or delete in the app, Neovim, Obsidian, or the shell, and iCloud follows.
+- **Notes:** Apple Notes as plain Markdown files in `~/Documents/Notes`, synced both ways. What you change in the app reaches iCloud on its own; what you or an agent change in Neovim, Obsidian, or the shell goes once it is committed, with the reason kept in a local git history.
 - **Photos:** browse by month and album, download originals to `~/Pictures/<year>/<month>/`, upload, delete (with undo), copy, or set as wallpaper.
 - **Find My:** devices on a map with 30-day local trail, Play Sound, and Lost Mode.
 - **Reminders:** lists, due-time desktop notifications (window open or not), and two-way Markdown checklists in `~/Documents/Reminders`.

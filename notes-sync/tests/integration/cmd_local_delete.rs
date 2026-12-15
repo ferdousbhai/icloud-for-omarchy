@@ -181,7 +181,7 @@ fn pull_leaves_a_deleted_note_deleted_and_the_next_push_trashes_it() {
     assert_eq!(stdout["updated"], 0, "{stdout}");
     let notices = stdout["notices"].to_string();
     assert!(
-        notices.contains("the next push moves it to Recently Deleted"),
+        notices.contains("pushing the deletion moves it to Recently Deleted"),
         "{stdout}"
     );
     let pulled = state(&vault);

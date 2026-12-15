@@ -121,7 +121,7 @@ fn usage_errors_name_what_is_wrong() {
         ),
         (&["show", "alpha", "--yes"], "unexpected argument '--yes' found"),
         (&["list", "--push"], "unexpected argument '--push' found"),
-        (&["sync", "--only", "pull", "--yes"], "pull does not take --yes"),
+        (&["sync", "--yes"], "unexpected argument '--yes' found"),
         (&["status", "--folder", "Notes"], "unexpected argument '--folder' found"),
         (&["list", "extra"], "unexpected argument 'extra' found"),
         (&["show"], "the following required arguments were not provided: <NOTE>"),

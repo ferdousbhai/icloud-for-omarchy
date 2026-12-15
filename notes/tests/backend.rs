@@ -38,7 +38,7 @@ impl World {
             vault.display()
         );
         let script = format!(
-            "#!/bin/sh\ncase \"$*\" in\n*vault-info*) echo '{info}' ;;\n*) echo '{{\"ok\":true,\"data\":{{\"added\":0}},\"summary\":\"pulled\"}}' ;;\nesac\n"
+            "#!/bin/sh\ncase \"$*\" in\n*vault-info*) echo '{info}' ;;\n*--quiet*) echo \"$*\" >> ../ran; cat ../answer ;;\n*) echo '{{\"ok\":true,\"data\":{{\"added\":0}},\"summary\":\"pulled\"}}' ;;\nesac\n"
         );
         fs::write(&engine, script).unwrap();
         fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
@@ -59,6 +59,24 @@ impl World {
 
     fn write(&self, file: &str, text: &str) {
         fs::write(self.path(file), text).unwrap();
+    }
+
+    /// Runs `kind`, which the engine answers with `answer`: the engine's words.
+    fn run(&mut self, kind: Kind, answer: serde_json::Value) -> String {
+        fs::write(self.dir.path().join("answer"), answer.to_string()).unwrap();
+        let Started::Running(running) = self.backend.start(kind) else {
+            panic!("the engine starts");
+        };
+        self.backend.finish(running.wait());
+        let ran = fs::read_to_string(self.dir.path().join("ran")).unwrap();
+        ran.lines().last().unwrap().to_string()
+    }
+
+    /// The edits kept for a process after this one.
+    fn kept(&self) -> String {
+        self.read(".icloud-notes/edited-in-notes.json")
+            .split_whitespace()
+            .collect()
     }
 
     /// A pull during which `meanwhile` happens: saves made in it wait.
@@ -536,4 +554,76 @@ fn a_run_waits_for_another_processs_lock_and_saves_wait_with_it() {
     w.backend.finish(running.wait());
     assert_eq!(w.read("Q.md"), format!("{ID}# Q\none, mine\n"));
     assert!(matches!(w.backend.go_on(), Started::Nothing), "no run waits");
+}
+
+const STEP: Kind = Kind::Background { every_secs: 60 };
+
+fn nothing_due(commit: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"synced": false, "step": "idle", "commit": commit, "uncommitted": []})
+}
+
+#[test]
+fn the_open_note_is_committed_once_it_is_left() {
+    let mut w = World::new("# Q\none\n");
+    let made = || nothing_due(serde_json::json!({"ok": true, "lines": ["Committed"]}));
+    w.backend.lock_vault();
+    w.backend.set_writing(true);
+    assert!(w.backend.save_note("# Q\none, mine\n", None));
+    w.backend.new_folder("Plans");
+    // Being written, the note is left out; what else changed here is not.
+    assert_eq!(w.run(STEP, made()), "--quiet background --every 60 --commit Plans");
+    assert!(w.backend.has_edits_to_commit());
+    assert_eq!(w.kept(), r#"["Q.md"]"#);
+    // A sync asked for takes it; so does any once the note is left.
+    assert_eq!(
+        w.run(
+            Kind::Sync,
+            serde_json::json!({"commit": {"ok": false, "error": {"code": "internal", "message": "no"}}})
+        ),
+        "--quiet sync --committed --commit Q.md"
+    );
+    assert_eq!(w.kept(), r#"["Q.md"]"#, "the commit failed: the next run tries again");
+    w.backend.set_current_folder("Plans");
+    assert_eq!(w.run(STEP, made()), "--quiet background --every 60 --commit Q.md");
+    assert!(!w.backend.has_edits_to_commit());
+    assert_eq!(w.kept(), "");
+    assert_eq!(
+        w.run(STEP, nothing_due(serde_json::Value::Null)),
+        "--quiet background --every 60"
+    );
+}
+
+#[test]
+fn what_others_changed_waits_for_a_commit_of_everything() {
+    let mut w = World::new("# Q\none\n");
+    let changes = serde_json::json!({"synced": false, "step": "idle", "uncommitted": [
+        {"kind": "update", "file": "Q.md"}, {"kind": "move", "file": "Work/R.md", "previousFile": "R.md"}
+    ]});
+    w.run(STEP, changes);
+    let files = |w: &World| -> Vec<String> { w.backend.uncommitted().iter().map(|c| c.file.clone()).collect() };
+    assert_eq!(files(&w), ["Q.md", "Work/R.md"]);
+    // The window's own edit is not one of them: its next sync commits it.
+    assert!(w.backend.save_note("# Q\none, mine\n", None));
+    assert_eq!(files(&w), ["Work/R.md"]);
+    w.backend.commit_everything("Sort the notes");
+    assert_eq!(files(&w), [""; 0]);
+    let refused = serde_json::json!({"ok": false, "error": {"code": "too_many_deletions", "message": "most"}});
+    w.run(Kind::Sync, serde_json::json!({"commit": refused}));
+    // Allowed, once, the same commit deletes most of the notes.
+    w.backend.allow_deletions();
+    let all = "--quiet sync --committed --commit . --commit Q.md --message Sort the notes";
+    assert_eq!(
+        w.run(Kind::Sync, serde_json::json!({"commit": {"ok": true, "lines": []}})),
+        format!("{all} --yes")
+    );
+    assert!(!w.backend.has_edits_to_commit());
+}
+
+#[test]
+fn a_window_takes_up_what_the_last_one_could_not_commit() {
+    let mut w = World::new("# Q\none\n");
+    w.write(".icloud-notes/edited-in-notes.json", r#"["Q.md"]"#);
+    assert!(!w.backend.has_edits_to_commit());
+    w.backend.lock_vault();
+    assert!(w.backend.has_edits_to_commit());
 }

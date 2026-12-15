@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 
 const PRIVATE: &str = "/database/1/com.apple.notes/production/private";
 const SHARED: &str = "/database/1/com.apple.notes/production/shared";
-const NOTE: &str = "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1";
-const NOTE_FILE: &str = "Test Note.md";
+pub const NOTE: &str = "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1";
+pub const NOTE_FILE: &str = "Test Note.md";
 
 fn cassette(name: &str) -> Cassette {
     Cassette::load(
@@ -39,7 +39,7 @@ type Hook = Box<dyn Fn(&str, bool, &Value) + Send + Sync>;
 /// with a `serverErrorCode` is answered as that error) and applies every
 /// `records/modify` operation.
 #[derive(Default)]
-struct Server {
+pub struct Server {
     records: Mutex<Vec<Value>>,
     /// Every POST to the database as (operation, body).
     posts: Mutex<Vec<(String, Value)>>,
@@ -59,7 +59,7 @@ fn typed(value: &Value) -> Value {
 }
 
 impl Server {
-    fn with_note() -> Server {
+    pub fn with_note() -> Server {
         let lookup = cassette("tiny-lookup.json");
         let note = lookup.interactions[0].response.body.as_ref().unwrap()["records"][0].clone();
         assert_eq!(note["recordName"], NOTE);
@@ -80,7 +80,7 @@ impl Server {
     }
 
     /// The operations of every `records/modify` so far, as (type, record name).
-    fn operations(&self) -> Vec<(String, String)> {
+    pub fn operations(&self) -> Vec<(String, String)> {
         self.posts_to("/records/modify")
             .iter()
             .flat_map(|body| body["operations"].as_array().unwrap().clone())
@@ -212,7 +212,7 @@ impl Transport for Shared {
     }
 }
 
-fn serve(server: &Arc<Server>) -> impl Connector + use<> {
+pub fn serve(server: &Arc<Server>) -> impl Connector + use<> {
     let server = server.clone();
     FnConnector(move || -> Result<Remote, Error> {
         Ok(Remote {
@@ -226,7 +226,7 @@ fn serve(server: &Arc<Server>) -> impl Connector + use<> {
 }
 
 /// The `tiny-clone` vault: one plain note, "Test Note.md".
-fn cloned_vault(dir: &Path) -> PathBuf {
+pub fn cloned_vault(dir: &Path) -> PathBuf {
     let vault = dir.join("vault");
     let clone = cassette("tiny-clone.json");
     let log = dir.join("clone.json");
@@ -253,15 +253,15 @@ fn push(server: &Arc<Server>, vault: &Path) -> PushResult {
     try_push(server, vault).unwrap()
 }
 
-fn state(vault: &Path) -> CloneState {
+pub fn state(vault: &Path) -> CloneState {
     read_clone_state(vault).unwrap().unwrap()
 }
 
-fn read(vault: &Path, file: &str) -> String {
+pub fn read(vault: &Path, file: &str) -> String {
     std::fs::read_to_string(vault.join(file)).unwrap()
 }
 
-fn append(vault: &Path, file: &str, text: &str) {
+pub fn append(vault: &Path, file: &str, text: &str) {
     std::fs::write(vault.join(file), read(vault, file) + text).unwrap();
 }
 
@@ -466,7 +466,7 @@ fn a_push_that_would_delete_most_of_the_vault_is_refused_until_told_to() {
         "{error:?}"
     );
     assert_eq!((error.code().as_str(), error.exit_code()), ("too_many_deletions", 1));
-    assert!(error.hint().unwrap().contains("push --yes"));
+    assert!(error.hint().unwrap().contains("commit --yes"));
     assert!(server.operations().is_empty(), "nothing was sent");
     assert_eq!(state(&vault).notes.len(), 6, "every note is still tracked");
 

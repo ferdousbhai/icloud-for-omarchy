@@ -16,6 +16,7 @@ mod cloudkit_replay;
 mod cloudkit_shared_zones;
 mod cloudkit_token_reset;
 mod cmd_clone;
+mod cmd_commit;
 mod cmd_diff;
 mod cmd_history;
 mod cmd_leave;

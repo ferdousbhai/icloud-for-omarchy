@@ -83,12 +83,11 @@ pub enum Error {
     /// icloud-sessiond knows (`cmd::output`).
     #[error("sign in to iCloud required")]
     SignInRequired,
-    /// Most of the vault's note files are gone (or empty): a push would
-    /// move that many notes to Recently Deleted, which it only does when
-    /// told to (`push --yes`, `sync --yes`).
+    /// Most of the vault's note files are gone (or empty): that many notes
+    /// are only moved to Recently Deleted when told to (`commit --yes`).
     #[error(
-        "{deletions} of the {total} notes tracked here have no file any more (or an empty one). Pushing that would move \
-         them all to Recently Deleted, so nothing was pushed."
+        "{deletions} of the {total} notes tracked here have no file any more (or an empty one). Sending that would \
+         move them all to Recently Deleted, so nothing was sent."
     )]
     TooManyDeletions { deletions: usize, total: usize },
     /// The vault's lock is held (by the Notes window when `app`).
@@ -230,8 +229,8 @@ impl Error {
             Error::SignInRequired => Some(SIGN_IN_HINT.into()),
             Error::TooManyDeletions { .. } => Some(
                 "If the files went missing by accident (a folder moved, a disk not mounted, a sync tool's mistake), put \
-                 them back and sync again; \"icloud notes sync --dry-run\" lists what would be deleted. To delete them, \
-                 run \"icloud notes sync --only push --yes\"."
+                 them back and sync again; \"icloud notes commit --dry-run\" lists what would be deleted. To delete them, \
+                 run \"icloud notes commit --yes\"."
                     .into(),
             ),
             Error::VaultBusy { app: true, .. } => Some(

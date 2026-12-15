@@ -82,7 +82,7 @@ enum Command {
         folder: Option<String>,
         #[command(flatten)]
         text: Text,
-        /// Sync afterwards (push, then pull)
+        /// Commit this change and sync
         #[arg(long)]
         push: bool,
         /// Print what would be made, and make nothing
@@ -94,7 +94,7 @@ enum Command {
     /// One kind of change a call. Text replaces the note's (everything `show` prints), or with --append is added
     /// at the end; the ID block stays. Refused for a read-only note, and (unless --force) when the text would add
     /// conflict markers or another note's id. Text that empties the note, or drops an attachment's link, deletes
-    /// that in iCloud at the next push: it asks first, or needs --yes.
+    /// that in iCloud once committed: it asks first, or needs --yes.
     #[command(group = clap::ArgGroup::new("change").required(true).args(["body", "file", "stdin", "title", "folder", "toggle"]))]
     Edit {
         #[arg(help = NOTE)]
@@ -119,21 +119,21 @@ enum Command {
         /// Empty the note, or drop an attachment's link, without asking: only when the person asked
         #[arg(long)]
         yes: bool,
-        /// Sync afterwards (push, then pull)
+        /// Commit this change and sync
         #[arg(long)]
         push: bool,
         /// Print what would change, and change nothing
         #[arg(long)]
         dry_run: bool,
     },
-    /// Move a note to the trash; the next push moves it to Recently Deleted in iCloud (about 30 days)
+    /// Move a note to the trash; once committed, it goes to Recently Deleted in iCloud (about 30 days)
     Delete {
         #[arg(help = NOTE)]
         note: String,
         /// Delete without asking: only when the person asked
         #[arg(long)]
         yes: bool,
-        /// Sync afterwards (push, then pull)
+        /// Commit this change and sync
         #[arg(long)]
         push: bool,
         /// Print what would be deleted, and delete nothing
@@ -150,19 +150,38 @@ enum Command {
         #[arg(help = NOTE)]
         note: String,
     },
-    /// Push what changed here, then pull what changed in iCloud, as the window does on its own
+    /// Say what changed here is ready for iCloud, and why; then sync
     ///
-    /// One icloud-notes-sync run with the vault's lock held. A sync that ran but failed still prints its result,
-    /// with error in it, and exits 1. When more than 3 tracked notes, and most of them, have no file any more, the
-    /// push is refused (too_many_deletions) and the pull still runs; --yes pushes anyway. --dry-run previews the
-    /// push (icloud-notes-sync's own push --dry-run; it takes no lock).
-    Sync {
-        /// Only one half: push what changed here, or pull what changed in iCloud
-        #[arg(long, value_enum)]
-        only: Option<Half>,
-        /// Push even when most of the vault's notes are gone: they go to Recently Deleted
+    /// Changes to the files stay on this computer until they are committed, whoever made them. What the Notes window
+    /// itself changes, it commits. NOTE is a note or a folder, also one that was deleted or moved away; with none,
+    /// every change. While the Notes window is open it does the sync, within a minute. The reasons and the texts are
+    /// kept in a git history in the vault: git -C ~/Documents/Notes/.icloud-notes/history.git log -p -- Groceries.md.
+    /// Deleting more than 3 notes, and most of the vault, is refused (too_many_deletions) without --yes.
+    Commit {
+        #[arg(
+            value_name = "NOTE",
+            help = "The notes and folders to commit; every change when none is named"
+        )]
+        notes: Vec<String>,
+        /// Why, in a line: what a person reading the history should know (without it, what changed)
+        #[arg(short, long)]
+        message: Option<String>,
+        /// Delete most of the vault's notes in iCloud: only when the person asked
         #[arg(long)]
         yes: bool,
+        /// Print what would be committed, and change nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Send what is committed, then pull what changed in iCloud, as the window does on its own
+    ///
+    /// One icloud-notes-sync run with the vault's lock held. A sync that ran but failed still prints its result,
+    /// with error in it, and exits 1. Changes here that are not committed stay here, and are listed. --dry-run
+    /// previews the push (icloud-notes-sync's own push --dry-run; it takes no lock).
+    Sync {
+        /// Only one half: push what is committed, or pull what changed in iCloud
+        #[arg(long, value_enum)]
+        only: Option<Half>,
         /// Print what a push would send (icloud-notes-sync push --dry-run), and send nothing
         #[arg(long, conflicts_with = "only")]
         dry_run: bool,
@@ -211,7 +230,7 @@ enum Command {
         /// Block by block, in order (`show` lists them): local, remote or both, comma-separated
         #[arg(long, value_name = "C1,C2,...")]
         choices: Option<String>,
-        /// Sync afterwards (push, then pull)
+        /// Commit this change and sync
         #[arg(long)]
         push: bool,
         /// Print what would change, and change nothing
@@ -231,7 +250,7 @@ enum Command {
         /// Go back to the text last synced with iCloud
         #[arg(long)]
         synced: bool,
-        /// Sync afterwards (push, then pull)
+        /// Commit this change and sync
         #[arg(long)]
         push: bool,
         /// Print what would change, and change nothing
@@ -277,42 +296,42 @@ enum FolderCommand {
         #[command(flatten)]
         paging: icloud_app::page::Paging,
     },
-    /// Make a folder; the next push makes it in Notes
+    /// Make a folder; once committed, Notes has it too
     Add {
         /// The folder's name
         name: String,
         /// The folder to make it in (a folder path; not Notes, which holds no folder)
         #[arg(long = "in", value_name = "PARENT")]
         parent: Option<String>,
-        /// Sync afterwards (push, then pull)
+        /// Commit this change and sync
         #[arg(long)]
         push: bool,
         /// Print what would be made, and make nothing
         #[arg(long)]
         dry_run: bool,
     },
-    /// Rename a folder; the next push renames it in iCloud
+    /// Rename a folder; once committed, in iCloud too
     Edit {
         /// The folder's path
         folder: String,
         /// Its new name
         #[arg(long)]
         name: String,
-        /// Sync afterwards (push, then pull)
+        /// Commit this change and sync
         #[arg(long)]
         push: bool,
         /// Print what would change, and change nothing
         #[arg(long)]
         dry_run: bool,
     },
-    /// Move a folder and its notes to the trash; the next push deletes it in iCloud
+    /// Move a folder and its notes to the trash; once committed, it is deleted in iCloud
     Delete {
         /// The folder's path
         folder: String,
         /// Delete without asking: only when the person asked
         #[arg(long)]
         yes: bool,
-        /// Sync afterwards (push, then pull)
+        /// Commit this change and sync
         #[arg(long)]
         push: bool,
         /// Print what would be deleted, and delete nothing
@@ -325,20 +344,20 @@ enum FolderCommand {
 enum AttachmentCommand {
     /// Add a file to a note: copied into the folder's attachments/, and a link added at the end of the note
     ///
-    /// The next push uploads it. FILE is a regular file of at most 100 MB. Refused for a read-only note.
+    /// Once committed, it is uploaded. FILE is a regular file of at most 100 MB. Refused for a read-only note.
     Add {
         #[arg(help = NOTE)]
         note: String,
         /// The file to attach
         file: String,
-        /// Sync afterwards (push, then pull)
+        /// Commit this change and sync
         #[arg(long)]
         push: bool,
         /// Print what would be added, and add nothing
         #[arg(long)]
         dry_run: bool,
     },
-    /// Remove an attachment (its file name, as `show` lists it); the next push removes it on every device
+    /// Remove an attachment (its file name, as `show` lists it); once committed, it is gone on every device
     Delete {
         #[arg(help = NOTE)]
         note: String,
@@ -347,7 +366,7 @@ enum AttachmentCommand {
         /// Remove it without asking: only when the person asked
         #[arg(long)]
         yes: bool,
-        /// Sync afterwards (push, then pull)
+        /// Commit this change and sync
         #[arg(long)]
         push: bool,
         /// Print what would be removed, and remove nothing
@@ -522,14 +541,28 @@ fn argv(cli: &Cli, mode: Mode) -> Vec<String> {
         }
         Command::Open { .. } | Command::Background { .. } => unreachable!("run handles open and background"),
         Command::Export { note } => v.extend([s("export-pdf"), s("--"), note.clone()]),
-        Command::Sync { only, yes, dry_run } => {
+        Command::Commit {
+            notes,
+            message,
+            yes,
+            dry_run,
+        } => {
+            v.push(s("commit"));
+            if let Some(message) = message {
+                v.extend([s("--message"), message.clone()]);
+            }
+            switch(&mut v, *yes, "--yes");
+            switch(&mut v, *dry_run, "--dry-run");
+            v.push(s("--"));
+            v.extend(notes.iter().cloned());
+        }
+        Command::Sync { only, dry_run } => {
             v.push(match (only, dry_run) {
                 (_, true) => s("push"),
                 (Some(half), false) => value_name(half),
                 (None, false) => s("sync"),
             });
             switch(&mut v, *dry_run, "--dry-run");
-            switch(&mut v, *yes, "--yes");
         }
         Command::Clone { .. } => v.push(s("clone")),
         Command::History { note, records } => {
@@ -716,9 +749,10 @@ mod tests {
                 &["write", "--stdin", "--append", "--yes", "--json", "--", "a"],
             ),
             (&["sync", "--only", "pull"], &["pull", "--json"]),
+            (&["sync", "--dry-run"], &["push", "--dry-run", "--json"]),
             (
-                &["sync", "--dry-run", "--yes"],
-                &["push", "--dry-run", "--yes", "--json"],
+                &["commit", "a", "-m", "Why", "--yes", "--", "-b"],
+                &["commit", "--message", "Why", "--yes", "--json", "--", "a", "-b"],
             ),
             (&["revert", "a", "--yes"], &["restore", "--yes", "--json", "--", "a"]),
             (

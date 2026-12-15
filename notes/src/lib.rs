@@ -12,6 +12,7 @@ pub mod attachments;
 pub mod backend;
 pub mod cli;
 pub mod command;
+pub mod commit;
 pub mod engine;
 mod files;
 mod help;

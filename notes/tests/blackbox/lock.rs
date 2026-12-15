@@ -269,11 +269,15 @@ fn the_engine_is_handed_the_lock_the_command_holds() {
     assert_eq!(
         syncing,
         [
-            format!("{at}--quiet sync"),
+            format!("{at}--quiet sync --committed"),
             format!("{at}--json pull"),
-            format!("{at}--json push"),
+            format!("{at}--json push --committed"),
             format!("{at}--quiet background --every 900"),
-            format!("{at}--quiet sync"),
+            format!(
+                "cwd={} lock=no argv=--quiet commit --file Notes/Alpha.md",
+                w.vault.display()
+            ),
+            format!("{at}--quiet sync --committed"),
         ]
     );
     // And the real engine takes it: handed the descriptor it gets the vault,

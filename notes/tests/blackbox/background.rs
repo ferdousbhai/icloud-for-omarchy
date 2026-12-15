@@ -58,9 +58,7 @@ fn a_sync_that_ran_is_logged() {
 #[test]
 fn nothing_due_is_nothing_to_say() {
     let Some(w) = World::seeded() else { return };
-    for step in ["idle", "settling"] {
-        assert_eq!(background(&w, &[("STEP", step)]), (0, String::new()), "{step}");
-    }
+    assert_eq!(background(&w, &[("STEP", "idle")]), (0, String::new()));
 }
 
 #[test]

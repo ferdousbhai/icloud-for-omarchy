@@ -1,12 +1,13 @@
 //! The `icloud-notes-sync` CLI: clone, pull, push, status, restore, history,
-//! diff (originally derived from icloud-md), plus `sync` (push, then pull, in
-//! one run, for the Notes app), `background` (a sync when one is due, what the
-//! Notes app runs every minute; `cmd::background`) and `vault-info`.
+//! diff (originally derived from icloud-md), plus `commit` (what the next sync
+//! sends, and why; `cmd::commit`), `sync` (push, then pull, in one run, for the
+//! Notes app), `background` (a sync when one is due, what the Notes app runs
+//! every minute; `cmd::background`) and `vault-info`.
 //!
 //! clone, pull, push, sync, restore and a background that syncs take the vault
 //! lock the Notes app holds (`cmd::lock`); status, history, diff, push
 //! --dry-run, vault-info and a background that does not sync only read, and
-//! don't.
+//! don't. Nor does commit, which has a lock of its own (`vault::commits`).
 //!
 //! Output follows the product contract every iCloud tool shares
 //! ([`icloud_session::output`]): text on a terminal, the JSON envelope
@@ -27,6 +28,7 @@
 //! had a change refused reports its result and exits 1; `sync` reports both
 //! halves in its data and exits 1 when either failed.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -34,11 +36,16 @@ use clap::{Parser, Subcommand};
 use icloud_notes_sync::cmd::lock::lock_vault;
 use icloud_notes_sync::cmd::output::{error_json, usage_error};
 use icloud_notes_sync::cmd::plan::{PlanEntry, PlanEntryKind, PlanResolution, render_plan};
+use icloud_notes_sync::cmd::remote::DefaultConnector;
 use icloud_notes_sync::cmd::{
-    self, NoProgress, NoticeLevel, SyncNotice, SyncProgress, background, clone, diff, history, leave, pull, push,
-    restore, status, sync, vault_info,
+    self, NoProgress, NoticeLevel, SyncNotice, SyncProgress, background, clone, commit, diff, history, leave, pull,
+    push, restore, status, sync, vault_info,
 };
+use icloud_notes_sync::vault::commits::{self, Committed};
+use icloud_notes_sync::vault::gitlog;
 use icloud_notes_sync::vault::local::{display_path, find_vault_root};
+use icloud_notes_sync::vault::migrate::require_vault;
+use icloud_notes_sync::vault::state::is_legacy_state_dir;
 use icloud_session::output::{self, CliError, Mode, OutputFlags, Response};
 
 #[derive(Parser)]
@@ -57,7 +64,7 @@ use icloud_session::output::{self, CliError, Mode, OutputFlags, Response};
                   mode: error: and hint: lines on stderr); stdout holds only a result.\n\
                   Exit codes: 0 on success, 1 on any failure. The error's code says which: usage, \
                   ambiguous_tracked_file, already_cloned_directory, too_many_deletions (most of the vault's note \
-                  files are gone, and push --yes deletes the notes); sign_in_required, session_rejected \
+                  files are gone, and commit --yes deletes the notes); sign_in_required, session_rejected \
                   (icloud auth sign-in); not_cloned_directory, account_mismatch, notes_unavailable, ... (not set \
                   up for this account); untracked_file, unknown_version_snapshot (not found); offline, network, \
                   session_service, keyring_unavailable, bad_response, cloudkit_request_failed (a service \
@@ -103,11 +110,40 @@ enum Command {
         /// Delete the notes whose files are gone even when that is most of the vault (otherwise the error too_many_deletions)
         #[arg(long)]
         yes: bool,
+        /// Send only what was committed (what the Notes app does)
+        #[arg(long)]
+        committed: bool,
+    },
+    /// Commit changes made here, with the reason for them: the next sync sends them
+    #[command(
+        after_help = "Talks to nobody, and needs no sign-in. What is committed goes to iCloud with the next \
+                      push --committed, sync --committed or background; a file changed again before that waits for another commit. \
+                      The history is a bare git repository, .icloud-notes/history.git in the vault: \
+                      git -C VAULT/.icloud-notes/history.git log -p -- FILE.\n\
+                      data is {\"message\", \"committed\", \"refused\", \"uncommitted\", \"unsent\", \"notices\"}: \
+                      refused are the changes iCloud would not take as they are, with why, uncommitted the \
+                      changes left out, and unsent all that is committed and not in iCloud yet. Deleting most of the vault is too_many_deletions without --yes."
+    )]
+    Commit {
+        directory: Option<PathBuf>,
+        /// Why; without it the commit says what changed
+        #[arg(short, long)]
+        message: Option<String>,
+        /// Commit only this note or folder (repeatable); "." is the vault, and the default
+        #[arg(long = "file", value_name = "PATH")]
+        files: Vec<String>,
+        /// Report what would be committed without changing anything
+        #[arg(long)]
+        dry_run: bool,
+        /// Commit the deletion of most of the vault's notes
+        #[arg(long)]
+        yes: bool,
     },
     /// Push, then pull, in one run over one connection (what the Notes app does)
     #[command(
         after_help = "data is {\"push\": HALF, \"pull\": HALF or null, \"vault_info\": vault-info's \
-                      answer or null}, even when a half failed; HALF is {\"ok\", \"exit_code\" (0 or 1), \"result\" (push's or \
+                      answer or null, \"uncommitted\": the changes here that are not committed}, with --commit \
+                      \"commit\": HALF too, even when a half failed; HALF is {\"ok\", \"exit_code\" (0 or 1), \"result\" (push's or \
                       pull's own data), \"lines\" (its human report)} or {\"ok\", \"exit_code\", \"error\" \
                       ({\"code\",\"message\",\"hint\"?})}. A failed half is reported only there: no separate error \
                       object. A push that ran but had a change refused (push_rejected) carries its result \
@@ -119,6 +155,15 @@ enum Command {
         /// As push --yes: delete the notes whose files are gone even when that is most of the vault
         #[arg(long)]
         yes: bool,
+        /// As push --committed: send only what was committed
+        #[arg(long)]
+        committed: bool,
+        /// Commit this note or folder first (repeatable; "." is the vault); implies --committed
+        #[arg(long = "commit", value_name = "PATH")]
+        commit: Vec<String>,
+        /// Why, for --commit
+        #[arg(short, long, requires = "commit")]
+        message: Option<String>,
     },
     /// Preview exactly what the next push will do (requires signing in)
     Status { directory: Option<PathBuf> },
@@ -134,17 +179,16 @@ enum Command {
     },
     /// What the Notes app reads from the vault's state: title mode, default folder, tracked notes (JSON, also in text mode)
     VaultInfo { directory: Option<PathBuf> },
-    /// What the Notes app runs every minute: a sync when one is due or local changes wait, else nothing
+    /// What the Notes app runs every minute: a sync when one is due or a commit waits, else nothing
     #[command(
-        after_help = "Syncs (as sync does, never with --yes) when the last sync is --every old or there was none, \
-                      or sooner when the vault has local changes to push made since the last sync started (found \
-                      from the vault alone: no network, no lock); never while one of them is younger than 10 s. A \
-                      change a sync left behind (refused, or the sync failed) waits for the next due sync or a new \
-                      edit. A due sync with nobody signed in to icloud-session, or icloud-session out of reach, is \
+        after_help = "Syncs (as sync --committed does) when the last sync is --every old or there was none, \
+                      or sooner when something was committed since the last sync started. A \
+                      commit a sync left behind (refused, or the sync failed) waits for the next due sync or a new \
+                      commit. A due sync with nobody signed in to icloud-session, or icloud-session out of reach, is \
                       skipped and counts as a failed one. Every sync (this one or sync) is recorded in \
                       background.json beside the vault's state.\n\
-                      data is {\"synced\", \"step\"} (step: due, changes, settling, idle, signed_out or \
-                      session_unavailable), plus sync's \"push\", \"pull\" and \"vault_info\" when it synced. Exit 0 \
+                      data is {\"synced\", \"step\"} (step: due, changes, idle, signed_out or \
+                      session_unavailable), \"uncommitted\" (the changes here that are not committed), plus sync's \"push\", \"pull\" and \"vault_info\" when it synced. Exit 0 \
                       when it did not sync, else sync's exit code; text mode prints nothing then."
     )]
     Background {
@@ -152,6 +196,12 @@ enum Command {
         /// A sync is due once the last one is this old (the window asks for 60 while it is in front)
         #[arg(long, value_name = "SECS", default_value_t = background::DEFAULT_EVERY_SECS)]
         every: u64,
+        /// Commit this note or folder first (repeatable; "." is the vault)
+        #[arg(long = "commit", value_name = "PATH")]
+        commit: Vec<String>,
+        /// Why, for --commit
+        #[arg(short, long, requires = "commit")]
+        message: Option<String>,
     },
     /// Leave iCloud for Omacloud: a last sync, then Omacloud syncs the folder and nothing here talks to iCloud
     #[command(
@@ -393,6 +443,41 @@ fn plan_lines(entries: &[PlanEntry], unchanged: Option<usize>, target: &Path) ->
         .collect()
 }
 
+/// `commit`'s human report: what it took, what it could not, what is left.
+fn commit_lines(r: &commit::CommitResult, target: &Path) -> Vec<Line> {
+    let list = |title: &str, changes: &[push::LocalChange]| -> Vec<String> {
+        let mut lines = Vec::new();
+        if !changes.is_empty() {
+            lines.push(format!("{title}:"));
+            lines.extend(
+                changes
+                    .iter()
+                    .map(|c| format!("  {}", gitlog::describe(std::slice::from_ref(c)))),
+            );
+        }
+        lines
+    };
+    let mut lines = list("Committed", &r.committed);
+    lines.extend(list("Not committed", &r.uncommitted));
+    let mut lines: Vec<Line> = lines.into_iter().map(|line| (false, line)).collect();
+    lines.extend(plan_lines(&r.refused, None, target));
+    lines
+}
+
+fn commit_summary(r: &commit::CommitResult, dry_run: bool) -> String {
+    let changes = plural(r.committed.len(), "change", "changes");
+    let mut summary = match (r.committed.is_empty(), dry_run) {
+        (true, _) => "Nothing to commit".into(),
+        (_, true) => format!("{changes} to commit: {}", r.message),
+        _ => format!("Committed {changes}: {}", r.message),
+    };
+    if !r.refused.is_empty() {
+        let refused = plural(r.refused.len(), "change", "changes");
+        summary += &format!("; {refused} cannot go to iCloud");
+    }
+    summary
+}
+
 fn preview_summary(changes: usize, unchanged: usize) -> String {
     format!(
         "{} to push, {unchanged} unchanged",
@@ -496,14 +581,23 @@ fn run_sync_command(
     progress: &mut dyn SyncProgress,
     on_status: &mut dyn FnMut(&str),
     yes: bool,
+    committed: bool,
 ) -> (serde_json::Value, String, String, u8) {
     let started = icloud_notes_sync::vault::rt::now_ms();
     hold(target);
     let options = push::PushOptions {
         dry_run: false,
         allow_deletes: yes,
+        committed,
     };
-    let outcome = sync::run_sync(target, progress, on_status, &options);
+    let outcome = match commits::lock(target) {
+        Ok(_commits) => sync::run_sync(target, progress, on_status, &options),
+        Err(error) => sync::SyncOutcome {
+            push: Err(error),
+            pull: None,
+            push_again: None,
+        },
+    };
     // Each failed half's error, converted once for the data and the text
     // report alike.
     let push = outcome.push.as_ref().map_err(CliError::from);
@@ -527,6 +621,7 @@ fn run_sync_command(
         "push": push_half,
         "pull": pull.as_ref().map(|p| sync_half_json(p, |s| pull_lines(s, target))),
         "vault_info": vault_info::run_vault_info(target).ok(),
+        "uncommitted": commit::uncommitted(target).ok(),
     });
     let summary = format!(
         "{}, {}",
@@ -564,6 +659,43 @@ fn run_sync_command(
     }
     let text = human(mode, lines);
     (data, summary, text, outcome.exit_code())
+}
+
+/// The commit `sync --commit` and `background --commit` make first, as a half
+/// of their answer (without lines when there was nothing to commit). The sync
+/// goes on without it when it fails.
+fn commit_first(
+    target: &Path,
+    mode: Mode,
+    files: Vec<String>,
+    message: Option<String>,
+    allow_deletes: bool,
+) -> Option<serde_json::Value> {
+    if files.is_empty() {
+        return None;
+    }
+    let options = commit::CommitOptions {
+        message,
+        files,
+        allow_deletes,
+        dry_run: false,
+    };
+    let committed = commit::run_commit(target, &options).map_err(CliError::from);
+    if let (Mode::Human, Err(error)) = (mode, &committed) {
+        error.report(mode);
+    }
+    Some(sync_half_json(&committed.as_ref().map_err(Clone::clone), |r| {
+        let made = (!r.committed.is_empty()).then(|| (false, commit_summary(r, false)));
+        made.into_iter().collect()
+    }))
+}
+
+/// Puts that half in the answer; the exit code, which a failed one is in too.
+fn with_commit(data: &mut serde_json::Value, first: Option<serde_json::Value>, exit: u8) -> u8 {
+    let Some(half) = first else { return exit };
+    let failed = half["ok"] == false;
+    data["commit"] = half;
+    if failed { cmd::errors::EXIT_ERROR } else { exit }
 }
 
 /// While iCloud keeps the vault, Omacloud leaves it alone (`icloud_app::leave`).
@@ -609,7 +741,8 @@ fn run(command: Command, mode: Mode, wait: Option<std::time::Duration>) -> Resul
             let target = resolve_target_dir(directory)?;
             leave::refuse_if_left(&target)?;
             let _lock = lock_vault(&target, wait)?;
-            let s = pull::run_pull(&target, progress, &mut on_status)?;
+            let _commits = commits::lock(&target)?;
+            let s = sync::run_pull_with(&DefaultConnector, &target, progress, &mut on_status)?;
             hold(&target);
             let lines = pull_lines(&s, &target);
             let report = report_lines(&lines);
@@ -622,19 +755,21 @@ fn run(command: Command, mode: Mode, wait: Option<std::time::Duration>) -> Resul
             directory,
             dry_run,
             yes,
+            committed,
         } => {
             let target = resolve_target_dir(directory)?;
             leave::refuse_if_left(&target)?;
-            let _lock = if dry_run {
+            let _locks = if dry_run {
                 None
             } else {
-                Some(lock_vault(&target, wait)?)
+                Some((lock_vault(&target, wait)?, commits::lock(&target)?))
             };
             let options = push::PushOptions {
                 dry_run,
                 allow_deletes: yes,
+                committed,
             };
-            let r = push::run_push(&target, &mut on_status, &options)?;
+            let r = sync::run_push_with(&DefaultConnector, &target, &mut on_status, &options)?;
             let lines = push_lines(&r, &target);
             let report = report_lines(&lines);
             // A change iCloud refused is in the result; the exit says so too.
@@ -650,14 +785,58 @@ fn run(command: Command, mode: Mode, wait: Option<std::time::Duration>) -> Resul
                 .ids(r.entries.iter().map(|e| e.entry.file.clone()).collect())
                 .exit(exit)
         }
-        Command::Sync { directory, yes } => {
+        Command::Commit {
+            directory,
+            message,
+            files,
+            dry_run,
+            yes,
+        } => {
+            let target = resolve_target_dir(directory)?;
+            leave::refuse_if_left(&target)?;
+            let options = commit::CommitOptions {
+                message,
+                files,
+                allow_deletes: yes,
+                dry_run,
+            };
+            if is_legacy_state_dir(&target) {
+                let _lock = lock_vault(&target, wait)?;
+                require_vault(&target, &mut on_status)?;
+            }
+            let r = commit::run_commit(&target, &options)?;
+            let mut lines = notice_lines(&r.notices);
+            lines.extend(commit_lines(&r, &target));
+            let summary = commit_summary(&r, dry_run);
+            lines.push((false, summary.clone()));
+            Response::new(&r, summary)
+                .human(human(mode, lines))
+                .count(r.committed.len())
+                .ids(r.committed.iter().map(|c| c.file.clone()).collect())
+        }
+        Command::Sync {
+            directory,
+            yes,
+            committed,
+            commit,
+            message,
+        } => {
             let target = resolve_target_dir(directory)?;
             leave::refuse_if_left(&target)?;
             let _lock = lock_vault(&target, wait)?;
-            let (data, summary, text, exit) = run_sync_command(&target, mode, progress, &mut on_status, yes);
+            let committed = committed || !commit.is_empty();
+            let first = commit_first(&target, mode, commit, message, yes);
+            let (mut data, summary, text, exit) =
+                run_sync_command(&target, mode, progress, &mut on_status, yes, committed);
+            let exit = with_commit(&mut data, first, exit);
             Response::new(data, summary).human(text).exit(exit)
         }
-        Command::Background { directory, every } => {
+        Command::Background {
+            directory,
+            every,
+            commit,
+            message,
+        } => {
             let target = resolve_target_dir(directory)?;
             // left iCloud: the timer has nothing to do, and says nothing
             if leave::left_here(&target).is_some() {
@@ -668,21 +847,25 @@ fn run(command: Command, mode: Mode, wait: Option<std::time::Duration>) -> Resul
                     Response::new(data, "Not synced (left)")
                 });
             }
+            let first = commit_first(&target, mode, commit, message, false);
             let now = icloud_notes_sync::vault::rt::now_ms();
-            let changes = push::local_changes(&target)?;
             let every_ms = i64::try_from(every.saturating_mul(1000)).unwrap_or(i64::MAX);
-            let step = background::decide(now, background::last_run(&target), &changes, every_ms);
-            let skipped = |step: &str| {
-                let data = serde_json::json!({ "synced": false, "step": step });
+            let step = background::decide(now, background::last_run(&target), &Committed::read(&target), every_ms);
+            let skipped = |step: &str, first: Option<serde_json::Value>| {
+                let mut data = serde_json::json!({
+                    "synced": false,
+                    "step": step,
+                });
+                let exit = with_commit(&mut data, first, cmd::errors::EXIT_OK);
                 if mode == Mode::Human {
-                    Response::silent()
-                } else {
-                    Response::new(data, format!("Not synced ({step})"))
+                    return Response::silent().exit(exit);
                 }
+                data["uncommitted"] = serde_json::json!(commit::uncommitted(&target).ok());
+                Response::new(data, format!("Not synced ({step})")).exit(exit)
             };
             if !step.syncs() {
                 let name = serde_json::to_value(step).ok();
-                return Ok(skipped(name.as_ref().and_then(|v| v.as_str()).unwrap_or("idle")));
+                return Ok(skipped(name.as_ref().and_then(|v| v.as_str()).unwrap_or("idle"), first));
             }
             // Nobody to sync as: no connection tried, and asked again only
             // when the next sync is due.
@@ -703,12 +886,14 @@ fn run(command: Command, mode: Mode, wait: Option<std::time::Duration>) -> Resul
                     },
                 };
                 background::record_run(&target, now, false, Some(problem));
-                return Ok(skipped(why));
+                return Ok(skipped(why, first));
             }
             let _lock = lock_vault(&target, wait)?;
-            let (mut data, summary, text, exit) = run_sync_command(&target, mode, progress, &mut on_status, false);
+            let (mut data, summary, text, exit) =
+                run_sync_command(&target, mode, progress, &mut on_status, false, true);
             data["synced"] = true.into();
             data["step"] = serde_json::to_value(step).unwrap_or_default();
+            let exit = with_commit(&mut data, first, exit);
             Response::new(data, summary).human(text).exit(exit)
         }
         Command::Status { directory } => {
@@ -728,7 +913,9 @@ fn run(command: Command, mode: Mode, wait: Option<std::time::Duration>) -> Resul
             let target = resolve_target_dir(directory)?;
             leave::refuse_if_left(&target)?;
             let _lock = lock_vault(&target, wait)?;
+            let _commits = commits::lock(&target)?;
             let r = restore::run_restore(&target, &file)?;
+            sync::catch_up(&target, &HashSet::new(), Some(gitlog::Source::Here));
             let summary = format!("Restored {} to match the last synced copy.", r.file);
             let ids = vec![r.file.clone()];
             Response::new(&r, summary).ids(ids)
@@ -817,7 +1004,8 @@ fn run(command: Command, mode: Mode, wait: Option<std::time::Duration>) -> Resul
                     ),
                 )?;
                 let _lock = lock_vault(&vault, wait)?;
-                let (_, summary, text, exit) = run_sync_command(&vault, mode, progress, &mut on_status, false);
+                // All of it: nothing here can be sent any more afterwards.
+                let (_, summary, text, exit) = run_sync_command(&vault, mode, progress, &mut on_status, false, false);
                 if exit != cmd::errors::EXIT_OK {
                     if mode == Mode::Human && !text.is_empty() {
                         eprintln!("{}", output::terminal_safe(&text));
