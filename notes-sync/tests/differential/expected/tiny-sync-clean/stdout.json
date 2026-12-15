@@ -50,6 +50,11 @@
       }
     ],
     "lockPath": "@OUT@/home/icloud-notes-<hash>.lock",
-    "left": false
+    "left": false,
+    "lastSync": {
+      "lastRunMs": 1790000000000,
+      "lastOk": true,
+      "lastOkMs": 1790000000000
+    }
   }
 }

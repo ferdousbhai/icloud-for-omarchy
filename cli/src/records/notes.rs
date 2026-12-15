@@ -12,7 +12,7 @@ pub const APP: App = App {
     records: &[
         Record::new("notes.status", Read)
             .local()
-            .data("{vault, cloned, title_mode, sync_tool, sign_in_known, signed_in, apple_id, sign_in_days_left, lock: {held_by, app_open}, notes, folders, flagged: {FLAG: [path]}}; signed out, the same and exit 1; --count the number of notes"),
+            .data("{vault, cloned, title_mode, sync_tool, sign_in_known, signed_in, apple_id, sign_in_days_left, lock: {held_by, app_open}, notes, folders, flagged: {FLAG: [path]}, last_sync, problem: {code, message} | null}; signed out, the same and exit 1; --count the number of notes"),
         Record::new("notes.list", Read)
             .local()
             .data("[{path, folder, file, title, snippet, modified, modified_ms, id, flags}]: path is the note's id; --ids-only the paths")

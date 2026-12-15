@@ -179,3 +179,62 @@ fn a_lock_that_cannot_be_opened_is_an_error() {
     );
     assert_eq!(w.stub_log(), [""; 0]);
 }
+
+#[test]
+fn background_notifies_once_on_failure_and_once_on_recovery() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(w) = World::seeded() else { return };
+    let bin = w.scratch().join("notify-bin");
+    let log = w.scratch().join("notifications.log");
+    fs::create_dir_all(&bin).unwrap();
+    let notifier = bin.join("omarchy-notification-send");
+    fs::write(
+        &notifier,
+        format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n", log.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&notifier, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let run_bg = |env: &[(&str, &str)]| {
+        let cmd = env.iter().fold(w.cmd(["background"]).env("PATH", &path), |c, (k, v)| {
+            c.env(&format!("ICLOUD_NOTES_SYNC_STUB_{k}"), v)
+        });
+        let r = cmd.run();
+        assert_eq!(r.err, "", "{r:#?}");
+        r.code
+    };
+    let read_log = || fs::read_to_string(&log).unwrap_or_default();
+
+    // Healthy sync, offline, and sign-in failures send no Notes sync notification.
+    assert_eq!(run_bg(&[]), 0);
+    assert_eq!(run_bg(&[("OFFLINE", "1")]), 0);
+    assert_eq!(run_bg(&[("EXPIRED", "1")]), 1);
+    assert_eq!(read_log(), "");
+
+    // First real sync failure notifies once.
+    assert_eq!(run_bg(&[("PUSH_REFUSED", "1")]), 1);
+    let after_first = read_log();
+    let lines: Vec<&str> = after_first.lines().collect();
+    assert_eq!(lines.len(), 1, "{after_first}");
+    assert!(
+        lines[0].contains("Notes sync failed") && lines[0].contains("Notes/Big.md"),
+        "{after_first}"
+    );
+    assert!(lines[0].contains("--exec icloud notes open"), "{after_first}");
+
+    // Repeated failures do not spam.
+    assert_eq!(run_bg(&[("PUSH_REFUSED", "1")]), 1);
+    assert_eq!(read_log(), after_first);
+
+    // Recovery notifies once, then subsequent healthy syncs stay quiet.
+    assert_eq!(run_bg(&[]), 0);
+    let after_recovery = read_log();
+    let lines: Vec<&str> = after_recovery.lines().collect();
+    assert_eq!(lines.len(), 2, "{after_recovery}");
+    assert!(lines[1].contains("Notes sync is working again"), "{after_recovery}");
+
+    assert_eq!(run_bg(&[]), 0);
+    assert_eq!(read_log(), after_recovery);
+}

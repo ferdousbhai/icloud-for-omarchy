@@ -101,6 +101,8 @@ image.unpicked { opacity: 0.3; }
 .notice { color: @om_accent; }
 .pane-grip { min-width: 5px; }
 .unsaved { color: @om_warning; }
+button.header-action.sync-error { color: @om_danger; }
+button.header-action.sync-warning { color: @om_warning; }
 ";
 
 /// The window's parts that change after it is built, and its state.
@@ -113,6 +115,7 @@ pub struct Ui {
     /// The sidebar: the two lists ("panes"), or the tree ("tree").
     pub sidebar: gtk::Stack,
     pub sidebar_button: gtk::Button,
+    pub sync_status_button: gtk::Button,
     /// The folder list, whose width the handle on its end edge drags.
     folder_pane: gtk::Box,
     /// The sidebar's width with the two lists and with the tree (the
@@ -189,6 +192,11 @@ pub struct Ui {
     /// The engine's message when it refused a push that would delete most of
     /// the vault; empty once a push goes through.
     pub deletions_refused: RefCell<String>,
+    /// The last sync failure `(code, message)` to surface on the banner and
+    /// toolbar button; `None` once a sync succeeds.
+    pub sync_problem: RefCell<Option<(String, String)>>,
+    /// A push preview (`Sync status`) read is already in flight.
+    pub status_loading: Cell<bool>,
     /// The last Sync status's notes it would not simply push, by
     /// vault-relative file: their resolution.
     pub statuses: RefCell<HashMap<String, String>>,
@@ -270,7 +278,6 @@ impl Window {
         bind_tooltip(&attach, "Attach a file (or drop or paste one)");
         attach.set_action_name(Some("win.attach"));
         let sync_status = omui::icon_button(name::REFRESH, "");
-        bind_tooltip(&sync_status, "Sync status");
         sync_status.set_action_name(Some("win.sync-status"));
         let (menu, styles_menu, relabel_menu) = more_menu();
         let more = omui::icon_menu_button(name::MORE, "", &menu);
@@ -408,6 +415,7 @@ impl Window {
                 split,
                 sidebar,
                 sidebar_button: sidebar_button.clone(),
+                sync_status_button: sync_status.clone(),
                 folder_pane,
                 sidebar_widths: Cell::new([lists_width, saved.tree_pane]),
                 narrow: Cell::new(false),
@@ -452,6 +460,8 @@ impl Window {
                 lock_retry: Cell::new(false),
                 waiting_run: Cell::new(None),
                 deletions_refused: RefCell::default(),
+                sync_problem: RefCell::default(),
+                status_loading: Cell::new(false),
                 statuses: RefCell::default(),
                 watching: RefCell::default(),
                 reread: RefCell::default(),
@@ -761,7 +771,21 @@ impl Ui {
             self.wait_for_lock();
         }
         {
-            let b = self.backend.borrow();
+            let mut b = self.backend.borrow_mut();
+            if !b.vault().left_icloud()
+                && b.vault().cloned()
+                && let Some(problem) = b.last_sync().and_then(|s| s.problem())
+            {
+                match problem.code.as_str() {
+                    "sign_in_required" | "session_rejected" | "session_service" => {}
+                    "too_many_deletions" => {
+                        self.deletions_refused.replace(problem.message);
+                    }
+                    _ => {
+                        self.sync_problem.replace(Some((problem.code, problem.message)));
+                    }
+                }
+            }
             let vault = b.vault();
             if vault.left_icloud() {
                 self.set_status(|| tr("Omacloud syncs this folder; iCloud is no longer used here."));
@@ -773,6 +797,7 @@ impl Ui {
                 self.set_status(|| tr("Not linked to iCloud yet. Press Clone."));
             }
         }
+        self.sync_status_button();
         self.show_vault();
     }
 
@@ -840,6 +865,56 @@ impl Ui {
         self.sidebar_button
             .update_property(&[gtk::accessible::Property::Label(&tip)]);
         omui::set_class(&self.sidebar_button, "active", shown);
+    }
+
+    /// Whether the last sync problem is a transient network/offline failure.
+    pub fn is_offline(&self) -> bool {
+        self.sync_problem
+            .borrow()
+            .as_ref()
+            .is_some_and(|(code, _)| code == "offline" || code == "network")
+    }
+
+    /// The non-offline sync failure message to show on the banner and Sync
+    /// status dialog, if any.
+    pub fn sync_error_message(&self) -> Option<String> {
+        let problem = self.sync_problem.borrow();
+        let (code, message) = problem.as_ref()?;
+        (code != "offline" && code != "network").then(|| message.clone())
+    }
+
+    /// The Sync status toolbar button's icon, colour and tooltip for the
+    /// current sync health (broken, offline, syncing, or healthy).
+    pub fn sync_status_button(&self) {
+        let (cloned, syncing, expired) = {
+            let b = self.backend.borrow();
+            (
+                b.vault().cloned() && !b.vault().left_icloud(),
+                b.sync_running(),
+                b.auth_expired(),
+            )
+        };
+        let offline = self.is_offline();
+        let broken =
+            cloned && !expired && (!self.deletions_refused.borrow().is_empty() || self.sync_error_message().is_some());
+        let (icon, tip, error, warning) = if !cloned {
+            (name::REFRESH, tr("Sync status"), false, false)
+        } else if syncing {
+            (name::REFRESH, tr("Syncing…"), false, false)
+        } else if broken {
+            (name::WARNING, tr("Sync failed"), true, false)
+        } else if offline {
+            (name::OFFLINE, tr("Offline"), false, true)
+        } else {
+            (name::REFRESH, tr("Sync status"), false, false)
+        };
+        self.sync_status_button.set_icon_name(icon);
+        self.sync_status_button.set_tooltip_text(Some(&tip));
+        let label = tr("Sync status");
+        self.sync_status_button
+            .update_property(&[gtk::accessible::Property::Label(&label)]);
+        omui::set_class(&self.sync_status_button, "sync-error", error);
+        omui::set_class(&self.sync_status_button, "sync-warning", warning);
     }
 
     /// Unfolds what it takes for the open note (or, with none, the selected
@@ -1668,7 +1743,7 @@ fn icloud_notes_path(folder: &str, file: &str) -> String {
 }
 
 /// When a note was last changed, as its editor's header says it.
-fn long_date(ms: i64) -> String {
+pub(crate) fn long_date(ms: i64) -> String {
     if ms <= 0 {
         return String::new();
     }

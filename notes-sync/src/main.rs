@@ -454,6 +454,39 @@ fn half_summary<T>(name: &str, half: Option<&Result<T, CliError>>) -> String {
     }
 }
 
+/// The single problem recorded in `background.json` when a sync fails: a
+/// sign-in refusal takes precedence (since nothing else works until then),
+/// else push's failure, else pull's.
+fn sync_problem<P, L>(
+    push: &Result<P, CliError>,
+    push_again: Option<&CliError>,
+    push_failure: Option<&serde_json::Value>,
+    pull: Option<&Result<L, CliError>>,
+) -> Option<background::LastProblem> {
+    let from_cli = |error: &CliError| background::LastProblem {
+        code: error.code.to_string(),
+        message: error.message.clone(),
+    };
+    let push_problem = match (push, push_again, push_failure) {
+        (_, Some(error), _) => Some(from_cli(error)),
+        (Err(error), _, _) => Some(from_cli(error)),
+        (_, _, Some(error)) => Some(background::LastProblem {
+            code: error["code"].as_str().unwrap_or("push_rejected").to_owned(),
+            message: error["message"].as_str().unwrap_or_default().to_owned(),
+        }),
+        _ => None,
+    };
+    let pull_problem = pull.and_then(|p| p.as_ref().err()).map(from_cli);
+    let is_auth = |p: &background::LastProblem| p.code == "sign_in_required" || p.code == "session_rejected";
+    match (push_problem, pull_problem) {
+        (Some(p), _) if is_auth(&p) => Some(p),
+        (_, Some(p)) if is_auth(&p) => Some(p),
+        (Some(p), _) => Some(p),
+        (None, Some(p)) => Some(p),
+        (None, None) => None,
+    }
+}
+
 /// `sync` (and `background` once it syncs), with the vault locked: its
 /// data, summary, text report and exit code. The run is recorded for
 /// `background` (when it started, and whether it worked).
@@ -471,7 +504,6 @@ fn run_sync_command(
         allow_deletes: yes,
     };
     let outcome = sync::run_sync(target, progress, on_status, &options);
-    background::record_run(target, started, outcome.exit_code() == cmd::errors::EXIT_OK);
     // Each failed half's error, converted once for the data and the text
     // report alike.
     let push = outcome.push.as_ref().map_err(CliError::from);
@@ -489,6 +521,8 @@ fn run_sync_command(
         push_half["exit_code"] = push_again.as_ref().map_or(cmd::errors::EXIT_ERROR, |e| e.exit).into();
         push_half["error"] = error.clone();
     }
+    let problem = sync_problem(&push, push_again.as_ref(), push_failure.as_ref(), pull.as_ref());
+    background::record_run(target, started, outcome.exit_code() == cmd::errors::EXIT_OK, problem);
     let data = serde_json::json!({
         "push": push_half,
         "pull": pull.as_ref().map(|p| sync_half_json(p, |s| pull_lines(s, target))),
@@ -658,7 +692,17 @@ fn run(command: Command, mode: Mode, wait: Option<std::time::Duration>) -> Resul
                 Err(_) => Some("session_unavailable"),
             };
             if let Some(why) = signed_out {
-                background::record_run(&target, now, false);
+                let problem = match why {
+                    "signed_out" => background::LastProblem {
+                        code: "sign_in_required".into(),
+                        message: "sign in to iCloud required".into(),
+                    },
+                    _ => background::LastProblem {
+                        code: "session_service".into(),
+                        message: "icloud-session is not available".into(),
+                    },
+                };
+                background::record_run(&target, now, false, Some(problem));
                 return Ok(skipped(why));
             }
             let _lock = lock_vault(&target, wait)?;

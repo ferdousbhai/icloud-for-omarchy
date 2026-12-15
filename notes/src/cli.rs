@@ -47,6 +47,7 @@ use crate::files::os_error_text;
 use crate::files::utf8;
 use crate::help::{self, Spec};
 use crate::lock::Taken;
+use crate::notify;
 use crate::sync::Kind;
 use crate::syncmodel;
 use crate::text::{UNFILED, eq_ignoring_case, join_path, split_path, to_int, utf16_len};
@@ -1023,6 +1024,9 @@ fn finish(b: &mut Backend, a: &Args, result: Result<Done, CliError>) -> u8 {
     let mut sync_failure = None;
     if a.has("--push") {
         let sync = run_sync(b, "sync", false);
+        if sync.failure.is_none() {
+            notify::clear(b.vault().path());
+        }
         sync_failure = sync.failure.map(|mut f| {
             f.message = format!("{} done here, but not synced: {}", a.command, f.message);
             f
@@ -1073,6 +1077,9 @@ fn status(b: &mut Backend) -> Done {
     let known = b.sign_in_known();
     let root = b.vault().root().to_string();
     let tool = b.engine().map(Path::to_path_buf);
+    let last_sync = if !left && cloned { b.last_sync() } else { None };
+    let last_sync_iso = last_sync.as_ref().and_then(|s| s.last_ok_ms()).map(iso);
+    let problem = last_sync.as_ref().and_then(|s| s.problem());
     let data = json!({
         "vault": root,
         "cloned": cloned,
@@ -1087,6 +1094,8 @@ fn status(b: &mut Backend) -> Done {
         "notes": count,
         "folders": folders,
         "flagged": flagged,
+        "last_sync": last_sync_iso,
+        "problem": problem.as_ref().map(|p| json!({"code": p.code, "message": p.message})),
     });
     let mut lines = vec![
         format!(
@@ -1113,9 +1122,18 @@ fn status(b: &mut Backend) -> Done {
             "Sync tool:   {}",
             tool.map_or("missing".to_string(), |tool| tool.display().to_string())
         ),
-        format!("Lock:        {}", if holder.is_empty() { "free" } else { &holder }),
-        format!("Notes:       {count} in {folders} folders"),
     ];
+    if !left && cloned {
+        lines.push(format!("Last sync:   {}", last_sync_iso.as_deref().unwrap_or("never")));
+        if let Some(p) = &problem {
+            lines.push(format!("Problem:     {}", p.message));
+        }
+    }
+    lines.push(format!(
+        "Lock:        {}",
+        if holder.is_empty() { "free" } else { &holder }
+    ));
+    lines.push(format!("Notes:       {count} in {folders} folders"));
     let mut flags: Vec<(&String, &Value)> = flagged.iter().collect();
     flags.sort_by_key(|(flag, _)| *flag);
     lines.extend(
@@ -1134,7 +1152,10 @@ fn status(b: &mut Backend) -> Done {
     let summary = if left {
         format!("{notes}, left iCloud")
     } else if cloned {
-        format!("{notes}, {sign_in}")
+        match &problem {
+            Some(p) if !known || b.signed_in() => format!("{notes}, sync problem: {}", p.message),
+            _ => format!("{notes}, {sign_in}"),
+        }
     } else {
         format!("not cloned, {sign_in}")
     };
@@ -1815,6 +1836,9 @@ fn sync_command(b: &mut Backend, a: &Args, what: &str) -> Result<u8, CliError> {
     need_sync_tool(b)?;
     take_lock(b, a)?;
     let sync = run_sync(b, what, a.has("--yes"));
+    if what == "sync" && sync.failure.is_none() {
+        notify::clear(b.vault().path());
+    }
     let (json, failure) = match (sync.json, sync.failure) {
         (None, Some(f)) => return Err(f),
         (json, failure) => (json, failure),
@@ -2084,10 +2108,19 @@ pub fn run_background_sync() -> u8 {
         Taken::Locked => {}
         Taken::Busy => return EXIT_OK,
         Taken::Failed => {
-            out(&format!(
-                "Could not open the sync lock {}; not syncing.\n",
+            let message = format!(
+                "Could not open the sync lock {}; not syncing.",
                 b.vault().lock_path().display()
-            ));
+            );
+            notify::report(
+                b.vault().path(),
+                notify::Outcome::Failed {
+                    code: "vault_lock",
+                    message: &message,
+                },
+                false,
+            );
+            out(&format!("{message}\n"));
             return EXIT_ERROR;
         }
     }
@@ -2102,6 +2135,14 @@ pub fn run_background_sync() -> u8 {
             let end = if skip {
                 "; skipped.".to_string()
             } else {
+                notify::report(
+                    b.vault().path(),
+                    notify::Outcome::Failed {
+                        code: &f.code,
+                        message: &f.message,
+                    },
+                    false,
+                );
                 format!(" ({})", f.hint.as_deref().unwrap_or_default())
             };
             out(&format!("{}{end}\n", f.message));
@@ -2125,16 +2166,22 @@ pub fn run_background_sync() -> u8 {
             said += &format!("Apple refused the iCloud session icloud-session holds; sign in again ({hint}).\n");
             true
         }
-        failure => {
-            said += &format!(
-                "{}{root}.\n",
-                if failure.is_some() {
-                    "Sync failed for "
-                } else {
-                    "Synced "
-                }
+        Some(f) => {
+            notify::report(
+                b.vault().path(),
+                notify::Outcome::Failed {
+                    code: &f.code,
+                    message: &f.message,
+                },
+                false,
             );
-            failure.is_some()
+            said += &format!("Sync failed for {root}.\n");
+            true
+        }
+        None => {
+            notify::report(b.vault().path(), notify::Outcome::Ok, false);
+            said += &format!("Synced {root}.\n");
+            false
         }
     };
     out(&said);

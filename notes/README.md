@@ -53,7 +53,7 @@ Upgrading from legacy `~/Documents/icloud-notes`: the first start renames it in 
 `icloud-notes-background.timer` (enabled by `icloud-notes`) runs `icloud notes background` every minute while the window is closed (skipped while the window holds the vault lock or before cloning):
 
 - Syncs every 15 minutes for remote changes, or within ~1 minute of any local edit/move/delete once quiet for 10 s.
-- Checks local vault state offline first (no network/lock/sign-in when idle). Failed pushes wait for the next 15-min cycle or new edit; `too_many_deletions` and rejections are logged only. State: `.icloud-notes/background.json`.
+- Checks local vault state offline first (no network/lock/sign-in when idle). Failed pushes wait for the next 15-min cycle or new edit; failures are recorded in `.icloud-notes/background.json`, surfaced in `icloud notes status`, the Notes window, and the Omarchy bar widget, and notify once via `omarchy-notification-send` on failure and recovery.
 - Control: `systemctl --user mask --now icloud-notes-background.timer`, logs via `journalctl --user -u icloud-notes-background`. For source builds without the package, install `notes/data/icloud-notes-background.{service,timer}` into `~/.config/systemd/user/` with `ExecStart` pointed at `target/release/icloud notes background`.
 
 ## Command line and leaving iCloud

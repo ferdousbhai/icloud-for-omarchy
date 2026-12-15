@@ -452,8 +452,9 @@ BarWidget {
 
   property var drive: ({ asked: false })
   property var photos: ({ asked: false })
-  // { asked, answered, left, cloned, tool, conflicts, held }: the vault is set up, its sync engine is there, how
-  // many notes hold a conflict to settle, and how many notes there are. Of the conflicts only the count is read.
+  // { asked, answered, left, cloned, tool, conflicts, problem, synced, held }: the vault is set up, its sync
+  // engine is there, how many notes hold a conflict to settle, any problem the last sync left (its code alone),
+  // when it last synced cleanly, and how many notes there are. Of the conflicts only the count is read.
   property var notes: ({ asked: false })
   // { devices: [{ id, name, battery, charging, online }], total, at }: the devices as Find My last heard of
   // them on this computer, and when that was. Nothing here asks Find My to ask Apple.
@@ -632,6 +633,8 @@ BarWidget {
       onStreamFinished: {
         var said = root.object(text)
         var flagged = said.flagged && typeof said.flagged === "object" ? said.flagged.conflict : null
+        var problem = said.problem && typeof said.problem === "object" ? String(said.problem.code || "error") : ""
+        var synced = typeof said.last_sync === "string" ? Date.parse(said.last_sync.slice(0, 40)) / 1000 : 0
         root.tick()
         root.notes = {
           asked: true,
@@ -640,6 +643,8 @@ BarWidget {
           cloned: said.cloned === true,
           tool: said.sync_tool !== false,
           conflicts: Array.isArray(flagged) ? root.count(flagged.length) : 0,
+          problem: problem,
+          synced: root.seconds(synced),
           held: root.amount(said.notes)
         }
       }
@@ -715,15 +720,25 @@ BarWidget {
   readonly property string driveDot: !drive.asked ? ""
     : driveWrong || (!drive.on && !driveWaits && drive.problem === "") ? "red"
     : driveWords === "" ? "green" : "yellow"
+  readonly property bool notesWaits: notes.problem === "sign_in_required" || notes.problem === "session_rejected"
+  readonly property bool notesOffline: notes.problem === "offline" || notes.problem === "network"
+  readonly property bool notesWrong: notes.asked && (!notes.answered || !notes.tool || (!notes.left && notes.cloned && !notesWaits && !notesOffline && notes.problem !== ""))
   readonly property string notesDot: !notes.asked ? ""
-    : !notes.answered || !notes.tool || notes.conflicts > 0 ? "red"
-    : notes.cloned ? "green" : "yellow"
+    : notesWrong || notes.conflicts > 0 ? "red"
+    : !notes.cloned || notesWaits || notesOffline ? "yellow"
+    : "green"
   readonly property string notesWords: {
     if (!notes.asked) return ""
     if (!notes.answered || !notes.tool) return strings.t("problem")
+    if (!notes.cloned) return strings.t("notes.new")
+    if (notesWrong) return strings.t("problem")
     if (notes.conflicts > 0) return strings.tn("notes.conflicts", notes.conflicts).arg(Commons.I18n.formatNumber(notes.conflicts))
-    return notes.cloned ? "" : strings.t("notes.new")
+    if (notesWaits) return strings.t("drive.waiting")
+    if (notesOffline) return strings.t("drive.offline")
+    return ""
   }
+  readonly property string notesNote: notes.asked && notes.answered && !notes.left && notes.cloned && notes.synced > 0 && notes.problem !== ""
+    ? strings.t("last synced").arg(ago(notes.synced)) : ""
   // Under it, while it is not syncing: when it last was in step.
   readonly property string driveNote: drive.asked && drive.answered && !drive.left && drive.synced > 0 && (drive.problem !== "" || !drive.on)
     ? strings.t("last synced").arg(ago(drive.synced)) : ""
@@ -790,7 +805,7 @@ BarWidget {
     row("calendar", true, signedInOk ? "green" : "", "", "", "")
     row("drive", !drive.left, driveDot, driveWords, driveNote, drive.asked ? fact("fact.drive", drive.held) : "")
     row("photos", !photos.left, !photos.asked ? "" : !photos.answered ? "red" : photos.synced > 0 ? "green" : "yellow", photosWords, "", photos.asked ? fact("fact.photos", photos.held) : "")
-    row("notes", !notes.left, notesDot, notesWords, "", notes.asked ? fact("fact.notes", notes.held) : "")
+    row("notes", !notes.left, notesDot, notesWords, notesNote, notes.asked ? fact("fact.notes", notes.held) : "")
     // Find My keeps nothing in step: with the sign-in it works.
     row("findmy", true, signedInOk ? "green" : "", "", "", findmy.total > 0 ? fact("fact.findmy", findmy.total) : "")
     return out

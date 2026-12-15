@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use super::background::{LastRun, last_run};
 use super::errors::Error;
 use super::lock::lock_path;
 use crate::doc::encode::DEFAULT_FOLDER_RECORD_NAME;
@@ -36,6 +37,9 @@ pub struct VaultInfo {
     /// its files, nothing here syncs with iCloud, and the title mode is the
     /// one it had.
     pub left: bool,
+    /// The last sync recorded by `sync` or `background`, when there was one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_sync: Option<LastRun>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -96,5 +100,6 @@ pub fn run_vault_info(target_dir: &Path) -> Result<VaultInfo, Error> {
         notes,
         lock_path: lock_path(&vault).display().to_string(),
         left,
+        last_sync: if left { None } else { last_run(&vault) },
     })
 }

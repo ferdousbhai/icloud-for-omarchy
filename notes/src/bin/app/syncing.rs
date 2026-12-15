@@ -14,14 +14,17 @@
 //! The engine runs on a worker thread; what it did comes back to the main
 //! loop.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk::{glib, prelude::*};
 use icloud_notes::backend::Event;
 use icloud_notes::lock::Taken;
+use icloud_notes::notify;
 use icloud_notes::sync::{Kind, Run, Started};
 use icloud_notes::{session, syncmodel};
+use serde_json::Value;
 
 use omui::tr;
 
@@ -391,7 +394,6 @@ impl Ui {
         self.freshening.set(false);
         self.last_sync.set(Some(Instant::now()));
         let runs: Vec<Run> = chains.into_iter().flatten().collect();
-        let mut message: Option<Box<dyn Fn() -> String>> = None;
         for run in &runs {
             let code = run.error.get("code").and_then(|c| c.as_str()).unwrap_or_default();
             let error_message = run.error.get("message").and_then(|m| m.as_str()).unwrap_or_default();
@@ -404,9 +406,15 @@ impl Ui {
                     };
                     self.poll_failures.set(failures);
                 }
-                "push" if run.ok => self.deletions_refused.borrow_mut().clear(),
-                "push" if code == "too_many_deletions" => {
-                    self.deletions_refused.replace(error_message.to_string());
+                "push" => {
+                    if run.ok {
+                        self.deletions_refused.borrow_mut().clear();
+                    } else if code == "too_many_deletions" {
+                        self.deletions_refused.replace(error_message.to_string());
+                    }
+                    if let Some(refused) = push_refused_statuses(&run.result) {
+                        self.statuses.replace(refused);
+                    }
                 }
                 "clone" => {
                     self.clear_notice();
@@ -416,15 +424,64 @@ impl Ui {
                 }
                 _ => {}
             }
-            let (command, ok, exit) = (run.command, run.ok, run.exit_code);
-            message = Some(match code {
-                "sign_in_required" | "session_rejected" => Box::new(|| tr("Sync paused. Sign in to iCloud to resume.")),
-                "offline" | "network" => Box::new(|| tr("Offline. Notes syncs again once iCloud can be reached.")),
-                "too_many_deletions" => Box::new(|| tr("Nothing pushed: most of the notes' files are gone.")),
-                _ if ok => Box::new(move || ended(command, Ended::Done)),
-                "" => Box::new(move || ended(command, Ended::Exited(exit))),
-                _ => Box::new(move || ended(command, Ended::Failed)),
-            });
+        }
+        let outcome = decide_outcome(&runs);
+        let message: Option<Box<dyn Fn() -> String>> = match &outcome {
+            RunOutcome::Failed(f) => {
+                match f.code.as_str() {
+                    "sign_in_required" | "session_rejected" | "too_many_deletions" => {
+                        self.sync_problem.replace(None);
+                    }
+                    _ => {
+                        self.sync_problem.replace(Some((f.stored_code(), f.detail())));
+                    }
+                }
+                let (command, exit) = (f.command, f.exit_code);
+                Some(match f.code.as_str() {
+                    "sign_in_required" | "session_rejected" => {
+                        Box::new(|| tr("Sync paused. Sign in to iCloud to resume."))
+                    }
+                    "offline" | "network" => Box::new(|| tr("Offline. Notes syncs again once iCloud can be reached.")),
+                    "too_many_deletions" => Box::new(|| tr("Nothing pushed: most of the notes' files are gone.")),
+                    "" => Box::new(move || ended(command, Ended::Exited(exit))),
+                    _ => Box::new(move || ended(command, Ended::Failed)),
+                })
+            }
+            RunOutcome::Succeeded(command) => {
+                self.sync_problem.replace(None);
+                let command = *command;
+                Some(if runs.len() >= 2 {
+                    Box::new(|| tr("Synced."))
+                } else {
+                    Box::new(move || ended(command, Ended::Done))
+                })
+            }
+            RunOutcome::Empty => None,
+        };
+        // Notify on broken <-> working transitions off the main loop. While the
+        // window is active the user already sees the banner; if it is inactive
+        // (or recovers after an earlier toast) send a desktop notification.
+        if !runs.is_empty() {
+            let vault = self.backend.borrow().vault().path().to_path_buf();
+            let active = self.window.is_active();
+            let notify_outcome = match &outcome {
+                RunOutcome::Failed(f) => Some((f.stored_code(), f.detail())),
+                _ => None,
+            };
+            omui::background(
+                move || match notify_outcome {
+                    Some((code, detail)) => notify::report(
+                        &vault,
+                        notify::Outcome::Failed {
+                            code: &code,
+                            message: &detail,
+                        },
+                        active,
+                    ),
+                    None => notify::report(&vault, notify::Outcome::Ok, false),
+                },
+                |_| {},
+            );
         }
         // A step that found nothing due leaves the status as it was.
         if let Some(message) = message {
@@ -477,6 +534,100 @@ impl Ui {
             }
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RunFailure {
+    code: String,
+    message: String,
+    command: &'static str,
+    exit_code: i32,
+}
+
+impl RunFailure {
+    fn stored_code(&self) -> String {
+        if self.code.is_empty() {
+            "sync_failed".to_string()
+        } else {
+            self.code.clone()
+        }
+    }
+
+    fn detail(&self) -> String {
+        if self.message.is_empty() {
+            format!("exit {}", self.exit_code)
+        } else {
+            self.message.clone()
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RunOutcome {
+    Empty,
+    Succeeded(&'static str),
+    Failed(RunFailure),
+}
+
+/// Priority when more than one half of a sync fails: sign-in beats network
+/// beats deletion guardrails beats generic errors.
+fn failure_rank(code: &str) -> u8 {
+    match code {
+        "sign_in_required" | "session_rejected" => 4,
+        "offline" | "network" => 3,
+        "too_many_deletions" => 2,
+        _ => 1,
+    }
+}
+
+/// Decides the single outcome to show for a chain of runs: any failure wins
+/// over a succeeding half (so a good pull never masks a failed push).
+fn decide_outcome(runs: &[Run]) -> RunOutcome {
+    let mut failed: Option<(u8, RunFailure)> = None;
+    let mut last_ok: Option<&'static str> = None;
+    for run in runs {
+        if run.ok {
+            last_ok = Some(run.command);
+            continue;
+        }
+        let code = run.error.get("code").and_then(|c| c.as_str()).unwrap_or_default();
+        let message = run.error.get("message").and_then(|m| m.as_str()).unwrap_or_default();
+        let rank = failure_rank(code);
+        if failed.as_ref().is_none_or(|(best, _)| rank > *best) {
+            failed = Some((
+                rank,
+                RunFailure {
+                    code: code.to_string(),
+                    message: message.to_string(),
+                    command: run.command,
+                    exit_code: run.exit_code,
+                },
+            ));
+        }
+    }
+    if let Some((_, failure)) = failed {
+        RunOutcome::Failed(failure)
+    } else if let Some(command) = last_ok {
+        RunOutcome::Succeeded(command)
+    } else {
+        RunOutcome::Empty
+    }
+}
+
+/// Extracts non-ready entries from a push result so the note list shows
+/// `push refused` / `remote changed` badges without needing Sync status first.
+fn push_refused_statuses(result: &Value) -> Option<HashMap<String, String>> {
+    let entries = result.get("entries")?.as_array()?;
+    let refused = entries
+        .iter()
+        .filter_map(Value::as_object)
+        .filter_map(|e| {
+            let resolution = e.get("resolution")?.as_str()?;
+            let file = e.get("file")?.as_str()?;
+            (!matches!(resolution, "ready" | "noop")).then(|| (file.to_string(), resolution.to_string()))
+        })
+        .collect();
+    Some(refused)
 }
 
 /// How old the last sync may be before the step pulls: a minute while the
@@ -545,5 +696,92 @@ mod tests {
         assert_eq!(pull_every(true, true, 2), 240);
         assert_eq!(pull_every(true, true, 4), SLOWEST_SECS);
         assert_eq!(pull_every(true, false, 0), SLOWEST_SECS);
+    }
+
+    #[test]
+    fn a_succeeding_pull_never_masks_a_failed_push() {
+        use serde_json::json;
+
+        let push = Run {
+            command: "push",
+            ok: false,
+            exit_code: 1,
+            result: Value::Null,
+            error: json!({"code": "push_rejected", "message": "Tasks/: rejected"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        let pull = Run {
+            command: "pull",
+            ok: true,
+            exit_code: 0,
+            result: Value::Null,
+            error: Default::default(),
+        };
+        assert_eq!(
+            decide_outcome(&[push, pull]),
+            RunOutcome::Failed(RunFailure {
+                code: "push_rejected".into(),
+                message: "Tasks/: rejected".into(),
+                command: "push",
+                exit_code: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn sign_in_failure_outranks_generic_push_failure() {
+        use serde_json::json;
+
+        let push = Run {
+            command: "push",
+            ok: false,
+            exit_code: 1,
+            result: Value::Null,
+            error: json!({"code": "push_rejected", "message": "rejected"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        let pull = Run {
+            command: "pull",
+            ok: false,
+            exit_code: 1,
+            result: Value::Null,
+            error: json!({"code": "session_rejected", "message": "HTTP 401"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        assert_eq!(
+            decide_outcome(&[push, pull]),
+            RunOutcome::Failed(RunFailure {
+                code: "session_rejected".into(),
+                message: "HTTP 401".into(),
+                command: "pull",
+                exit_code: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn push_refused_entries_extract_for_note_badges() {
+        use serde_json::json;
+
+        let result = json!({
+            "entries": [
+                {"file": "A.md", "resolution": "ready"},
+                {"file": "B.md", "resolution": "refused", "reason": "thematic break"},
+                {"file": "C.md", "resolution": "conflict"},
+            ]
+        });
+        assert_eq!(
+            push_refused_statuses(&result),
+            Some(HashMap::from([
+                ("B.md".to_string(), "refused".to_string()),
+                ("C.md".to_string(), "conflict".to_string()),
+            ]))
+        );
     }
 }

@@ -43,6 +43,8 @@ fn status_reports_the_vault_the_sign_in_and_the_lock() {
                 "new": ["Notes/Twin.md", "Twin.md"],
                 "read-only": ["Work/Grid.md"],
             },
+            "last_sync": null,
+            "problem": null,
         })
     );
     assert_eq!(status.summary(), "7 notes, signed in as someone@example.com");
@@ -50,13 +52,60 @@ fn status_reports_the_vault_the_sign_in_and_the_lock() {
     assert_eq!(
         text.out,
         format!(
-            "Vault:       {}\nSigned in:   yes, as someone@example.com\nSync tool:   {}\nLock:        free\n\
+            "Vault:       {}\nSigned in:   yes, as someone@example.com\nSync tool:   {}\nLast sync:   never\nLock:        free\n\
              Notes:       7 in 2 folders\n  conflict: 2\n  new: 2\n  read-only: 1\n",
             w.vault.display(),
             crate::world::stub_engine().display()
         )
     );
     assert_eq!((text.code, text.err.as_str()), (0, ""));
+}
+
+#[test]
+fn status_reports_last_sync_and_sync_problems() {
+    let Some(w) = World::seeded() else { return };
+    // A healthy sync records last_sync and clears problem.
+    w.write(
+        ".icloud-notes/background.json",
+        r#"{"lastRunMs":1790000000000,"lastOk":true,"lastOkMs":1790000000000}"#,
+    );
+    let ok = w.run(["status"]);
+    let data = ok.ok();
+    assert_eq!(data["last_sync"], "2026-09-21T14:13:20Z");
+    assert_eq!(data["problem"], Value::Null);
+    assert!(w.text(["status"]).out.contains("Last sync:   2026-09-21T14:13:20Z\n"));
+
+    // A later failure preserves last_sync and surfaces problem in JSON, text, and summary.
+    w.write(
+        ".icloud-notes/background.json",
+        r#"{"lastRunMs":1790000900000,"lastOk":false,"lastOkMs":1790000000000,"problem":{"code":"push_rejected","message":"Tasks/: server rejected the delete"}}"#,
+    );
+    let broken = w.run(["status"]);
+    let data = broken.ok();
+    assert_eq!(data["last_sync"], "2026-09-21T14:13:20Z");
+    assert_eq!(
+        data["problem"],
+        json!({"code": "push_rejected", "message": "Tasks/: server rejected the delete"})
+    );
+    assert_eq!(
+        broken.summary(),
+        "7 notes, sync problem: Tasks/: server rejected the delete"
+    );
+    let text = w.text(["status"]).out;
+    assert!(text.contains("Last sync:   2026-09-21T14:13:20Z\n"), "{text}");
+    assert!(
+        text.contains("Problem:     Tasks/: server rejected the delete\n"),
+        "{text}"
+    );
+
+    // An older background.json with lastOk: false and no problem field still reports a problem.
+    w.write(
+        ".icloud-notes/background.json",
+        r#"{"lastRunMs":1790000900000,"lastOk":false}"#,
+    );
+    let legacy = w.run(["status"]).ok();
+    assert_eq!(legacy["last_sync"], Value::Null);
+    assert_eq!(legacy["problem"]["code"], "sync_failed");
 }
 
 #[test]

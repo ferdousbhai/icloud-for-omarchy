@@ -350,10 +350,11 @@ impl Backend {
 
     fn vault_info_key(&self) -> String {
         format!(
-            "{}\n{}\n{}",
+            "{}\n{}\n{}\n{}",
             self.engine.as_deref().unwrap_or(Path::new("")).display(),
             self.vault.absolute().display(),
-            self.vault.state_stamp()
+            self.vault.state_stamp(),
+            self.vault.background_stamp()
         )
     }
 
@@ -398,6 +399,12 @@ impl Backend {
     /// "in-body" (a note's title is its first line) or "filename".
     pub fn vault_title_mode(&mut self) -> String {
         self.vault_info().title_mode.clone()
+    }
+
+    /// What the engine last recorded about a sync (`background.json`), when any
+    /// has run.
+    pub fn last_sync(&mut self) -> Option<engine::LastSync> {
+        self.vault_info().last_sync.clone()
     }
 
     /// The account's default folder: [`UNFILED`], the notes at the top of the

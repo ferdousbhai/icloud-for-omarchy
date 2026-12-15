@@ -42,6 +42,48 @@ pub fn sync_tool_path() -> Option<PathBuf> {
     })
 }
 
+/// Why the last sync failed, when it did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncProblem {
+    pub code: String,
+    pub message: String,
+}
+
+/// What the engine's `background.json` recorded about the last sync.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastSync {
+    /// When the last sync started (ms since the epoch).
+    pub last_run_ms: i64,
+    pub last_ok: bool,
+    /// When the last successful sync started (ms since the epoch), when known.
+    pub last_ok_ms: Option<i64>,
+    /// Why the last sync failed, when `!last_ok`.
+    pub problem: Option<SyncProblem>,
+}
+
+impl LastSync {
+    /// When the vault last synced cleanly (ms since the epoch): falls back to
+    /// `last_run_ms` for older `background.json` files written with `lastOk: true`
+    /// and no `lastOkMs`.
+    pub fn last_ok_ms(&self) -> Option<i64> {
+        self.last_ok_ms.or_else(|| self.last_ok.then_some(self.last_run_ms))
+    }
+
+    /// The failure recorded on the last sync, or a generic one when an older
+    /// `background.json` recorded `lastOk: false` without a `problem` object.
+    pub fn problem(&self) -> Option<SyncProblem> {
+        if self.last_ok {
+            return None;
+        }
+        self.problem.clone().or_else(|| {
+            Some(SyncProblem {
+                code: "sync_failed".into(),
+                message: "the last sync failed".into(),
+            })
+        })
+    }
+}
+
 /// What the engine knows of the vault (the app never reads its state file).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultInfo {
@@ -56,6 +98,8 @@ pub struct VaultInfo {
     pub read_only: HashMap<String, String>,
     /// A note's body as last synced, by apple-note-id.
     pub base_files: HashMap<String, PathBuf>,
+    /// The last sync recorded in `background.json`, when there was one.
+    pub last_sync: Option<LastSync>,
 }
 
 impl Default for VaultInfo {
@@ -72,6 +116,25 @@ impl VaultInfo {
         let text = |object: &Map<String, Value>, key: &str| {
             object.get(key).and_then(Value::as_str).unwrap_or_default().to_string()
         };
+        let last_sync = answer.get("lastSync").and_then(Value::as_object).and_then(|sync| {
+            let last_run_ms = sync.get("lastRunMs").and_then(Value::as_i64)?;
+            let last_ok = sync.get("lastOk").and_then(Value::as_bool)?;
+            let last_ok_ms = sync.get("lastOkMs").and_then(Value::as_i64);
+            let problem = sync
+                .get("problem")
+                .and_then(Value::as_object)
+                .map(|p| SyncProblem {
+                    code: text(p, "code"),
+                    message: text(p, "message"),
+                })
+                .filter(|p| !p.code.is_empty() || !p.message.is_empty());
+            Some(LastSync {
+                last_run_ms,
+                last_ok,
+                last_ok_ms,
+                problem,
+            })
+        });
         let mut info = VaultInfo {
             title_mode: if text(answer, "titleMode") == "filename" {
                 "filename"
@@ -86,6 +149,7 @@ impl VaultInfo {
             tracked: HashSet::new(),
             read_only: HashMap::new(),
             base_files: HashMap::new(),
+            last_sync,
         };
         let vault = text(answer, "vault");
         let notes = answer.get("notes").and_then(Value::as_array).into_iter().flatten();
@@ -308,5 +372,41 @@ mod tests {
         let nothing = VaultInfo::default();
         assert_eq!(nothing.title_mode, "in-body");
         assert!(nothing.tracked.is_empty());
+        assert_eq!(nothing.last_sync, None);
+    }
+
+    #[test]
+    fn vault_info_reads_last_sync_and_legacy_records() {
+        let failed = json!({
+            "lastSync": {
+                "lastRunMs": 2000,
+                "lastOk": false,
+                "lastOkMs": 1000,
+                "problem": {"code": "push_rejected", "message": "Tasks/: rejected"},
+            }
+        });
+        let last = VaultInfo::from_answer(failed.as_object().unwrap()).last_sync.unwrap();
+        assert_eq!(last.last_ok_ms(), Some(1000));
+        assert_eq!(
+            last.problem(),
+            Some(SyncProblem {
+                code: "push_rejected".into(),
+                message: "Tasks/: rejected".into(),
+            })
+        );
+
+        let legacy_failed = json!({"lastSync": {"lastRunMs": 2000, "lastOk": false}});
+        let last = VaultInfo::from_answer(legacy_failed.as_object().unwrap())
+            .last_sync
+            .unwrap();
+        assert_eq!(last.last_ok_ms(), None);
+        assert_eq!(last.problem().unwrap().code, "sync_failed");
+
+        let legacy_ok = json!({"lastSync": {"lastRunMs": 3000, "lastOk": true}});
+        let last = VaultInfo::from_answer(legacy_ok.as_object().unwrap())
+            .last_sync
+            .unwrap();
+        assert_eq!(last.last_ok_ms(), Some(3000));
+        assert_eq!(last.problem(), None);
     }
 }

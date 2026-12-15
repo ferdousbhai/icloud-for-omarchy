@@ -35,13 +35,25 @@ pub const DEFAULT_EVERY_SECS: u64 = 15 * 60;
 /// The record's file name, in the vault's state directory.
 pub const RECORD_FILE_NAME: &str = "background.json";
 
-/// The last sync: when it started (ms since the epoch) and whether it
-/// worked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Why the last sync failed, when it did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastProblem {
+    pub code: String,
+    pub message: String,
+}
+
+/// The last sync: when it started (ms since the epoch), whether it worked,
+/// when the last successful sync started, and what failed when it did not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LastRun {
     pub last_run_ms: i64,
     pub last_ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ok_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<LastProblem>,
 }
 
 /// What a run decided.
@@ -104,12 +116,24 @@ pub fn last_run(target_dir: &Path) -> Option<LastRun> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Records a sync that started at `started_ms`. Best effort: without a
-/// record the next run finds a sync due.
-pub fn record_run(target_dir: &Path, started_ms: i64, ok: bool) {
+/// Records a sync that started at `started_ms`. Preserves the last
+/// successful sync timestamp across failures, and clears any stored problem
+/// once a sync succeeds. Best effort: without a record the next run finds a
+/// sync due.
+pub fn record_run(target_dir: &Path, started_ms: i64, ok: bool, problem: Option<LastProblem>) {
+    let previous = last_run(target_dir);
+    let last_ok_ms = if ok {
+        Some(started_ms)
+    } else {
+        previous
+            .as_ref()
+            .and_then(|p| p.last_ok_ms.or_else(|| p.last_ok.then_some(p.last_run_ms)))
+    };
     let record = LastRun {
         last_run_ms: started_ms,
         last_ok: ok,
+        last_ok_ms,
+        problem: if ok { None } else { problem },
     };
     if let Ok(bytes) = serde_json::to_vec(&record) {
         let _ = crate::vault::local::write_atomic(&record_path(target_dir), &bytes, false);
@@ -136,6 +160,8 @@ mod tests {
         Some(LastRun {
             last_run_ms: NOW - ago,
             last_ok: ok,
+            last_ok_ms: ok.then_some(NOW - ago),
+            problem: None,
         })
     }
 
@@ -207,8 +233,46 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".icloud-notes")).unwrap();
         assert_eq!(last_run(dir.path()), None);
-        record_run(dir.path(), NOW, false);
-        assert_eq!(last_run(dir.path()), last(0, false));
+        record_run(dir.path(), NOW - MIN, true, None);
+        assert_eq!(last_run(dir.path()), last(MIN, true));
         assert!(dir.path().join(".icloud-notes/background.json").exists());
+
+        // A later failure preserves last_ok_ms and stores the problem.
+        let problem = LastProblem {
+            code: "push_rejected".into(),
+            message: "Tasks/: server rejected the delete".into(),
+        };
+        record_run(dir.path(), NOW, false, Some(problem.clone()));
+        assert_eq!(
+            last_run(dir.path()),
+            Some(LastRun {
+                last_run_ms: NOW,
+                last_ok: false,
+                last_ok_ms: Some(NOW - MIN),
+                problem: Some(problem),
+            })
+        );
+
+        // Recovery updates last_ok_ms and clears the problem.
+        record_run(dir.path(), NOW + MIN, true, None);
+        assert_eq!(
+            last_run(dir.path()),
+            Some(LastRun {
+                last_run_ms: NOW + MIN,
+                last_ok: true,
+                last_ok_ms: Some(NOW + MIN),
+                problem: None,
+            })
+        );
+
+        // An older record without lastOkMs/problem still deserializes and its
+        // ok timestamp is carried over on a subsequent failure.
+        std::fs::write(
+            dir.path().join(".icloud-notes/background.json"),
+            format!(r#"{{"lastRunMs":{},"lastOk":true}}"#, NOW - 2 * MIN),
+        )
+        .unwrap();
+        record_run(dir.path(), NOW, false, None);
+        assert_eq!(last_run(dir.path()).unwrap().last_ok_ms, Some(NOW - 2 * MIN));
     }
 }

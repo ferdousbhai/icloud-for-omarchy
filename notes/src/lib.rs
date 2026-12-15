@@ -18,6 +18,7 @@ mod help;
 mod json;
 pub mod lock;
 pub mod notetree;
+pub mod notify;
 pub mod session;
 pub mod sync;
 pub mod syncmodel;

@@ -25,6 +25,9 @@ pub struct Banners {
     /// Its own button is Show them.
     deletions: omui::Banner,
     delete_them: gtk::Button,
+    /// Its own button is Retry.
+    sync_error: omui::Banner,
+    sync_error_log: gtk::Button,
     /// Its own button is Sign in.
     sign_in: omui::Banner,
 }
@@ -45,9 +48,11 @@ impl Banners {
         let vault = banner(name::WARNING, "warning", None);
         let deletions = banner(name::WARNING, "warning", Some(""));
         let delete_them = deletions.add_button("", false);
+        let sync_error = banner(name::WARNING, "error", Some(""));
+        let sync_error_log = sync_error.add_button("", false);
         let sign_in = banner(name::WARNING, "warning", Some(""));
         sign_in.set_button_suggested(true);
-        for banner in [&link, &vault, &deletions, &sign_in] {
+        for banner in [&link, &vault, &deletions, &sync_error, &sign_in] {
             widget.append(&banner.widget);
         }
         Banners {
@@ -56,6 +61,8 @@ impl Banners {
             vault,
             deletions,
             delete_them,
+            sync_error,
+            sync_error_log,
             sign_in,
         }
     }
@@ -78,6 +85,18 @@ impl Banners {
         self.delete_them.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
                 dialogs::delete_missing(&ui);
+            }
+        });
+        let weak = Rc::downgrade(ui);
+        self.sync_error.connect_button_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.sync_now(false);
+            }
+        });
+        let weak = Rc::downgrade(ui);
+        self.sync_error_log.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                dialogs::sync_log(&ui);
             }
         });
         let weak = Rc::downgrade(ui);
@@ -172,6 +191,23 @@ impl Ui {
             .set_button_label(Some(&if signing_in { tr("Signing in…") } else { tr("Sign in") }));
         banners.sign_in.set_button_enabled(!signing_in);
         banners.sign_in.set_revealed(!left && (expired || short || lapsing));
+
+        let error_message = self.sync_error_message();
+        let show_sync_error = !left && engine && cloned && !expired && refused.is_empty() && error_message.is_some();
+        if let Some(message) = &error_message {
+            let title = if message.is_empty() {
+                tr("Sync failed.")
+            } else {
+                tr!("Sync failed: {}", message)
+            };
+            banners.sync_error.set_title(&title);
+        }
+        banners.sync_error.set_button_label(Some(&tr("Retry")));
+        banners.sync_error.set_button_enabled(!syncing);
+        banners.sync_error_log.set_label(&tr("Sync log"));
+        banners.sync_error.set_revealed(show_sync_error);
+        drop(b);
+        self.sync_status_button();
     }
 
     /// Asks icloud-session to open Apple's sign-in window; syncing resumes

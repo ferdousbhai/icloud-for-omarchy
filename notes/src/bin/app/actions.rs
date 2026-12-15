@@ -192,7 +192,7 @@ pub fn update(ui: &Ui) {
         ("rename-note", unlocked && !syncing),
         ("move-note", unlocked && !syncing && has_targets),
         ("rename-folder", folder && !syncing),
-        ("sync-status", cloned && !syncing),
+        ("sync-status", cloned),
         ("history", note && cloned && !syncing),
         ("export-pdf", note),
         ("delete-folder", folder && !syncing),

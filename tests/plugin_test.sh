@@ -412,6 +412,17 @@ reads 5 'iCloud | SIGNED IN | Notes | (yellow) | not set up yet'
 answers icloud-notes "$(notes true '["Work/<b>Plan</b>.md","Groceries.md"]')"
 open_card
 reads 5 'iCloud | SIGNED IN | Notes | (red) | 2 conflicts'
+# A sync problem shows a red dot and when it last synced cleanly; the error message (which may name a note) is never shown.
+answers icloud-notes "$(notes true | jq -c --arg last "$(date -u -d "@$(($(now) - 120))" +%Y-%m-%dT%H:%M:%SZ)" '.last_sync = $last | .problem = {code: "push_rejected", message: "<b>Secret.md</b>: server rejected"}')"
+open_card
+reads 5 'iCloud | SIGNED IN | Notes | (red) | a problem | last synced 2 minutes ago'
+# Offline or waiting for sign-in shows yellow, with when it last synced cleanly.
+answers icloud-notes "$(notes true | jq -c --arg last "$(date -u -d "@$(($(now) - 200000))" +%Y-%m-%dT%H:%M:%SZ)" '.last_sync = $last | .problem = {code: "offline", message: "no network"}')"
+open_card
+reads 5 'iCloud | SIGNED IN | Notes | (yellow) | offline | last synced 2 days ago'
+answers icloud-notes "$(notes true | jq -c --arg last "$(date -u -d "@$(($(now) - 3700))" +%Y-%m-%dT%H:%M:%SZ)" '.last_sync = $last | .problem = {code: "sign_in_required", message: "sign in"}')"
+open_card
+reads 5 'iCloud | SIGNED IN | Notes | (yellow) | waiting for sign-in | last synced 1 hour ago'
 answers icloud-notes ''
 open_card
 reads 5 'iCloud | SIGNED IN | Notes | (red) | a problem'

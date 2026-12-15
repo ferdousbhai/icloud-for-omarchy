@@ -83,13 +83,26 @@ pub fn clone(ui: &Rc<Ui>) {
 }
 
 /// "Sync status": what the next push would do, note by note, and Sync now.
+/// When a sync is already running, shows its status immediately instead of
+/// disabling the button or running a second check against iCloud.
 pub fn sync_status(ui: &Rc<Ui>) {
+    if ui.backend.borrow().sync_running() {
+        show_running_status(ui);
+        return;
+    }
+    if ui.status_loading.replace(true) {
+        return;
+    }
     if !ui.flush_edits() {
+        ui.status_loading.set(false);
         return;
     }
     let running = match ui.backend.borrow_mut().start_read(&["--quiet", "status"]) {
         Ok(running) => running,
-        Err(why) => return ui.set_notice(as_is(why)),
+        Err(why) => {
+            ui.status_loading.set(false);
+            return ui.set_notice(as_is(why));
+        }
     };
     ui.set_busy_status(|| tr("Push preview…"));
     let weak = Rc::downgrade(ui);
@@ -97,6 +110,7 @@ pub fn sync_status(ui: &Rc<Ui>) {
         move || running.wait(),
         move |finished| {
             let Some(ui) = weak.upgrade() else { return };
+            ui.status_loading.set(false);
             let finished = finished.unwrap_or_default();
             let parsed = syncmodel::parse_status_json(&finished.stdout);
             let error = match parsed.get("error") {
@@ -110,13 +124,91 @@ pub fn sync_status(ui: &Rc<Ui>) {
             ui.backend.borrow_mut().log(&format!("(exit {})", finished.exit_code));
             if !error.is_empty() {
                 ui.set_status(|| tr("Push preview failed. See log."));
-                ui.set_notice(as_is(error));
+                show_status_error(&ui, &error);
                 return;
             }
             ui.set_status(|| tr("Push preview done."));
             show_status(&ui, &parsed);
         },
     );
+}
+
+fn append_sync_health(ui: &Ui, column: &gtk::Box, skip_error: Option<&str>) {
+    if let Some(message) = ui.sync_error_message()
+        && !message.is_empty()
+        && skip_error != Some(message.as_str())
+    {
+        column.append(&omui::label(&tr!("Last sync failed: {}", message), "error"));
+    }
+    let last_ok = ui.backend.borrow_mut().last_sync().and_then(|s| s.last_ok_ms());
+    if let Some(ms) = last_ok {
+        let when = crate::window::long_date(ms);
+        if !when.is_empty() {
+            column.append(&omui::label(&tr!("Last synced {}.", when), "dim-label"));
+        }
+    }
+}
+
+fn present_status_dialog(ui: &Rc<Ui>, dialog: &omui::Dialog, can_sync: bool) {
+    dialog.add_response("close", "");
+    dialog.set_response_translated("close", "_Close");
+    dialog.add_response("log", "");
+    dialog.set_response_translated("log", "Sync log");
+    dialog.add_response("sync", "");
+    dialog.set_response_translated("sync", "Sync now");
+    dialog.set_response_appearance("sync", omui::Appearance::Suggested);
+    dialog.set_response_enabled("sync", can_sync && !ui.backend.borrow().sync_running());
+    dialog.set_close_response("close");
+    let weak = Rc::downgrade(ui);
+    dialog.connect_response(move |_, id| {
+        let Some(ui) = weak.upgrade() else { return };
+        match id {
+            "sync" => ui.sync_now(false),
+            "log" => sync_log(&ui),
+            _ => {}
+        }
+    });
+    dialog.present(&ui.window);
+}
+
+fn show_running_status(ui: &Rc<Ui>) {
+    let waiting = ui.waiting_run.get().is_some();
+    let holder = ui.backend.borrow().lock_holder();
+    let body = move || {
+        if waiting {
+            tr!("Waiting for {} to finish…", holder)
+        } else {
+            tr("Syncing with iCloud…")
+        }
+    };
+    let dialog = omui::Dialog::new(Some(""), Some(""));
+    dialog.set_heading_translated("Sync status");
+    dialog.bind(move |dialog| dialog.set_body(&body()));
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .build();
+    append_sync_health(ui, &column, None);
+    if column.first_child().is_some() {
+        dialog.set_extra_child(Some(column.upcast_ref()));
+    }
+    dialog.set_content_size(480, -1);
+    present_status_dialog(ui, &dialog, false);
+}
+
+fn show_status_error(ui: &Rc<Ui>, error: &str) {
+    let dialog = omui::Dialog::new(Some(""), Some(error));
+    dialog.set_heading_translated("Sync status");
+    let column = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(8)
+        .build();
+    append_sync_health(ui, &column, Some(error));
+    if column.first_child().is_some() {
+        dialog.set_extra_child(Some(column.upcast_ref()));
+    }
+    dialog.set_content_size(480, -1);
+    present_status_dialog(ui, &dialog, true);
 }
 
 fn show_status(ui: &Rc<Ui>, parsed: &Map<String, Value>) {
@@ -155,6 +247,7 @@ fn show_status(ui: &Rc<Ui>, parsed: &Map<String, Value>) {
         .orientation(gtk::Orientation::Vertical)
         .spacing(8)
         .build();
+    append_sync_health(ui, &column, None);
     let notices: Vec<&str> = parsed
         .get("notices")
         .and_then(Value::as_array)
@@ -207,20 +300,7 @@ fn show_status(ui: &Rc<Ui>, parsed: &Map<String, Value>) {
     }
     dialog.set_extra_child(Some(column.upcast_ref()));
     dialog.set_content_size(560, -1);
-    dialog.add_response("close", "");
-    dialog.set_response_translated("close", "_Close");
-    dialog.add_response("sync", "");
-    dialog.set_response_translated("sync", "Sync now");
-    dialog.set_response_appearance("sync", omui::Appearance::Suggested);
-    dialog.set_response_enabled("sync", !ui.backend.borrow().sync_running());
-    dialog.set_close_response("close");
-    let weak = Rc::downgrade(ui);
-    dialog.connect_response(move |_, id| {
-        if let (Some(ui), "sync") = (weak.upgrade(), id) {
-            ui.sync_now(false);
-        }
-    });
-    dialog.present(&ui.window);
+    present_status_dialog(ui, &dialog, true);
 }
 
 /// The one place a sync is told to delete most of the vault (`sync --yes`).

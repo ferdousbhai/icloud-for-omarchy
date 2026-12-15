@@ -289,6 +289,12 @@ impl Vault {
         file_stamp(&self.state_file())
     }
 
+    /// What tells a changed background sync record (`background.json`) from the
+    /// one last read.
+    pub fn background_stamp(&self) -> String {
+        file_stamp(&self.state_dir().join("background.json"))
+    }
+
     /// Where a note is copied before unreadable conflict markers are taken
     /// out of it: the engine's own state directory, which neither it nor
     /// this app reads as notes (the engine takes conflict-backups/ along
