@@ -4343,17 +4343,56 @@ fn skill_prints_the_markdown_and_install_remove_report_paths() {
     assert_eq!(envelope_data(&out.stdout)["dry_run"], true);
     assert!(!home.path().join(".agents").exists());
 
-    // A copy the old `icloud-session` installed is this command's: install refreshes it.
+    // A pre-0.21.2 copy (either `.managed-by-icloud` or `.managed-by-icloud-session`)
+    // without `.opted-in-by-icloud` is never silently adopted or refreshed on startup or dry-run.
     let old = home.path().join(".agents/skills/icloud");
     fs::create_dir_all(&old).unwrap();
     fs::write(old.join("SKILL.md"), "old").unwrap();
     fs::write(old.join(".managed-by-icloud-session"), "old marker").unwrap();
+    fs::write(old.join(".installed-version"), "0.21.1").unwrap();
 
+    let out = run(&["skill", "show"]);
+    assert!(out.status.success());
+    assert_eq!(fs::read_to_string(old.join("SKILL.md")).unwrap(), "old");
+    assert!(old.join(".managed-by-icloud-session").is_file());
+    assert!(!old.join(".managed-by-icloud").exists());
+    let out = run(&["skill", "install", "--dry-run"]);
+    assert!(out.status.success());
+    assert_eq!(fs::read_to_string(old.join("SKILL.md")).unwrap(), "old");
+    assert!(old.join(".managed-by-icloud-session").is_file());
+    assert!(!old.join(".managed-by-icloud").exists());
+
+    // Same for `.managed-by-icloud` without `.opted-in-by-icloud`.
+    let legacy_home = tempfile::tempdir().unwrap();
+    let legacy_dir = legacy_home.path().join(".agents/skills/icloud");
+    fs::create_dir_all(&legacy_dir).unwrap();
+    fs::write(legacy_dir.join("SKILL.md"), "legacy pre-0.21.2").unwrap();
+    fs::write(legacy_dir.join(".managed-by-icloud"), "managed").unwrap();
+    fs::write(legacy_dir.join(".installed-version"), "0.21.1").unwrap();
+    let out = Command::new(cli_bin())
+        .args(["skill", "show"])
+        .env_clear()
+        .env("HOME", legacy_home.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        fs::read_to_string(legacy_dir.join("SKILL.md")).unwrap(),
+        "legacy pre-0.21.2"
+    );
+    assert_eq!(
+        fs::read_to_string(legacy_dir.join(".installed-version")).unwrap(),
+        "0.21.1"
+    );
+
+    // Explicit `icloud skill install` adopts the old marker, records opt-in, and writes the skill.
     let out = run(&["skill", "install"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let data = envelope_data(&out.stdout);
     let skill_md = home.path().join(".agents/skills/icloud/SKILL.md");
     assert_eq!(fs::read_to_string(&skill_md).unwrap(), body);
+    assert!(old.join(".opted-in-by-icloud").is_file());
+    assert!(!old.join(".managed-by-icloud-session").exists());
     let skill_path = skill_md.to_str().unwrap();
     assert!(
         data["paths"].as_array().unwrap().iter().any(|p| p == skill_path),
@@ -4361,11 +4400,23 @@ fn skill_prints_the_markdown_and_install_remove_report_paths() {
     );
     assert!(data["notices"].is_array(), "{data}");
 
+    // Opted-in copies DO refresh automatically when a newer CLI version runs.
+    fs::write(&skill_md, "stale opted-in").unwrap();
+    fs::write(old.join(".installed-version"), "0.0.1").unwrap();
+    let out = run(&["skill", "show"]);
+    assert!(out.status.success());
+    assert_eq!(fs::read_to_string(&skill_md).unwrap(), body);
+    assert_eq!(
+        fs::read_to_string(old.join(".installed-version")).unwrap(),
+        env!("CARGO_PKG_VERSION")
+    );
+
     let out = run(&["skill", "remove", "--ids-only"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let ids = String::from_utf8(out.stdout).unwrap();
     assert!(!ids.trim().is_empty() && !ids.contains('{'), "{ids}");
     assert!(!skill_md.exists());
+    assert!(!old.exists());
     let out = run(&["skill", "remove", "--styled"]);
     assert!(out.status.success());
     assert!(

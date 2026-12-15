@@ -112,7 +112,7 @@ pub enum SkillCommand {
     Show,
     /// Copy the skill to ~/.agents/skills/icloud/ and link it into ~/.claude/skills/ when Claude Code is here
     ///
-    /// Only a copy `icloud` wrote (marked .managed-by-icloud) is ever changed; a new release refreshes it.
+    /// Only a copy `icloud` wrote (marked .managed-by-icloud) is ever changed; explicit installs refresh on upgrade.
     /// Prints {paths, notices}.
     Install {
         /// Say where it would go, and write nothing
@@ -156,23 +156,79 @@ pub const SKILL_BODY: &str = SKILL.body;
 /// What the releases before `icloud` marked their copy of the skill with: a copy so marked is this command's.
 const OLD_MARKER: &str = ".managed-by-icloud-session";
 
+/// Distinct from `agent_skill`'s `.managed-by-icloud` marker, which pre-0.21.2
+/// releases installed automatically in `install.sh`. Automatic upgrade refreshes
+/// require this explicit opt-in marker so copies whose original consent cannot be
+/// established are never silently rewritten.
+const SKILL_OPT_IN_MARKER: &str = ".opted-in-by-icloud";
+
 type Outcome = Result<Response, CliError>;
 
-/// Refreshes an installed copy of the skill to this release's, as every run of `icloud` does.
+fn skill_dir(home: &std::path::Path) -> std::path::PathBuf {
+    home.join(".agents/skills").join(SKILL.name)
+}
+
+fn skill_opted_in(home: &std::path::Path) -> bool {
+    let dir = skill_dir(home);
+    std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+        && std::fs::symlink_metadata(dir.join(SKILL_OPT_IN_MARKER)).is_ok_and(|m| m.is_file())
+}
+
+fn record_skill_opt_in(home: &std::path::Path) -> std::io::Result<()> {
+    let marker = skill_dir(home).join(SKILL_OPT_IN_MARKER);
+    if let Ok(m) = std::fs::symlink_metadata(&marker)
+        && !m.is_file()
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("{} exists and is not a regular file", marker.display()),
+        ));
+    }
+    std::fs::write(
+        &marker,
+        "Explicit opt-in recorded by `icloud skill install`. Upgrades may refresh SKILL.md.\n",
+    )
+}
+
+fn clear_skill_opt_in(home: &std::path::Path) -> std::io::Result<()> {
+    let dir = skill_dir(home);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir())
+        || !std::fs::symlink_metadata(dir.join(format!(".managed-by-{}", SKILL.cli))).is_ok_and(|m| m.is_file())
+    {
+        return Ok(());
+    }
+    let marker = dir.join(SKILL_OPT_IN_MARKER);
+    if std::fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file()) {
+        std::fs::remove_file(&marker)?;
+    }
+    Ok(())
+}
+
+/// Refreshes an opted-in installed copy of the skill to this release's.
 pub fn refresh_skill() {
-    if let Some(home) = crate::agent_skill::home() {
-        adopt_old_copy(&home);
+    if let Some(home) = crate::agent_skill::home()
+        && skill_opted_in(&home)
+    {
         crate::agent_skill::refresh(&home, &SKILL);
     }
 }
 
 /// A copy the old `icloud-session` installed carries its marker: it becomes `icloud`'s.
 fn adopt_old_copy(home: &std::path::Path) {
-    let dir = home.join(".agents/skills").join(SKILL.name);
+    let dir = skill_dir(home);
     let old = dir.join(OLD_MARKER);
+    let new = dir.join(format!(".managed-by-{}", SKILL.cli));
     let real_dir = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
     if real_dir && std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_file()) {
-        let _ = std::fs::rename(&old, dir.join(format!(".managed-by-{}", SKILL.cli)));
+        match std::fs::symlink_metadata(&new) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let _ = std::fs::rename(&old, &new);
+            }
+            Ok(m) if m.is_file() => {
+                let _ = std::fs::remove_file(&old);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -275,12 +331,11 @@ fn dry_run(summary: String, status: serde_json::Value) -> Response {
 pub fn skill(command: SkillCommand) -> Outcome {
     let home = crate::agent_skill::home()
         .ok_or_else(|| CliError::new("error", EXIT_ERROR, "no home directory to install the skill into"))?;
-    adopt_old_copy(&home);
     let (result, done) = match command {
         SkillCommand::Show => unreachable!("icloud prints the skill itself"),
         SkillCommand::Install { dry_run: true } | SkillCommand::Remove { dry_run: true } => {
             let install = matches!(command, SkillCommand::Install { .. });
-            let dir = home.join(".agents/skills").join(SKILL.name);
+            let dir = skill_dir(&home);
             let mut paths = vec![dir.join("SKILL.md")];
             if std::fs::symlink_metadata(home.join(".claude")).is_ok_and(|m| m.is_dir()) {
                 paths.push(home.join(".claude/skills").join(SKILL.name));
@@ -296,8 +351,19 @@ pub fn skill(command: SkillCommand) -> Outcome {
             )
             .ids(ids));
         }
-        SkillCommand::Install { .. } => (crate::agent_skill::install(&home, &SKILL), "Installed"),
-        SkillCommand::Remove { .. } => (crate::agent_skill::remove(&home, &SKILL), "Removed"),
+        SkillCommand::Install { .. } => {
+            adopt_old_copy(&home);
+            let res = crate::agent_skill::install(&home, &SKILL).and_then(|out| {
+                record_skill_opt_in(&home)?;
+                Ok(out)
+            });
+            (res, "Installed")
+        }
+        SkillCommand::Remove { .. } => {
+            adopt_old_copy(&home);
+            let res = clear_skill_opt_in(&home).and_then(|()| crate::agent_skill::remove(&home, &SKILL));
+            (res, "Removed")
+        }
     };
     let out = result.map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => CliError::new("skill_unmanaged", EXIT_ERROR, e.to_string())
