@@ -28,8 +28,8 @@ use serde_json::{Value, json};
 
 const PRIVATE: &str = "/database/1/com.apple.notes/production/private";
 const SHARED: &str = "/database/1/com.apple.notes/production/shared";
-const NOTE: &str = "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1";
-const NOTE_FILE: &str = "Test Note.md";
+pub(crate) const NOTE: &str = "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1";
+pub(crate) const NOTE_FILE: &str = "Test Note.md";
 const O: char = '\u{fffc}';
 
 fn cassette(name: &str) -> Cassette {
@@ -45,8 +45,8 @@ fn cassette(name: &str) -> Cassette {
 /// upload URLs, stores uploads and applies `records/modify` as iCloud does:
 /// all of an atomic request, or none of it.
 #[derive(Default)]
-struct Server {
-    records: Mutex<Vec<Value>>,
+pub(crate) struct Server {
+    pub(crate) records: Mutex<Vec<Value>>,
     /// Every POST to the database as (operation, body).
     posts: Mutex<Vec<(String, Value)>>,
     /// Every upload as (URL, bytes).
@@ -54,17 +54,17 @@ struct Server {
     /// Uploads fail with this HTTP status.
     fail_upload: Option<u16>,
     /// `records/modify` refuses the record of this type with this code.
-    reject: Option<(&'static str, &'static str)>,
+    pub(crate) reject: Option<(&'static str, &'static str)>,
     /// `records/modify` fails with this HTTP status.
     fail_modify: Option<u16>,
     /// The run is taken down right after the next `records/modify` was
     /// applied (a panic stands in for the kill).
-    die_after_modify: Mutex<bool>,
+    pub(crate) die_after_modify: Mutex<bool>,
     changes: Mutex<u32>,
 }
 
 impl Server {
-    fn with_note() -> Server {
+    pub(crate) fn with_note() -> Server {
         let lookup = cassette("tiny-lookup.json");
         let note = lookup.interactions[0].response.body.as_ref().unwrap()["records"][0].clone();
         assert_eq!(note["recordName"], NOTE);
@@ -74,7 +74,7 @@ impl Server {
         }
     }
 
-    fn posts_to(&self, operation: &str) -> Vec<Value> {
+    pub(crate) fn posts_to(&self, operation: &str) -> Vec<Value> {
         self.posts
             .lock()
             .unwrap()
@@ -84,7 +84,7 @@ impl Server {
             .collect()
     }
 
-    fn record(&self, name: &str) -> Option<Value> {
+    pub(crate) fn record(&self, name: &str) -> Option<Value> {
         self.records
             .lock()
             .unwrap()
@@ -93,7 +93,7 @@ impl Server {
             .cloned()
     }
 
-    fn note_text(&self, name: &str) -> (String, Vec<EmbedSlot>) {
+    pub(crate) fn note_text(&self, name: &str) -> (String, Vec<EmbedSlot>) {
         let record = self.record(name).unwrap();
         let bytes = base64_decode(record["fields"]["TextDataEncrypted"]["value"].as_str().unwrap());
         (
@@ -298,7 +298,7 @@ impl Transport for Shared {
     }
 }
 
-fn serve(server: &Arc<Server>) -> impl Connector + use<> {
+pub(crate) fn serve(server: &Arc<Server>) -> impl Connector + use<> {
     let server = server.clone();
     FnConnector(move || -> Result<Remote, Error> {
         Ok(Remote {
@@ -312,7 +312,7 @@ fn serve(server: &Arc<Server>) -> impl Connector + use<> {
 }
 
 /// The `tiny-clone` vault: one plain note, "Test Note.md".
-fn cloned_vault(dir: &Path) -> PathBuf {
+pub(crate) fn cloned_vault(dir: &Path) -> PathBuf {
     let vault = dir.join("vault");
     let clone = cassette("tiny-clone.json");
     let log = dir.join("clone.json");
@@ -331,11 +331,11 @@ fn cloned_vault(dir: &Path) -> PathBuf {
     vault
 }
 
-fn push(server: &Arc<Server>, vault: &Path) -> PushResult {
+pub(crate) fn push(server: &Arc<Server>, vault: &Path) -> PushResult {
     run_push_with(&serve(server), vault, &mut |_| {}, &PushOptions::default()).unwrap()
 }
 
-fn preview(server: &Arc<Server>, vault: &Path) -> PushResult {
+pub(crate) fn preview(server: &Arc<Server>, vault: &Path) -> PushResult {
     run_push_with(
         &serve(server),
         vault,
@@ -348,24 +348,24 @@ fn preview(server: &Arc<Server>, vault: &Path) -> PushResult {
     .unwrap()
 }
 
-fn state(vault: &Path) -> CloneState {
+pub(crate) fn state(vault: &Path) -> CloneState {
     read_clone_state(vault).unwrap().unwrap()
 }
 
-fn append(vault: &Path, file: &str, text: &str) {
+pub(crate) fn append(vault: &Path, file: &str, text: &str) {
     let path = vault.join(file);
     let mut current = std::fs::read_to_string(&path).unwrap();
     current.push_str(text);
     std::fs::write(path, current).unwrap();
 }
 
-fn attach(vault: &Path, name: &str, bytes: &[u8]) {
+pub(crate) fn attach(vault: &Path, name: &str, bytes: &[u8]) {
     let dir = vault.join("attachments");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(name), bytes).unwrap();
 }
 
-fn png(width: u32, height: u32) -> Vec<u8> {
+pub(crate) fn png(width: u32, height: u32) -> Vec<u8> {
     let mut bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR".to_vec();
     bytes.extend(width.to_be_bytes());
     bytes.extend(height.to_be_bytes());
@@ -373,7 +373,7 @@ fn png(width: u32, height: u32) -> Vec<u8> {
     bytes
 }
 
-fn is_uppercase_uuid(name: &str) -> bool {
+pub(crate) fn is_uppercase_uuid(name: &str) -> bool {
     name.len() == 36
         && name.chars().enumerate().all(|(i, c)| match i {
             8 | 13 | 18 | 23 => c == '-',
@@ -388,12 +388,12 @@ fn slot(id: &str, uti: &str) -> EmbedSlot {
     })
 }
 
-fn reference(name: &str) -> Value {
+pub(crate) fn reference(name: &str) -> Value {
     json!({ "recordName": name, "action": "VALIDATE", "zoneID": { "zoneName": "Notes" } })
 }
 
 /// The one refusal of a plan that has nothing else in it.
-fn refusal(result: &PushResult) -> &str {
+pub(crate) fn refusal(result: &PushResult) -> &str {
     assert_eq!(result.entries.len(), 1, "{result:?}");
     let entry = &result.entries[0].entry;
     assert_eq!(entry.resolution, PlanResolution::Refused, "{entry:?}");

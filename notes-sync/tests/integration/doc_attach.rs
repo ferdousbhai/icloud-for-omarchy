@@ -14,8 +14,7 @@ use icloud_notes_sync::doc::document::{
 };
 use icloud_notes_sync::doc::embeds::{
     AttachmentReference, EmbedSlot, attachment_link_spellings, decode_note_embed_slots, find_attachment_links,
-    format_attachment_markdown, has_attachment_reference, is_image_uti, plan_embed_representations,
-    plan_new_attachment_links,
+    format_attachment_markdown, has_attachment_reference, is_image_uti, plan_new_embeds,
 };
 use icloud_notes_sync::doc::encode::{NewAttachmentFields, build_attachment_create_fields, build_media_create_fields};
 use icloud_notes_sync::doc::format::decode_note_format;
@@ -292,7 +291,7 @@ fn attachment_links_are_found_where_they_are() {
     let links = find_attachment_links("\\![p.png](attachments/p.png)");
     assert_eq!((links[0].start, links[0].bracket), (2, 2));
     assert_eq!(links[0].text, "[p.png](attachments/p.png)");
-    let plan = plan_new_attachment_links("Title\n\\![p.png](attachments/p.png)\n").unwrap();
+    let plan = plan_new_embeds("Title\n\\![p.png](attachments/p.png)\n").unwrap();
     assert_eq!(plan.reconstructed_body_text, "Title\n\\!\u{fffc}\n");
     // An escaped backslash before the `!` escapes nothing after it.
     let links = find_attachment_links("\\\\![p.png](attachments/p.png)");
@@ -319,11 +318,7 @@ fn attachment_links_are_found_where_they_are() {
     ] {
         assert!(find_attachment_links(text).is_empty(), "{text}");
         assert!(has_attachment_reference(text), "{text}");
-        assert!(
-            plan_new_attachment_links(text)
-                .unwrap_err()
-                .contains("isn't written the way")
-        );
+        assert!(plan_new_embeds(text).unwrap_err().contains("isn't written the way"));
     }
 }
 
@@ -334,7 +329,7 @@ fn a_link_to_no_embed_of_the_note_is_a_file_to_add() {
 
     // After the note's own attachment.
     let text = "Title\n![old.png](attachments/old.png)\n[new.pdf](attachments/new.pdf)";
-    let plan = plan_embed_representations(text, std::slice::from_ref(&existing), &tracked).unwrap();
+    let plan = common::plan_embeds(text, std::slice::from_ref(&existing), &tracked).unwrap();
     assert_eq!(plan.reconstructed_body_text, format!("Title\n{O}\n{O}"));
     assert_eq!(plan.new_links.len(), 1);
     assert_eq!(plan.new_links[0].slot_index, 1);
@@ -343,12 +338,12 @@ fn a_link_to_no_embed_of_the_note_is_a_file_to_add() {
 
     // Before it, and two at once.
     let text = "[a.txt](attachments/a.txt)\n![old.png](attachments/old.png) x ![b.png](attachments/b.png)";
-    let plan = plan_embed_representations(text, std::slice::from_ref(&existing), &tracked).unwrap();
+    let plan = common::plan_embeds(text, std::slice::from_ref(&existing), &tracked).unwrap();
     assert_eq!(plan.reconstructed_body_text, format!("{O}\n{O} x {O}"));
     assert_eq!(plan.new_links.iter().map(|l| l.slot_index).collect::<Vec<_>>(), [0, 2]);
 
     // The note's own link alone is no new one.
-    let plan = plan_embed_representations(
+    let plan = common::plan_embeds(
         "![old.png](attachments/old.png)",
         std::slice::from_ref(&existing),
         &tracked,
@@ -359,23 +354,23 @@ fn a_link_to_no_embed_of_the_note_is_a_file_to_add() {
     // A second link to the note's own attachment is one more link (which
     // push then refuses: the file is attached already).
     let text = "![old.png](attachments/old.png)\n![old.png](attachments/old.png)";
-    let plan = plan_embed_representations(text, std::slice::from_ref(&existing), &tracked).unwrap();
+    let plan = common::plan_embeds(text, std::slice::from_ref(&existing), &tracked).unwrap();
     assert_eq!(plan.new_links.len(), 1);
     assert_eq!(plan.new_links[0].slot_index, 1);
 
     // The note's own link gone, another file's in its place: one removed,
     // one added (docs/DESIGN.md, "Removing an attachment").
-    let plan = plan_embed_representations("[new.pdf](attachments/new.pdf)", &[existing], &tracked).unwrap();
+    let plan = common::plan_embeds("[new.pdf](attachments/new.pdf)", &[existing], &tracked).unwrap();
     assert_eq!(plan.removed_slots, [0]);
     assert_eq!(plan.new_links.len(), 1);
     assert_eq!(plan.new_links[0].slot_index, 0);
     assert_eq!(plan.reconstructed_body_text, O);
 
     // A new note: every link is a file to add.
-    let plan = plan_new_attachment_links("Hi\n\n[a.txt](attachments/a.txt)\n").unwrap();
+    let plan = plan_new_embeds("Hi\n\n[a.txt](attachments/a.txt)\n").unwrap();
     assert_eq!(plan.reconstructed_body_text, format!("Hi\n\n{O}\n"));
     assert_eq!(plan.new_links[0].slot_index, 0);
-    assert!(plan_new_attachment_links("Hi").unwrap().new_links.is_empty());
+    assert!(plan_new_embeds("Hi").unwrap().new_links.is_empty());
 }
 
 #[test]

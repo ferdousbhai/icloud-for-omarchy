@@ -652,8 +652,8 @@ impl Parser<'_> {
             ),
             N::Table(_) => self.cannot(
                 node,
-                "a markdown table doesn't correspond to any table in this note",
-                "write its rows as a list",
+                "a table needs a | at both ends of every line",
+                "write its lines that way",
             ),
             other => {
                 let (what, instead) = no_equivalent(other);

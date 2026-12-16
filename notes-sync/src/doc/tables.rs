@@ -74,7 +74,7 @@ pub struct ParsedOrderedSet {
     pub contents: Vec<(u32, u32)>,
 }
 
-const LEFT_TO_RIGHT_DIRECTION: &str = "CRTableColumnDirectionLeftToRight";
+pub(super) const LEFT_TO_RIGHT_DIRECTION: &str = "CRTableColumnDirectionLeftToRight";
 
 pub(crate) fn fail<T>(message: impl Into<String>) -> Result<T> {
     Err(DocError::Invalid(message.into()))

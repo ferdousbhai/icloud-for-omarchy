@@ -32,11 +32,11 @@ use crate::md::table::{parse_markdown_table, render_markdown_table};
 const IDENTITY_TYPE_NAME: &str = "com.apple.CRDT.NSUUID";
 
 /// A 16-byte random source (`randomBytes(16)`), injectable for tests.
-type RandomSource<'a> = &'a mut dyn FnMut() -> [u8; 16];
+pub type RandomSource<'a> = &'a mut dyn FnMut() -> [u8; 16];
 
 /// `randomBytes(16)`, through `vault::rt` (the differential harness's
 /// deterministic sequence).
-fn random_uuid_bytes() -> [u8; 16] {
+pub(super) fn random_uuid_bytes() -> [u8; 16] {
     crate::vault::rt::random_16()
 }
 
@@ -784,14 +784,14 @@ struct IdentityPair {
     ordering_uuid: Vec<u8>,
 }
 
-fn ref_to(index: u32) -> ObjectID {
+pub(super) fn ref_to(index: u32) -> ObjectID {
     ObjectID {
         object_index: Some(index),
         ..Default::default()
     }
 }
 
-fn stamped_element(key_ref: u32, value_ref: u32, stamp: (u64, u64)) -> crdt::dictionary::Element {
+pub(super) fn stamped_element(key_ref: u32, value_ref: u32, stamp: (u64, u64)) -> crdt::dictionary::Element {
     crdt::dictionary::Element {
         key: Some(ref_to(key_ref)),
         value: Some(ref_to(value_ref)),

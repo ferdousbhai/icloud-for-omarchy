@@ -14,8 +14,6 @@ use super::{Error, SyncNotice};
 use crate::md::check::{self, Problem};
 use crate::vault::base::read_base_copy;
 use crate::vault::local::vault_path;
-use crate::vault::migrate::read_vault;
-use crate::vault::state::CloneState;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckResult {
@@ -34,7 +32,6 @@ pub struct NoteProblem {
 
 /// `check`, of the changes to `files` (as `commit` takes them).
 pub fn run_check(target_dir: &Path, files: &[String]) -> Result<CheckResult, Error> {
-    let state = read_vault(target_dir)?;
     let paths: Vec<String> = files.iter().map(|f| vault_path(target_dir, f)).collect();
     let LocalChanges {
         changes,
@@ -58,7 +55,7 @@ pub fn run_check(target_dir: &Path, files: &[String]) -> Result<CheckResult, Err
         .collect();
     for change in changes {
         problems.extend(
-            problems_of(target_dir, &state, &change)?
+            problems_of(target_dir, &change)?
                 .into_iter()
                 .map(|problem| NoteProblem {
                     file: change.file.clone(),
@@ -76,28 +73,26 @@ pub fn run_check(target_dir: &Path, files: &[String]) -> Result<CheckResult, Err
 
 /// What Apple Notes can't hold of the note `change` leaves: nothing when only
 /// its name or place changed.
-fn problems_of(target_dir: &Path, state: &CloneState, change: &LocalChange) -> Result<Vec<Problem>, Error> {
+fn problems_of(target_dir: &Path, change: &LocalChange) -> Result<Vec<Problem>, Error> {
     let Some(text) = &change.version.text else {
         return Ok(Vec::new());
     };
-    if change.kind != PlanEntryKind::Create && read_base_copy(target_dir, &change.key)?.as_ref() == Some(text) {
+    let known = match change.kind {
+        PlanEntryKind::Create => None,
+        _ => read_base_copy(target_dir, &change.key)?,
+    };
+    if known.as_ref() == Some(text) {
         return Ok(Vec::new());
     }
-    let own = |table: &crate::vault::state::TableAttachmentEntry| table.note_record_name == change.key;
-    let tables = state.table_attachments.iter().flatten().filter(|(_, t)| own(t)).count();
-    Ok(check::check(text, tables))
+    Ok(check::check(text, known.as_deref().unwrap_or_default()))
 }
 
 /// The changes of `changes` a push will refuse for their Markdown, in its
 /// words.
-pub(super) fn refusals(
-    target_dir: &Path,
-    state: &CloneState,
-    changes: &[LocalChange],
-) -> Result<Vec<PlanEntry>, Error> {
+pub(super) fn refusals(target_dir: &Path, changes: &[LocalChange]) -> Result<Vec<PlanEntry>, Error> {
     let mut refused = Vec::new();
     for change in changes {
-        let problems = problems_of(target_dir, state, change)?;
+        let problems = problems_of(target_dir, change)?;
         if !problems.is_empty() {
             let reason = check::summary(&problems);
             let mut entry = PlanEntry::refused(change.kind, &change.file, Refusal::CreateMarkdown { reason });

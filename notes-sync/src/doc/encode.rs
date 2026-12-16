@@ -7,6 +7,7 @@
 
 use serde_json::{Value, json};
 
+use super::embeds::TABLE_UTI;
 use crate::js::{base64_encode, from_utf16, is_whitespace16, utf16};
 
 pub use crate::cloudkit::UpdateFieldValue;
@@ -295,6 +296,25 @@ pub fn build_attachment_create_fields(attachment: &NewAttachmentFields) -> Updat
         set("Height", json!(f64::from(height)));
     }
     fields
+}
+
+/// The fields of a new table's `Attachment` record: `document` is the
+/// table's, compressed.
+pub fn build_table_create_fields(document: &[u8], note_record_name: &str, now_ms: i64) -> UpdateFields {
+    let fields = [
+        ("UTI", json!(TABLE_UTI)),
+        ("UTIEncrypted", json!(base64_encode(TABLE_UTI.as_bytes()))),
+        ("MergeableDataEncrypted", json!(base64_encode(document))),
+        ("Note", own_zone_reference(note_record_name)),
+        ("CreationDate", json!(now_ms)),
+        ("LastModificationDate", json!(now_ms)),
+        ("MinimumSupportedNotesVersion", json!(0)),
+        ("Deleted", json!(0)),
+    ];
+    fields
+        .into_iter()
+        .map(|(name, value)| (name.into(), UpdateFieldValue::new(value)))
+        .collect()
 }
 
 /// `FolderCreateFields`.

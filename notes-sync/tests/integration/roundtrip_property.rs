@@ -52,7 +52,9 @@ use icloud_notes_sync::doc::document::{
     ApplyTextEditOptions, NoteDocument, Splice, apply_text_edit, build_initial_note_document, compute_splice,
     compute_splices, encode_note_document, parse_note_document,
 };
-use icloud_notes_sync::doc::embeds::{EmbedSlot, OBJECT_REPLACEMENT_CHARACTER, plan_embed_representations};
+use icloud_notes_sync::doc::embeds::{
+    EmbedSlot, OBJECT_REPLACEMENT_CHARACTER, plan_embed_representations, plan_new_embeds,
+};
 use icloud_notes_sync::doc::encode::derive_note_title;
 use icloud_notes_sync::doc::format::{
     FormatParagraph, InlineStyle, ParagraphKind, decode_note_format, formats_round_trip_equal, note_holds_format,
@@ -66,6 +68,7 @@ use icloud_notes_sync::doc::text::{compress_note_document, decode_note_string, d
 use icloud_notes_sync::js::{base64_decode, base64_encode, len16, posix, utf16};
 use icloud_notes_sync::md::frontmatter::{SplitOptions, split_frontmatter};
 use icloud_notes_sync::md::parse::{ParsedNoteMarkdown, parse_note_markdown};
+use icloud_notes_sync::md::table::find_markdown_table_blocks;
 use icloud_notes_sync::vault::state::{Account, CloneState, TitleMode, read_clone_state};
 use serde_json::{Value, json};
 
@@ -1084,13 +1087,26 @@ fn char_boundary(text: &str, rng: &mut Rng) -> usize {
     *rng.pick(&boundaries)
 }
 
+/// A table as someone might write it, on lines of its own, with a blank line
+/// above and below it or not.
+fn markdown_table(rng: &mut Rng) -> String {
+    let columns = rng.range(1, 3);
+    let grid: Vec<Vec<String>> = (0..rng.range(1, 3))
+        .map(|_| (0..columns).map(|_| rng.pick(CELLS).to_string()).collect())
+        .collect();
+    let around = if rng.chance(70) { "\n" } else { "" };
+    let table = icloud_notes_sync::md::table::render_markdown_table(&grid).unwrap();
+    format!("{around}{table}{around}")
+}
+
 /// One edit, as someone might make it in an editor: text typed or deleted
 /// somewhere in a line, a line added, removed, duplicated or moved, a box
-/// ticked, a word styled, a table cell changed. What it did, for the report.
+/// ticked, a word styled, a table cell changed, a table added. What it did,
+/// for the report.
 fn edit_markdown(body: &str, rng: &mut Rng) -> (String, String) {
     let mut lines: Vec<String> = body.split('\n').map(str::to_string).collect();
     let at = rng.below(lines.len());
-    let what = match rng.below(13) {
+    let what = match rng.below(15) {
         0 | 1 => {
             let insert = words(rng, 1, 2);
             let cut = char_boundary(&lines[at], rng);
@@ -1162,6 +1178,12 @@ fn edit_markdown(body: &str, rng: &mut Rng) -> (String, String) {
             let next = lines.remove(at + 1);
             lines[at].push_str(&next);
             format!("joined lines {at} and {}", at + 1)
+        }
+        12 | 13 => {
+            let table = markdown_table(rng);
+            let at = at + usize::from(rng.chance(50));
+            lines.insert(at, table.clone());
+            format!("added the table {table:?} at line {at}")
         }
         _ => {
             // A table cell, when there is a table: its text replaced.
@@ -2141,19 +2163,21 @@ fn classified_on_server(server: &Server, name: &str, filename_mode: bool) -> Box
 /// What a note's file says the note is: its embeds (links, tables) as
 /// U+FFFC, parsed, with its title put back (and, `merged`, the paragraphs
 /// it leaves as they were kept as the note has them, as push sends it); an
-/// attachment whose link is gone is gone. `None` when push can't read it.
+/// attachment whose link is gone is gone. `known` is the file before it was
+/// edited. `None` when push can't read it.
 fn file_says(
     classified: &DecodedNote,
     body: &str,
+    known: &str,
     links: &HashMap<String, String>,
     merged: bool,
 ) -> Option<(ParsedNoteMarkdown, Vec<Vec<Vec<String>>>)> {
-    let plan = plan_embed_representations(body, &classified.embed_slots, links).ok()?;
+    let plan = plan_embed_representations(body, &classified.embed_slots, links, known).ok()?;
     // A link to a file not attached yet needs the file: no edit here adds one.
     if !plan.new_links.is_empty() {
         return None;
     }
-    let tables = plan.tables.iter().map(|t| t.block.grid.clone()).collect();
+    let tables = find_markdown_table_blocks(body).into_iter().map(|t| t.grid).collect();
     let says = if merged {
         wanted(classified, &plan.reconstructed_body_text)?
     } else {
@@ -2236,7 +2260,7 @@ fn file_matches_server(
             classified.title_line
         )));
     }
-    let Some((says, tables)) = file_says(&classified, &local.body, &local.links, false) else {
+    let Some((says, tables)) = file_says(&classified, &local.body, &local.body, &local.links, false) else {
         return Err(format!(
             "{label}: the pulled file can't be read back as the note it is for:\n{:?}",
             local.text
@@ -2450,11 +2474,11 @@ fn check_vault(note: &GenNote, seed: u64) -> Checked {
     // What the file holds now, as push reads it (blank lines that open an
     // in-body vault's body belong to the frontmatter).
     let edited_body = vault_note(&vault, NOTE, fm).unwrap().body;
-    let says = file_says(&before, &edited_body, &pulled.links, true);
+    let says = file_says(&before, &edited_body, &pulled.body, &pulled.links, true);
     // What the file read as before the edit, and after it, as push reads a
     // file: what the edit asked for.
-    let base_raw = file_says(&before, &pulled.body, &pulled.links, false).map(|(p, _)| p.paragraphs);
-    let edited_raw = file_says(&before, &edited_body, &pulled.links, false).map(|(p, _)| p.paragraphs);
+    let base_raw = file_says(&before, &pulled.body, &pulled.body, &pulled.links, false).map(|(p, _)| p.paragraphs);
+    let edited_raw = file_says(&before, &edited_body, &pulled.body, &pulled.links, false).map(|(p, _)| p.paragraphs);
     let result = push(&server, &vault)?;
     let entry = result.entries.iter().find(|e| e.entry.file == pulled.file);
     let refused = entry.is_some_and(|e| e.entry.resolution == PlanResolution::Refused);
@@ -2499,13 +2523,18 @@ fn check_vault(note: &GenNote, seed: u64) -> Checked {
     }
     // The tables the edited file wrote as Markdown tables (which of them it
     // writes as their marker is the file's, before the edit).
-    let as_edited = if after.embed_slots == before.embed_slots {
-        DecodedNote {
-            table_markers: before.table_markers.clone(),
-            ..(*after).clone()
-        }
-    } else {
-        (*after).clone()
+    let markers: Vec<&EmbedSlot> = before
+        .table_markers
+        .iter()
+        .map(|&slot| &before.embed_slots[slot])
+        .collect();
+    let slots = after.embed_slots.iter().enumerate();
+    let as_edited = DecodedNote {
+        table_markers: slots
+            .filter(|(_, slot)| markers.contains(slot))
+            .map(|(i, _)| i)
+            .collect(),
+        ..(*after).clone()
     };
     let now_tables = server_tables(&server, &as_edited);
     if shown(&now_tables) != tables && now_tables != tables {
@@ -2528,7 +2557,10 @@ fn check_vault(note: &GenNote, seed: u64) -> Checked {
 /// it), and pulled into a fresh clone, its file reads back as the note (or
 /// the note is held back).
 fn check_new_note(server: &Arc<Server>, vault: &Path, dir: &Path, fm: bool, rng: &mut Rng) -> Result<(), String> {
-    let lines: Vec<String> = (0..rng.range(1, 6)).map(|_| markdown_line(rng)).collect();
+    let mut lines: Vec<String> = (0..rng.range(1, 6)).map(|_| markdown_line(rng)).collect();
+    if rng.chance(40) {
+        lines.insert(rng.below(lines.len() + 1), markdown_table(rng));
+    }
     let body = lines.join("\n");
     let frontmatter = if rng.chance(50) {
         format!("---\n{}\n---\n\n", rng.pick(FRONTMATTER))
@@ -2536,7 +2568,7 @@ fn check_new_note(server: &Arc<Server>, vault: &Path, dir: &Path, fm: bool, rng:
         String::new()
     };
     let file = format!("{frontmatter}{body}");
-    std::fs::write(vault.join("Notes/New note.md"), &file).unwrap();
+    std::fs::write(vault.join("New note.md"), &file).unwrap();
     let body = split_frontmatter(&file, SplitOptions { filename_as_title: fm }).body;
     let result = push(server, vault)?;
     let created: Vec<String> = server
@@ -2551,7 +2583,7 @@ fn check_new_note(server: &Arc<Server>, vault: &Path, dir: &Path, fm: bool, rng:
         let refused = result
             .entries
             .iter()
-            .any(|e| e.entry.file == "Notes/New note.md" && e.entry.resolution == PlanResolution::Refused);
+            .any(|e| e.entry.file == "New note.md" && e.entry.resolution == PlanResolution::Refused);
         return if refused || body.trim().is_empty() {
             Ok(())
         } else {
@@ -2561,7 +2593,9 @@ fn check_new_note(server: &Arc<Server>, vault: &Path, dir: &Path, fm: bool, rng:
             ))
         };
     };
-    let mut says = parse_note_markdown(&body).map_err(|e| format!("{file:?} was pushed, unreadable: {e}"))?;
+    let plan = plan_new_embeds(&body).map_err(|e| format!("{file:?} was pushed, unreadable: {e}"))?;
+    let mut says = parse_note_markdown(&plan.reconstructed_body_text)
+        .map_err(|e| format!("{file:?} was pushed, unreadable: {e}"))?;
     if fm {
         let title = icloud_notes_sync::md::title::title_paragraph_from_filename("New note");
         says = icloud_notes_sync::md::title::restore_title_paragraph_text(&title, &says.paragraphs);
@@ -2576,6 +2610,11 @@ fn check_new_note(server: &Arc<Server>, vault: &Path, dir: &Path, fm: bool, rng:
             "the new note's file {file:?} was pushed as another note:\n  says {:?}\n  sent {sent_format:?}",
             says.paragraphs
         ));
+    }
+    let made = server_tables(server, &classified_on_server(server, name, fm));
+    let wanted: Vec<_> = plan.new_tables.into_iter().map(|t| t.grid).collect();
+    if made != wanted {
+        return Err(format!("the new note's file {file:?} made the tables {made:?}"));
     }
     let fresh = clone_vault(server, dir, "c", fm)?;
     settle(server, &fresh, name, fm, "the new note's fresh clone")?;

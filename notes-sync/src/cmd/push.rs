@@ -29,19 +29,20 @@ use crate::doc::document::{
     parse_note_document, validate_document_invariants,
 };
 use crate::doc::embeds::{
-    AttachmentReference, EmbedSlot, NewAttachmentLink, OBJECT_REPLACEMENT_CHARACTER, attachment_link_spellings,
-    embed_slots_of, has_attachment_link_to, has_attachment_reference, has_embed_marker, has_unknown_content_marker,
-    is_table_uti, plan_embed_representations, plan_new_attachment_links, unplaced_content,
+    AttachmentReference, EmbedRepresentation, EmbedSlot, OBJECT_REPLACEMENT_CHARACTER, TABLE_UTI,
+    attachment_link_spellings, embed_slots_of, has_attachment_link_to, has_embed_marker, has_unknown_content_marker,
+    may_add_embeds, plan_embed_representations, plan_new_embeds, unplaced_content,
 };
 use crate::doc::encode::{
     DEFAULT_FOLDER_RECORD_NAME, NewAttachmentFields, TRASH_FOLDER_RECORD_NAME, build_attachment_create_fields,
     build_folder_create_fields, build_media_create_fields, build_note_create_fields, build_note_move_fields,
-    build_note_trash_fields, build_note_update_fields,
+    build_note_trash_fields, build_note_update_fields, build_table_create_fields,
 };
 use crate::doc::format::{FormatParagraph, decode_note_format, note_holds_format};
 use crate::doc::proto::topotext::{AttachmentInfo, AttributeRun};
 use crate::doc::reconcile::{reconcile_edited_note_format, reconcile_note_format};
 use crate::doc::table_edit::prepare_table_attachment_update;
+use crate::doc::table_new::new_table_document;
 use crate::doc::text::{compress_note_document, decode_note_string, decompress_note_document};
 use crate::js::{self, posix};
 use crate::md::check;
@@ -75,7 +76,8 @@ use crate::vault::migrate::{read_vault, require_vault};
 use crate::vault::pairing::{UntrackedFile, pending_rename_target, resolve_note_ids, settle_pending_renames};
 use crate::vault::rt;
 use crate::vault::state::{
-    AttachmentEntry, CloneState, FolderEntry, NoteEntry, TitleMode, TrashedEntry, write_clone_state,
+    AttachmentEntry, CloneState, FolderEntry, NoteEntry, TableAttachmentEntry, TitleMode, TrashedEntry,
+    write_clone_state,
 };
 
 /// The body plus formatting a push builds a document from (`{text,
@@ -370,14 +372,28 @@ fn attachment_removal_ops(removed_attachments: &[RemovedAttachment]) -> Vec<Reco
         .collect()
 }
 
-/// A file a push adds to a note as an attachment: what is planned of the
-/// `Attachment` and `Media` records it becomes. Nothing is read or sent
-/// until the plan executes.
+/// A file or a table a push adds to a note: what is planned of the records
+/// it becomes. Nothing is read or sent until the plan executes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewAttachment {
     /// The attachment identifier the note's text names: the `Attachment`
-    /// record's name.
+    /// record's name, an uppercase UUID as Notes makes them.
     pub attachment_record_name: String,
+    /// Which of the pushed text's placeholders is its own.
+    slot_index: usize,
+    pub content: NewContent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewContent {
+    /// An `Attachment` and the `Media` record its file goes into.
+    File(NewFile),
+    /// An `Attachment` that holds the table's document, compressed.
+    Table(Vec<u8>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewFile {
     pub media_record_name: String,
     /// Vault-root-relative.
     pub file: String,
@@ -387,10 +403,25 @@ pub struct NewAttachment {
 
 impl NewAttachment {
     fn reference(&self) -> AttachmentReference {
+        let type_uti = match &self.content {
+            NewContent::File(file) => &file.type_uti,
+            NewContent::Table(_) => TABLE_UTI,
+        };
         AttachmentReference {
             attachment_identifier: self.attachment_record_name.clone(),
-            type_uti: self.type_uti.clone(),
+            type_uti: type_uti.to_owned(),
         }
+    }
+
+    fn file(&self) -> Option<&NewFile> {
+        match &self.content {
+            NewContent::File(file) => Some(file),
+            NewContent::Table(_) => None,
+        }
+    }
+
+    fn is_table(&self) -> bool {
+        self.file().is_none()
     }
 }
 
@@ -405,9 +436,20 @@ fn attachments_phrase<'a>(verb: &str, names: impl Iterator<Item = &'a str>) -> O
     }
 }
 
-/// What the plan entry of a note that gains attachments says of them.
+/// What the plan entry of a note that gains attachments or tables says of
+/// them.
 fn new_attachments_remark(new_attachments: &[NewAttachment]) -> Option<String> {
-    attachments_phrase("adds the", new_attachments.iter().map(|a| a.name.as_str()))
+    let files = attachments_phrase(
+        "adds the",
+        new_attachments.iter().filter_map(|a| a.file()).map(|f| f.name.as_str()),
+    );
+    let tables = match new_attachments.iter().filter(|a| a.is_table()).count() {
+        0 => None,
+        1 => Some("adds a table".to_owned()),
+        count => Some(format!("adds {count} tables")),
+    };
+    let remarks: Vec<String> = files.into_iter().chain(tables).collect();
+    (!remarks.is_empty()).then(|| remarks.join(", "))
 }
 
 /// What the plan entry of a note that loses attachments says of them.
@@ -415,14 +457,30 @@ fn removed_attachments_remark(removed_attachments: &[RemovedAttachment]) -> Opti
     attachments_phrase("removes the", removed_attachments.iter().map(|a| a.name.as_str()))
 }
 
+/// ", with its attachment and 2 tables": what a message says of what a note
+/// was written with (nothing when there was nothing); `new` goes before each
+/// noun.
+fn with_its(new_attachments: &[NewAttachment], new: &str) -> String {
+    let tables = new_attachments.iter().filter(|a| a.is_table()).count();
+    let counted = [(new_attachments.len() - tables, "attachment"), (tables, "table")];
+    let phrases: Vec<String> = counted
+        .into_iter()
+        .filter_map(|(count, noun)| match count {
+            0 => None,
+            1 => Some(format!("{new}{noun}")),
+            n => Some(format!("{n} {new}{noun}s")),
+        })
+        .collect();
+    match phrases.is_empty() {
+        true => String::new(),
+        false => format!(", with its {}", phrases.join(" and ")),
+    }
+}
+
 /// What a pushed entry's message says of the attachments it added and
 /// removed (nothing when there were none).
-fn attachment_changes_suffix(added: usize, removed: &[RemovedAttachment]) -> String {
-    let added = match added {
-        0 => String::new(),
-        1 => ", with its new attachment".to_owned(),
-        n => format!(", with its {n} new attachments"),
-    };
+fn attachment_changes_suffix(added: &[NewAttachment], removed: &[RemovedAttachment]) -> String {
+    let added = with_its(added, "new ");
     let removed = attachments_phrase(", without its", removed.iter().map(|a| a.name.as_str())).unwrap_or_default();
     added + &removed
 }
@@ -568,6 +626,26 @@ struct PendingCreate {
     /// For a note: the attachments created with it in the same request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     attachments: Vec<PendingAttachment>,
+    /// And the tables, by `Attachment` record name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tables: Vec<String>,
+}
+
+impl PendingCreate {
+    /// The create of, or the edit to, the note at `file`.
+    fn of_note(file: &str, shared_zone_owner: Option<&str>, new_attachments: &[NewAttachment]) -> Self {
+        PendingCreate {
+            file: file.to_owned(),
+            shared_zone_owner: shared_zone_owner.map(str::to_owned),
+            folder: None,
+            attachments: PendingAttachment::of(new_attachments),
+            tables: new_attachments
+                .iter()
+                .filter(|a| a.is_table())
+                .map(|a| a.attachment_record_name.clone())
+                .collect(),
+        }
+    }
 }
 
 /// An attachment a pending note create carries: what state tracks of it
@@ -585,10 +663,12 @@ impl PendingAttachment {
     fn of(new_attachments: &[NewAttachment]) -> Vec<PendingAttachment> {
         new_attachments
             .iter()
-            .map(|attachment| PendingAttachment {
-                attachment_record_name: attachment.attachment_record_name.clone(),
-                media_record_name: attachment.media_record_name.clone(),
-                file: attachment.file.clone(),
+            .filter_map(|attachment| {
+                attachment.file().map(|file| PendingAttachment {
+                    attachment_record_name: attachment.attachment_record_name.clone(),
+                    media_record_name: file.media_record_name.clone(),
+                    file: file.file.clone(),
+                })
             })
             .collect()
     }
@@ -621,12 +701,7 @@ fn mark_pending_attachments(
     if new_attachments.is_empty() {
         return Ok(());
     }
-    let pending = PendingCreate {
-        file: file.to_owned(),
-        shared_zone_owner: None,
-        folder: None,
-        attachments: PendingAttachment::of(new_attachments),
-    };
+    let pending = PendingCreate::of_note(file, None, new_attachments);
     mark_pending_create(target_dir, state, record_name, pending)
 }
 
@@ -773,6 +848,7 @@ fn settle_pending_creates<T: Transport>(
         let names = zones.entry(create.shared_zone_owner.clone()).or_default();
         names.push(record_name.clone());
         names.extend(create.attachments.iter().map(|a| a.attachment_record_name.clone()));
+        names.extend(create.tables.iter().cloned());
     }
     // The note files settling takes out of the vault (a preview only says so).
     let mut removed: Vec<String> = Vec::new();
@@ -811,15 +887,16 @@ fn settle_pending_creates<T: Transport>(
         // stands for it.
         if state.notes.get(&record_name).is_some_and(|e| e.file == create.file) {
             let mut tracked_any = false;
+            let exists = |name: &String| found.get(name).is_some_and(|r| !is_deleted(r));
+            for table in create.tables.iter().filter(|table| exists(table)) {
+                tracked_any |= track_new_table(state, table, &record_name);
+            }
             for attachment in create.attachments {
                 let known = state
                     .attachments
                     .as_ref()
                     .is_some_and(|a| a.contains_key(&attachment.attachment_record_name));
-                let exists = found
-                    .get(&attachment.attachment_record_name)
-                    .is_some_and(|r| !is_deleted(r));
-                if !known && exists {
+                if !known && exists(&attachment.attachment_record_name) {
                     track_new_attachments(state, vec![attachment.tracked_for(&record_name)]);
                     tracked_any = true;
                 }
@@ -895,6 +972,9 @@ fn settle_pending_creates<T: Transport>(
         // the upload's answer never arrived.)
         let attachments = create.attachments.into_iter();
         track_new_attachments(state, attachments.map(|a| a.tracked_for(&record_name)).collect());
+        for table in &create.tables {
+            track_new_table(state, table, &record_name);
+        }
         state.notes.insert(
             record_name,
             NoteEntry {
@@ -935,8 +1015,9 @@ fn adopt_pushed_text(
         return Ok(());
     };
     let tracked = TrackedAttachments::of(state, record_name, &file);
-    let same = plan_embed_representations(&body, &decoded.embed_slots, &tracked.links).is_ok_and(|plan| {
+    let same = plan_embed_representations(&body, &decoded.embed_slots, &tracked.links, &body).is_ok_and(|plan| {
         plan.new_links.is_empty()
+            && plan.new_tables.is_empty()
             && plan.removed_slots.is_empty()
             && plan.reconstructed_body_text == decoded.markdown_text
     });
@@ -1788,6 +1869,15 @@ fn plan_push(
         });
     }
 
+    let replica_id = match &state.replica_id {
+        Some(id) => id.clone(),
+        None => js::base64_encode(&rt::random_bytes(16)),
+    };
+    state.replica_id = Some(replica_id.clone());
+    let replica_bytes: [u8; 16] = js::base64_decode(&replica_id).try_into().map_err(|_| {
+        Error::CorruptStateFile("state.json has a malformed replicaId (expected 16 bytes, base64-encoded)".into())
+    })?;
+
     let mut create_candidates: Vec<CreateCandidate> = Vec::new();
     for u in &untracked {
         if claimed_by_move.contains(&u.file) || refused_by_id_claim.contains(&u.file) {
@@ -1835,14 +1925,16 @@ fn plan_push(
             continue;
         }
         // A link to a file in the folder's attachments/ is a file to attach.
-        let (document_text, new_attachments) = if has_attachment_reference(local_text) {
-            let planned = match plan_new_attachment_links(local_text) {
+        let (document_text, new_attachments) = if may_add_embeds(local_text) {
+            let planned = match plan_new_embeds(local_text) {
                 Ok(plan) => resolve_new_attachments(
                     target_dir,
                     file,
                     info.shared_zone_owner().is_some(),
                     &TrackedAttachments::of(&state, "", file),
-                    &plan.new_links,
+                    (local_text, ""),
+                    &plan,
+                    &replica_bytes,
                 )?
                 .map(|new_attachments| (plan.reconstructed_body_text, new_attachments)),
                 Err(reason) => Err(reason),
@@ -2044,15 +2136,6 @@ fn plan_push(
         },
         None => gone,
     };
-
-    let replica_id = match &state.replica_id {
-        Some(id) => id.clone(),
-        None => js::base64_encode(&rt::random_bytes(16)),
-    };
-    state.replica_id = Some(replica_id.clone());
-    let replica_bytes: [u8; 16] = js::base64_decode(&replica_id).try_into().map_err(|_| {
-        Error::CorruptStateFile("state.json has a malformed replicaId (expected 16 bytes, base64-encoded)".into())
-    })?;
 
     // --- folder renames, ahead of the notes moving with them
     for rename in &folder_renames {
@@ -2388,6 +2471,7 @@ fn plan_push(
             modification_date_ms,
             title_mode,
             c.requested_title.as_deref(),
+            merged.as_ref().map(|m| m.remote_text.as_str()),
         )?;
         let prepared = match prepared {
             Ok(p) => p,
@@ -2569,14 +2653,10 @@ fn moved_there_unchanged(
     )
 }
 
-/// Why `local_text`, whose note has `slots` in iCloud, was refused: its
+/// Why `local_text`, which iCloud has as `known_text`, was refused: its
 /// problems in the lines of the note as it is here.
-fn markdown_reason(local_text: &str, slots: &[EmbedSlot], refusal: &ParseRefusal) -> String {
-    let tables = slots
-        .iter()
-        .filter(|slot| matches!(slot, EmbedSlot::Attachment(a) if is_table_uti(&a.type_uti)))
-        .count();
-    let problems = check::check(local_text, tables);
+fn markdown_reason(local_text: &str, known_text: &str, refusal: &ParseRefusal) -> String {
+    let problems = check::check(local_text, known_text);
     if problems.is_empty() {
         refusal.reason().to_owned()
     } else {
@@ -2595,7 +2675,7 @@ fn build_create_payload(
     replica: &[u8; 16],
 ) -> Result<(String, String), Refusal> {
     let parsed = parse_note_markdown(local_text).map_err(|r| Refusal::CreateMarkdown {
-        reason: markdown_reason(local_text, &[], &r),
+        reason: markdown_reason(local_text, "", &r),
     })?;
     let desired = if title_mode == TitleMode::Filename {
         restore_title_paragraph_text(
@@ -2808,8 +2888,10 @@ fn attachment_info(reference: &AttachmentReference) -> AttachmentInfo {
     }
 }
 
-/// The files the note's new attachment links name, each with the record
-/// names it will be created under, or why one can't be added. The file has
+/// The tables `plan` adds and the files its new attachment links name, in
+/// the order of their placeholders, each with the record names it will be
+/// created under, or why one can't be added: a table, for anything in the
+/// note the checker finds. A file has
 /// to be in the note folder's own `attachments/` (see
 /// [`resolve_new_attachment_file`]), attached to no note yet, and linked
 /// the way pull writes an attachment's link, so that the link stands for
@@ -2819,19 +2901,38 @@ fn resolve_new_attachments(
     note_file: &str,
     shared: bool,
     tracked: &TrackedAttachments,
-    links: &[NewAttachmentLink],
+    (local_text, known_text): (&str, &str),
+    plan: &EmbedRepresentation,
+    replica: &[u8; 16],
 ) -> Result<Result<Vec<NewAttachment>, String>, Error> {
-    if links.is_empty() {
-        return Ok(Ok(Vec::new()));
-    }
-    if shared {
-        return Ok(Err(
-            "attachments can't be added to a shared note from here - add them in Notes itself".into(),
-        ));
+    let adds = [
+        ("attachments", plan.new_links.is_empty()),
+        ("tables", plan.new_tables.is_empty()),
+    ];
+    if let Some((what, _)) = adds.iter().find(|(_, none)| shared && !none) {
+        return Ok(Err(format!(
+            "{what} can't be added to a shared note from here - add them in Notes itself"
+        )));
     }
     let note_dir = note_dir_of(note_file);
     let mut new_attachments: Vec<NewAttachment> = Vec::new();
-    for link in links {
+    if !plan.new_tables.is_empty() {
+        let problems = check::check(local_text, known_text);
+        if !problems.is_empty() {
+            return Ok(Err(check::summary(&problems)));
+        }
+    }
+    for table in &plan.new_tables {
+        match new_table_document(&table.grid, replica) {
+            Ok(document) => new_attachments.push(NewAttachment {
+                attachment_record_name: rt::random_uuid().to_uppercase(),
+                slot_index: table.slot_index,
+                content: NewContent::Table(document),
+            }),
+            Err(e) => return Ok(Err(e.to_string())),
+        }
+    }
+    for link in &plan.new_links {
         let file = match resolve_new_attachment_file(target_dir, &note_dir, &link.href)? {
             Ok(file) => file,
             Err(reason) => return Ok(Err(reason)),
@@ -2847,18 +2948,25 @@ fn resolve_new_attachments(
                 file.link_path
             )));
         }
-        if new_attachments.iter().any(|a| a.file == file.file) {
+        if new_attachments
+            .iter()
+            .filter_map(|a| a.file())
+            .any(|f| f.file == file.file)
+        {
             return Ok(Err(format!(
                 "\"{}\" is linked more than once - a file is attached once",
                 file.link_path
             )));
         }
-        let mut attachment = NewAttachment {
-            attachment_record_name: String::new(),
-            media_record_name: String::new(),
-            file: file.file,
-            name: file.name,
-            type_uti: file.type_uti.to_owned(),
+        let attachment = NewAttachment {
+            attachment_record_name: rt::random_uuid().to_uppercase(),
+            slot_index: link.slot_index,
+            content: NewContent::File(NewFile {
+                media_record_name: rt::random_uuid().to_uppercase(),
+                file: file.file,
+                name: file.name,
+                type_uti: file.type_uti.to_owned(),
+            }),
         };
         let spellings = attachment_link_spellings(&attachment.reference(), &file.link_path);
         if !spellings.contains(&link.text) {
@@ -2867,11 +2975,9 @@ fn resolve_new_attachments(
                 file.link_path, spellings[0]
             )));
         }
-        // Record names as Notes makes them: uppercase UUIDs.
-        attachment.attachment_record_name = rt::random_uuid().to_uppercase();
-        attachment.media_record_name = rt::random_uuid().to_uppercase();
         new_attachments.push(attachment);
     }
+    new_attachments.sort_by_key(|a| a.slot_index);
     Ok(Ok(new_attachments))
 }
 
@@ -2883,7 +2989,8 @@ fn classify_for_edit(record: &CloudKitRecord, title_mode: TitleMode) -> Result<B
     }
 }
 
-/// `prepareUpdate`.
+/// `prepareUpdate`. `remote_text`: the note's text as iCloud has it, when
+/// that is newer than its base copy.
 #[allow(clippy::too_many_arguments)]
 fn prepare_update<T: Transport>(
     db: &Database<T>,
@@ -2897,6 +3004,7 @@ fn prepare_update<T: Transport>(
     modification_date_ms: i64,
     title_mode: TitleMode,
     requested_title: Option<&str>,
+    remote_text: Option<&str>,
 ) -> Result<Result<PreparedCandidate, PrepareRefusal>, Error> {
     let file = entry.file.clone();
     let classified = match classify_for_edit(record, title_mode) {
@@ -2909,8 +3017,8 @@ fn prepare_update<T: Transport>(
             file,
         }));
     }
-    // A note with embeds, or one linking to a file to attach.
-    if !classified.embed_slots.is_empty() || has_attachment_reference(local_text) {
+    // A note with embeds, or with a file or a table to add.
+    if !classified.embed_slots.is_empty() || may_add_embeds(local_text) {
         return prepare_embed_candidate(
             db,
             zone,
@@ -2919,6 +3027,7 @@ fn prepare_update<T: Transport>(
             &classified,
             entry,
             local_text,
+            remote_text,
             tracked,
             replica,
             modification_date_ms,
@@ -2928,7 +3037,7 @@ fn prepare_update<T: Transport>(
     let parsed = match parse_note_markdown(local_text) {
         Ok(p) => p,
         Err(r) => {
-            let reason = markdown_reason(local_text, &classified.embed_slots, &r);
+            let reason = markdown_reason(local_text, "", &r);
             return Ok(Err(PrepareRefusal::Markdown { reason }));
         }
     };
@@ -2972,13 +3081,19 @@ fn prepare_embed_candidate<T: Transport>(
     classified: &DecodedNote,
     entry: &NoteEntry,
     local_text: &str,
+    remote_text: Option<&str>,
     tracked: &TrackedAttachments,
     replica: &[u8; 16],
     modification_date_ms: i64,
     requested_title: Option<&str>,
 ) -> Result<Result<PreparedCandidate, PrepareRefusal>, Error> {
     let file = entry.file.clone();
-    let plan = match plan_embed_representations(local_text, &classified.embed_slots, &tracked.links) {
+    let base_text = match remote_text {
+        Some(_) => None,
+        None => read_base_copy(target_dir, &record.record_name)?,
+    };
+    let known_text = remote_text.or(base_text.as_deref()).unwrap_or_default();
+    let plan = match plan_embed_representations(local_text, &classified.embed_slots, &tracked.links, known_text) {
         Ok(p) => p,
         Err(reason) => return Ok(Err(PrepareRefusal::EmbedPlan { reason, file })),
     };
@@ -2987,7 +3102,9 @@ fn prepare_embed_candidate<T: Transport>(
         &file,
         entry.shared_zone_owner.is_some(),
         tracked,
-        &plan.new_links,
+        (local_text, known_text),
+        &plan,
+        replica,
     )? {
         Ok(new_attachments) => new_attachments,
         Err(reason) => return Ok(Err(PrepareRefusal::NewAttachment { reason, file })),
@@ -3034,15 +3151,15 @@ fn prepare_embed_candidate<T: Transport>(
         .map(|(_, slot)| slot.clone())
         .collect();
     let mut new_slots: Vec<usize> = Vec::new();
-    for (link, attachment) in plan.new_links.iter().zip(&new_attachments) {
-        let at = link.slot_index.min(expected_slots.len());
+    for attachment in &new_attachments {
+        let at = attachment.slot_index.min(expected_slots.len());
         expected_slots.insert(at, EmbedSlot::Attachment(attachment.reference()));
         new_slots.push(at);
     }
     let parsed = match parse_note_markdown(&plan.reconstructed_body_text) {
         Ok(p) => p,
         Err(r) => {
-            let reason = markdown_reason(local_text, &classified.embed_slots, &r);
+            let reason = markdown_reason(local_text, known_text, &r);
             return Ok(Err(PrepareRefusal::Markdown { reason }));
         }
     };
@@ -3556,8 +3673,8 @@ fn first_rejection(results: &[RecordUpdateResult]) -> Option<&RecordUpdateResult
 struct SentWrite {
     /// One result per record sent: the note's first, as in `updates`.
     results: Vec<RecordUpdateResult>,
-    /// The state entry of each attachment created, by `Attachment` record
-    /// name: to track once every result is ok.
+    /// The state entry of each file attachment created, by `Attachment`
+    /// record name: to track once every result is ok.
     attachments: Vec<(String, AttachmentEntry)>,
 }
 
@@ -3566,9 +3683,9 @@ struct SentWrite {
 /// ([`attachment_removal_ops`]) and its new attachments. Each new file is read and
 /// uploaded for the `Asset` field of the `Media` record it will be
 /// (CloudKit's asset upload, which names the record the asset is for), and
-/// then one atomic `records/modify` carries the note, and a `Media` and an
-/// `Attachment` record per file, after the removals: all of it is applied,
-/// or none.
+/// then one atomic `records/modify` carries the note, a `Media` and an
+/// `Attachment` record per file, and an `Attachment` per table, after the
+/// removals: all of it is applied, or none.
 ///
 /// `Ok(Err(why))` when a file can no longer be read as planned: nothing was
 /// sent for the note. An upload that fails is an error like any other
@@ -3586,9 +3703,25 @@ fn send_with_attachment_changes<T: Transport>(
     ops.extend(attachment_removal_ops(removed_attachments));
     let mut attachments = Vec::with_capacity(new_attachments.len());
     let now_ms = rt::now_ms();
+    let parent = CreateExtras {
+        parent_record_name: Some(note_record_name.to_owned()),
+        create_short_guid: false,
+    };
     for attachment in new_attachments {
-        let path = target_dir.join(&attachment.file);
-        let link = format!("attachments/{}", attachment.name);
+        let file = match &attachment.content {
+            NewContent::File(file) => file,
+            NewContent::Table(document) => {
+                ops.push(RecordOp::Create {
+                    record_name: attachment.attachment_record_name.clone(),
+                    record_type: "Attachment".into(),
+                    fields: build_table_create_fields(document, note_record_name, now_ms),
+                    extras: parent.clone(),
+                });
+                continue;
+            }
+        };
+        let path = target_dir.join(&file.file);
+        let link = format!("attachments/{}", file.name);
         // As planned: still a regular file of a size this tool uploads (check metadata before reading).
         let meta = match std::fs::symlink_metadata(&path) {
             Ok(m) => m,
@@ -3606,41 +3739,37 @@ fn send_with_attachment_changes<T: Transport>(
             Ok(_) => return Ok(Err(format!("{link} changed while it was being pushed"))),
             Err(e) => return Ok(Err(format!("{link} couldn't be read: {e}"))),
         }
-        let asset = db.upload_asset(zone, "Media", &attachment.media_record_name, "Asset", &bytes)?;
+        let asset = db.upload_asset(zone, "Media", &file.media_record_name, "Asset", &bytes)?;
         let checksum = asset
             .get("fileChecksum")
             .and_then(|v| v.as_str())
             .unwrap_or_default()
             .to_owned();
-        let parent = CreateExtras {
-            parent_record_name: Some(note_record_name.to_owned()),
-            create_short_guid: false,
-        };
         ops.push(RecordOp::Create {
-            record_name: attachment.media_record_name.clone(),
+            record_name: file.media_record_name.clone(),
             record_type: "Media".into(),
-            fields: build_media_create_fields(asset, &attachment.name),
+            fields: build_media_create_fields(asset, &file.name),
             extras: parent.clone(),
         });
         ops.push(RecordOp::Create {
             record_name: attachment.attachment_record_name.clone(),
             record_type: "Attachment".into(),
             fields: build_attachment_create_fields(&NewAttachmentFields {
-                type_uti: &attachment.type_uti,
-                file_name: &attachment.name,
-                media_record_name: &attachment.media_record_name,
+                type_uti: &file.type_uti,
+                file_name: &file.name,
+                media_record_name: &file.media_record_name,
                 note_record_name,
                 file_size: bytes.len() as u64,
                 now_ms,
                 dimensions: image_dimensions(&bytes),
             }),
-            extras: parent,
+            extras: parent.clone(),
         });
         attachments.push((
             attachment.attachment_record_name.clone(),
             AttachmentEntry {
-                file: attachment.file.clone(),
-                media_record_name: attachment.media_record_name.clone(),
+                file: file.file.clone(),
+                media_record_name: file.media_record_name.clone(),
                 media_file_checksum: checksum,
                 note_record_name: note_record_name.to_owned(),
             },
@@ -3686,6 +3815,23 @@ fn track_new_attachments(state: &mut CloneState, attachments: Vec<(String, Attac
     if !attachments.is_empty() {
         state.attachments.get_or_insert_with(IndexMap::new).extend(attachments);
     }
+}
+
+/// Tracks the tables among `new_attachments`, which a write to the note
+/// created.
+fn track_new_tables(state: &mut CloneState, note_record_name: &str, new_attachments: &[NewAttachment]) {
+    for table in new_attachments.iter().filter(|a| a.is_table()) {
+        track_new_table(state, &table.attachment_record_name, note_record_name);
+    }
+}
+
+/// Tracks one table of a note; whether it was not tracked yet.
+fn track_new_table(state: &mut CloneState, attachment_record_name: &str, note_record_name: &str) -> bool {
+    let entry = TableAttachmentEntry {
+        note_record_name: note_record_name.to_owned(),
+    };
+    let tables = state.table_attachments.get_or_insert_with(IndexMap::new);
+    tables.insert(attachment_record_name.to_owned(), entry).is_none()
 }
 
 /// After a write that removed attachments went through: stops tracking
@@ -3898,6 +4044,7 @@ fn execute<T: Transport>(
                         parent_record_name: folder.parent_record_name.clone(),
                     }),
                     attachments: Vec::new(),
+                    tables: Vec::new(),
                 },
             )?;
             let fields = build_folder_create_fields(&folder.title, folder.parent_record_name.as_deref());
@@ -4111,6 +4258,7 @@ fn execute<T: Transport>(
                 mtime_ms(&target_dir.join(to_file))?,
                 state.mode(),
                 None,
+                None,
             )?;
             let prepared = match prepared {
                 Ok(p) => p,
@@ -4147,6 +4295,7 @@ fn execute<T: Transport>(
                     )));
                 }
                 track_new_attachments(state, sent.attachments);
+                track_new_tables(state, record_name, &prepared.new_attachments);
                 forget_removed_attachments(target_dir, state, to_file, &prepared.removed_attachments)?;
                 if let Some(RecordUpdateResult::Ok(note)) = results.first()
                     && note.record_name == *record_name
@@ -4220,12 +4369,7 @@ fn execute<T: Transport>(
                 target_dir,
                 state,
                 &record_name,
-                PendingCreate {
-                    file: file.clone(),
-                    shared_zone_owner: shared_zone_owner.clone(),
-                    folder: None,
-                    attachments: PendingAttachment::of(new_attachments),
-                },
+                PendingCreate::of_note(file, shared_zone_owner.as_deref(), new_attachments),
             )?;
             let zone = note_zone(shared_zone_owner.as_deref());
             let fields = build_note_create_fields(
@@ -4287,6 +4431,7 @@ fn execute<T: Transport>(
                 }
             };
             track_new_attachments(state, attachments);
+            track_new_tables(state, &record_name, new_attachments);
             state.notes.insert(
                 record_name.clone(),
                 NoteEntry {
@@ -4321,11 +4466,10 @@ fn execute<T: Transport>(
                 )?;
             }
             record_epoch(target_dir, &record_name, &history_record_names(state, &record_name))?;
-            Ok(ExecuteOutcome::ok(match new_attachments.len() {
-                0 => format!("Created {file}"),
-                1 => format!("Created {file}, with its attachment"),
-                n => format!("Created {file}, with its {n} attachments"),
-            }))
+            Ok(ExecuteOutcome::ok(format!(
+                "Created {file}{}",
+                with_its(new_attachments, "")
+            )))
         }
         Action::WriteMerge {
             record_name,
@@ -4431,6 +4575,7 @@ fn execute<T: Transport>(
                 return Ok(ExecuteOutcome::failed(message));
             }
             track_new_attachments(state, sent.attachments);
+            track_new_tables(state, record_name, new_attachments);
             forget_removed_attachments(target_dir, state, &entry.file, removed_attachments)?;
             let mut file = entry.file.clone();
             if let Some(merged) = merged {
@@ -4462,7 +4607,7 @@ fn execute<T: Transport>(
             Ok(ExecuteOutcome::ok(format!(
                 "Pushed {}{}",
                 entry.file,
-                attachment_changes_suffix(new_attachments.len(), removed_attachments)
+                attachment_changes_suffix(new_attachments, removed_attachments)
             )))
         }
     }

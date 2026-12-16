@@ -126,6 +126,17 @@ CloudKit shape (measured live 2026-11-11 for PNG):
 - **Unverified live:** `assets/upload` targeting a newly created `Media` record, untyped JSON doubles, cropping quad on non-images, and Apple rendering attachments without `PreviewImages`.
 - Tests: `tests/integration/doc_attach.rs`, `cmd_push_attach.rs`, `attach-push*`.
 
+### Adding a table
+
+A table block that is none of the note's own becomes a table of the note. `doc::embeds::plan_embed_representations` counts the blocks against the note's table slots; with more blocks than slots, `md::table::match_tables` pairs the blocks of the text as iCloud has it (base copy, or the remote text of a merge) with those here, in order, by what their cells have in common. The rest are new (`new_tables`). A wrong guess loses nothing: every table ends up as it is here either way.
+
+- **Document** (`doc/table_new.rs`): byte for byte Apple's own first save of the same grid (two real ones, but for the type names its web client repeats), so later edits by anyone start from what they expect. Each string's text starts at clock 0.
+- **Text:** the U+FFFC is inserted as an attachment's is. A table right below a list item or a quote gets the blank line the renderer writes there too (`MarkdownTableBlock::below_item`).
+- **Refused, with the line** (`md/check.rs`, asked by the push and by `check`): a row with another number of cells, a table right beside another, and one the text beside it takes in (a `---` right below makes a heading of it). Shared notes get no tables from here.
+- **Records:** one `Attachment` (uppercase UUID, `parent` = note, `build_table_create_fields`) in the note's atomic `records/modify`; `pendingCreates[].tables` lets a run cut off after it settle.
+- **Verified live 2026-12-16:** iCloud takes the request, and a fresh clone reads the note back as it was written. **Not yet seen on a device:** how Notes shows such a table, and which other fields its own `Attachment` records carry.
+- Tests: `tests/integration/doc_table_new.rs`, `cmd_push_tables.rs`, `roundtrip_property.rs` (adds tables at random).
+
 ### Removing an attachment
 
 When a tracked attachment's link disappears completely from a private note (`!has_attachment_link_to`; changed/moved links remain refused), `EmbedRepresentation::removed_slots` removes it (`cmd::push::prepare_embed_candidate`):

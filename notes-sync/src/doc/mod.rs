@@ -15,6 +15,7 @@ pub mod format;
 pub mod proto;
 pub mod reconcile;
 pub mod table_edit;
+pub mod table_new;
 pub mod tables;
 pub mod text;
 

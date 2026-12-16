@@ -13,14 +13,15 @@ use super::text::decode_note_string;
 use crate::js::{
     decode_uri_component, encode_uri_component, from_utf16, is_whitespace16, posix, starts_with_at, utf16,
 };
-use crate::md::table::{MarkdownTableBlock, find_markdown_table_blocks};
+use crate::md::check::TABLE_TAKEN_OUT;
+use crate::md::table::{MarkdownTableBlock, find_markdown_table_blocks, match_tables};
 
 /// U+FFFC, one per embed in a note's visible text.
 pub const OBJECT_REPLACEMENT_CHARACTER: char = '\u{FFFC}';
 pub(crate) const ORC: u16 = OBJECT_REPLACEMENT_CHARACTER as u16;
 
 /// UTI marking an `Attachment` record as a table sub-document.
-const TABLE_UTI: &str = "com.apple.notes.table";
+pub const TABLE_UTI: &str = "com.apple.notes.table";
 
 /// `AttachmentReference`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -110,6 +111,9 @@ pub struct EmbedRepresentation {
     /// Attachment links that stand for no embed the note has: files to add
     /// as new attachments. Each one's U+FFFC is in the text too.
     pub new_links: Vec<NewAttachmentLink>,
+    /// Table blocks that stand for no table the note has: tables to add.
+    /// Each one's U+FFFC is in the text too.
+    pub new_tables: Vec<NewTable>,
     /// The note's file attachments whose link is gone from the text
     /// entirely, as indexes into the note's embed slots (ascending): the
     /// attachments to remove. None has a U+FFFC in the text.
@@ -140,6 +144,14 @@ pub struct NewAttachmentLink {
     pub slot_index: usize,
     pub text: String,
     pub href: String,
+}
+
+/// A table block that is no table of the note yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewTable {
+    /// As [`NewAttachmentLink::slot_index`].
+    pub slot_index: usize,
+    pub grid: Vec<Vec<String>>,
 }
 
 /// The first line of the banner engines up to 0.11 wrote above a note whose
@@ -555,6 +567,15 @@ struct LocalRepresentation {
     start: usize,
     end: usize,
     table: Option<MatchedTableBlock>,
+    /// Its placeholder goes a blank line below the line above it, which
+    /// Markdown reads as syntax there (`md::render` writes one too).
+    separated: bool,
+}
+
+/// What [`finish_embed_plan`] adds to a note.
+enum NewEmbed {
+    Link(AttachmentLink),
+    Table(MarkdownTableBlock),
 }
 
 /// `planEmbedRepresentations`. `tracked_file_attachments` maps each file
@@ -564,10 +585,15 @@ struct LocalRepresentation {
 /// it becomes a placeholder too, and is listed in `new_links`. A tracked
 /// file attachment no link names any more is one to remove
 /// (`removed_slots`); its link changed or moved is refused.
+///
+/// `known_text` is the note's text as iCloud has it: a table block that is
+/// none of its tables, as edited here ([`match_tables`]), is one to add
+/// (`new_tables`).
 pub fn plan_embed_representations(
     local_text: &str,
     slots: &[EmbedSlot],
     tracked_file_attachments: &HashMap<String, String>,
+    known_text: &str,
 ) -> std::result::Result<EmbedRepresentation, String> {
     let units = utf16(local_text);
     let markers = parse_embed_markers(local_text);
@@ -575,18 +601,37 @@ pub fn plan_embed_representations(
         .iter()
         .filter_map(|m| m.attachment_identifier.as_deref())
         .collect();
+    let is_table_block = |slot: &&EmbedSlot| {
+        matches!(slot, EmbedSlot::Attachment(a)
+            if is_table_uti(&a.type_uti) && !marker_ids.contains(a.attachment_identifier.as_str()))
+    };
+    let table_count = slots.iter().filter(is_table_block).count();
     let table_blocks = find_markdown_table_blocks(local_text);
-    let mut line_start_offsets = vec![0usize];
-    for (i, &u) in units.iter().enumerate() {
-        if u == u16::from(b'\n') {
-            line_start_offsets.push(i + 1);
-        }
+    let here = table_blocks.len();
+    if here < table_count {
+        return Err(format!("{TABLE_TAKEN_OUT} - put the table back"));
     }
+    let known_blocks = if here > table_count && table_count > 0 {
+        find_markdown_table_blocks(known_text)
+    } else {
+        // Every block is the note's own, or every one is new.
+        table_blocks[..table_count].to_vec()
+    };
+    let (own_tables, new_tables) = match match_tables(&known_blocks, table_blocks) {
+        Some(matched) if known_blocks.len() == table_count => matched,
+        _ => {
+            return Err(format!(
+                "can't tell which of the {here} tables here are the {table_count} the note has in iCloud - run \
+                 \"pull\" first, and then add the new ones"
+            ));
+        }
+    };
+    let mut own_tables = own_tables.into_iter();
+    let line_start_offsets = line_starts(&units);
 
     let mut representations: Vec<LocalRepresentation> = Vec::new();
     let mut removed_slots: Vec<usize> = Vec::new();
     let mut marker_cursor = 0usize;
-    let mut table_cursor = 0usize;
 
     for (slot_index, slot) in slots.iter().enumerate() {
         let marker_content = match slot {
@@ -602,24 +647,18 @@ pub fn plan_embed_representations(
             }
             EmbedSlot::Attachment(reference) => {
                 if is_table_uti(&reference.type_uti) {
-                    let Some(block) = table_blocks.get(table_cursor) else {
-                        return Err(format!(
-                            "can't tell which table(s) changed (found {} table-shaped block(s) locally, expected more)",
-                            table_blocks.len()
-                        ));
+                    let Some(block) = own_tables.next() else {
+                        return Err("the note's tables couldn't be matched to those in iCloud".into());
                     };
-                    table_cursor += 1;
-                    let start = line_start_offsets.get(block.start_line).copied().unwrap_or(units.len());
-                    let end = line_start_offsets
-                        .get(block.end_line)
-                        .map_or(units.len(), |next_line| next_line - 1);
+                    let (start, end) = block_range(&block, &line_start_offsets, units.len());
                     representations.push(LocalRepresentation {
                         start,
                         end,
                         table: Some(MatchedTableBlock {
                             reference: reference.clone(),
-                            block: block.clone(),
+                            block,
                         }),
+                        separated: false,
                     });
                     continue;
                 }
@@ -666,6 +705,7 @@ pub fn plan_embed_representations(
                         start,
                         end: start + length,
                         table: None,
+                        separated: false,
                     });
                     continue;
                 }
@@ -693,6 +733,7 @@ pub fn plan_embed_representations(
             start: marker.start,
             end: marker.end,
             table: None,
+            separated: false,
         });
     }
 
@@ -702,13 +743,6 @@ pub fn plan_embed_representations(
             extra.text
         ));
     }
-    if table_cursor < table_blocks.len() {
-        return Err(format!(
-            "can't tell which table(s) changed (found {} table-shaped block(s) locally, expected {table_cursor})",
-            table_blocks.len()
-        ));
-    }
-
     let mut previous_end: i64 = -1;
     for representation in &representations {
         if (representation.start as i64) < previous_end {
@@ -720,27 +754,70 @@ pub fn plan_embed_representations(
         previous_end = representation.end as i64;
     }
 
-    finish_embed_plan(units, representations, removed_slots)
+    finish_embed_plan(units, representations, removed_slots, new_tables)
 }
 
 /// The plan of a note that has no embeds yet (a new note's file): its
-/// attachment links are the files to add.
-pub fn plan_new_attachment_links(local_text: &str) -> std::result::Result<EmbedRepresentation, String> {
-    finish_embed_plan(utf16(local_text), Vec::new(), Vec::new())
+/// attachment links are the files to add, and its tables are new.
+pub fn plan_new_embeds(local_text: &str) -> std::result::Result<EmbedRepresentation, String> {
+    let tables = find_markdown_table_blocks(local_text);
+    finish_embed_plan(utf16(local_text), Vec::new(), Vec::new(), tables)
 }
 
-/// Adds the attachment links that stand for no existing embed to
-/// `representations` (the existing ones, in order) and puts a placeholder
+/// Whether `text` may hold something to add to its note: a file to attach,
+/// or a table.
+pub fn may_add_embeds(text: &str) -> bool {
+    has_attachment_reference(text) || !find_markdown_table_blocks(text).is_empty()
+}
+
+/// Where each line of `units` starts.
+fn line_starts(units: &[u16]) -> Vec<usize> {
+    let after = |(i, &unit): (usize, &u16)| (unit == u16::from(b'\n')).then_some(i + 1);
+    std::iter::once(0)
+        .chain(units.iter().enumerate().filter_map(after))
+        .collect()
+}
+
+/// Where `block` starts and ends in a text of `length` units, without its
+/// last line's break.
+fn block_range(block: &MarkdownTableBlock, line_starts: &[usize], length: usize) -> (usize, usize) {
+    let start = line_starts.get(block.start_line).copied().unwrap_or(length);
+    let end = line_starts
+        .get(block.end_line)
+        .map_or(length, |next_line| next_line - 1);
+    (start, end)
+}
+
+/// Adds the attachment links and the tables that stand for no existing embed
+/// to `representations` (the existing ones, in order) and puts a placeholder
 /// in place of each.
 fn finish_embed_plan(
     units: Vec<u16>,
     representations: Vec<LocalRepresentation>,
     removed_slots: Vec<usize>,
+    new_tables: Vec<MarkdownTableBlock>,
 ) -> std::result::Result<EmbedRepresentation, String> {
     let existing = representations.len();
+    let line_starts = line_starts(&units);
+    let tables: Vec<(LocalRepresentation, Option<NewEmbed>)> = new_tables
+        .into_iter()
+        .map(|block| {
+            let (start, end) = block_range(&block, &line_starts, units.len());
+            let representation = LocalRepresentation {
+                start,
+                end,
+                table: None,
+                separated: block.below_item,
+            };
+            (representation, Some(NewEmbed::Table(block)))
+        })
+        .collect();
     let scan = scan_attachment_links(&units);
     // One inside a table or a marker is that embed's own text.
-    let covered = |at: usize| representations.iter().any(|r| at >= r.start && at < r.end);
+    let covered = |at: usize| {
+        let mut all = representations.iter().chain(tables.iter().map(|(r, _)| r));
+        all.any(|r| at >= r.start && at < r.end)
+    };
     if scan.unreadable.iter().any(|&at| !covered(at)) {
         return Err(
             "contains an \"attachments/...\" reference that isn't written the way this tool writes attachment \
@@ -749,17 +826,19 @@ fn finish_embed_plan(
         );
     }
     let new: Vec<AttachmentLink> = scan.links.into_iter().filter(|link| !covered(link.bracket)).collect();
-    // (representation, the new link it is for)
-    let mut all: Vec<(LocalRepresentation, Option<AttachmentLink>)> =
+    // (representation, what it adds)
+    let mut all: Vec<(LocalRepresentation, Option<NewEmbed>)> =
         representations.into_iter().map(|r| (r, None)).collect();
+    all.extend(tables);
     for link in new {
         all.push((
             LocalRepresentation {
                 start: link.start,
                 end: link.end,
                 table: None,
+                separated: false,
             },
-            Some(link),
+            Some(NewEmbed::Link(link)),
         ));
     }
     // Stable: the existing ones keep their order among themselves.
@@ -777,18 +856,19 @@ fn finish_embed_plan(
             previous_end = representation.end;
         }
     }
-    let new_links: Vec<NewAttachmentLink> = all
-        .iter()
-        .enumerate()
-        .filter_map(|(slot_index, (_, link))| {
-            link.as_ref().map(|link| NewAttachmentLink {
-                slot_index,
-                text: link.text.clone(),
-                href: link.href.clone(),
-            })
-        })
-        .collect();
-    let representations: Vec<LocalRepresentation> = all.into_iter().map(|(r, _)| r).collect();
+    let mut new_links = Vec::new();
+    let mut new_tables = Vec::new();
+    let mut representations = Vec::with_capacity(all.len());
+    for (slot_index, (representation, adds)) in all.into_iter().enumerate() {
+        match adds {
+            Some(NewEmbed::Link(AttachmentLink { text, href, .. })) => {
+                new_links.push(NewAttachmentLink { slot_index, text, href })
+            }
+            Some(NewEmbed::Table(MarkdownTableBlock { grid, .. })) => new_tables.push(NewTable { slot_index, grid }),
+            None => {}
+        }
+        representations.push(representation);
+    }
 
     let mut reconstructed = units;
     for representation in representations.iter().rev() {
@@ -796,6 +876,9 @@ fn finish_embed_plan(
         let start = representation.start.min(reconstructed.len());
         let end = representation.end.min(reconstructed.len());
         let mut next = reconstructed[..start].to_vec();
+        if representation.separated {
+            next.push(u16::from(b'\n'));
+        }
         next.push(ORC);
         next.extend_from_slice(&reconstructed[end..]);
         reconstructed = next;
@@ -805,6 +888,7 @@ fn finish_embed_plan(
         reconstructed_body_text: from_utf16(&reconstructed),
         tables: representations.into_iter().filter_map(|r| r.table).collect(),
         new_links,
+        new_tables,
         removed_slots,
     })
 }

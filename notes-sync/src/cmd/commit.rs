@@ -77,7 +77,7 @@ pub fn run_commit(target_dir: &Path, options: &CommitOptions) -> Result<CommitRe
         .collect();
     // Committed all the same: the history keeps it, and it goes once it is
     // put right.
-    refused.extend(check::refusals(target_dir, &state, &committed)?);
+    refused.extend(check::refusals(target_dir, &committed)?);
 
     let deletions = committed.iter().filter(|c| c.kind == PlanEntryKind::Delete).count();
     if !options.allow_deletes && too_many_deletions(deletions, own) {

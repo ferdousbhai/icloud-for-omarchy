@@ -13,6 +13,9 @@ pub struct MarkdownTableBlock {
     pub start_line: usize,
     pub end_line: usize,
     pub grid: Vec<Vec<String>>,
+    /// Right below a list item or a quoted line, with no blank line between:
+    /// a line of text there would be more of that item or quote.
+    pub below_item: bool,
 }
 
 /// `renderMarkdownTable`; `Err` for a grid with no rows.
@@ -104,6 +107,7 @@ pub fn find_markdown_table_blocks(text: &str) -> Vec<MarkdownTableBlock> {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut blocks = Vec::new();
     let mut from_line = 0;
+    let mut below_item = None;
     while from_line < lines.len() {
         let remainder = lines[from_line..].join("\n");
         let Ok(root) = to_mdast(&remainder) else {
@@ -117,6 +121,7 @@ pub fn find_markdown_table_blocks(text: &str) -> Vec<MarkdownTableBlock> {
         let before = table.map_or(lines.len() - from_line, node_start_line);
         if let Some(lazy) = lazy_table_line(&root, &lines[from_line..from_line + before]) {
             from_line += lazy;
+            below_item = Some(from_line);
             continue;
         }
         let Some(table) = table else {
@@ -154,10 +159,68 @@ pub fn find_markdown_table_blocks(text: &str) -> Vec<MarkdownTableBlock> {
             start_line: from_line + start_line,
             end_line: from_line + end_line,
             grid,
+            below_item: below_item == Some(from_line + start_line),
         });
         from_line += end_line;
     }
     blocks
+}
+
+/// Which of a note's table `blocks` are the `known` ones, in order, and which
+/// are new: the pairing whose tables have the most in common. A table is
+/// never lost to a wrong guess: the note ends up with each table as it is
+/// here either way. `None` when there are fewer blocks than known tables.
+pub fn match_tables(
+    known: &[MarkdownTableBlock],
+    blocks: Vec<MarkdownTableBlock>,
+) -> Option<(Vec<MarkdownTableBlock>, Vec<MarkdownTableBlock>)> {
+    if blocks.len() < known.len() {
+        return None;
+    }
+    // best[k][b]: how much the first k known tables have in common with k of
+    // the first b blocks, at most.
+    let mut best = vec![vec![0u32; blocks.len() + 1]; known.len() + 1];
+    for k in 1..=known.len() {
+        for b in k..=blocks.len() {
+            let paired = best[k - 1][b - 1] + likeness(&known[k - 1].grid, &blocks[b - 1].grid);
+            let skipped = if b > k { best[k][b - 1] } else { 0 };
+            best[k][b] = paired.max(skipped);
+        }
+    }
+    let mut k = known.len();
+    let (mut own, mut new) = (Vec::new(), Vec::new());
+    for (b, block) in blocks.into_iter().enumerate().rev() {
+        // The earliest pairing, where several are as good.
+        if k > 0 && (b + 1 == k || best[k][b + 1] > best[k][b]) {
+            own.push(block);
+            k -= 1;
+        } else {
+            new.push(block);
+        }
+    }
+    own.reverse();
+    new.reverse();
+    Some((own, new))
+}
+
+/// How much two tables have in common, to 1000 for the same table: the share
+/// of their cells with text that are in both.
+fn likeness(a: &[Vec<String>], b: &[Vec<String>]) -> u32 {
+    if a == b {
+        return 1000;
+    }
+    let texts = |grid: &[Vec<String>]| -> Vec<String> {
+        let mut texts: Vec<String> = grid.iter().flatten().filter(|cell| !cell.is_empty()).cloned().collect();
+        texts.sort();
+        texts
+    };
+    let (a, mut b) = (texts(a), texts(b));
+    let longest = a.len().max(b.len());
+    let common = a
+        .iter()
+        .filter(|text| b.binary_search(text).map(|at| b.remove(at)).is_ok())
+        .count();
+    (common * 999 / longest.max(1)) as u32
 }
 
 /// A note's table is written on the lines below the one before it, and

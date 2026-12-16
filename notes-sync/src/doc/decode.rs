@@ -276,6 +276,14 @@ pub fn classify_note_record(record: &CloudKitRecord, options: &ClassifyOptions) 
 pub const OVERSHOOTING_RUNS_REASON: &str =
     "has formatting that runs past the end of its text, so which text it belongs to can't be told";
 
+/// Whether an embed is a plain line of its own: no text beside it, no list,
+/// heading, quote or code.
+pub fn is_embed_alone(paragraph: &FormatParagraph) -> bool {
+    paragraph.kind == ParagraphKind::Body
+        && paragraph.block_quote_level == 0
+        && paragraph.text.chars().eq([OBJECT_REPLACEMENT_CHARACTER])
+}
+
 /// The tables (indexes into `slots`) whose Markdown table wouldn't read back
 /// from where it is written, in place of its U+FFFC: each is written as its
 /// embed marker instead, which stays in its place through any edit around
@@ -292,11 +300,7 @@ fn tables_kept_as_markers(paragraphs: &[FormatParagraph], rendered: &str, slots:
     let mut slot = 0;
     for paragraph in paragraphs {
         for _ in paragraph.text.chars().filter(|&c| c == OBJECT_REPLACEMENT_CHARACTER) {
-            if is_table(slot)
-                && !(paragraph.kind == ParagraphKind::Body
-                    && paragraph.block_quote_level == 0
-                    && paragraph.text == placeholder)
-            {
+            if is_table(slot) && !is_embed_alone(paragraph) {
                 markers.push(slot);
             }
             slot += 1;

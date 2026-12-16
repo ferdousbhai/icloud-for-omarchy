@@ -3,6 +3,7 @@
 //! scratch vault's files, and small values several tests build.
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::Value;
@@ -10,7 +11,7 @@ use serde_json::Value;
 use icloud_notes_sync::cloudkit::ZoneId;
 use icloud_notes_sync::cmd::Error;
 use icloud_notes_sync::cmd::remote::{FnConnector, Remote};
-use icloud_notes_sync::doc::embeds::AttachmentReference;
+use icloud_notes_sync::doc::embeds::{AttachmentReference, EmbedRepresentation, EmbedSlot, plan_embed_representations};
 use icloud_notes_sync::js::base64_decode;
 use icloud_notes_sync::vault::state::{CloneState, NoteEntry};
 
@@ -225,6 +226,15 @@ pub fn write_vault_file(dir: &Path, file: &str, content: &str) {
 
 pub fn read(dir: &Path, file: &str) -> String {
     std::fs::read_to_string(dir.join(file)).unwrap()
+}
+
+/// The embed plan of a note whose tables in iCloud are not known apart.
+pub fn plan_embeds(
+    text: &str,
+    slots: &[EmbedSlot],
+    tracked: &HashMap<String, String>,
+) -> Result<EmbedRepresentation, String> {
+    plan_embed_representations(text, slots, tracked, "")
 }
 
 pub fn reference(id: &str, uti: &str) -> AttachmentReference {

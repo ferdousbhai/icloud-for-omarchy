@@ -5,8 +5,14 @@
 use serde::Serialize;
 
 use super::parse::{Unsupported, parse_note_markdown};
-use super::table::{MarkdownTableBlock, find_markdown_table_blocks};
+use super::table::{MarkdownTableBlock, find_markdown_table_blocks, match_tables};
+use crate::doc::decode::is_embed_alone;
 use crate::doc::embeds::OBJECT_REPLACEMENT_CHARACTER;
+use crate::doc::format::FormatParagraph;
+
+pub const TABLE_TAKEN_OUT: &str = "a table was taken out of the note, which can only be done in Notes";
+const UNEVEN_ROW: &str = "this row of the table doesn't have as many cells as its first row";
+const JOINED_TABLE: &str = "nothing separates this table from the text or table beside it";
 
 /// How much of a line is quoted, in characters.
 const QUOTED: usize = 60;
@@ -51,29 +57,40 @@ impl std::fmt::Display for Problem {
     }
 }
 
-/// Every problem in `body`, a note's text without its frontmatter. `tables`:
-/// how many tables the note has in iCloud.
-pub fn check(body: &str, tables: usize) -> Vec<Problem> {
+/// Every problem in `body`, a note's text without its frontmatter, which
+/// iCloud has as `known` (empty for a new note).
+pub fn check(body: &str, known: &str) -> Vec<Problem> {
     let lines: Vec<&str> = body.split('\n').collect();
     let blocks = find_markdown_table_blocks(body);
     let (text, sources) = without_tables(&lines, &blocks);
-    let mut unsupported = parse_note_markdown(&text).map_or_else(|refusal| refusal.unsupported, |_| Vec::new());
+    let parsed = parse_note_markdown(&text);
+    let paragraphs = parsed.as_ref().map_or(&[][..], |note| &note.paragraphs);
+    let joined = joined_tables(paragraphs, &blocks);
+    let mut unsupported = parsed.map_or_else(|refusal| refusal.unsupported, |_| Vec::new());
     for found in &mut unsupported {
         found.line = found.line.and_then(|line| sources.get(line - 1)).map(|line| line + 1);
     }
-    unsupported.extend(blocks.iter().skip(tables).map(|block| {
-        Unsupported::new(
-            Some(block.start_line + 1),
-            "a table can't be added to a note from here",
-            "write its rows as a list, or add the table in Notes",
-        )
-    }));
-    if blocks.len() < tables {
-        unsupported.push(Unsupported::new(
-            None,
-            "a table was taken out of the note, which can only be done in Notes",
-            "put the table back",
-        ));
+    match match_tables(&find_markdown_table_blocks(known), blocks) {
+        Some((_, new)) => unsupported.extend(new.iter().filter_map(|block| {
+            let below = lines.get(block.end_line).map_or("", |line| line.trim());
+            if joined.contains(&block.start_line) {
+                let line = Some(block.start_line + 1);
+                Some(Unsupported::new(
+                    line,
+                    JOINED_TABLE,
+                    "leave a blank line above and below it",
+                ))
+            } else if below.starts_with('|') {
+                Some(Unsupported::new(
+                    Some(block.end_line + 1),
+                    UNEVEN_ROW,
+                    "give it as many",
+                ))
+            } else {
+                None
+            }
+        })),
+        None => unsupported.push(Unsupported::new(None, TABLE_TAKEN_OUT, "put the table back")),
     }
     unsupported.sort_by_key(|found| found.line);
     unsupported
@@ -87,6 +104,25 @@ pub fn check(body: &str, tables: usize) -> Vec<Problem> {
         .collect()
 }
 
+/// The first line of each of `blocks` that is not read as a table by itself:
+/// one right beside another, and one whose placeholder the text around it
+/// (`paragraphs`) took in, as `---` below it makes a heading of it.
+fn joined_tables(paragraphs: &[FormatParagraph], blocks: &[MarkdownTableBlock]) -> Vec<usize> {
+    let embeds = paragraphs.iter().flat_map(|paragraph| {
+        let count = paragraph.text.matches(OBJECT_REPLACEMENT_CHARACTER).count();
+        std::iter::repeat_n(is_embed_alone(paragraph), count)
+    });
+    let taken_in = blocks
+        .iter()
+        .zip(embeds)
+        .filter(|(_, alone)| !alone)
+        .map(|(b, _)| b.start_line);
+    let touching = blocks.windows(2).filter(|pair| pair[0].end_line == pair[1].start_line);
+    taken_in
+        .chain(touching.flat_map(|pair| [pair[0].start_line, pair[1].start_line]))
+        .collect()
+}
+
 /// The text with one placeholder line for each table, as a push reads it, and
 /// the line of `lines` each of its lines is.
 fn without_tables(lines: &[&str], blocks: &[MarkdownTableBlock]) -> (String, Vec<usize>) {
@@ -95,7 +131,13 @@ fn without_tables(lines: &[&str], blocks: &[MarkdownTableBlock]) -> (String, Vec
     for (index, line) in lines.iter().enumerate() {
         match blocks.iter().find(|b| (b.start_line..b.end_line).contains(&index)) {
             Some(block) if block.start_line != index => continue,
-            Some(_) => text.push(OBJECT_REPLACEMENT_CHARACTER.to_string()),
+            Some(block) => {
+                if block.below_item {
+                    text.push(String::new());
+                    sources.push(index);
+                }
+                text.push(OBJECT_REPLACEMENT_CHARACTER.to_string());
+            }
             None => text.push((*line).to_owned()),
         }
         sources.push(index);
@@ -124,49 +166,77 @@ pub fn summary(problems: &[Problem]) -> String {
 mod tests {
     use super::*;
 
-    fn found(body: &str, tables: usize) -> Vec<(Option<usize>, String)> {
-        check(body, tables).into_iter().map(|p| (p.line, p.problem)).collect()
+    fn found(body: &str, known: &str) -> Vec<(Option<usize>, String)> {
+        check(body, known).into_iter().map(|p| (p.line, p.problem)).collect()
     }
 
     #[test]
     fn every_problem_is_listed_with_its_line() {
         let body = "Title\n\n---\n\ntext\n\n#### Deep\n\n- item\n\n  > quoted\n\n<div>\nhtml\n</div>\n\n- last\n";
         assert_eq!(
-            found(body, 0)
+            found(body, "")
                 .into_iter()
                 .map(|(line, problem)| format!("{} {}", line.unwrap(), problem.split_whitespace().nth(1).unwrap()))
                 .collect::<Vec<_>>(),
             ["3 horizontal", "7 depth-4", "11 quote", "13 block"]
         );
-        assert_eq!(check(body, 0)[0].text, "---");
-        assert!(check(body, 0).iter().all(|p| !p.instead.is_empty()));
+        assert_eq!(check(body, "")[0].text, "---");
+        assert!(check(body, "").iter().all(|p| !p.instead.is_empty()));
     }
 
     #[test]
     fn what_apple_notes_can_hold_passes() {
         let body = "Title\n\n## Heading\n\n- [ ] todo\n- [x] done\n  1. one\n\n> quote\n\n```\ncode\n```\n\n\
                     **bold** *it* ~~no~~ <u>under</u> `code` [link](https://example.com) ![x](https://example.com/x.png)\n";
-        assert_eq!(check(body, 0), []);
-        assert_eq!(check("", 0), []);
+        assert_eq!(check(body, ""), []);
+        assert_eq!(check("", ""), []);
     }
 
     #[test]
-    fn the_note_s_own_tables_pass_and_shift_no_line() {
+    fn tables_pass_and_shift_no_line() {
         let table = "| A | B |\n| - | - |\n| 1 | 2 |\n";
         let body = format!("Title\n{table}after\n\n***\n");
-        assert_eq!(found(&body, 1).iter().map(|f| f.0).collect::<Vec<_>>(), [Some(7)]);
-        assert_eq!(
-            found(&body, 0).iter().map(|f| f.0).collect::<Vec<_>>(),
-            [Some(2), Some(7)]
-        );
-        assert_eq!(found("Title\n", 1)[0].0, None);
+        for known in ["", table] {
+            assert_eq!(found(&body, known).iter().map(|f| f.0).collect::<Vec<_>>(), [Some(7)]);
+        }
+        assert_eq!(found("Title\n", table), [(None, TABLE_TAKEN_OUT.to_owned())]);
+    }
+
+    #[test]
+    fn a_new_table_s_uneven_row_is_found() {
+        let uneven = "| A | B |\n| - | - |\n| 1 |\n| 3 | 4 |\n";
+        assert_eq!(found(uneven, ""), [(Some(3), UNEVEN_ROW.to_owned())]);
+        // Below a table the note has already, such a line is its text.
+        assert_eq!(found(uneven, "| A | B |\n| - | - |\n"), []);
+        let loose = "A | B\n--|--\n1 | 2\n";
+        assert_eq!(found(loose, "").iter().map(|f| f.0).collect::<Vec<_>>(), [Some(1)]);
+    }
+
+    #[test]
+    fn a_new_table_the_text_beside_it_takes_in_is_found() {
+        let table = "| A |\n| - |\n| 1 |\n";
+        for (text, line) in [
+            (format!("{table}---\n"), 1),
+            (format!("Title\n\n{table}text\n===\n"), 3),
+            (format!("two spaces  \n{table}"), 2),
+            (format!("{table}| B | C |\n| - | - |\n"), 1),
+        ] {
+            assert_eq!(found(&text, "")[0], (Some(line), JOINED_TABLE.to_owned()), "{text:?}");
+        }
+        for text in [
+            format!("text\n{table}text\n"),
+            format!("- item\n{table}- item\n"),
+            format!("> quote\n{table}"),
+        ] {
+            assert_eq!(found(&text, ""), [], "{text:?}");
+        }
     }
 
     #[test]
     fn a_table_in_a_list_or_a_quote_is_found() {
         let in_list = "- item\n\n  | A | B |\n  | - | - |\n  | 1 | 2 |\n";
         assert_eq!(
-            found(in_list, 0),
+            found(in_list, ""),
             [(
                 Some(3),
                 "a table inside a list item has no Apple Notes equivalent".to_owned()
@@ -174,14 +244,14 @@ mod tests {
         );
         let quoted = "> | A | B |\n> | - | - |\n> | 1 | 2 |\n";
         assert_eq!(
-            found(quoted, 0),
+            found(quoted, ""),
             [(Some(1), "Apple Notes has no table inside a quote".to_owned())]
         );
     }
 
     #[test]
     fn a_refusal_names_the_first_few() {
-        let problems = check("a\n\n---\n\n---\n\n---\n\n---\n\n---\n", 0);
+        let problems = check("a\n\n---\n\n---\n\n---\n\n---\n\n---\n", "");
         assert_eq!(problems.len(), 5);
         let summary = summary(&problems);
         assert!(summary.starts_with("line 3 (\"---\"): a horizontal rule"), "{summary}");

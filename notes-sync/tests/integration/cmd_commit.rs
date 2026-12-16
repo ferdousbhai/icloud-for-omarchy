@@ -13,7 +13,6 @@ use icloud_notes_sync::cmd::{Error, NoProgress};
 use icloud_notes_sync::vault::base::write_base_copy;
 use icloud_notes_sync::vault::commits::Committed;
 use icloud_notes_sync::vault::gitlog;
-use icloud_notes_sync::vault::state::{TableAttachmentEntry, write_clone_state};
 
 use crate::cmd_push_guards::{NOTE, NOTE_FILE, Server, append, cloned_vault, read, serve, state};
 
@@ -511,21 +510,27 @@ fn what_apple_notes_cannot_hold_is_found_before_it_is_committed() {
 }
 
 #[test]
-fn a_note_s_own_table_and_a_note_only_moved_are_no_problem() {
+fn tables_and_a_note_only_moved_are_no_problem() {
+    let table = "\n| A | B |\n| - | - |\n| 1 | 2 |\n";
     let (_, v) = with_note();
-    let mut state = state(&v.path);
-    let table = TableAttachmentEntry {
-        note_record_name: NOTE.into(),
-    };
-    state
-        .table_attachments
-        .get_or_insert_default()
-        .insert("TABLE-1".into(), table);
-    write_clone_state(&v.path, &state).unwrap();
-    append(&v.path, NOTE_FILE, "\n| A | B |\n| - | - |\n| 1 | 2 |\n");
+    let before = body(&v.path, NOTE_FILE).trim_start().to_owned();
+    append(&v.path, NOTE_FILE, table);
     assert_eq!(problems(&v, &[]), Vec::<String>::new());
-    append(&v.path, NOTE_FILE, "\n| C |\n| - |\n");
-    assert_eq!(problems(&v, &[]).len(), 1);
+    append(&v.path, NOTE_FILE, "\n| C | D |\n| - | - |\n| 1 |\n");
+    let found = problems(&v, &[]);
+    assert!(
+        found.len() == 1 && found[0].ends_with("as many cells as its first row"),
+        "{found:?}"
+    );
+    // One the note has in iCloud can't be taken out.
+    let (_, v) = with_note();
+    write_base_copy(&v.path, NOTE, &format!("{before}{table}")).unwrap();
+    append(&v.path, NOTE_FILE, "\nMore\n");
+    let found = problems(&v, &[]);
+    assert!(
+        found.len() == 1 && found[0].starts_with("Test Note.md:- a table was taken out"),
+        "{found:?}"
+    );
 
     // What iCloud has is as Apple Notes wrote it, wherever it is moved to.
     let (_, v) = with_note();
