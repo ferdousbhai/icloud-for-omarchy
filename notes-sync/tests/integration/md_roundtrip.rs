@@ -368,20 +368,20 @@ fn parser_refuses_constructs_apple_notes_cant_express() {
     assert!(
         parse_note_markdown("#### too deep")
             .unwrap_err()
-            .reason
+            .reason()
             .contains("depth-4 heading")
     );
     assert!(
         parse_note_markdown("a\n\n---\n\nb")
             .unwrap_err()
-            .reason
-            .contains("thematic break")
+            .reason()
+            .contains("horizontal rule")
     );
     assert!(
         parse_note_markdown("<div>\nblock\n</div>")
             .unwrap_err()
-            .reason
-            .contains("HTML block")
+            .reason()
+            .contains("block of HTML")
     );
 }
 
@@ -712,7 +712,8 @@ fn deeply_nested_markdown_is_refused_before_it_is_parsed() {
         "1. ".repeat(10_000) + "x",
         indented_items,
     ] {
-        let reason = parse_note_markdown(&input).unwrap_err().reason;
+        let refusal = parse_note_markdown(&input).unwrap_err();
+        let reason = refusal.reason();
         assert_eq!(
             reason,
             "the note nests quotes or lists more than 16 levels deep, deeper than this tool can represent"
@@ -749,7 +750,8 @@ fn markdown_nesting_past_what_a_note_decodes_with_is_refused() {
             ladder(18).replace('\n', &format!("\n{}", "> ".repeat(16)))
         ),
     ] {
-        let reason = parse_note_markdown(&input).unwrap_err().reason;
+        let refusal = parse_note_markdown(&input).unwrap_err();
+        let reason = refusal.reason();
         assert_eq!(
             reason, "the note nests quotes or lists more than 16 levels deep, deeper than this tool can represent",
             "{input:?}"
@@ -773,7 +775,9 @@ fn deeply_nested_inline_markdown_is_refused_without_overflowing_the_stack() {
         "**".repeat(5_000) + "x" + &"**".repeat(5_000),
         format!("{}{}x{}", "> - ".repeat(16), "**".repeat(100), "**".repeat(100)),
     ] {
-        let reason = parse_note_markdown(&input).err().map(|refusal| refusal.reason);
+        let reason = parse_note_markdown(&input)
+            .err()
+            .map(|refusal| refusal.reason().to_owned());
         assert_eq!(reason.as_deref(), Some(too_deep), "{}...", &input[..40]);
     }
     // Delimiters that don't pair up stay text, however many there are.
@@ -789,7 +793,7 @@ fn markers_inside_a_fenced_code_block_are_not_nesting() {
     for fence in ["```", "~~~", "  ````"] {
         let close = fence.trim_start();
         let input = format!("{fence}\n{}x\n{}x\n{close}\nafter", "> ".repeat(100), "- ".repeat(100));
-        let parsed = parse_note_markdown(&input).unwrap_or_else(|r| panic!("{fence}: {}", r.reason));
+        let parsed = parse_note_markdown(&input).unwrap_or_else(|r| panic!("{fence}: {}", r.reason()));
         assert!(parsed.text.ends_with("after"), "{:?}", parsed.text);
     }
     // A closing fence ends it: nesting after it is still seen.

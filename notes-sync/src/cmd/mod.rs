@@ -1,6 +1,7 @@
 //! Commands, their output and errors. Originally derived from icloud-md.
 
 pub mod background;
+pub mod check;
 pub mod clone;
 pub mod commit;
 pub mod diff;

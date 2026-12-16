@@ -528,8 +528,8 @@ fn commit_takes_what_is_named_and_syncs_it() {
 #[test]
 fn a_commit_icloud_cannot_take_says_why() {
     let Some(w) = World::seeded() else { return };
-    let cannot = |args: &[&str]| stub(w.cmd(args), &[("PUSH_CANNOT", "1")]).run();
-    let reason = "a thematic break (---/***) has no Apple Notes equivalent";
+    let cannot = |args: &[&str]| stub(w.cmd(args), &[("PUSH_CANNOT", "Notes/Alpha.md")]).run();
+    let reason = "line 3 (\"---\"): a horizontal rule has no Apple Notes equivalent - leave a blank line";
     let refused = json!([{"file": "Notes/Alpha.md", "resolution": "refused", "reason": reason}]);
 
     let commit = cannot(&["commit", "alpha", "-m", "Why"]);

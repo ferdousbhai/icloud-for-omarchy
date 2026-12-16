@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use gtk::{gio, glib, prelude::*};
 use icloud_notes::backend::{Backend, Event, Role};
 use icloud_notes::lock::Taken;
+use icloud_notes::sync::NotSent;
 use icloud_notes::syncmodel;
 use icloud_notes::vault::Vault;
 use omui::i18n::{bind, bind_label, bind_tooltip};
@@ -197,9 +198,9 @@ pub struct Ui {
     pub sync_problem: RefCell<Option<(String, String)>>,
     /// A push preview (`Sync status`) read is already in flight.
     pub status_loading: Cell<bool>,
-    /// The last Sync status's notes it would not simply push, by
-    /// vault-relative file: their resolution.
-    pub statuses: RefCell<HashMap<String, String>>,
+    /// The notes the last push, or Sync status, would not simply push, by
+    /// vault-relative file.
+    pub statuses: RefCell<HashMap<String, NotSent>>,
     /// What the vault is watched by, and for which folders and note.
     watching: RefCell<(String, Vec<gio::FileMonitor>)>,
     reread: RefCell<Option<glib::SourceId>>,
@@ -365,7 +366,7 @@ impl Window {
             editor.widget.set_width_request(EDITOR_LEAST);
             let conflicts = Conflicts::new();
             let strip = Strip::new();
-            editor.page.insert_child_after(&strip.widget, Some(&editor.read_only));
+            editor.page.insert_child_after(&strip.widget, Some(&editor.not_sent));
             editor
                 .page
                 .insert_child_after(&conflicts.unreadable, Some(&strip.widget));
@@ -1013,7 +1014,10 @@ impl Ui {
             lists::fill_folders(&self.lists.folders, &b, &self.handlers);
             let statuses = self.statuses.borrow();
             let folder = b.current_folder().to_string();
-            let pushed = |file: &str| match statuses.get(&icloud_notes_path(&folder, file)).map(String::as_str) {
+            let pushed = |file: &str| match statuses
+                .get(&icloud_notes_path(&folder, file))
+                .map(|not_sent| not_sent.resolution.as_str())
+            {
                 Some("refused") => vec![(tr("push refused"), "error")],
                 Some("conflict") => vec![(tr("remote changed"), "warning")],
                 _ => Vec::new(),
@@ -1062,6 +1066,21 @@ impl Ui {
             "Read-only here: this note {}. Edit it in Apple Notes, and the changes still sync here.",
             reason
         ));
+        let statuses = self.statuses.borrow();
+        let refused = statuses
+            .get(&b.current_path())
+            .filter(|not_sent| not_sent.resolution == "refused");
+        self.editor.not_sent.set_visible(refused.is_some());
+        // The engine's reason too: the lines, and what to write there.
+        self.editor
+            .not_sent
+            .set_label(&refused.map_or_else(String::new, |not_sent| {
+                tr!(
+                    "Your changes to this note cannot go to iCloud as they are: {}",
+                    not_sent.reason
+                )
+            }));
+        drop(statuses);
         self.editor.title.set_editable(reason.is_empty());
         self.editor
             .view

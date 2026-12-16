@@ -5,12 +5,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use icloud_notes_sync::cmd::check::run_check;
 use icloud_notes_sync::cmd::commit::{CommitOptions, CommitResult, run_commit, uncommitted};
 use icloud_notes_sync::cmd::push::{self, PushOptions, PushResult};
 use icloud_notes_sync::cmd::sync::{run_pull_with, run_push_with};
 use icloud_notes_sync::cmd::{Error, NoProgress};
+use icloud_notes_sync::vault::base::write_base_copy;
 use icloud_notes_sync::vault::commits::Committed;
 use icloud_notes_sync::vault::gitlog;
+use icloud_notes_sync::vault::state::{TableAttachmentEntry, write_clone_state};
 
 use crate::cmd_push_guards::{NOTE, NOTE_FILE, Server, append, cloned_vault, read, serve, state};
 
@@ -429,7 +432,6 @@ fn a_commit_says_what_it_would_do_and_what_it_cannot() {
     assert!(!gitlog::path(&vault.path).exists());
 }
 
-/// Most of the vault gone at once is asked about when it is committed.
 #[test]
 fn the_command_lists_what_it_took_and_what_it_left() {
     let (_, vault) = with_note();
@@ -446,6 +448,95 @@ fn the_command_lists_what_it_took_and_what_it_left() {
     );
 }
 
+/// Each problem `check` finds, as "file:line problem" ("-" without a line).
+fn problems(v: &Vault, files: &[&str]) -> Vec<String> {
+    let files: Vec<String> = files.iter().map(|f| (*f).to_owned()).collect();
+    let found = run_check(&v.path, &files).unwrap().problems;
+    found
+        .into_iter()
+        .map(|p| {
+            let line = p.problem.line.map_or("-".to_owned(), |line| line.to_string());
+            format!("{}:{line} {}", p.file, p.problem.problem)
+        })
+        .collect()
+}
+
+#[test]
+fn what_apple_notes_cannot_hold_is_found_before_it_is_committed() {
+    let (_, v) = with_note();
+    assert_eq!(run_check(&v.path, &[]).unwrap().checked, 0);
+    v.write("Work/Plan.md", "Plan\n\n---\n\n- one\n\n  ```\n  code\n  ```\n");
+    v.write(
+        "Torn.md",
+        "Torn\n<<<<<<< local\na\n||||||| base\n=======\nb\n>>>>>>> remote\n",
+    );
+    append(&v.path, NOTE_FILE, "\n#### Deep\n");
+    // Counted in the note's text, without the ID block its file starts with.
+    let deep = body(&v.path, NOTE_FILE)
+        .trim_start()
+        .lines()
+        .position(|line| line == "#### Deep")
+        .unwrap()
+        + 1;
+    let rule = "Work/Plan.md:3 a horizontal rule has no Apple Notes equivalent";
+    let code = "Work/Plan.md:7 a code block inside a list item has no Apple Notes equivalent";
+    let found = problems(&v, &[]);
+    assert_eq!(found.len(), 4, "{found:?}");
+    assert!(
+        found[0].starts_with(&format!("{NOTE_FILE}:{deep} a depth-4 heading")),
+        "{found:?}"
+    );
+    assert!(
+        found[1].starts_with("Torn.md:- still contains diff3 conflict markers"),
+        "{found:?}"
+    );
+    assert_eq!(found[2..], [rule, code]);
+    assert_eq!(problems(&v, &["Work"]), [rule, code]);
+
+    // Committed all the same, with the reason at once.
+    let done = v.try_commit("Plan the week", &["Work"]).unwrap();
+    assert_eq!(done.committed.iter().filter(|c| c.file == "Work/Plan.md").count(), 1);
+    let refused: Vec<&str> = done.refused.iter().map(|e| e.file.as_str()).collect();
+    assert_eq!(refused, ["Work/Plan.md"]);
+    let reason = done.refused[0].reason.as_deref().unwrap();
+    assert!(
+        reason.starts_with("line 3 (\"---\"): a horizontal rule") && reason.contains("; line 7 "),
+        "{reason}"
+    );
+    assert_eq!(v.last(1), ["this computer: Plan the week"]);
+    // The push says the same.
+    let pushed = v.push();
+    let entry = pushed.entries.iter().find(|e| e.entry.file == "Work/Plan.md").unwrap();
+    assert_eq!(entry.entry.reason.as_deref(), Some(reason));
+}
+
+#[test]
+fn a_note_s_own_table_and_a_note_only_moved_are_no_problem() {
+    let (_, v) = with_note();
+    let mut state = state(&v.path);
+    let table = TableAttachmentEntry {
+        note_record_name: NOTE.into(),
+    };
+    state
+        .table_attachments
+        .get_or_insert_default()
+        .insert("TABLE-1".into(), table);
+    write_clone_state(&v.path, &state).unwrap();
+    append(&v.path, NOTE_FILE, "\n| A | B |\n| - | - |\n| 1 | 2 |\n");
+    assert_eq!(problems(&v, &[]), Vec::<String>::new());
+    append(&v.path, NOTE_FILE, "\n| C |\n| - |\n");
+    assert_eq!(problems(&v, &[]).len(), 1);
+
+    // What iCloud has is as Apple Notes wrote it, wherever it is moved to.
+    let (_, v) = with_note();
+    write_base_copy(&v.path, NOTE, "Title\n\n---\n").unwrap();
+    let text = read(&v.path, NOTE_FILE).replace(&body(&v.path, NOTE_FILE), "Title\n\n---\n");
+    v.write(NOTE_FILE, &text);
+    v.rename(NOTE_FILE, "Moved.md");
+    assert_eq!(problems(&v, &[]), Vec::<String>::new());
+}
+
+/// Most of the vault gone at once is asked about when it is committed.
 #[test]
 fn deleting_most_of_the_notes_is_not_committed_unasked() {
     let (server, vault) = with_note();

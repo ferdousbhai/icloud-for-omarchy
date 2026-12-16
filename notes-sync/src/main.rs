@@ -1,13 +1,14 @@
 //! The `icloud-notes-sync` CLI: clone, pull, push, status, restore, history,
 //! diff (originally derived from icloud-md), plus `commit` (what the next sync
-//! sends, and why; `cmd::commit`), `sync` (push, then pull, in one run, for the
+//! sends, and why; `cmd::commit`), `check` (what of it Apple Notes can't hold;
+//! `cmd::check`), `sync` (push, then pull, in one run, for the
 //! Notes app), `background` (a sync when one is due, what the Notes app runs
 //! every minute; `cmd::background`) and `vault-info`.
 //!
 //! clone, pull, push, sync, restore and a background that syncs take the vault
 //! lock the Notes app holds (`cmd::lock`); status, history, diff, push
-//! --dry-run, vault-info and a background that does not sync only read, and
-//! don't. Nor does commit, which has a lock of its own (`vault::commits`).
+//! --dry-run, check, vault-info and a background that does not sync only read,
+//! and don't. Nor does commit, which has a lock of its own (`vault::commits`).
 //!
 //! Output follows the product contract every iCloud tool shares
 //! ([`icloud_session::output`]): text on a terminal, the JSON envelope
@@ -38,8 +39,8 @@ use icloud_notes_sync::cmd::output::{error_json, usage_error};
 use icloud_notes_sync::cmd::plan::{PlanEntry, PlanEntryKind, PlanResolution, render_plan};
 use icloud_notes_sync::cmd::remote::DefaultConnector;
 use icloud_notes_sync::cmd::{
-    self, NoProgress, NoticeLevel, SyncNotice, SyncProgress, background, clone, commit, diff, history, leave, pull,
-    push, restore, status, sync, vault_info,
+    self, NoProgress, NoticeLevel, SyncNotice, SyncProgress, background, check, clone, commit, diff, history, leave,
+    pull, push, restore, status, sync, vault_info,
 };
 use icloud_notes_sync::vault::commits::{self, Committed};
 use icloud_notes_sync::vault::gitlog;
@@ -138,6 +139,20 @@ enum Command {
         /// Commit the deletion of most of the vault's notes
         #[arg(long)]
         yes: bool,
+    },
+    /// Say what in the changes made here Apple Notes can't hold, with the line of each
+    #[command(
+        after_help = "Reads the changes iCloud does not have yet, committed or not, as a push would. Talks to \
+                      nobody, needs no sign-in and changes nothing.\n\
+                      data is {\"checked\" (how many changes), \"problems\", \"notices\"}; a problem is {\"file\", \
+                      \"line\" (from 1, without the ID block at the top of the file; null for the note as a whole), \
+                      \"text\" (that line), \"problem\", \"instead\" (what to write there)}. Exit 1 when there is one."
+    )]
+    Check {
+        directory: Option<PathBuf>,
+        /// Read only this note or folder (repeatable); "." is the vault, and the default
+        #[arg(long = "file", value_name = "PATH")]
+        files: Vec<String>,
     },
     /// Push, then pull, in one run over one connection (what the Notes app does)
     #[command(
@@ -480,6 +495,30 @@ fn commit_summary(r: &commit::CommitResult, dry_run: bool) -> String {
     summary
 }
 
+/// Each note with its problems under it.
+fn check_lines(r: &check::CheckResult) -> Vec<String> {
+    let mut lines = Vec::new();
+    for note in r.problems.chunk_by(|a, b| a.file == b.file) {
+        lines.push(format!("{}:", note[0].file));
+        lines.extend(note.iter().map(|p| format!("  {}", p.problem)));
+    }
+    lines
+}
+
+fn check_summary(r: &check::CheckResult) -> String {
+    if r.checked == 0 {
+        return "Nothing to check: iCloud already has this as it is here".into();
+    }
+    let checked = plural(r.checked, "changed note", "changed notes");
+    match r.problems.len() {
+        0 => format!("{checked} checked: Apple Notes can hold them as they are"),
+        n => format!(
+            "{checked} checked: {} Apple Notes can't hold",
+            plural(n, "thing", "things")
+        ),
+    }
+}
+
 fn preview_summary(changes: usize, unchanged: usize) -> String {
     format!(
         "{} to push, {unchanged} unchanged",
@@ -815,6 +854,22 @@ fn run(command: Command, mode: Mode, wait: Option<std::time::Duration>) -> Resul
                 .human(human(mode, lines))
                 .count(r.committed.len())
                 .ids(r.committed.iter().map(|c| c.file.clone()).collect())
+        }
+        Command::Check { directory, files } => {
+            let target = resolve_target_dir(directory)?;
+            leave::refuse_if_left(&target)?;
+            let r = check::run_check(&target, &files)?;
+            let mut lines = notice_lines(&r.notices);
+            lines.extend(check_lines(&r).into_iter().map(|line| (false, line)));
+            let summary = check_summary(&r);
+            lines.push((false, summary.clone()));
+            let mut files: Vec<String> = r.problems.iter().map(|p| p.file.clone()).collect();
+            files.dedup();
+            Response::new(&r, summary)
+                .human(human(mode, lines))
+                .count(r.problems.len())
+                .ids(files)
+                .exit(u8::from(!r.problems.is_empty()))
         }
         Command::Sync {
             directory,

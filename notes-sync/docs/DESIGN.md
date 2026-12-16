@@ -32,8 +32,9 @@ Pull is automatic, push is deliberate. `commit` (`src/cmd/commit.rs`) writes `.i
 - **Two locks:** the Notes window holds the vault lock for as long as it is open, and an agent must be able to commit meanwhile. So `commit` takes only `commit.lock`, which push, pull and restore hold as well, from before they plan to after they settle. Order is always vault lock, then `commit.lock`. Both writers of `committed.json` are behind it.
 - **`history.git`** (`vault/gitlog.rs`): a bare repository written only with `git fast-import`, with no worktree, hooks, remote or user git configuration. HEAD's tree is the vault's notes as last committed or synced. A commit adds the committed texts; a pull (and a plain push) then compares HEAD with the `base/` copies and adds one commit per changed note, by `iCloud` and dated by the note's modification date, leaving out notes committed and not sent. The first run imports the snapshots `history/` still holds. It is a record only: nothing is ever read back from it, so without `git`, or with a broken repository, a commit or sync still works and warns.
 - The per-note snapshots in `history/` stay: merges, epochs and `diff` use them.
+- **What Apple Notes can't hold** (`md/check.rs`): `md/parse.rs` is the only judge. It reads on past a construct it has to refuse and collects each with its line and what to write instead; a push is refused when there is any, and `check` (`cmd/check.rs`) lists them all without a connection. The text is read as a push reads it, with one placeholder line for each table, and lines are counted in the note as it is here. A commit with such a note is made all the same, so the history keeps it, and lists it in `refused` at once. Nothing is rewritten: only the writer knows what a rule or a deep heading was for.
 - **Mass deletion** is asked about when it is committed, so a `--committed` push does not ask again.
-- Tests: `tests/integration/cmd_commit.rs`, `cli_lock.rs` (`background_decides_with_no_lock_and_no_network`).
+- Tests: `tests/integration/cmd_commit.rs`, `md/check.rs`, `cli_lock.rs` (`background_decides_with_no_lock_and_no_network`).
 
 ### sync, progress, and network errors
 

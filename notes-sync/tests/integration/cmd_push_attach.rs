@@ -765,7 +765,7 @@ fn links_that_cannot_be_attachments_are_still_refused() {
         assert_nothing_made(&server, &vault);
         reason
     };
-    let restore = " Run \"icloud notes revert Test Note.md\" to discard your local edit.";
+    let restore = " Your text stays in the file; \"icloud notes revert Test Note.md\" would throw it away.";
 
     assert_eq!(
         refused("[gone.txt](attachments/gone.txt)"),
@@ -1615,8 +1615,8 @@ fn a_shared_note_loses_no_attachment_from_here() {
     let reason = refusal(&push(&server, &vault)).to_owned();
     assert!(
         reason.starts_with(
-            "attachments can't be removed from a shared note from here - remove them in Notes itself. Run \
-             \"icloud notes revert Test Note.md\""
+            "attachments can't be removed from a shared note from here - remove them in Notes itself. Your \
+             text stays in the file; \"icloud notes revert Test Note.md\""
         ),
         "{reason}"
     );

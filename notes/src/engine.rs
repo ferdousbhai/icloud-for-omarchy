@@ -308,14 +308,16 @@ pub fn start(tool: &Path, args: &[String], vault: &Path, lock_fd: RawFd) -> io::
 }
 
 /// Runs `<tool> <args>` in `vault` without the vault's lock, and waits for its
-/// data (`args` ask for `--quiet`); its error object when it failed, empty
-/// when it gave none.
+/// data (`args` ask for `--quiet`), also when it exits 1 with a result (a
+/// `check` that found something); its error object when it failed, empty when
+/// it gave none.
 pub fn answer(tool: &Path, args: &[String], vault: &Path) -> Result<Map<String, Value>, Map<String, Value>> {
     let mut command = Command::new(tool);
     command.args(args).current_dir(vault).stdin(Stdio::null());
     let output = command.output().map_err(|_| Map::new())?;
-    if output.status.success() {
-        return Ok(object(&output.stdout));
+    let data = object(&output.stdout);
+    if output.status.success() || !data.is_empty() {
+        return Ok(data);
     }
     let error = icloud_session::output::error_line(&output.stderr);
     Err(error

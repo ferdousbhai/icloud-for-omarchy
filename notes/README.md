@@ -47,8 +47,8 @@ Upgrading from legacy `~/Documents/icloud-notes`: the first start renames it in 
 - Pulling is automatic, pushing is deliberate: a change goes to iCloud once it is **committed**, as it was when committed, and a pull merges into whatever is here.
 - **What the window changes, it commits itself:** the open note once you leave it, switch to another window, close Notes, or stop typing for 5 minutes; everything else (new notes, moves, deletes, folders) at once. If Notes ends before it could, the timer commits it.
 - **What anything else changes** (an editor, the shell, an agent) stays on this computer until `icloud notes commit`, or **Commit…** in the window's banner, which lists the changes and asks for the reason.
-- Text Apple Notes has nothing like (a `---` rule, a new table, a heading below `###`) cannot go as written and stays here: the note is marked **push refused**, Sync status says why, and `icloud notes commit` exits 1 with the reason.
-- The window syncs ~12 s after a commit is due and every 1 min while active (backing off up to 15 min on failure), plus on launch, focus, or opening a note.
+- **Text Apple Notes cannot hold** (a `---` rule, a new table, a heading below `###`, a code block inside a list) stays here: the note is marked **push refused**, with the lines to change and what to write there above its text. `icloud notes check` lists every such line before a commit, offline and with the window open; `add` and `edit` list those of the text they wrote (`problems`), and `commit` exits 1 with them. Nothing is rewritten for you.
+- The window syncs ~12 s after a commit is due and every 1 min while active (backing off up to 15 min on failure), every 15 min while not, plus on launch, focus, or opening a note.
 - Non-overlapping concurrent edits merge line-by-line (even against unsaved editor text). Overlapping edits open a side-by-side conflict resolver (or **Edit as text**); garbled markers offer **Keep this computer's text** / **Use the last synced version** after backing up to `.icloud-notes/conflict-backups/`. Unsaved edits on an already-conflicted note save as `<title> (unsaved edits)`.
 - **Mass-deletion guard:** deleting >3 tracked own notes that are >50% of the vault is not committed (`too_many_deletions`); recover the files, inspect with `icloud notes commit --dry-run`, or confirm the deletion via the banner / `icloud notes commit --yes`.
 
@@ -81,12 +81,13 @@ icloud notes edit Groceries --append --body "- [ ] jam" [--push]
 icloud notes attachment add Groceries receipt.png [--push]
 icloud notes attachment delete Groceries receipt.png --yes [--push]
 icloud notes resolve NOTE --keep local|remote|both   # or --choices local,both,...
+icloud notes check [NOTE...]                   # what of the changes here Apple Notes cannot hold, line by line
 icloud notes commit [NOTE...] -m "Why" [--dry-run] [--yes]   # then syncs; every change when no NOTE is named
 icloud notes sync [--only pull|push] [--dry-run] | clone
 icloud notes history NOTE | diff NOTE REF | revert NOTE --yes
 ```
 
-`--push` commits that one change and syncs; without it the change waits for `commit`. Mutating CLI commands take the vault lock (`vault_busy` while the Notes window is open); reads and `commit` always work, and the open window then sends the commit. Full CLI contract: [docs/CLI.md](../docs/CLI.md).
+`--push` commits that one change and syncs; without it the change waits for `commit`. Mutating CLI commands take the vault lock (`vault_busy` while the Notes window is open); reads, `check` and `commit` always work, and the open window then sends the commit. Full CLI contract: [docs/CLI.md](../docs/CLI.md).
 
 **Leaving iCloud (`icloud notes leave`):** optional, CLI-only. Requires [Omacloud](https://omacloud.computer) installed, initialized, and syncing `~/Documents`. Runs a final sync, moves engine state to `~/.local/share/icloud-notes/left-icloud-state/`, removes `.nosync` (kept while iCloud manages the folder), and triggers `omacloud sync`. The window continues editing local files offline without iCloud.
 

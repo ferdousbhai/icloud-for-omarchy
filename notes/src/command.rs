@@ -150,6 +150,19 @@ enum Command {
         #[arg(help = NOTE)]
         note: String,
     },
+    /// List what in the changes here Apple Notes cannot hold, line by line, with what to write instead
+    ///
+    /// Reads the notes that changed here and are not in iCloud yet, as a commit would send them: a horizontal rule, a
+    /// heading below ###, HTML, a table in a list. Needs no sign-in, changes nothing, and works while the Notes window
+    /// is open. NOTE is a note or a folder; with none, every change. Exits 1 when it finds something; --count: how
+    /// many things, --ids-only: the notes they are in.
+    Check {
+        #[arg(
+            value_name = "NOTE",
+            help = "The notes and folders to check; every change when none is named"
+        )]
+        notes: Vec<String>,
+    },
     /// Say what changed here is ready for iCloud, and why; then sync
     ///
     /// Changes to the files stay on this computer until they are committed, whoever made them. What the Notes window
@@ -541,6 +554,10 @@ fn argv(cli: &Cli, mode: Mode) -> Vec<String> {
         }
         Command::Open { .. } | Command::Background { .. } => unreachable!("run handles open and background"),
         Command::Export { note } => v.extend([s("export-pdf"), s("--"), note.clone()]),
+        Command::Check { notes } => {
+            v.extend([s("check"), s("--")]);
+            v.extend(notes.iter().cloned());
+        }
         Command::Commit {
             notes,
             message,
@@ -750,6 +767,7 @@ mod tests {
             ),
             (&["sync", "--only", "pull"], &["pull", "--json"]),
             (&["sync", "--dry-run"], &["push", "--dry-run", "--json"]),
+            (&["check", "a", "b"], &["check", "--json", "--", "a", "b"]),
             (
                 &["commit", "a", "-m", "Why", "--yes", "--", "-b"],
                 &["commit", "--message", "Why", "--yes", "--json", "--", "a", "-b"],

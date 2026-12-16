@@ -40,17 +40,51 @@ pub(crate) fn joined_text(paragraphs: &[FormatParagraph]) -> String {
         .join("\n")
 }
 
-/// `{status: "unsupported", reason}`: markdown Apple Notes can't represent.
-/// `reason` is shown verbatim in push refusals.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{reason}")]
-pub struct ParseRefusal {
-    pub reason: String,
+/// One thing in a note's Markdown that Apple Notes can't represent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsupported {
+    /// The source line it starts on (from 1); `None` when it is the note as
+    /// a whole.
+    pub line: Option<usize>,
+    /// What it is, as a sentence without its full stop.
+    pub problem: String,
+    /// What to write in its place.
+    pub instead: &'static str,
 }
 
-fn refuse<T>(reason: impl Into<String>) -> Result<T, ParseRefusal> {
-    Err(ParseRefusal { reason: reason.into() })
+impl Unsupported {
+    pub(crate) fn new(line: Option<usize>, problem: impl Into<String>, instead: &'static str) -> Self {
+        Unsupported {
+            line,
+            problem: problem.into(),
+            instead,
+        }
+    }
 }
+
+/// `{status: "unsupported", reason}`: markdown Apple Notes can't represent:
+/// everything in it that is (there is always something), in the note's order.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{}", self.reason())]
+pub struct ParseRefusal {
+    pub unsupported: Vec<Unsupported>,
+}
+
+impl ParseRefusal {
+    /// The first of it.
+    pub fn reason(&self) -> &str {
+        self.unsupported.first().map_or("", |u| &u.problem)
+    }
+}
+
+fn refuse<T>(line: Option<usize>, problem: impl Into<String>, instead: &'static str) -> Result<T, ParseRefusal> {
+    Err(ParseRefusal {
+        unsupported: vec![Unsupported::new(line, problem, instead)],
+    })
+}
+
+const FEWER_LEVELS: &str = "use fewer levels";
+const PLAINER_LIST: &str = "write the list more plainly";
 
 /// remark-parse + remark-gfm, as markdown-rs options.
 fn parse_options() -> markdown::ParseOptions {
@@ -279,8 +313,13 @@ const MAX_MARKDOWN_NESTING: usize = 64;
 /// are code, however they start: such a fence runs to its closing fence or
 /// the end of the note, so skipping them hides no nesting.
 fn too_deeply_nested(markdown: &str) -> bool {
+    too_deeply_nested_line(markdown).is_some()
+}
+
+/// The first such line (from 1).
+fn too_deeply_nested_line(markdown: &str) -> Option<usize> {
     let mut fence: Option<(u8, usize)> = None;
-    source_lines(markdown).iter().any(|line| {
+    let nested = source_lines(markdown).iter().position(|line| {
         if let Some((marker, length)) = fence {
             if top_level_fence(line).is_some_and(|(m, l, info)| m == marker && l >= length && info.trim().is_empty()) {
                 fence = None;
@@ -325,7 +364,8 @@ fn too_deeply_nested(markdown: &str) -> bool {
             at = marker_end;
         }
         markers > 0 && markers + columns / 2 > MAX_MARKDOWN_NESTING
-    })
+    });
+    nested.map(|index| index + 1)
 }
 
 /// `line` as a code fence outside any container: up to three spaces, then
@@ -357,28 +397,50 @@ pub(crate) fn read_note_lines(
     let lines = source_lines(markdown);
     let root = match to_mdast(markdown) {
         Ok(root) => root,
-        Err(Unparsed::TooNested) => return refuse(too_deeply_nested_reason()),
-        Err(Unparsed::TooDeep) => {
-            return refuse("the note nests its Markdown (quotes, lists, emphasis or links) too deeply to read");
+        Err(Unparsed::TooNested) => {
+            return refuse(
+                too_deeply_nested_line(markdown),
+                too_deeply_nested_reason(),
+                FEWER_LEVELS,
+            );
         }
-        Err(Unparsed::Panicked) => return refuse("the markdown parser couldn't read this note's list structure"),
+        Err(Unparsed::TooDeep) => {
+            return refuse(
+                None,
+                "the note nests its Markdown (quotes, lists, emphasis or links) too deeply to read",
+                FEWER_LEVELS,
+            );
+        }
+        Err(Unparsed::Panicked) => {
+            return refuse(
+                None,
+                "the markdown parser couldn't read this note's list structure",
+                PLAINER_LIST,
+            );
+        }
     };
     let mut parser = Parser {
         source: markdown,
         lines: &lines,
         line_output: vec![LineOutput::Untouched; lines.len()],
-        line_missed: None,
+        unsupported: Vec::new(),
         continued_ends: vec![None; lines.len() + 1],
         body_starts: Vec::new(),
         legacy,
     };
     for child in root.children().map(Vec::as_slice).unwrap_or(&[]) {
-        parser.walk_block(child, 0)?;
+        parser.walk_block(child, 0);
     }
     if !legacy {
         parser.mark_separators();
     }
-    let parsed = ParsedNoteMarkdown::from_paragraphs(parser.sweep()?.iter().map(trim_trailing_whitespace).collect());
+    let paragraphs = parser.sweep();
+    if !parser.unsupported.is_empty() {
+        let mut unsupported = parser.unsupported;
+        unsupported.sort_by_key(|u| u.line);
+        return Err(ParseRefusal { unsupported });
+    }
+    let parsed = ParsedNoteMarkdown::from_paragraphs(paragraphs.iter().map(trim_trailing_whitespace).collect());
     Ok((parsed, parser.line_output))
 }
 
@@ -437,9 +499,9 @@ struct Parser<'a> {
     source: &'a str,
     lines: &'a [&'a str],
     line_output: Vec<LineOutput>,
-    /// A node line past `lines` (the two disagreeing on a line ending):
-    /// `sweep` refuses rather than guess.
-    line_missed: Option<usize>,
+    /// What Apple Notes can't represent, as it is met: the note is refused,
+    /// and read to its end all the same for the rest of it.
+    unsupported: Vec<Unsupported>,
     /// By line number: where a list item's content ends (its quote level,
     /// `true`), or a quoted paragraph outside any list does (`false`). A line
     /// of text right below either would be more of it (a lazy continuation).
@@ -451,10 +513,16 @@ struct Parser<'a> {
 }
 
 impl Parser<'_> {
-    fn sweep(&self) -> Result<Vec<FormatParagraph>, ParseRefusal> {
-        if let Some(line) = self.line_missed {
-            return refuse(format!("line {line} couldn't be matched to the note's source lines"));
+    /// `node` can't be represented: nothing in it is read.
+    fn cannot(&mut self, node: &mdast::Node, problem: impl Into<String>, instead: &'static str) {
+        let (start, end) = node_lines(node);
+        self.unsupported.push(Unsupported::new(Some(start), problem, instead));
+        for line in start..=end {
+            self.mark_syntax(line);
         }
+    }
+
+    fn sweep(&mut self) -> Vec<FormatParagraph> {
         let mut out = Vec::new();
         for (index, recorded) in self.line_output.iter().enumerate() {
             match recorded {
@@ -463,10 +531,18 @@ impl Parser<'_> {
                 LineOutput::Untouched => {
                     let raw = self.lines[index];
                     if !js::trim(strip_quote_markers(raw)).is_empty() {
-                        return refuse(format!(
-                            "line {} wasn't recognized as any markdown construct this tool can represent",
-                            index + 1
-                        ));
+                        // All of it a list marker: an item that holds only
+                        // a nested list.
+                        let marker = js::trim(strip_quote_markers(raw)).trim_end_matches(['.', ')']);
+                        let marker = matches!(marker, "-" | "*" | "+") || marker.bytes().all(|b| b.is_ascii_digit());
+                        let (problem, instead) = if marker {
+                            ("a list item without text can't hold a list", "give the item some text")
+                        } else {
+                            ("nothing in Apple Notes is like this line", "write it as plain text")
+                        };
+                        self.unsupported
+                            .push(Unsupported::new(Some(index + 1), problem, instead));
+                        continue;
                     }
                     out.push(make_paragraph(
                         &BODY_SEED,
@@ -477,7 +553,7 @@ impl Parser<'_> {
                 }
             }
         }
-        Ok(out)
+        out
     }
 
     /// The separator lines. A paragraph of text right below a list item, or
@@ -518,8 +594,14 @@ impl Parser<'_> {
         let slot = line_number
             .checked_sub(1)
             .and_then(|index| self.line_output.get_mut(index));
-        if slot.is_none() {
-            self.line_missed.get_or_insert(line_number);
+        // A node line past `lines` (the two disagreeing on a line ending):
+        // refused, once, rather than guessed at.
+        if slot.is_none() && self.unsupported.iter().all(|u| u.line.is_some()) {
+            self.unsupported.push(Unsupported::new(
+                None,
+                format!("line {line_number} couldn't be matched to the note's source lines"),
+                "end every line the same way",
+            ));
         }
         slot
     }
@@ -539,7 +621,7 @@ impl Parser<'_> {
         }
     }
 
-    fn walk_block(&mut self, node: &mdast::Node, block_quote_level: u32) -> Result<(), ParseRefusal> {
+    fn walk_block(&mut self, node: &mdast::Node, block_quote_level: u32) {
         use mdast::Node as N;
         match node {
             N::Paragraph(p) => {
@@ -550,52 +632,53 @@ impl Parser<'_> {
                 {
                     *slot = Some((block_quote_level, false));
                 }
-                self.record_paragraph_lines(node, &p.children, block_quote_level, &BODY_SEED, None, false)
+                self.record_paragraph_lines(node, &p.children, block_quote_level, &BODY_SEED, None, false);
             }
             N::Heading(h) => self.record_heading(node, h, block_quote_level),
-            N::Code(code) => {
-                let lines = node_lines(node);
-                self.record_code(&code.value, lines, block_quote_level);
-                Ok(())
+            N::Code(code) => self.record_code(&code.value, node_lines(node), block_quote_level),
+            N::Blockquote(_) if block_quote_level >= MAX_NESTING => {
+                self.cannot(node, too_deeply_nested_reason(), FEWER_LEVELS);
             }
-            N::Blockquote(_) if block_quote_level >= MAX_NESTING => refuse(too_deeply_nested_reason()),
             N::Blockquote(quote) => {
                 for child in &quote.children {
-                    self.walk_block(child, block_quote_level + 1)?;
+                    self.walk_block(child, block_quote_level + 1);
                 }
-                Ok(())
             }
             N::List(list) => self.walk_list(list, block_quote_level, 0),
-            N::ThematicBreak(_) => refuse("a thematic break (---/***) has no Apple Notes equivalent"),
-            N::Html(_) => refuse(
-                "raw HTML blocks can't be represented in Apple Notes (underline's <u> tags are supported inline, within a line of text)",
+            N::Table(_) if block_quote_level > 0 => self.cannot(
+                node,
+                "Apple Notes has no table inside a quote",
+                "take the table out of the quote (no > before its lines)",
             ),
-            N::Table(_) => refuse("a markdown table doesn't correspond to any table in this note"),
-            other => refuse(format!(
-                "markdown construct \"{}\" has no Apple Notes equivalent",
-                node_type(other)
-            )),
+            N::Table(_) => self.cannot(
+                node,
+                "a markdown table doesn't correspond to any table in this note",
+                "write its rows as a list",
+            ),
+            other => {
+                let (what, instead) = no_equivalent(other);
+                self.cannot(node, format!("{what} has no Apple Notes equivalent"), instead);
+            }
         }
     }
 
-    fn record_heading(
-        &mut self,
-        node: &mdast::Node,
-        heading: &mdast::Heading,
-        block_quote_level: u32,
-    ) -> Result<(), ParseRefusal> {
+    fn record_heading(&mut self, node: &mdast::Node, heading: &mdast::Heading, block_quote_level: u32) {
         let kind = match heading.depth {
             1 => ParagraphKind::Title,
             2 => ParagraphKind::Heading,
             3 => ParagraphKind::Subheading,
             depth => {
-                return refuse(format!(
-                    "a depth-{depth} heading has no Apple Notes equivalent (only # through ### map to Title/Heading/Subheading)"
-                ));
+                return self.cannot(
+                    node,
+                    format!(
+                        "a depth-{depth} heading has no Apple Notes equivalent (only # through ### map to Title/Heading/Subheading)"
+                    ),
+                    "write it as a ### heading, or as a line of **bold** text",
+                );
             }
         };
         let mut underline = 0;
-        let pieces = self.flatten_inline(&heading.children, &InlineStyle::PLAIN, &mut underline)?;
+        let pieces = self.flatten_inline(&heading.children, &InlineStyle::PLAIN, &mut underline);
         let joined: Vec<Piece> = pieces
             .into_iter()
             .map(|piece| match piece {
@@ -610,7 +693,6 @@ impl Parser<'_> {
         for line in start + 1..=end {
             self.mark_syntax(line);
         }
-        Ok(())
     }
 
     fn record_code(&mut self, value: &str, (start, end): (usize, usize), block_quote_level: u32) {
@@ -629,7 +711,7 @@ impl Parser<'_> {
         }
     }
 
-    fn walk_list(&mut self, list: &mdast::List, block_quote_level: u32, indent: i32) -> Result<(), ParseRefusal> {
+    fn walk_list(&mut self, list: &mdast::List, block_quote_level: u32, indent: i32) {
         for (item_index, item_node) in list.children.iter().enumerate() {
             let mdast::Node::ListItem(item) = item_node else {
                 continue;
@@ -704,21 +786,24 @@ impl Parser<'_> {
                         } else {
                             (&seed, true)
                         };
-                        self.record_paragraph_lines(child, &p.children, block_quote_level, seed, start_line, joined)?;
+                        self.record_paragraph_lines(child, &p.children, block_quote_level, seed, start_line, joined);
                         first_paragraph_seen = true;
                     }
-                    mdast::Node::List(_) if indent >= MAX_NESTING as i32 => return refuse(too_deeply_nested_reason()),
-                    mdast::Node::List(nested) => self.walk_list(nested, block_quote_level, indent + 1)?,
+                    mdast::Node::List(_) if indent >= MAX_NESTING as i32 => {
+                        self.cannot(child, too_deeply_nested_reason(), FEWER_LEVELS);
+                    }
+                    mdast::Node::List(nested) => self.walk_list(nested, block_quote_level, indent + 1),
                     other => {
-                        return refuse(format!(
-                            "markdown construct \"{}\" inside a list item has no Apple Notes equivalent",
-                            node_type(other)
-                        ));
+                        let (what, instead) = not_in_a_list(other);
+                        self.cannot(
+                            child,
+                            format!("{what} inside a list item has no Apple Notes equivalent"),
+                            instead,
+                        );
                     }
                 }
             }
         }
-        Ok(())
     }
 
     fn record_paragraph_lines(
@@ -729,9 +814,9 @@ impl Parser<'_> {
         seed: &Seed,
         start_line: Option<usize>,
         joined: bool,
-    ) -> Result<(), ParseRefusal> {
+    ) {
         let mut underline = 0;
-        let pieces = self.flatten_inline(children, &InlineStyle::PLAIN, &mut underline)?;
+        let pieces = self.flatten_inline(children, &InlineStyle::PLAIN, &mut underline);
         let mut piece_lines: Vec<Vec<Piece>> = vec![Vec::new()];
         let mut breaks: Vec<LineBreak> = Vec::new();
         for piece in pieces {
@@ -819,15 +904,9 @@ impl Parser<'_> {
         for line in covered..(covered + lone_crs).min(end + 1) {
             self.mark_syntax(line);
         }
-        Ok(())
     }
 
-    fn flatten_inline(
-        &self,
-        children: &[mdast::Node],
-        style: &InlineStyle,
-        underline: &mut usize,
-    ) -> Result<Vec<Piece>, ParseRefusal> {
+    fn flatten_inline(&mut self, children: &[mdast::Node], style: &InlineStyle, underline: &mut usize) -> Vec<Piece> {
         use mdast::Node as N;
         let with_underline = |style: &InlineStyle, underline: usize| InlineStyle {
             underline: underline > 0,
@@ -856,7 +935,7 @@ impl Parser<'_> {
                         ..style.clone()
                     },
                     underline,
-                )?),
+                )),
                 N::Emphasis(node) => out.extend(self.flatten_inline(
                     &node.children,
                     &InlineStyle {
@@ -864,7 +943,7 @@ impl Parser<'_> {
                         ..style.clone()
                     },
                     underline,
-                )?),
+                )),
                 N::Delete(node) => out.extend(self.flatten_inline(
                     &node.children,
                     &InlineStyle {
@@ -872,7 +951,7 @@ impl Parser<'_> {
                         ..style.clone()
                     },
                     underline,
-                )?),
+                )),
                 N::Link(link) => {
                     let syntax = child
                         .position()
@@ -886,7 +965,7 @@ impl Parser<'_> {
                     } else {
                         style.clone()
                     };
-                    out.extend(self.flatten_inline(&link.children, &inner, underline)?);
+                    out.extend(self.flatten_inline(&link.children, &inner, underline));
                 }
                 N::Html(html) => {
                     if html.value.eq_ignore_ascii_case("<u>") {
@@ -902,21 +981,57 @@ impl Parser<'_> {
                     hard: true,
                 })),
                 other => {
-                    let Some(position) = other.position() else {
-                        return refuse(format!(
-                            "inline markdown construct \"{}\" has no Apple Notes equivalent",
-                            node_type(other)
-                        ));
-                    };
-                    let raw = self
-                        .source
-                        .get(position.start.offset..position.end.offset)
-                        .unwrap_or_default();
-                    out.push(Piece::Text(raw.to_string(), with_underline(style, *underline)));
+                    let raw = other
+                        .position()
+                        .and_then(|p| self.source.get(p.start.offset..p.end.offset));
+                    match raw {
+                        Some(raw) => out.push(Piece::Text(raw.to_string(), with_underline(style, *underline))),
+                        None => self.unsupported.push(Unsupported::new(
+                            None,
+                            format!(
+                                "inline markdown construct \"{}\" has no Apple Notes equivalent",
+                                node_type(other)
+                            ),
+                            "write it as plain text",
+                        )),
+                    }
                 }
             }
         }
-        Ok(out)
+        out
+    }
+}
+
+/// What a block Apple Notes has nothing like is called, and what to write in
+/// its place.
+fn no_equivalent(node: &mdast::Node) -> (&'static str, &'static str) {
+    use mdast::Node as N;
+    match node {
+        N::ThematicBreak(_) => ("a horizontal rule", "leave a blank line"),
+        N::Html(_) => (
+            "a block of HTML",
+            "write it in Markdown, or put it in a code block to show the HTML itself (only <u>, inside a line of text, \
+             is read)",
+        ),
+        N::Definition(_) => (
+            "a link definition ([name]: address)",
+            "write the address where the link is: [text](address)",
+        ),
+        N::FootnoteDefinition(_) => ("a footnote", "write it in the text, or as a list at the end"),
+        _ => ("this block", "write it as plain text"),
+    }
+}
+
+/// [`no_equivalent`] for what Apple Notes has, but not inside a list item.
+fn not_in_a_list(node: &mdast::Node) -> (&'static str, &'static str) {
+    use mdast::Node as N;
+    const BELOW: &str = "put it below the list, not indented";
+    match node {
+        N::Table(_) => ("a table", BELOW),
+        N::Code(_) => ("a code block", BELOW),
+        N::Blockquote(_) => ("a quote", BELOW),
+        N::Heading(_) => ("a heading", "write it as **bold** text"),
+        other => no_equivalent(other),
     }
 }
 

@@ -31,7 +31,7 @@ use crate::doc::document::{
 use crate::doc::embeds::{
     AttachmentReference, EmbedSlot, NewAttachmentLink, OBJECT_REPLACEMENT_CHARACTER, attachment_link_spellings,
     embed_slots_of, has_attachment_link_to, has_attachment_reference, has_embed_marker, has_unknown_content_marker,
-    plan_embed_representations, plan_new_attachment_links, unplaced_content,
+    is_table_uti, plan_embed_representations, plan_new_attachment_links, unplaced_content,
 };
 use crate::doc::encode::{
     DEFAULT_FOLDER_RECORD_NAME, NewAttachmentFields, TRASH_FOLDER_RECORD_NAME, build_attachment_create_fields,
@@ -44,11 +44,12 @@ use crate::doc::reconcile::{reconcile_edited_note_format, reconcile_note_format}
 use crate::doc::table_edit::prepare_table_attachment_update;
 use crate::doc::text::{compress_note_document, decode_note_string, decompress_note_document};
 use crate::js::{self, posix};
+use crate::md::check;
 use crate::md::frontmatter::{
     NOTE_TITLE_KEY, frontmatter_readable, join_frontmatter, read_note_id, read_note_title, set_note_id,
     split_frontmatter,
 };
-use crate::md::parse::{ParsedNoteMarkdown, parse_note_markdown};
+use crate::md::parse::{ParseRefusal, ParsedNoteMarkdown, parse_note_markdown};
 use crate::md::title::{
     carried_title_spelling, representability_problem, restore_title_paragraph_text, title_from_note_file_name,
     title_is_representable, title_paragraph_from_filename,
@@ -2568,6 +2569,21 @@ fn moved_there_unchanged(
     )
 }
 
+/// Why `local_text`, whose note has `slots` in iCloud, was refused: its
+/// problems in the lines of the note as it is here.
+fn markdown_reason(local_text: &str, slots: &[EmbedSlot], refusal: &ParseRefusal) -> String {
+    let tables = slots
+        .iter()
+        .filter(|slot| matches!(slot, EmbedSlot::Attachment(a) if is_table_uti(&a.type_uti)))
+        .count();
+    let problems = check::check(local_text, tables);
+    if problems.is_empty() {
+        refusal.reason().to_owned()
+    } else {
+        check::summary(&problems)
+    }
+}
+
 /// The create path's document build and verification:
 /// `Ok((payloadBase64, plainText))` or the refusal.
 fn build_create_payload(
@@ -2578,7 +2594,9 @@ fn build_create_payload(
     recorded_titles: &HashMap<String, String>,
     replica: &[u8; 16],
 ) -> Result<(String, String), Refusal> {
-    let parsed = parse_note_markdown(local_text).map_err(|r| Refusal::CreateMarkdown { reason: r.reason })?;
+    let parsed = parse_note_markdown(local_text).map_err(|r| Refusal::CreateMarkdown {
+        reason: markdown_reason(local_text, &[], &r),
+    })?;
     let desired = if title_mode == TitleMode::Filename {
         restore_title_paragraph_text(
             &title_paragraph_from_filename(&title_expressed_by_file(file, recorded_titles)),
@@ -2909,7 +2927,10 @@ fn prepare_update<T: Transport>(
     }
     let parsed = match parse_note_markdown(local_text) {
         Ok(p) => p,
-        Err(r) => return Ok(Err(PrepareRefusal::Markdown { reason: r.reason, file })),
+        Err(r) => {
+            let reason = markdown_reason(local_text, &classified.embed_slots, &r);
+            return Ok(Err(PrepareRefusal::Markdown { reason }));
+        }
     };
     let desired = match restore_stripped_title(&classified, parsed, requested_title) {
         Ok(d) => d,
@@ -3020,7 +3041,10 @@ fn prepare_embed_candidate<T: Transport>(
     }
     let parsed = match parse_note_markdown(&plan.reconstructed_body_text) {
         Ok(p) => p,
-        Err(r) => return Ok(Err(PrepareRefusal::EmbedMarkdown { reason: r.reason, file })),
+        Err(r) => {
+            let reason = markdown_reason(local_text, &classified.embed_slots, &r);
+            return Ok(Err(PrepareRefusal::Markdown { reason }));
+        }
     };
     let desired = match restore_stripped_title(classified, parsed, requested_title) {
         Ok(d) => d,

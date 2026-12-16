@@ -174,12 +174,54 @@ fn a_commit_the_engine_cannot_send_says_why() {
         json!([{
             "file": "Rule.md",
             "resolution": "refused",
-            "reason": "a thematic break (---/***) has no Apple Notes equivalent",
+            "reason": "line 3 (\"***\"): a horizontal rule has no Apple Notes equivalent - leave a blank line",
         }])
     );
     assert_eq!(data["sync"]["ok"], true);
     let status = replay(&w, &["status"], "tiny-lookup.json").ok();
     assert_eq!(status["unsent"], json!([{"kind": "create", "file": "Rule.md"}]));
+}
+
+#[test]
+fn what_apple_notes_cannot_hold_is_listed_before_a_commit() {
+    let Some(w) = cloned() else { return };
+    let none = replay(&w, &["--quiet", "check"], "tiny-pull-noop.json");
+    assert_eq!(none.code, 0, "{}", none.err);
+    assert_eq!(none.doc(), json!({"checked": 0, "problems": [], "notices": []}));
+    let added = replay(
+        &w,
+        &["add", "Plan", "--folder", ".", "--body", "One\n\n---\n\n#### Deep"],
+        "tiny-pull-noop.json",
+    )
+    .ok();
+    let problem = |line: u32, text: &str, problem: &str, instead: &str| json!({"file": "Plan.md", "line": line, "text": text, "problem": problem, "instead": instead});
+    let problems = json!([
+        problem(
+            4,
+            "---",
+            "a horizontal rule has no Apple Notes equivalent",
+            "leave a blank line"
+        ),
+        problem(
+            6,
+            "#### Deep",
+            "a depth-4 heading has no Apple Notes equivalent (only # through ### map to Title/Heading/Subheading)",
+            "write it as a ### heading, or as a line of **bold** text",
+        ),
+    ]);
+    assert_eq!(added["problems"], problems);
+    let check = replay(&w, &["--quiet", "check", "Plan"], "tiny-pull-noop.json");
+    assert_eq!(check.code, 1);
+    assert_eq!(check.doc(), json!({"checked": 1, "problems": problems, "notices": []}));
+    // An edit that puts it right says nothing more.
+    let edited = replay(
+        &w,
+        &["edit", "Plan", "--body", "Plan\n\n## Deep"],
+        "tiny-pull-noop.json",
+    )
+    .ok();
+    assert_eq!(edited["problems"], json!([]));
+    assert_eq!(replay(&w, &["check"], "tiny-pull-noop.json").code, 0);
 }
 
 #[test]

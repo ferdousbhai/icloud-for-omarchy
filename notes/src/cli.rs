@@ -1039,7 +1039,7 @@ fn finish(b: &mut Backend, a: &Args, result: Result<Done, CliError>) -> u8 {
     if a.has("--push") {
         done.summary.truncate(told);
         let files = b.take_edits();
-        let (sync, refused) = match engine_commit(b, file_args(files)) {
+        let (sync, refused) = match engine_answer(b, "commit", file_args(files)) {
             Ok(commit) => {
                 let sync = run_sync(b, "sync");
                 let refused = cannot_go(&commit, &sync.not_sent);
@@ -1080,6 +1080,9 @@ fn finish(b: &mut Backend, a: &Args, result: Result<Done, CliError>) -> u8 {
     } else if b.has_edits_to_commit() && b.vault().cloned() {
         done.summary.truncate(told);
         done.summary += "; not committed";
+        if matches!(a.command.as_str(), "new" | "write") {
+            say_problems(b, &mut done);
+        }
         done.text += NOT_COMMITTED;
     }
     print_result_with(&done, sync_failure.as_ref(), a.mode)
@@ -1864,18 +1867,19 @@ fn delete_folder(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
     ))
 }
 
-/// Runs the engine's `commit`, which takes no vault lock: its data.
-fn engine_commit(b: &Backend, args: Vec<String>) -> Result<Map<String, Value>, CliError> {
+/// Runs the engine's `command` (`commit` or `check`), which takes no vault
+/// lock: its data.
+fn engine_answer(b: &Backend, command: &str, args: Vec<String>) -> Result<Map<String, Value>, CliError> {
     left_failure(b.vault())?;
     let tool = need_sync_tool(b)?;
-    let all = ["--quiet".to_string(), "commit".to_string()].into_iter().chain(args);
+    let all = ["--quiet".to_string(), command.to_string()].into_iter().chain(args);
     engine::answer(&tool, &all.collect::<Vec<_>>(), b.vault().path()).map_err(|error| {
         let said = |key: &str| error.get(key).and_then(Value::as_str).unwrap_or_default();
         if said("code").is_empty() {
             failure(
                 "error",
                 EXIT_ERROR,
-                "icloud-notes-sync did not commit, and gave no reason",
+                format!("icloud-notes-sync {command} failed, and gave no reason"),
             )
         } else {
             hinted(failure(said("code"), EXIT_ERROR, said("message")), said("hint"))
@@ -1889,7 +1893,7 @@ fn file_args(files: Vec<String>) -> Vec<String> {
 
 /// What is not committed, and what is but has not reached iCloud yet.
 fn waiting(b: &Backend) -> Result<(Vec<Uncommitted>, Vec<Uncommitted>), CliError> {
-    let preview = engine_commit(b, vec!["--dry-run".into()])?;
+    let preview = engine_answer(b, "commit", vec!["--dry-run".into()])?;
     Ok((
         Uncommitted::list(preview.get("committed")),
         Uncommitted::list(preview.get("unsent")),
@@ -1917,7 +1921,7 @@ fn cannot_go(commit: &Map<String, Value>, not_sent: &[NotSent]) -> Vec<NotSent> 
         sent = Uncommitted::list(commit.get("unsent")); // tried again
     }
     for change in not_sent.iter().filter(|n| sent.iter().any(|c| c.file == n.file)) {
-        if !refused.contains(change) {
+        if !refused.iter().any(|r| r.file == change.file) {
             refused.push(change.clone());
         }
     }
@@ -1939,6 +1943,31 @@ fn say_refused(done: &mut Done, refused: &[NotSent]) {
     }
     done.summary += &format!("; {} cannot go to iCloud", plural(refused.len(), "change", "changes"));
     done.exit = EXIT_ERROR;
+}
+
+/// Says what of the text just written Apple Notes cannot hold, while it is
+/// still at hand.
+fn say_problems(b: &mut Backend, done: &mut Done) {
+    let Ok(mut found) = engine_answer(b, "check", file_args(vec![b.current_path()])) else {
+        return; // the commit says so
+    };
+    let problems = found.remove("problems").unwrap_or_else(|| json!([]));
+    let list = problems.as_array().map(Vec::as_slice).unwrap_or_default();
+    if !list.is_empty() {
+        done.text += "\nApple Notes cannot hold all of it:";
+        done.summary += &format!("; {} Apple Notes cannot hold", plural(list.len(), "thing", "things"));
+    }
+    for problem in list {
+        let said = |key: &str| problem.get(key).and_then(Value::as_str).unwrap_or_default();
+        let line = problem.get("line").and_then(Value::as_u64);
+        done.text += "\n  ";
+        done.text += &line.map_or_else(String::new, |line| format!("line {line} (\"{}\"): ", said("text")));
+        done.text += said("problem");
+        if !said("instead").is_empty() {
+            done.text += &format!(" - {}", said("instead"));
+        }
+    }
+    done.json["problems"] = problems;
 }
 
 fn not_committed(changes: &[Uncommitted]) -> String {
@@ -1970,6 +1999,16 @@ fn changed_path(b: &mut Backend, arg: &str) -> Result<String, CliError> {
     named.cloned().ok_or(unknown)
 }
 
+/// `check`: what in the changes here Apple Notes cannot hold.
+fn check(b: &mut Backend, a: &Args) -> Result<u8, CliError> {
+    let files: Result<Vec<String>, CliError> = a.positional.iter().map(|note| changed_path(b, note)).collect();
+    let args = file_args(files?);
+    let args: Vec<&str> = std::iter::once("check")
+        .chain(args.iter().map(String::as_str))
+        .collect();
+    Ok(exec_engine(b, a, &args))
+}
+
 /// `commit`: what changed here is for iCloud, with the reason. The engine
 /// records it, also while the Notes window holds the vault's lock; then it is
 /// sent by a sync here, or by whoever holds the lock.
@@ -1990,7 +2029,7 @@ fn commit(b: &mut Backend, a: &Args) -> Result<u8, CliError> {
             .collect();
         return Ok(exec_engine(b, a, &args));
     }
-    let mut data = engine_commit(b, args)?;
+    let mut data = engine_answer(b, "commit", args)?;
     let committed = Uncommitted::list(data.get("committed"));
     let mut summary = if committed.is_empty() {
         "Nothing to commit".to_string()
@@ -2143,8 +2182,11 @@ fn run_vault_command(a: &Args, cmd: &str, named: Option<&str>, render: Render) -
         return exit(exec_engine(b, a, &[&["leave", &root], yes].concat()));
     }
     need_cloned(b.vault())?;
-    if matches!(cmd, "commit" | "push" | "history" | "diff" | "restore") {
+    if matches!(cmd, "check" | "commit" | "push" | "history" | "diff" | "restore") {
         left_failure(b.vault())?;
+    }
+    if cmd == "check" {
+        return exit(check(b, a)?);
     }
     if cmd == "commit" {
         return exit(commit(b, a)?);

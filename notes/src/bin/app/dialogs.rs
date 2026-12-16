@@ -2,11 +2,11 @@
 //! the one place a sync is told to delete most of the vault, Note history
 //! and the Sync log. They are omui's, drawn inside the window.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use icloud_notes::sync::Kind;
+use icloud_notes::sync::{Kind, NotSent};
 use icloud_notes::syncmodel;
 use omui::{tr, trn};
 use serde_json::{Map, Value};
@@ -245,12 +245,9 @@ fn show_status(ui: &Rc<Ui>, parsed: &Map<String, Value>) {
         .filter_map(|e| e.as_object().cloned())
         .collect();
     // The badges "push refused" and "remote changed" come from here.
-    let refused: HashMap<String, String> = entries
-        .iter()
-        .filter(|e| !matches!(text_of(e, "resolution"), "ready" | "noop"))
-        .map(|e| (text_of(e, "file").to_string(), text_of(e, "resolution").to_string()))
-        .collect();
-    ui.statuses.replace(refused);
+    let refused = NotSent::list(&Value::Object(parsed.clone()));
+    ui.statuses
+        .replace(refused.into_iter().map(|e| (e.file.clone(), e)).collect());
     ui.show_vault();
 
     let unchanged = parsed.get("unchanged").and_then(Value::as_i64).unwrap_or(0);

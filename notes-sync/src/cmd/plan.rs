@@ -110,7 +110,7 @@ impl FolderRefusal {
 
 /// `restore <file>` advice suffix shared by several refusals.
 fn restore_advice(file: &str) -> String {
-    format!("Run \"icloud notes revert {file}\" to discard your local edit.")
+    format!("Your text stays in the file; \"icloud notes revert {file}\" would throw it away.")
 }
 
 /// Refusals while preparing a note's text update. `file` is the
@@ -187,12 +187,10 @@ pub enum PrepareRefusal {
         unpublishable_reason: Option<String>,
         file: String,
     },
-    /// `parseNoteMarkdown`'s reason (plain path).
-    Markdown { reason: String, file: String },
+    /// What in the note's Markdown Apple Notes can't hold (`md::check`).
+    Markdown { reason: String },
     /// `planEmbedRepresentations`'s reason.
     EmbedPlan { reason: String, file: String },
-    /// `parseNoteMarkdown`'s reason (embed path).
-    EmbedMarkdown { reason: String, file: String },
     /// Why a linked file can't be added as a new attachment.
     NewAttachment { reason: String, file: String },
     /// Why an attachment whose link is gone can't be removed.
@@ -232,9 +230,8 @@ impl PrepareRefusal {
                     .unwrap_or("contains content this tool can't parse"),
                 restore_advice(file)
             ),
-            PrepareRefusal::Markdown { reason, file }
-            | PrepareRefusal::EmbedPlan { reason, file }
-            | PrepareRefusal::EmbedMarkdown { reason, file }
+            PrepareRefusal::Markdown { reason } => reason.clone(),
+            PrepareRefusal::EmbedPlan { reason, file }
             | PrepareRefusal::NewAttachment { reason, file }
             | PrepareRefusal::RemovedAttachment { reason, file }
             | PrepareRefusal::TableUpdate { reason, file } => format!("{reason}. {}", restore_advice(file)),

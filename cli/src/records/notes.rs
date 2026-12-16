@@ -26,11 +26,11 @@ pub const APP: App = App {
             .data("{path, folder, file, title, id, modified, modified_ms, flags, read_only, body, text? (--raw), attachments: [{name, path, image}], conflicts: [{local: [line], remote: [line], before, after}], conflicts_unreadable, has_synced_copy}"),
         Record::new("notes.add", Write)
             .local()
-            .data("{action: \"new\", path, folder, file, title, sync?}")
+            .data("{action: \"new\", path, folder, file, title, problems?, sync?}: problems is what Apple Notes cannot hold of it, as check lists it")
             .errors(&["exists", "guardrail"]),
         Record::new("notes.edit", Write)
             .local()
-            .data("text: {action: \"write\", path, changed, sync?}; --title: {action: \"rename\", path, from, title, sync?}; --folder: {action: \"move\", path, from, sync?}; --toggle: {action: \"toggle\", path, line, text, sync?}")
+            .data("text: {action: \"write\", path, changed, problems?, sync?} (problems as check lists them); --title: {action: \"rename\", path, from, title, sync?}; --folder: {action: \"move\", path, from, sync?}; --toggle: {action: \"toggle\", path, line, text, sync?}")
             .errors(&["exists", "read_only", "guardrail", "not_a_list_item", "cancelled"]),
         Record::new("notes.delete", Delete)
             .local()
@@ -42,6 +42,9 @@ pub const APP: App = App {
         Record::new("notes.export", Read)
             .local()
             .data("{action: \"export-pdf\", path, pdf}: the PDF is written next to the note"),
+        Record::new("notes.check", Read)
+            .data("{checked, problems: [{file, line, text, problem, instead}], notices}: checked is how many changes were read; line counts from 1 as show prints the note (null: the note as a whole), text is that line, instead what to write there; exits 1 when there is a problem; --ids-only the notes with one, --count the problems")
+            .errors(&["sync_tool_missing", "left_icloud"]),
         Record::new("notes.commit", Write)
             .native()
             .data("{message, committed: [{kind, file, previousFile?}], refused: [{file, resolution, reason}], uncommitted: [{kind, file, previousFile?}], notices, sync?}: refused is what iCloud cannot take as it is (exit 1), uncommitted what was left out; no sync when nothing waited for one, or when the Notes window (or another sync) has the notes and sends it; --ids-only and --count what was committed")

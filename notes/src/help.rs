@@ -13,7 +13,7 @@ pub struct Spec {
 
 // NOTE is a note's vault-relative path ("Groceries.md", "Trips/Kyoto.md", .md optional),
 // its apple-note-id, or its title (ignoring case) when exactly one note has it.
-pub const SPECS: [Spec; 28] = [
+pub const SPECS: [Spec; 29] = [
     Spec {
         name: "status",
         synopsis: "status",
@@ -146,6 +146,13 @@ pub const SPECS: [Spec; 28] = [
         options: &["--yes", "--push"],
         min_args: 1,
         max_args: 1,
+    },
+    Spec {
+        name: "check",
+        synopsis: "check [NOTE...]",
+        options: &[],
+        min_args: 0,
+        max_args: usize::MAX,
     },
     Spec {
         name: "commit",

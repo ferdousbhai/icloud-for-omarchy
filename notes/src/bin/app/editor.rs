@@ -23,6 +23,8 @@ pub struct Editor {
     pub title: gtk::Entry,
     pub conflict_copy: gtk::Label,
     pub read_only: gtk::Label,
+    /// Why the changes to the note cannot go to iCloud.
+    pub not_sent: gtk::Label,
     pub view: gtk::TextView,
     pub buffer: gtk::TextBuffer,
     /// The note's page, and where its text scrolls.
@@ -64,6 +66,7 @@ impl Editor {
             "This is a Syncthing conflict copy, so it is not synced. Merge what you want from it into the note and delete it.",
         );
         let read_only = header_line("warning");
+        let not_sent = header_line("error");
         let buffer = gtk::TextBuffer::new(None);
         let view = gtk::TextView::builder()
             .buffer(&buffer)
@@ -89,6 +92,7 @@ impl Editor {
             title.upcast_ref(),
             conflict_copy.upcast_ref(),
             read_only.upcast_ref(),
+            not_sent.upcast_ref(),
             scroller.upcast_ref(),
         ] {
             page.append(widget);
@@ -105,6 +109,7 @@ impl Editor {
             title,
             conflict_copy,
             read_only,
+            not_sent,
             view,
             buffer,
             page,

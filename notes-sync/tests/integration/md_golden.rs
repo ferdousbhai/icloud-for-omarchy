@@ -35,7 +35,7 @@ fn parse_golden() {
     check_golden("md_parse.json", None, |case| {
         let result = match parse_note_markdown(case["markdown"].as_str().unwrap()) {
             Ok(parsed) => json!({ "ok": { "paragraphs": parsed.paragraphs, "text": parsed.text } }),
-            Err(refusal) => json!({ "unsupported": refusal.reason }),
+            Err(refusal) => json!({ "unsupported": refusal.reason() }),
         };
         vec![("result", result)]
     });

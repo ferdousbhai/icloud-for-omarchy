@@ -6,13 +6,12 @@
 //! and when the last sync is `pull_every` old. What other programs changed
 //! stays here until it is committed (the banner's Commit…). iCloud does not tell a
 //! web client that something changed, so a phone's edit is fetched by the
-//! step: every minute while the window is active, every 15 minutes while it
-//! is on screen but not active, and slower after each failed pull. A window
-//! nobody can see (hidden, minimised, on another workspace) asks iCloud
-//! nothing and runs no step on the timer: a change in the vault (a save
-//! here, a file another program wrote, which the window's file monitors
-//! see) still starts the step, which then only sends what is committed, and
-//! the pull put off runs as the window comes back.
+//! step: every minute while the window is active, and slower after each
+//! failed pull; every 15 minutes while it is not, as the timer does while
+//! Notes is closed, also when nobody can see the window: the notes are files
+//! that other programs read. A change in the vault (a save here, a file
+//! another program wrote, which the window's file monitors see) starts the
+//! step as well, and so does the window coming back into view.
 //! The engine runs on a worker thread; what it did comes back to the main
 //! loop.
 
@@ -40,9 +39,6 @@ const SOON: Duration = Duration::from_secs(12);
 const LOCK_RETRY: Duration = Duration::from_millis(500);
 /// The longest the step waits between pulls.
 const SLOWEST_SECS: u32 = 15 * 60;
-/// The age no last sync reaches: the step then syncs only for a change in
-/// the vault. The engine counts it in milliseconds, in 64 bits.
-const NEVER_SECS: u32 = u32::MAX;
 
 impl Ui {
     /// The first sync, once icloud-session has said whether anyone is
@@ -66,12 +62,7 @@ impl Ui {
             let Some(ui) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            // Off screen the timer has nothing to do: a pull waits for the
-            // window to come back, and a change in the vault starts the step
-            // by itself (sync_soon).
-            if ui.on_screen() {
-                ui.sync_if_due(ui.pull_every());
-            }
+            ui.sync_if_due(ui.pull_every());
             glib::ControlFlow::Continue
         });
         // Changes from other devices come in the moment the window comes to
@@ -87,7 +78,7 @@ impl Ui {
             }
         });
         // Back on screen without the keyboard (its workspace shown on another
-        // monitor): the pull put off while nobody could see the window.
+        // monitor): as if it came to the front.
         let weak = Rc::downgrade(self);
         self.window.connect_suspended_notify(move |window| {
             if let Some(ui) = weak.upgrade()
@@ -195,13 +186,7 @@ impl Ui {
 
     /// How old the last sync may be before the step pulls.
     fn pull_every(&self) -> u32 {
-        pull_every(self.on_screen(), self.window.is_active(), self.poll_failures.get())
-    }
-
-    /// Whether anyone can see the window: shown, and not suspended by the
-    /// compositor (minimised, or on a workspace no monitor shows).
-    fn on_screen(&self) -> bool {
-        self.window.is_visible() && !self.window.is_suspended()
+        pull_every(self.window.is_active(), self.poll_failures.get())
     }
 
     /// What every sync that starts on its own waits for: a running sync,
@@ -426,7 +411,7 @@ impl Ui {
                         let left = NotSent::list(&run.result);
                         not_sent = left.len() as i64;
                         self.statuses
-                            .replace(left.into_iter().map(|e| (e.file, e.resolution)).collect());
+                            .replace(left.into_iter().map(|e| (e.file.clone(), e)).collect());
                     }
                 }
                 "clone" => {
@@ -630,12 +615,10 @@ fn decide_outcome(runs: &[Run]) -> RunOutcome {
 }
 
 /// How old the last sync may be before the step pulls: a minute while the
-/// window is active, doubling after each failed pull, 15 minutes while it is
-/// on screen without the keyboard, and never while it is not on screen.
-fn pull_every(on_screen: bool, active: bool, failures: u32) -> u32 {
-    if !on_screen {
-        NEVER_SECS
-    } else if !active {
+/// window is active, doubling after each failed pull, and 15 minutes while
+/// it is not.
+fn pull_every(active: bool, failures: u32) -> u32 {
+    if !active {
         SLOWEST_SECS
     } else {
         (60 * 2u32.pow(failures)).min(SLOWEST_SECS)
@@ -682,20 +665,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_window_off_screen_never_pulls_on_a_timer() {
-        assert_eq!(pull_every(false, false, 0), NEVER_SECS);
-        // Active without being on screen does not happen; were it to, nobody is looking either.
-        assert_eq!(pull_every(false, true, 0), NEVER_SECS);
-        // The engine's arithmetic on it, in milliseconds, has room.
-        assert!(i64::from(NEVER_SECS).checked_mul(1000).is_some());
-    }
-
-    #[test]
-    fn a_window_on_screen_pulls_by_who_is_looking() {
-        assert_eq!(pull_every(true, true, 0), 60);
-        assert_eq!(pull_every(true, true, 2), 240);
-        assert_eq!(pull_every(true, true, 4), SLOWEST_SECS);
-        assert_eq!(pull_every(true, false, 0), SLOWEST_SECS);
+    fn a_window_pulls_by_who_is_looking() {
+        assert_eq!(pull_every(true, 0), 60);
+        assert_eq!(pull_every(true, 2), 240);
+        assert_eq!(pull_every(true, 4), SLOWEST_SECS);
+        assert_eq!(pull_every(false, 0), SLOWEST_SECS);
     }
 
     #[test]

@@ -12,9 +12,10 @@ use serde::Serialize;
 
 use super::plan::{PlanEntry, PlanEntryKind};
 use super::push::{LocalChange, LocalChanges, is_in_dir, local_changes, too_many_deletions, too_many_notice};
-use super::{Error, SyncNotice};
+use super::{Error, SyncNotice, check};
 use crate::vault::commits::{self, Committed};
 use crate::vault::gitlog;
+use crate::vault::local::vault_path;
 use crate::vault::migrate::read_vault;
 use crate::vault::rt::now_ms;
 
@@ -70,10 +71,13 @@ pub fn run_commit(target_dir: &Path, options: &CommitOptions) -> Result<CommitRe
         .filter(|c| !held.holds(&c.key, &c.version))
         .cloned()
         .partition(|c| asked(c) || renamed.iter().any(|dir| c.touches(dir)));
-    let refused = refused
+    let mut refused: Vec<PlanEntry> = refused
         .into_iter()
         .filter(|e| paths.is_empty() || paths.iter().any(|p| is_in_dir(&e.file, p)))
         .collect();
+    // Committed all the same: the history keeps it, and it goes once it is
+    // put right.
+    refused.extend(check::refusals(target_dir, &state, &committed)?);
 
     let deletions = committed.iter().filter(|c| c.kind == PlanEntryKind::Delete).count();
     if !options.allow_deletes && too_many_deletions(deletions, own) {
@@ -129,14 +133,4 @@ pub fn uncommitted(target_dir: &Path) -> Result<Vec<LocalChange>, Error> {
     let mut changes = local_changes(target_dir)?.changes;
     changes.retain(|c| !held.holds(&c.key, &c.version));
     Ok(changes)
-}
-
-/// `file` from the vault's root, however it was named.
-fn vault_path(target_dir: &Path, file: &str) -> String {
-    let file = match Path::new(file).strip_prefix(target_dir) {
-        Ok(inside) => inside.to_string_lossy().into_owned(),
-        Err(_) => file.to_owned(),
-    };
-    let file = file.trim_start_matches("./").trim_end_matches('/');
-    if file == "." { String::new() } else { file.to_owned() }
 }

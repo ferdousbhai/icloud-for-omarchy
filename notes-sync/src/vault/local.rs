@@ -376,6 +376,16 @@ pub fn display_path_from(target_dir: &Path, file: &str, cwd: &Path) -> String {
     if relative.is_empty() { ".".into() } else { relative }
 }
 
+/// `file` from the vault's root, however it was named.
+pub fn vault_path(target_dir: &Path, file: &str) -> String {
+    let file = match Path::new(file).strip_prefix(target_dir) {
+        Ok(inside) => inside.to_string_lossy().into_owned(),
+        Err(_) => file.to_owned(),
+    };
+    let file = file.trim_start_matches("./").trim_end_matches('/');
+    if file == "." { String::new() } else { file.to_owned() }
+}
+
 #[cfg(test)]
 mod temporary_tests {
     use super::temporary_pid;
