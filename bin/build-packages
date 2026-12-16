@@ -18,7 +18,19 @@ done
 output=$(realpath -m "${2:-dist/$architecture}")
 mkdir -p "$output"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+cleanup() {
+  if [[ -n ${SCCACHE_BIN:-} && -x $SCCACHE_BIN ]]; then
+    "$SCCACHE_BIN" --show-stats || true
+    "$SCCACHE_BIN" --stop-server >/dev/null 2>&1 || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+if [[ -n ${SCCACHE_BIN:-} && -x $SCCACHE_BIN ]]; then
+  "$SCCACHE_BIN" --start-server || true
+  unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+  export RUSTC_WRAPPER="$SCCACHE_BIN" SCCACHE_IGNORE_SERVER_IO_ERROR=1
+fi
 source_commit=$(git -c safe.directory="$PWD" rev-parse HEAD)
 git -c safe.directory="$PWD/.git" clone --quiet --no-hardlinks "$PWD" "$work/source"
 [[ $(git -C "$work/source" rev-parse HEAD) == "$source_commit" ]]

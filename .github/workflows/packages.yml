@@ -29,8 +29,18 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Cache Cargo downloads
-        uses: actions/cache@v6
+      - name: Set up R2 sccache
+        if: ${{ vars.R2_SCCACHE_BUCKET != '' }}
+        uses: lockyer-labs/setup-build-caching@3a847ce6490f96158e387405f5a0ef551369aadf # v0.1.1
+        with:
+          backend: s3
+          s3-bucket: ${{ vars.R2_SCCACHE_BUCKET }}
+          s3-endpoint: ${{ vars.R2_SCCACHE_ENDPOINT }}
+          s3-key-prefix: v1/
+          summary: false
+      - name: Restore Cargo downloads
+        uses: actions/cache/restore@v6
+        id: downloads
         with:
           path: |
             dist/cargo-${{ matrix.arch }}/registry/index
@@ -39,38 +49,27 @@ jobs:
           key: cargo-downloads-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             cargo-downloads-${{ matrix.arch }}-
-      # Compiled dependencies, so a release rebuilds only this repository's crates. Keyed on Cargo.lock alone
-      # (not github.run_id) and trimmed of workspace outputs before saving so releases do not evict check.yml's cache.
-      - name: Restore compiled crates
-        uses: actions/cache/restore@v6
-        id: target-cache
-        with:
-          path: dist/target-${{ matrix.arch }}
-          key: cargo-target-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            cargo-target-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}-
-            cargo-target-${{ matrix.arch }}-
       - name: Install Arch chroot tools
         run: |
           sudo apt-get update
           sudo apt-get install -y arch-install-scripts zstd
       - name: Build and test packages
-        run: sudo bin/arch-run bin/build-packages '${{ matrix.arch }}' /output
-      - name: Trim workspace outputs before saving cache
-        if: steps.target-cache.outputs.cache-hit != 'true'
-        run: |
-          t="dist/target-${{ matrix.arch }}"
-          sudo rm -rf "$t/debug/incremental" "$t/release/incremental" "$t/debug/examples" "$t/qa" \
-            "$t"/debug/icloud* "$t"/release/icloud* \
-            "$t"/debug/.fingerprint/icloud* "$t"/release/.fingerprint/icloud* \
-            "$t"/debug/deps/*icloud* "$t"/release/deps/*icloud*
-          sudo find "$t/debug/deps" -maxdepth 1 -type f -executable ! -name '*.so' -delete 2>/dev/null || true
-      - name: Save compiled crates
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_SCCACHE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SCCACHE_SECRET_ACCESS_KEY }}
+          SCCACHE_SKIP_CACHE_CHECK: "1"
+        run: >-
+          sudo --preserve-env=RUSTC_WRAPPER,SCCACHE_BUCKET,SCCACHE_REGION,SCCACHE_ENDPOINT,SCCACHE_S3_KEY_PREFIX,SCCACHE_SKIP_CACHE_CHECK,SCCACHE_IDLE_TIMEOUT,AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY
+          bin/arch-run bin/build-packages '${{ matrix.arch }}' /output
+      - name: Save Cargo downloads
         uses: actions/cache/save@v6
-        if: steps.target-cache.outputs.cache-hit != 'true'
+        if: steps.downloads.outputs.cache-hit != 'true' && github.ref_type != 'tag'
         with:
-          path: dist/target-${{ matrix.arch }}
-          key: ${{ steps.target-cache.outputs.cache-primary-key }}
+          path: |
+            dist/cargo-${{ matrix.arch }}/registry/index
+            dist/cargo-${{ matrix.arch }}/registry/cache
+            dist/cargo-${{ matrix.arch }}/git/db
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v7
         with:
           name: icloud-${{ matrix.arch }}
