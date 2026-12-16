@@ -17,7 +17,15 @@ for tool in makepkg cargo rustc; do
 done
 output=$(realpath -m "${2:-dist/$architecture}")
 mkdir -p "$output"
-work=$(mktemp -d)
+# Use a fixed path inside the disposable CI chroot so PKGBUILD's --remap-path-prefix=$_root=/build
+# produces identical RUSTFLAGS across runs and hits sccache.
+if [[ ${ICLOUD_ARCH_ROOT:-} == 1 ]]; then
+  work=/tmp/icloud-build
+  rm -rf "$work"
+  mkdir -p "$work"
+else
+  work=$(mktemp -d)
+fi
 cleanup() {
   if [[ -n ${SCCACHE_BIN:-} && -x $SCCACHE_BIN ]]; then
     "$SCCACHE_BIN" --show-stats || true

@@ -71,8 +71,19 @@ jobs:
           s3-bucket: ${{ vars.R2_SCCACHE_BUCKET }}
           s3-endpoint: ${{ vars.R2_SCCACHE_ENDPOINT }}
           s3-key-prefix: v1/
-      # Cargo's crate downloads (compiled crates live in R2 sccache so release bumps and tags never thrash the 10 GB cap).
-      - name: Restore Cargo downloads
+      # Key the dependency cache on Arch's toolchain/system libs and third-party crates only (excluding workspace
+      # versions), so release bumps reuse the cache instead of piling up 1.4 GB entries past GitHub's 10 GB cap.
+      - name: Key dependency cache
+        id: deps-key
+        shell: bash
+        run: |
+          versions=$(pacman -Q rust gtk4 libshumate webkitgtk-6.0 sqlite | sha256sum | cut -c1-16)
+          deps=$(python3 -c 'import hashlib, tomllib; pkgs = sorted((p["name"], p["version"], p["source"]) for p in tomllib.load(open("Cargo.lock", "rb")).get("package", []) if "source" in p); print(hashlib.sha256(repr(pkgs).encode()).hexdigest()[:16])')
+          echo "versions=$versions" >> "$GITHUB_OUTPUT"
+          echo "deps=$deps" >> "$GITHUB_OUTPUT"
+      # Restoring trimmed target/ lets Cargo skip proc-macros and build scripts on warm pushes; R2 sccache rescues
+      # cold misses whenever deps or Arch's rustc change.
+      - name: Restore Cargo downloads and compiled dependencies
         uses: actions/cache/restore@v6
         id: cache
         with:
@@ -80,9 +91,11 @@ jobs:
             dist/cargo-check/registry/index
             dist/cargo-check/registry/cache
             dist/cargo-check/git/db
-          key: check-cargo-downloads-${{ hashFiles('Cargo.lock') }}
+            target
+          key: check-deps-${{ steps.deps-key.outputs.versions }}-${{ steps.deps-key.outputs.deps }}
           restore-keys: |
-            check-cargo-downloads-
+            check-deps-${{ steps.deps-key.outputs.versions }}-
+            check-deps-
       # Only a push to main is checked by what it changed, and only on top of a commit whose own run passed: one that
       # failed or was cancelled (a newer push cancels it) has proven nothing about what it brought, so the next push
       # is checked in full. The commit is given to bin/check, which runs everything if it is not in the clone or not
@@ -149,8 +162,20 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           [[ $(tail -n 1 /tmp/check.log 2>/dev/null) != 'All checks passed.' ]] || echo "everything=true" >> "$GITHUB_OUTPUT"
+      # Strip workspace crates, incremental artifacts and QA shots before saving so the cache keeps only compiled
+      # third-party dependencies.
+      - name: Trim workspace build outputs before saving cache
+        if: steps.cache.outputs.cache-hit != 'true' && steps.said.outputs.everything == 'true' && github.ref_type != 'tag'
+        shell: bash
+        run: |
+          as_builder=(runuser -u builder -- env HOME=/home/builder CARGO_HOME="$PWD/dist/cargo-check")
+          "${as_builder[@]}" cargo metadata --no-deps --format-version 1 --locked \
+            | python3 -c 'import json, sys; print(*(p["name"] for p in json.load(sys.stdin)["packages"]), sep="\n")' \
+            | sed 's/^/-p\n/' | "${as_builder[@]}" xargs cargo clean --locked \
+            || true
+          rm -rf target/debug/incremental target/debug/examples target/qa
       # Saved by a run that built everything alone and not for a tag, whose cache no other run may read.
-      - name: Save Cargo downloads
+      - name: Save Cargo downloads and compiled dependencies
         uses: actions/cache/save@v6
         if: steps.cache.outputs.cache-hit != 'true' && steps.said.outputs.everything == 'true' && github.ref_type != 'tag'
         with:
@@ -158,4 +183,5 @@ jobs:
             dist/cargo-check/registry/index
             dist/cargo-check/registry/cache
             dist/cargo-check/git/db
+            target
           key: ${{ steps.cache.outputs.cache-primary-key }}
