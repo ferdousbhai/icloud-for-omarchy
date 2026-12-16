@@ -16,7 +16,6 @@
 //! The engine runs on a worker thread; what it did comes back to the main
 //! loop.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -24,11 +23,10 @@ use gtk::{glib, prelude::*};
 use icloud_notes::backend::Event;
 use icloud_notes::lock::Taken;
 use icloud_notes::notify;
-use icloud_notes::sync::{Kind, Run, Started};
+use icloud_notes::sync::{Kind, NotSent, Run, Started};
 use icloud_notes::{session, syncmodel};
-use serde_json::Value;
 
-use omui::tr;
+use omui::{tr, trn};
 
 use crate::dialogs;
 use crate::window::Ui;
@@ -406,6 +404,7 @@ impl Ui {
         self.last_sync.set(Some(Instant::now()));
         let runs: Vec<Run> = chains.into_iter().flatten().collect();
         self.deletions_refused.borrow_mut().clear();
+        let mut not_sent = 0;
         for run in &runs {
             let code = run.error.get("code").and_then(|c| c.as_str()).unwrap_or_default();
             let error_message = run.error.get("message").and_then(|m| m.as_str()).unwrap_or_default();
@@ -422,8 +421,12 @@ impl Ui {
                     self.deletions_refused.replace(error_message.to_string());
                 }
                 "push" => {
-                    if let Some(refused) = push_refused_statuses(&run.result) {
-                        self.statuses.replace(refused);
+                    // The badges "push refused" and "remote changed", without needing Sync status first.
+                    if run.result.get("entries").is_some() {
+                        let left = NotSent::list(&run.result);
+                        not_sent = left.len() as i64;
+                        self.statuses
+                            .replace(left.into_iter().map(|e| (e.file, e.resolution)).collect());
                     }
                 }
                 "clone" => {
@@ -460,7 +463,9 @@ impl Ui {
             RunOutcome::Succeeded(command) => {
                 self.sync_problem.replace(None);
                 let command = *command;
-                Some(if runs.len() >= 2 {
+                Some(if not_sent > 0 {
+                    Box::new(move || trn!("Synced, but {n} changes could not go. See Sync status.", not_sent))
+                } else if runs.len() >= 2 {
                     Box::new(|| tr("Synced."))
                 } else {
                     Box::new(move || ended(command, Ended::Done))
@@ -624,22 +629,6 @@ fn decide_outcome(runs: &[Run]) -> RunOutcome {
     }
 }
 
-/// Extracts non-ready entries from a push result so the note list shows
-/// `push refused` / `remote changed` badges without needing Sync status first.
-fn push_refused_statuses(result: &Value) -> Option<HashMap<String, String>> {
-    let entries = result.get("entries")?.as_array()?;
-    let refused = entries
-        .iter()
-        .filter_map(Value::as_object)
-        .filter_map(|e| {
-            let resolution = e.get("resolution")?.as_str()?;
-            let file = e.get("file")?.as_str()?;
-            (!matches!(resolution, "ready" | "noop")).then(|| (file.to_string(), resolution.to_string()))
-        })
-        .collect();
-    Some(refused)
-}
-
 /// How old the last sync may be before the step pulls: a minute while the
 /// window is active, doubling after each failed pull, 15 minutes while it is
 /// on screen without the keyboard, and never while it is not on screen.
@@ -717,7 +706,7 @@ mod tests {
             command: "push",
             ok: false,
             exit_code: 1,
-            result: Value::Null,
+            result: json!(null),
             error: json!({"code": "push_rejected", "message": "Tasks/: rejected"})
                 .as_object()
                 .unwrap()
@@ -727,7 +716,7 @@ mod tests {
             command: "pull",
             ok: true,
             exit_code: 0,
-            result: Value::Null,
+            result: json!(null),
             error: Default::default(),
         };
         assert_eq!(
@@ -749,7 +738,7 @@ mod tests {
             command: "push",
             ok: false,
             exit_code: 1,
-            result: Value::Null,
+            result: json!(null),
             error: json!({"code": "push_rejected", "message": "rejected"})
                 .as_object()
                 .unwrap()
@@ -759,7 +748,7 @@ mod tests {
             command: "pull",
             ok: false,
             exit_code: 1,
-            result: Value::Null,
+            result: json!(null),
             error: json!({"code": "session_rejected", "message": "HTTP 401"})
                 .as_object()
                 .unwrap()
@@ -773,26 +762,6 @@ mod tests {
                 command: "pull",
                 exit_code: 1,
             })
-        );
-    }
-
-    #[test]
-    fn push_refused_entries_extract_for_note_badges() {
-        use serde_json::json;
-
-        let result = json!({
-            "entries": [
-                {"file": "A.md", "resolution": "ready"},
-                {"file": "B.md", "resolution": "refused", "reason": "thematic break"},
-                {"file": "C.md", "resolution": "conflict"},
-            ]
-        });
-        assert_eq!(
-            push_refused_statuses(&result),
-            Some(HashMap::from([
-                ("B.md".to_string(), "refused".to_string()),
-                ("C.md".to_string(), "conflict".to_string()),
-            ]))
         );
     }
 }

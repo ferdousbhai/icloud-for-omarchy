@@ -159,6 +159,29 @@ fn a_local_edit_is_planned_by_the_engines_dry_run() {
     assert!(w.read(NOTE).ends_with("A line added locally.\nmore\n"));
 }
 
+/// What Apple Notes has nothing like is found by the engine when it plans
+/// the push; the command that committed it says so.
+#[test]
+fn a_commit_the_engine_cannot_send_says_why() {
+    let Some(w) = cloned() else { return };
+    w.write("Rule.md", "# Rule\n\n***\n");
+    let commit = replay(&w, &["--quiet", "commit", "Rule.md"], "tiny-pull-noop.json");
+    assert_eq!(commit.code, 1, "{}", commit.err);
+    let data = commit.doc();
+    assert_eq!(data["committed"], json!([{"kind": "create", "file": "Rule.md"}]));
+    assert_eq!(
+        data["refused"],
+        json!([{
+            "file": "Rule.md",
+            "resolution": "refused",
+            "reason": "a thematic break (---/***) has no Apple Notes equivalent",
+        }])
+    );
+    assert_eq!(data["sync"]["ok"], true);
+    let status = replay(&w, &["status"], "tiny-lookup.json").ok();
+    assert_eq!(status["unsent"], json!([{"kind": "create", "file": "Rule.md"}]));
+}
+
 #[test]
 fn history_and_diff_are_the_engines_own_answers() {
     let Some(w) = cloned() else { return };

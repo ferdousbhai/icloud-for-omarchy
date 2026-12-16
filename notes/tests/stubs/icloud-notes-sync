@@ -40,6 +40,8 @@
 # exit 1, and in a sync the half's error `push_rejected` beside the result.
 # ICLOUD_NOTES_SYNC_STUB_PUSH_SKIPPED=1: a push (alone, or as a sync's half)
 # that did not send one change yet (outcome.skipped): it worked.
+# ICLOUD_NOTES_SYNC_STUB_PUSH_CANNOT=1: a sync's push finds one change that
+# Apple Notes has nothing like (resolution "refused"): it worked, too.
 # ICLOUD_NOTES_SYNC_STUB_TOO_MANY=1: a commit (alone, or a sync's first half)
 # refuses to delete most of the vault (too_many_deletions, exit 1, with the
 # engine's message and hint) unless it is run with --yes; the sync goes on
@@ -151,6 +153,7 @@ refused_lines='["'"$refused_message"'","Pushed 0 note(s)"]'
 skipped_message='Notes/Alpha.md: changed here while it was being pushed - not sent yet'
 skipped_result='{"dryRun":false,"pushed":0,"entries":[{"kind":"update","file":"Notes/Alpha.md","resolution":"ready","outcome":{"succeeded":true,"message":"'"$skipped_message"'","skipped":true}}],"unchanged":1,"notices":[]}'
 skipped_lines='["'"$skipped_message"'","Pushed 0 note(s)"]'
+cannot_result='{"dryRun":false,"pushed":0,"entries":[{"kind":"update","file":"Notes/Alpha.md","resolution":"refused","reason":"a thematic break (---/***) has no Apple Notes equivalent"}],"unchanged":1,"notices":[]}'
 too_many_message='5 of the 6 notes tracked here have no file any more (or an empty one). Sending that would move them all to Recently Deleted, so nothing was sent.'
 too_many_hint='If the files went missing by accident (a folder moved, a disk not mounted, a sync tool'"'"'s mistake), put them back and sync again; \"icloud notes commit --dry-run\" lists what would be deleted. To delete them, run \"icloud notes commit --yes\".'
 
@@ -248,6 +251,10 @@ elif [ "$1" = "sync" ] || [ "$1" = "background" ]; then
     fi
     if [ "$1" = push ] && [ -n "${ICLOUD_NOTES_SYNC_STUB_PUSH_SKIPPED:-}" ]; then
       printf '{"ok":true,"exit_code":0,"result":%s,"lines":%s}' "$skipped_result" "$skipped_lines"
+      return
+    fi
+    if [ "$1" = push ] && [ -n "${ICLOUD_NOTES_SYNC_STUB_PUSH_CANNOT:-}" ]; then
+      printf '{"ok":true,"exit_code":0,"result":%s,"lines":["Pushed 0 note(s)"]}' "$cannot_result"
       return
     fi
     if [ "${ICLOUD_NOTES_SYNC_STUB_EXPIRED:-}" = 1 ] || [ "${ICLOUD_NOTES_SYNC_STUB_EXPIRED:-}" = "$1" ]; then

@@ -523,6 +523,48 @@ fn commit_takes_what_is_named_and_syncs_it() {
     assert_eq!(w.stub_log()[syncs..], ["commit"]);
 }
 
+/// Only the sync finds out that Apple Notes has nothing like what was
+/// written: the command says so, and is not done.
+#[test]
+fn a_commit_icloud_cannot_take_says_why() {
+    let Some(w) = World::seeded() else { return };
+    let cannot = |args: &[&str]| stub(w.cmd(args), &[("PUSH_CANNOT", "1")]).run();
+    let reason = "a thematic break (---/***) has no Apple Notes equivalent";
+    let refused = json!([{"file": "Notes/Alpha.md", "resolution": "refused", "reason": reason}]);
+
+    let commit = cannot(&["commit", "alpha", "-m", "Why"]);
+    assert_eq!(commit.code, 1, "{}", commit.err);
+    let envelope: Value = serde_json::from_str(&commit.out).unwrap();
+    assert_eq!(
+        (&envelope["ok"], &envelope["data"]["refused"]),
+        (&json!(true), &refused)
+    );
+    assert_eq!(
+        envelope["summary"],
+        "Committed 1 change: Why; synced; 1 change cannot go to iCloud"
+    );
+    let told = cannot(&["--styled", "commit", "alpha"]);
+    assert!(
+        told.out
+            .contains(&format!("Cannot go to iCloud: Notes/Alpha.md ({reason})")),
+        "{}",
+        told.out
+    );
+
+    let edit = cannot(&["edit", "alpha", "--append", "--body", "***", "--push"]);
+    assert_eq!(edit.code, 1, "{}", edit.err);
+    let envelope: Value = serde_json::from_str(&edit.out).unwrap();
+    assert_eq!(envelope["data"]["sync"]["refused"], refused);
+
+    // Another note's commit is done; the sync still lists this one.
+    let other = cannot(&["commit", "Work"]);
+    assert_eq!(
+        (&other.ok()["refused"], &other.ok()["sync"]["refused"]),
+        (&json!([]), &refused)
+    );
+    assert_eq!(cannot(&["sync"]).ok()["refused"], refused);
+}
+
 #[test]
 fn commit_names_a_note_that_is_gone_and_no_note_there_never_was() {
     let Some(w) = World::seeded() else { return };

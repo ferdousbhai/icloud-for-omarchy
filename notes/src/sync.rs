@@ -180,6 +180,32 @@ fn refused_change(push_result: &Map<String, Value>) -> Map<String, Value> {
     )
 }
 
+/// A change a push did not try to send: iCloud cannot take it as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotSent {
+    pub file: String,
+    /// "refused" (Apple Notes has nothing like it), or "conflict".
+    pub resolution: String,
+    pub reason: String,
+}
+
+impl NotSent {
+    pub fn list(push_result: &Value) -> Vec<NotSent> {
+        let entries = push_result.get("entries").and_then(Value::as_array);
+        entries
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .map(|entry| NotSent {
+                file: text(entry, "file").to_string(),
+                resolution: text(entry, "resolution").to_string(),
+                reason: text(entry, "reason").to_string(),
+            })
+            .filter(|entry| !matches!(entry.resolution.as_str(), "" | "ready" | "noop"))
+            .collect()
+    }
+}
+
 /// Only a sign-in fixes it: the engine's error code says so, and only the
 /// code can, since every failure exits 1. A run that gave no code (a crash)
 /// is not taken for a sign-in: syncing would pause for nothing a person can
@@ -844,4 +870,31 @@ impl Backend {
 
 fn words(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| arg.to_string()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_push_did_not_try_to_send_is_listed_with_why() {
+        let result = json!({"entries": [
+            {"file": "A.md", "resolution": "ready"},
+            {"file": "B.md", "resolution": "refused", "reason": "thematic break"},
+            {"file": "C.md", "resolution": "conflict"},
+            {"file": "D.md", "resolution": "noop"},
+        ]});
+        let entry = |file: &str, resolution: &str, reason: &str| NotSent {
+            file: file.into(),
+            resolution: resolution.into(),
+            reason: reason.into(),
+        };
+        assert_eq!(
+            NotSent::list(&result),
+            [
+                entry("B.md", "refused", "thematic break"),
+                entry("C.md", "conflict", "")
+            ]
+        );
+    }
 }

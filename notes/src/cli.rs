@@ -50,7 +50,7 @@ use crate::files::utf8;
 use crate::help::{self, Spec};
 use crate::lock::Taken;
 use crate::notify;
-use crate::sync::Kind;
+use crate::sync::{Kind, NotSent};
 use crate::syncmodel;
 use crate::text::{UNFILED, eq_ignoring_case, join_path, split_path, to_int, utf16_len};
 use crate::vault::Vault;
@@ -730,6 +730,8 @@ struct SyncOutcome {
     json: Option<Map<String, Value>>,
     text: String,
     failure: Option<CliError>,
+    /// What its push could not send as it is (`refused` in the json).
+    not_sent: Vec<NotSent>,
 }
 
 /// What a sync command runs: "sync" (push, then pull, in one engine run),
@@ -838,7 +840,12 @@ fn run_sync(b: &mut Backend, what: &str) -> SyncOutcome {
     let wanted: &[&str] = if halves { &["push", "pull"] } else { &[what] };
     let ok = last.get("commit") != Some(&false) && wanted.iter().all(|half| last.get(half) == Some(&true));
     let log = b.sync_log().to_string();
+    let pushed = runs.iter().rfind(|run| run["command"] == "push");
+    result.not_sent = pushed.map(|run| NotSent::list(&run["result"])).unwrap_or_default();
     result.json = json!({"ok": ok, "runs": runs, "log": log}).as_object().cloned();
+    if let (Some(json), false) = (&mut result.json, result.not_sent.is_empty()) {
+        json.insert("refused".into(), refused_json(&result.not_sent));
+    }
     result.text = log;
     // Which failure the run reports: a refused sign-in the backend paused on
     // as the engine said it when it said session_rejected (icloud-session
@@ -1032,12 +1039,22 @@ fn finish(b: &mut Backend, a: &Args, result: Result<Done, CliError>) -> u8 {
     if a.has("--push") {
         done.summary.truncate(told);
         let files = b.take_edits();
-        let sync = match engine_commit(b, file_args(files)) {
-            Ok(_) => run_sync(b, "sync"),
-            Err(f) => SyncOutcome {
-                failure: Some(f),
-                ..SyncOutcome::default()
-            },
+        let (sync, refused) = match engine_commit(b, file_args(files)) {
+            Ok(commit) => {
+                let sync = run_sync(b, "sync");
+                let refused = cannot_go(&commit, &sync.not_sent);
+                (sync, refused)
+            }
+            Err(f) => {
+                let failure = Some(f);
+                (
+                    SyncOutcome {
+                        failure,
+                        ..SyncOutcome::default()
+                    },
+                    Vec::new(),
+                )
+            }
         };
         if sync.failure.is_none() {
             notify::clear(b.vault().path());
@@ -1053,13 +1070,12 @@ fn finish(b: &mut Backend, a: &Args, result: Result<Done, CliError>) -> u8 {
         if !sync.text.is_empty() {
             done.text += &format!("\n{}", sync.text);
         }
-        done.summary += if sync_failure.is_some() {
-            "; not synced"
-        } else {
-            "; synced"
-        };
         if let Some(f) = &sync_failure {
+            done.summary += "; not synced";
             done.exit = f.exit;
+        } else {
+            done.summary += "; synced";
+            say_refused(&mut done, &refused);
         }
     } else if b.has_edits_to_commit() && b.vault().cloned() {
         done.summary.truncate(told);
@@ -1891,6 +1907,40 @@ fn changes_json(changes: &[Uncommitted]) -> Value {
     Value::Array(changes.iter().map(change).collect())
 }
 
+/// What of a commit cannot go to iCloud as it is: what the engine did not
+/// commit for it, and what the sync after it found.
+fn cannot_go(commit: &Map<String, Value>, not_sent: &[NotSent]) -> Vec<NotSent> {
+    let entries = commit.get("refused").cloned().unwrap_or_default();
+    let mut refused = NotSent::list(&json!({ "entries": entries }));
+    let mut sent = Uncommitted::list(commit.get("committed"));
+    if sent.is_empty() {
+        sent = Uncommitted::list(commit.get("unsent")); // tried again
+    }
+    for change in not_sent.iter().filter(|n| sent.iter().any(|c| c.file == n.file)) {
+        if !refused.contains(change) {
+            refused.push(change.clone());
+        }
+    }
+    refused
+}
+
+fn refused_json(refused: &[NotSent]) -> Value {
+    let change = |n: &NotSent| json!({"file": n.file, "resolution": n.resolution, "reason": n.reason});
+    Value::Array(refused.iter().map(change).collect())
+}
+
+/// Says so, and fails for it: what was asked for is not all done.
+fn say_refused(done: &mut Done, refused: &[NotSent]) {
+    if refused.is_empty() {
+        return;
+    }
+    for n in refused {
+        done.text += &format!("\nCannot go to iCloud: {} ({})", n.file, n.reason);
+    }
+    done.summary += &format!("; {} cannot go to iCloud", plural(refused.len(), "change", "changes"));
+    done.exit = EXIT_ERROR;
+}
+
 fn not_committed(changes: &[Uncommitted]) -> String {
     let files: Vec<&str> = changes.iter().map(|c| c.file.as_str()).collect();
     format!("Not committed (`icloud notes commit`): {}", files.join(", "))
@@ -1942,7 +1992,6 @@ fn commit(b: &mut Backend, a: &Args) -> Result<u8, CliError> {
     }
     let mut data = engine_commit(b, args)?;
     let committed = Uncommitted::list(data.get("committed"));
-    let unsent = data.remove("unsent");
     let mut summary = if committed.is_empty() {
         "Nothing to commit".to_string()
     } else {
@@ -1950,19 +1999,17 @@ fn commit(b: &mut Backend, a: &Args) -> Result<u8, CliError> {
         format!("Committed {}: {message}", plural(committed.len(), "change", "changes"))
     };
     let mut text = vec![summary.clone()];
-    for refused in data.get("refused").and_then(Value::as_array).into_iter().flatten() {
-        let said = |key: &str| refused.get(key).and_then(Value::as_str).unwrap_or_default();
-        text.push(format!("Cannot go to iCloud: {} ({})", said("file"), said("reason")));
-    }
+    let mut not_sent = Vec::new();
     let left = Uncommitted::list(data.get("uncommitted"));
     if !left.is_empty() {
         text.push(not_committed(&left));
     }
     let mut failed = None;
-    if !Uncommitted::list(unsent.as_ref()).is_empty() {
+    if !Uncommitted::list(data.get("unsent")).is_empty() {
         match take_lock(b, a) {
             Ok(()) => {
                 let sync = run_sync(b, "sync");
+                not_sent = sync.not_sent;
                 match sync.failure {
                     None => {
                         notify::clear(b.vault().path());
@@ -1989,9 +2036,13 @@ fn commit(b: &mut Backend, a: &Args) -> Result<u8, CliError> {
             Err(f) => return Err(f),
         }
     }
+    let refused = cannot_go(&data, &not_sent);
+    data.insert("refused".into(), refused_json(&refused));
+    data.remove("unsent"); // as it was before the sync
     let mut done = Done::new(Value::Object(data), text.join("\n"), summary);
     done.count = Some(committed.len());
     done.ids = Some(committed.into_iter().map(|c| c.file).collect());
+    say_refused(&mut done, &refused);
     if let Some(f) = &failed {
         done.exit = f.exit;
     }

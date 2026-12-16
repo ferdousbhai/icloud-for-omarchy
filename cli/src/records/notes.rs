@@ -3,7 +3,7 @@
 use crate::schema::Effect::{Delete, Read, Write};
 use crate::schema::{App, Record};
 
-const RUNS: &str = "{ok, runs: [{command, ok, exit_code, result}], log, uncommitted?, error?}: uncommitted ([{kind, file, previousFile?}]) is what changed here and no one committed, so it was not sent; result is icloud-notes-sync's data for that part (commit, only when it failed; push; pull), or {error: {code, message, ...}}; a sync that ran but failed prints this with error and exits 1";
+const RUNS: &str = "{ok, runs: [{command, ok, exit_code, result}], log, refused?, uncommitted?, error?}: refused ([{file, resolution, reason}]) is what was committed and iCloud cannot take as it is, uncommitted ([{kind, file, previousFile?}]) what changed here and no one committed, so it was not sent; result is icloud-notes-sync's data for that part (commit, only when it failed; push; pull), or {error: {code, message, ...}}; a sync that ran but failed prints this with error and exits 1";
 
 pub const APP: App = App {
     name: "notes",
@@ -44,7 +44,7 @@ pub const APP: App = App {
             .data("{action: \"export-pdf\", path, pdf}: the PDF is written next to the note"),
         Record::new("notes.commit", Write)
             .native()
-            .data("{message, committed: [{kind, file, previousFile?}], refused: [{kind, file, resolution, reason}], uncommitted: [{kind, file, previousFile?}], notices, sync?}: refused is what iCloud cannot take as it is, uncommitted what was left out; no sync when nothing waited for one, or when the Notes window (or another sync) has the notes and sends it; --ids-only and --count what was committed")
+            .data("{message, committed: [{kind, file, previousFile?}], refused: [{file, resolution, reason}], uncommitted: [{kind, file, previousFile?}], notices, sync?}: refused is what iCloud cannot take as it is (exit 1), uncommitted what was left out; no sync when nothing waited for one, or when the Notes window (or another sync) has the notes and sends it; --ids-only and --count what was committed")
             .errors(&["sync_tool_missing", "left_icloud", "too_many_deletions"]),
         Record::new("notes.sync", Write)
             .native()

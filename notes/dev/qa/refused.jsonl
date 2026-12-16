@@ -1,0 +1,11 @@
+# Notes on a scratch vault and the stub engine: a sync whose push finds a change Apple Notes has nothing like (the
+# .env beside this) does not end in a plain "Synced.".
+{"do":"wait","role":"list-item","name":"Notes","visible":true}
+{"do":"wait","role":"label","name":"Ready.","visible":true}
+{"do":"click","role":"button","name":"Sync status"}
+{"do":"wait","dialog":"Sync status"}
+{"do":"click","role":"button","name":"Sync now"}
+{"do":"wait","dialog":null}
+{"do":"wait","role":"label","name":"Synced, but 1 change could not go. See Sync status.","visible":true}
+{"do":"shot","path":"refused.png"}
+{"do":"quit"}

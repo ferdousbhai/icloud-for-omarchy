@@ -431,6 +431,22 @@ fn a_commit_says_what_it_would_do_and_what_it_cannot() {
 
 /// Most of the vault gone at once is asked about when it is committed.
 #[test]
+fn the_command_lists_what_it_took_and_what_it_left() {
+    let (_, vault) = with_note();
+    append(&vault.path, NOTE_FILE, "\nA line added here.\n");
+    vault.write("New.md", "A new note\n");
+    let out = Command::new(env!("CARGO_BIN_EXE_icloud-notes-sync"))
+        .args(["--styled", "commit", "--file", "New.md", "-m", "For the trip"])
+        .arg(&vault.path)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("Committed:\n  Add New.md\nNot committed:\n  Edit {NOTE_FILE}\nCommitted 1 change: For the trip\n")
+    );
+}
+
+#[test]
 fn deleting_most_of_the_notes_is_not_committed_unasked() {
     let (server, vault) = with_note();
     for n in 0..12 {

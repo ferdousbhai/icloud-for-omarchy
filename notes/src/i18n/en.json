@@ -144,6 +144,10 @@
   "Sync paused. Sign in to iCloud to resume.": "Sync paused. Sign in to iCloud to resume.",
   "Sync status": "Sync status",
   "Synced.": "Synced.",
+  "Synced, but {n} changes could not go. See Sync status.": {
+    "one": "Synced, but {n} change could not go. See Sync status.",
+    "other": "Synced, but {n} changes could not go. See Sync status."
+  },
   "Syncthing copy, not synced": "Syncthing copy, not synced",
   "Syncing with iCloud…": "Syncing with iCloud…",
   "Syncing…": "Syncing…",

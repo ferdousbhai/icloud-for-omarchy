@@ -460,7 +460,9 @@ fn commit_lines(r: &commit::CommitResult, target: &Path) -> Vec<Line> {
     let mut lines = list("Committed", &r.committed);
     lines.extend(list("Not committed", &r.uncommitted));
     let mut lines: Vec<Line> = lines.into_iter().map(|line| (false, line)).collect();
-    lines.extend(plan_lines(&r.refused, None, target));
+    if !r.refused.is_empty() {
+        lines.extend(plan_lines(&r.refused, None, target)); // which says so when there is nothing
+    }
     lines
 }
 
