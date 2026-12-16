@@ -749,9 +749,7 @@ fn more_menu() -> (gio::Menu, gio::Menu, impl Fn() + 'static) {
         app.remove_all();
         app.append(Some(&tr("Refresh")), Some("win.refresh"));
         app.append(Some(&tr("Sync log")), Some("win.sync-log"));
-        // Only told, so it has no action; the package's version names the build too (packaging/PKGBUILD).
-        let version = option_env!("ICLOUD_PKGVER").unwrap_or(env!("CARGO_PKG_VERSION"));
-        app.append(Some(&tr!("Version {}", version)), None);
+        icloud_app_ui::append_version(&app);
     };
     (menu, styles, relabel)
 }

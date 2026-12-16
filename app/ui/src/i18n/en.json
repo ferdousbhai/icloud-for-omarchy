@@ -6,6 +6,7 @@
   "Find My needs your Apple password": "Find My needs your Apple password",
   "Find My needs your Apple password (to stop being asked: icloud auth password add)": "Find My needs your Apple password (to stop being asked: icloud auth password add)",
   "Finish in the Apple window…": "Finish in the Apple window…",
+  "Main Menu": "Main Menu",
   "Sign In": "Sign In",
   "Signed out of iCloud": "Signed out of iCloud",
   "Signing in…": "Signing in…",
@@ -13,5 +14,6 @@
   "The iCloud session in the keyring was damaged": "The iCloud session in the keyring was damaged",
   "The iCloud session was removed from the keyring": "The iCloud session was removed from the keyring",
   "The keyring held another Apple ID's iCloud session": "The keyring held another Apple ID's iCloud session",
+  "Version {}": "Version {}",
   "{}. {}": "{}. {}"
 }
