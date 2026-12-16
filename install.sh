@@ -43,7 +43,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 REPO=icloud-for-omarchy
-RELEASE_TAG=v0.21.8
+RELEASE_TAG=v0.21.9
 PINNED_RELEASES=https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/$RELEASE_TAG
 UPDATES_RELEASES=https://github.com/ferdousbhai/icloud-for-omarchy/releases/latest/download
 RELEASES=${ICLOUD_RELEASES:-$PINNED_RELEASES}
@@ -282,9 +282,11 @@ main() {
   # with no when nobody is asked, and fails. So it goes first. -dd: the apps that need icloud-session get
   # icloud, which provides it, in the install that follows. What they kept on this computer stays. The
   # Contacts window of releases 0.11 to 0.12, icloud-contacts, is not in the way: it upgrades to this one.
+  # pacman -Q answers for a package that provides the name too (icloud provides icloud-session), and
+  # pacman -R takes only a package's own name, so only a package of that very name is removed.
   local old superseded=()
   for old in icloud-session; do
-    if pacman -Q "$old" >/dev/null 2>&1; then
+    if [[ $(pacman -Qq "$old" 2>/dev/null) == "$old" ]]; then
       superseded+=("$old")
     fi
   done
