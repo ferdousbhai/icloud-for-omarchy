@@ -977,6 +977,7 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
     let add = omui::icon_button(name::ADD, "");
     i18n::bind_tooltip(&add, "New Event (Ctrl+N)");
     add.set_action_name(Some("win.new"));
+    header.pack_end(&icloud_app_ui::main_menu_button());
     header.pack_end(&add);
 
     // The sidebar: the search, the calendars, and a month to pick a day from.

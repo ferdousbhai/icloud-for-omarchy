@@ -923,6 +923,7 @@ fn build(app: &gtk::Application, banner: SignInBanner, local: TimeZone) -> Windo
     i18n::bind_tooltip(&refresh, "Sync Now (Ctrl+R)");
     refresh.set_action_name(Some("win.refresh"));
     sidebar_header.pack_start(&refresh);
+    sidebar_header.pack_end(&icloud_app_ui::main_menu_button());
     let sidebar_list = gtk::ScrolledWindow::builder()
         .child(&lists)
         .vexpand(true)

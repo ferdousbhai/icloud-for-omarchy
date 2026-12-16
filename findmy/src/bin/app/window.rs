@@ -738,6 +738,7 @@ fn build(app: &gtk::Application, list: Rc<DeviceList>, map: Rc<DeviceMap>, banne
         actions.remove_all();
         actions.append(Some(&tr("Play Sound")), Some("win.play-sound"));
         actions.append(Some(&tr("Lost Mode…")), Some("win.lost-mode"));
+        icloud_app_ui::append_version(&actions);
     });
     header.pack_end(&actions_button);
 

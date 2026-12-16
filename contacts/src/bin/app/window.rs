@@ -1287,6 +1287,7 @@ fn main_menu_items(menu: &gio::Menu) {
     menu.remove_all();
     menu.append(Some(&tr("Refresh")), Some("win.refresh"));
     menu.append(Some(&tr("Export All as vCard…")), Some("win.export-all"));
+    icloud_app_ui::append_version(menu);
 }
 
 /// Every shortcut, for the overlay; README.md's Keyboard table lists the same.

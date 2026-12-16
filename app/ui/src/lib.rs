@@ -2,7 +2,8 @@
 //! Reminders, Contacts, Calendar and Mail): the application each window runs
 //! in, under the app's one short name ([`application`]),
 //! the strings of this crate in every language ([`register_catalogs`],
-//! [`catalog_check`]), and the sign-in banner ([`SignInBanner`]), drawn by
+//! [`catalog_check`]), the version their menus tell ([`append_version`]),
+//! and the sign-in banner ([`SignInBanner`]), drawn by
 //! [omui](https://github.com/ferdousbhai/omui), whose `application` and
 //! `background` the apps' windows use. Internal: it builds no binary and
 //! ships in no package of its own.
@@ -22,6 +23,33 @@ use std::path::Path;
 
 pub use banner::{SignInBanner, sign_in_ask};
 pub use channel::{UiSender, ui_channel};
+use gtk::gio;
+use omui::{i18n, icons::name};
+
+/// The version installed: the package's own, which names the build too
+/// (packaging/PKGBUILD), or the workspace's in a plain cargo build.
+pub const VERSION: &str = match option_env!("ICLOUD_PKGVER") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// Adds the version to a window's menu, in the language of the moment. It
+/// is only told, so it has no action.
+pub fn append_version(menu: &gio::Menu) {
+    menu.append(Some(&omui::tr!("Version {}", VERSION)), None);
+}
+
+/// The main menu of a window that has no other: it tells the version.
+pub fn main_menu_button() -> gtk::MenuButton {
+    let menu = gio::Menu::new();
+    let button = omui::icon_menu_button(name::MENU, "", &menu);
+    i18n::bind_tooltip(&button, "Main Menu");
+    i18n::bind(&button, move |_| {
+        menu.remove_all();
+        append_version(&menu);
+    });
+    button
+}
 
 /// This crate's own strings (the banner's), in every language it has a
 /// catalog for. [`application`] registers them; an app that builds its
