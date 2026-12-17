@@ -1052,28 +1052,50 @@ fn insert_visible_text(doc: &mut NoteDocument, start: usize, length: usize, repl
 }
 
 /// `ensureReplica`: the 1-based replica-table index for `replica_id`, adding
-/// an entry (both clocks at the table's maxima) on first contact.
+/// an entry (both clocks at the table's maxima) on first contact. The table
+/// is left in UUID order ([`sort_replicas`]).
 fn ensure_replica(doc: &mut NoteDocument, replica_id: &[u8; 16]) -> u32 {
-    if let Some(existing) = doc.replicas.iter().position(|r| r.id == replica_id) {
-        return existing as u32 + 1;
+    if !doc.replicas.iter().any(|r| r.id == replica_id) {
+        let highest = |counter: usize| {
+            let clocks = doc.replicas.iter().filter_map(|r| r.counters.get(counter).copied());
+            clocks.max().unwrap_or(0)
+        };
+        let counters = vec![highest(0), highest(1)];
+        doc.replicas.push(ReplicaEntry {
+            id: replica_id.to_vec(),
+            counters,
+        });
     }
-    let max_text = doc
-        .replicas
-        .iter()
-        .map(|r| r.counters.first().copied().unwrap_or(0))
-        .max()
-        .unwrap_or(0);
-    let max_op = doc
-        .replicas
-        .iter()
-        .map(|r| r.counters.get(1).copied().unwrap_or(0))
-        .max()
-        .unwrap_or(0);
-    doc.replicas.push(ReplicaEntry {
-        id: replica_id.to_vec(),
-        counters: vec![max_text, max_op],
-    });
-    doc.replicas.len() as u32
+    sort_replicas(doc);
+    let index = doc.replicas.iter().position(|r| r.id == replica_id);
+    index.map_or(0, |i| i as u32 + 1)
+}
+
+/// Puts the replica table in UUID order, every run still naming the replica
+/// it named. Apple's apps take a run's replica number as a place in the
+/// sorted table, whatever order the table was written in: out of order, they
+/// credit characters to the wrong replica, and merging the note with their
+/// own copy then fails, doubles its text or never ends (DESIGN.md, "Replica
+/// order"). Versions up to 0.21 added this tool's entry last, so a note they
+/// edited is put right by its next edit.
+pub fn sort_replicas(doc: &mut NoteDocument) -> bool {
+    if doc.replicas.is_sorted_by(|a, b| a.id <= b.id) {
+        return false;
+    }
+    let mut order: Vec<usize> = (0..doc.replicas.len()).collect();
+    order.sort_by(|&a, &b| doc.replicas[a].id.cmp(&doc.replicas[b].id));
+    let mut new_number = vec![0u32; order.len() + 1];
+    for (new, &old) in order.iter().enumerate() {
+        new_number[old + 1] = new as u32 + 1;
+    }
+    for run in &mut doc.runs {
+        for id in [&mut run.coord, &mut run.anchor] {
+            // A number outside the table stays as it is: the document is refused for it.
+            id.replica = new_number.get(id.replica as usize).copied().unwrap_or(id.replica);
+        }
+    }
+    doc.replicas = order.iter().map(|&old| doc.replicas[old].clone()).collect();
+    true
 }
 
 /// `styleClockSeed`.

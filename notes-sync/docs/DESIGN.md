@@ -100,6 +100,17 @@ Tracked notes that become `UnsyncableReason::Undecodable` remain tracked (file +
 - Duplicate files with existing `apple-note-id` create new notes; emptying a file trashes it; remote changes merge in memory and push in one pass; folder create/rename/delete map to CloudKit folder records (folder delete verifies full private zone holds no untracked/locked notes: `FolderChangedRemotely` / `FolderHoldsUnsyncableNotes`).
 - Tests: `tests/integration/cmd_push.rs`, `cmd_push_folder_delete.rs`, `vault_folders.rs`, `doc_embed_push.rs`.
 
+### Replica order
+
+A note's text (`topotext.String`) numbers its replicas by their place in its clock table, and Apple's apps always write that table in UUID byte order. They also read it so: a run's replica number is taken as a place in the *sorted* table, whatever the order in the file. `doc::document::ensure_replica` therefore sorts (`sort_replicas`), renumbering the runs, on every edit.
+
+- **Until 0.21.8 our entry went last.** Unless our UUID sorted last, Apple devices credited characters to the wrong replica in every note of theirs edited here.
+- **Measured on an iPhone, 2026-12-17** (its log, syncing such notes): one `Topotext text clock is too low` for each run past the counter of the replica it is misread as (36 and 11 predicted and logged in two notes); then either the text merged double, or `graph has two characters with the same id` and the phone keeping its own copy as a new note, or a merge that never ends, which stops all of Notes' sync on that device at every launch.
+- **A note saved by a phone after such an edit** (2026-11-17) has the replicas swapped exactly so, and its text in it more than once.
+- Text decoded here is right either way, so nothing shows on this side.
+- A table document's own clock table has the same rule (`table_edit::normalize_topotext_order`).
+- Tests: `tests/integration/doc_document.rs`, `roundtrip_property.rs` (every document it makes).
+
 ### New notes listed without their text
 
 `cmd::pull::backfill_new_note_bodies` looks up live private notes delivered by `changes/zone` without `TextDataEncrypted` (one `records/lookup` + `inline_asset_bodies`) in both `pull` and `clone`. If any remain bodyless, they are skipped with a warning and the private `syncToken` is NOT advanced (not saved in `clone`), so the next pull retries them. Tests: `tests/integration/cli_differential.rs` (`bodyless_*`), `cmd_clone.rs`.

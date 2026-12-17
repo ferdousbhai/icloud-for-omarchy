@@ -3,7 +3,7 @@
 use icloud_notes_sync::doc::document::{
     ApplyTextEditOptions, NoteDocument, ReplicaEntry, RunCoord, Splice, TextRun, apply_formatting_op, apply_text_edit,
     build_initial_note_document, compute_splice, compute_splices, encode_note_document, note_document_round_trips,
-    parse_note_document, run_is_sentinel, validate_document_invariants,
+    parse_note_document, run_is_sentinel, sort_replicas, validate_document_invariants,
 };
 use icloud_notes_sync::doc::proto::topotext::{self, AttachmentInfo, AttributeRun, ParagraphStyle};
 use icloud_notes_sync::doc::proto::{Message, versioned_document};
@@ -138,6 +138,70 @@ fn appending_as_a_new_replica_adds_a_replica_entry_and_a_new_run() {
     assert_eq!(visible_text(&doc), "Hello!");
     assert_eq!(reencode_and_decode(&doc), "Hello!");
     validate_document_invariants(&doc).unwrap();
+}
+
+/// A replica's UUID and its clock.
+type Author = (Vec<u8>, u32);
+
+/// Each run's length, and who wrote and who styled it.
+fn authors(doc: &NoteDocument) -> Vec<(u32, [Author; 2])> {
+    let author = |at: RunCoord| match at.replica {
+        0 => (Vec::new(), at.clock),
+        n => (doc.replicas[n as usize - 1].id.clone(), at.clock),
+    };
+    let runs = doc.runs.iter();
+    runs.map(|r| (r.length, [author(r.coord), author(r.anchor)])).collect()
+}
+
+#[test]
+fn a_replica_that_sorts_first_is_put_first_and_every_run_keeps_its_author() {
+    const FIRST: [u8; 16] = [0x12; 16];
+    for edited in ["Hello!", "Hell", "Say Hello"] {
+        let mut doc = simple_document("Hello");
+        assert!(apply_text_edit(&mut doc, edited, &opts(FIRST)).unwrap());
+        assert_eq!(doc.replicas[0].id, FIRST, "{edited}");
+        assert_eq!(doc.replicas[1].id, REPLICA_A, "{edited}");
+        let by_a = authors(&doc)
+            .into_iter()
+            .filter(|(_, [writer, _])| writer.0 == REPLICA_A);
+        let kept: u32 = by_a.map(|(length, _)| length).sum();
+        assert_eq!(kept, 5, "{edited}: the characters of the note stay its writer's");
+        assert_eq!(reencode_and_decode(&doc), edited);
+        validate_document_invariants(&doc).unwrap();
+    }
+    let mut doc = simple_document("Hello");
+    apply_formatting_op(&mut doc, &[(0, 2)], &FIRST).unwrap();
+    assert_eq!(doc.replicas[0].id, FIRST);
+    assert_eq!((doc.runs[1].coord.replica, doc.runs[1].anchor.replica), (2, 1));
+    validate_document_invariants(&doc).unwrap();
+}
+
+#[test]
+fn a_table_an_earlier_version_left_out_of_order_is_sorted_by_the_next_edit() {
+    let mut doc = make_document(
+        "aaabbb",
+        vec![run(1, 0, 3, (2, 4), &[2]), run(2, 3, 3, (1, 0), &[3])],
+        &[3, 6],
+    );
+    doc.replicas[1] = ReplicaEntry {
+        id: vec![0x12; 16],
+        counters: vec![6, 5],
+    };
+    let before = authors(&doc);
+    let mut sorted = doc.clone();
+    assert!(sort_replicas(&mut sorted));
+    assert_eq!(authors(&sorted), before);
+    assert_eq!(sorted.replicas[0].counters, vec![6, 5]);
+    assert!(!sort_replicas(&mut sorted), "sorted once is sorted");
+    validate_document_invariants(&sorted).unwrap();
+
+    assert!(apply_text_edit(&mut doc, "aaabbb!", &opts([0x12; 16])).unwrap());
+    assert_eq!(doc.replicas, {
+        let mut grown = sorted.replicas;
+        grown[0].counters[0] = 7;
+        grown
+    });
+    assert_eq!(reencode_and_decode(&doc), "aaabbb!");
 }
 
 #[test]

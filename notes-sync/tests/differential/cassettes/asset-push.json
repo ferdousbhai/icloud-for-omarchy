@@ -206,7 +206,7 @@
         "body": {
           "singleFile": {
             "fileChecksum": "AW5ld0NoZWNrc3Vt",
-            "size": 229,
+            "size": 230,
             "wrappingKey": "bmV3V3JhcHBpbmdLZXk=",
             "referenceChecksum": "AW5ld1JlZmVyZW5jZQ==",
             "receipt": "cmVjZWlwdC0x"
@@ -274,7 +274,7 @@
                 "TextDataAsset": {
                   "value": {
                     "fileChecksum": "AW5ld0NoZWNrc3Vt",
-                    "size": 229,
+                    "size": 230,
                     "wrappingKey": "bmV3V3JhcHBpbmdLZXk=",
                     "referenceChecksum": "AW5ld1JlZmVyZW5jZQ==",
                     "downloadURL": "https://cvws.icloud-content.com/B/AbigNote2/${f}?o=AsBigTwo&v=1&x=3&a=CAog&e=1790003600&fl=&r=r2&k=${uk}&ckc=com.apple.notes&ckz=Notes&p=43&s=sig2"

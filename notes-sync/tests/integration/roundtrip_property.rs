@@ -1023,7 +1023,17 @@ fn edit_document(doc: &NoteDocument, desired: &ParsedNoteMarkdown) -> Result<Not
     )
     .map_err(|e| e.to_string())?;
     reconcile_edit(&mut edited, &desired.paragraphs, text_changed)?;
+    assert_replica_order(&edited);
     Ok(edited)
+}
+
+/// Apple's apps read a run's replica number as a place in the sorted table.
+fn assert_replica_order(doc: &NoteDocument) {
+    assert!(
+        doc.replicas.is_sorted_by(|a, b| a.id < b.id),
+        "the replica table is out of order: {:02x?}",
+        doc.replicas
+    );
 }
 
 // --- Markdown edits -----------------------------------------------------------------
@@ -2334,6 +2344,7 @@ fn settle(server: &Arc<Server>, vault: &Path, name: &str, filename_mode: bool, l
         ));
     }
     let after_doc = parse_note_document(&raw_document(server, name)).unwrap();
+    assert_replica_order(&after_doc);
     let after_format = format_of(&after_doc);
     if after_format.last().map(|p| p.text.as_str()) != Some("an edit") {
         return Err(format!(
