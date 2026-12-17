@@ -1058,7 +1058,7 @@ fn insert_visible_text(doc: &mut NoteDocument, start: usize, length: usize, repl
 /// is left in UUID order, as Apple's apps take it to be; a document that
 /// came out of order is written anew ([`repair_replica_order`]).
 fn ensure_replica(doc: &mut NoteDocument, replica_id: &[u8; 16]) -> Result<u32> {
-    let misread = (!replicas_in_order(doc)).then(|| misread_characters(doc));
+    let readings = (!replicas_in_order(doc)).then(|| all_readings(doc)).transpose()?;
     if !doc.replicas.iter().any(|r| r.id == replica_id) {
         let highest = |counter: usize| {
             let clocks = doc.replicas.iter().filter_map(|r| r.counters.get(counter).copied());
@@ -1072,8 +1072,8 @@ fn ensure_replica(doc: &mut NoteDocument, replica_id: &[u8; 16]) -> Result<u32> 
     }
     sort_replicas(doc);
     let index = replica_number(doc, replica_id);
-    if let Some(misread) = misread {
-        write_anew(doc, &misread, index)?;
+    if let Some(readings) = readings {
+        write_anew(doc, &readings, index)?;
     }
     Ok(index)
 }
@@ -1127,78 +1127,163 @@ pub fn repair_replica_order(doc: &mut NoteDocument, replica_id: &[u8; 16]) -> Re
     validate_document_invariants(doc)
 }
 
-/// Characters a replica wrote: its UUID, the first one's clock, how many.
-type Characters = (Vec<u8>, u32, u32);
-
-fn characters(doc: &NoteDocument, table: &[ReplicaEntry]) -> Vec<Characters> {
-    let written = doc.runs.iter().filter(|run| !run_is_sentinel(run) && run.length > 0);
-    written
-        .filter_map(|run| {
-            let replica = table.get((run.coord.replica as usize).checked_sub(1)?)?;
-            Some((replica.id.clone(), run.coord.clock, run.length))
-        })
-        .collect()
+/// One run's span as a particular reading of the replica table assigns it:
+/// which reading (`0` is the table as written; `1..` are sorted unsorted
+/// prefixes), the run's topological index in `doc.runs`, and `[start, end)`.
+#[derive(Clone, Copy)]
+struct ReadSpan {
+    reading: usize,
+    run_index: usize,
+    start: u32,
+    end: u32,
 }
 
-/// The document's characters under every name a device may have them by: a
-/// tool that leaves the table out of order adds its entry last, so a table a
-/// device has read before this one is a beginning of it.
-fn misread_characters(doc: &NoteDocument) -> Vec<Characters> {
-    let tables = (2..=doc.replicas.len()).map(|entries| &doc.replicas[..entries]);
-    tables
-        .filter(|table| !in_order(table))
-        .flat_map(|table| {
-            let mut table = table.to_vec();
-            table.sort_by(|a, b| a.id.cmp(&b.id));
-            characters(doc, &table)
-        })
-        .collect()
-}
-
-/// Deletes every character of the document and every one in `misread`, and
-/// writes the whole text again as replica `ours` (1-based). The deleted ones
-/// are left without an order among them: the readings disagree on it, and a
-/// device cannot merge an order that contradicts its own.
-fn write_anew(doc: &mut NoteDocument, misread: &[Characters], ours: u32) -> Result<()> {
-    let style_clock = {
-        let styled = doc.runs.iter().filter(|run| !run_is_sentinel(run));
-        let highest = styled.map(|run| run.anchor.clock).max().unwrap_or(0);
-        (highest.saturating_add(TOMBSTONE_STYLE_CLOCK_BIAS)).max(style_clock_seed(doc, ours)?)
-    };
-    let mut by_replica: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
-    for (id, clock, length) in characters(doc, &doc.replicas).iter().chain(misread) {
-        let end = clock
-            .checked_add(*length)
+fn spans_under(doc: &NoteDocument, table: &[ReplicaEntry], reading: usize) -> Result<Vec<(Vec<u8>, ReadSpan)>> {
+    let mut out = Vec::new();
+    for (run_index, run) in doc.runs.iter().enumerate() {
+        if run_is_sentinel(run) || run.length == 0 {
+            continue;
+        }
+        let Some(replica) = run.coord.replica.checked_sub(1).and_then(|idx| table.get(idx as usize)) else {
+            continue;
+        };
+        let end = run
+            .coord
+            .clock
+            .checked_add(run.length)
             .ok_or_else(|| invalid("A run's clock is out of range"))?;
-        by_replica
-            .entry(replica_number(doc, id))
-            .or_default()
-            .push((*clock, end));
+        out.push((
+            replica.id.clone(),
+            ReadSpan {
+                reading,
+                run_index,
+                start: run.coord.clock,
+                end,
+            },
+        ));
+    }
+    Ok(out)
+}
+
+/// Every span the document holds under every reading a device may have taken
+/// of it: the table as written (`reading = 0`), plus every unsorted prefix
+/// sorted by UUID (a tool that appends its entry last leaves earlier devices
+/// with a prefix of the table).
+fn all_readings(doc: &NoteDocument) -> Result<Vec<(Vec<u8>, ReadSpan)>> {
+    let mut out = spans_under(doc, &doc.replicas, 0)?;
+    let mut reading = 1usize;
+    for entries in 2..=doc.replicas.len() {
+        let prefix = &doc.replicas[..entries];
+        if in_order(prefix) {
+            continue;
+        }
+        let mut sorted = prefix.to_vec();
+        sorted.sort_by(|a, b| a.id.cmp(&b.id));
+        out.extend(spans_under(doc, &sorted, reading)?);
+        reading += 1;
+    }
+    Ok(out)
+}
+
+/// Whether two clock-adjacent tombstone pieces `p1` (`[a, b)`) and `p2`
+/// (`[b, c)`) of the same replica can be chained `p1 -> p2`.
+///
+/// Apple's `TTMergeableString` matches incoming substrings by start `TopoID`:
+/// if an unsplit run `(R, a..c)` on a device is tombstoned by separate pieces
+/// `p1` and `p2`, `p1` must be visited before `p2` so `p1` splits `(R, a..c)`
+/// at `b` before `p2` arrives. Hanging all pieces directly off the origin lets
+/// RGA's descending-clock sibling order visit `p2` first and fail with
+/// `TopoText Code=-2` ("two characters with the same id"). Chaining `p1 -> p2`
+/// whenever `p1` precedes `p2` in at least one reading and `p2` never precedes
+/// `p1` in any reading preserves splitting order without ever creating a cycle
+/// against reversed same-replica edits.
+fn should_chain(spans: &[ReadSpan], p1: (u32, u32), p2: (u32, u32)) -> bool {
+    if p1.1 != p2.0 {
+        return false;
+    }
+    let mut forward = false;
+    let mut backward = false;
+    for s1 in spans.iter().filter(|s| s.start <= p1.0 && p1.1 <= s.end) {
+        for s2 in spans
+            .iter()
+            .filter(|s| s.reading == s1.reading && s.start <= p2.0 && p2.1 <= s.end)
+        {
+            if s1.run_index <= s2.run_index {
+                forward = true;
+            } else {
+                backward = true;
+            }
+        }
+    }
+    forward && !backward
+}
+
+/// Deletes every character of the document under every reading in `readings`,
+/// and writes the whole text again as replica `ours` (1-based). Clock-adjacent
+/// tombstone pieces of the same replica are chained when every reading that
+/// contains both agrees on their order; distinct replicas and disagreeing
+/// pieces remain unordered so no device can hit a graph cycle on merge.
+fn write_anew(doc: &mut NoteDocument, readings: &[(Vec<u8>, ReadSpan)], ours: u32) -> Result<()> {
+    let style_clock = {
+        let run_max = doc
+            .runs
+            .iter()
+            .filter(|run| !run_is_sentinel(run))
+            .map(|run| run.anchor.clock)
+            .max()
+            .unwrap_or(0);
+        let table_max = doc
+            .replicas
+            .iter()
+            .filter_map(|r| r.counters.get(1).copied())
+            .max()
+            .unwrap_or(0);
+        run_max
+            .max(table_max)
+            .saturating_add(TOMBSTONE_STYLE_CLOCK_BIAS)
+            .max(style_clock_seed(doc, ours)?)
+    };
+    let mut by_replica: BTreeMap<u32, Vec<ReadSpan>> = BTreeMap::new();
+    for (id, span) in readings {
+        by_replica.entry(replica_number(doc, id)).or_default().push(*span);
     }
     let mut runs = Vec::new();
+    let mut chain_heads: Vec<u32> = Vec::new();
+    let mut chained_to_next: Vec<bool> = Vec::new();
     for (&replica, spans) in &by_replica {
         let counters = &mut doc.replicas[replica as usize - 1].counters;
-        let end = spans.iter().map(|&(_, end)| end).max().unwrap_or(0);
+        let end = spans.iter().map(|s| s.end).max().unwrap_or(0);
         set_counter(counters, 0, end.max(counters.first().copied().unwrap_or(0)));
         // Cut wherever a run begins or ends in any reading.
-        let cuts: BTreeSet<u32> = spans.iter().flat_map(|&(start, end)| [start, end]).collect();
+        let cuts: BTreeSet<u32> = spans.iter().flat_map(|s| [s.start, s.end]).collect();
         let cuts: Vec<u32> = cuts.into_iter().collect();
-        for piece in cuts.windows(2) {
-            if spans.iter().any(|&(start, end)| start <= piece[0] && piece[1] <= end) {
-                runs.push(TextRun {
-                    coord: RunCoord {
-                        replica,
-                        clock: piece[0],
-                    },
-                    length: piece[1] - piece[0],
-                    anchor: RunCoord {
-                        replica: ours,
-                        clock: style_clock,
-                    },
-                    tombstone: true,
-                    sequence: Vec::new(),
-                });
+        let pieces: Vec<(u32, u32)> = cuts
+            .windows(2)
+            .filter(|piece| spans.iter().any(|s| s.start <= piece[0] && piece[1] <= s.end))
+            .map(|piece| (piece[0], piece[1]))
+            .collect();
+        let mut prev_chained = false;
+        for (i, &piece) in pieces.iter().enumerate() {
+            let run_index = runs.len() as u32 + 1;
+            if !prev_chained {
+                chain_heads.push(run_index);
             }
+            let next_chained = pieces.get(i + 1).is_some_and(|&next| should_chain(spans, piece, next));
+            runs.push(TextRun {
+                coord: RunCoord {
+                    replica,
+                    clock: piece.0,
+                },
+                length: piece.1 - piece.0,
+                anchor: RunCoord {
+                    replica: ours,
+                    clock: style_clock,
+                },
+                tombstone: true,
+                sequence: Vec::new(),
+            });
+            chained_to_next.push(next_chained);
+            prev_chained = next_chained;
         }
     }
     let our_counters = &mut doc.replicas[ours as usize - 1].counters;
@@ -1206,6 +1291,7 @@ fn write_anew(doc: &mut NoteDocument, misread: &[Characters], ours: u32) -> Resu
     let length = len16(&doc.text) as u32;
     if length > 0 {
         let clock = our_counters[0];
+        chain_heads.push(runs.len() as u32 + 1);
         runs.push(TextRun {
             coord: RunCoord { replica: ours, clock },
             length,
@@ -1216,18 +1302,20 @@ fn write_anew(doc: &mut NoteDocument, misread: &[Characters], ours: u32) -> Resu
             tombstone: false,
             sequence: Vec::new(),
         });
+        chained_to_next.push(false);
         our_counters[0] = clock
             .checked_add(length)
             .ok_or_else(|| invalid("Our replica's clock is out of range"))?;
     }
-    // The origin leads to each of them, and each to the end.
+    // Each chain starts from the origin and ends at the sentinel.
     let end = runs.len() as u32 + 1;
-    for run in &mut runs {
-        run.sequence = vec![end];
+    for (i, (run, &chained)) in runs.iter_mut().zip(&chained_to_next).enumerate() {
+        let next = if chained { i as u32 + 2 } else { end };
+        run.sequence = vec![next];
     }
     doc.runs = initial_runs();
-    if end > 1 {
-        doc.runs[0].sequence = (1..end).collect();
+    if !chain_heads.is_empty() {
+        doc.runs[0].sequence = chain_heads;
     }
     doc.runs.splice(1..1, runs);
     Ok(())

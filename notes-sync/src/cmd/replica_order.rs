@@ -93,6 +93,9 @@ fn repaired(record: &CloudKitRecord, mut doc: NoteDocument, replica: &[u8; 16]) 
     let value = js::base64_encode(&compress_note_document(&encode_note_document(&doc).ok()?));
     let mut fields = UpdateFields::new();
     fields.insert("TextDataEncrypted".to_owned(), UpdateFieldValue::new(json!(value)));
+    if let Some(asset) = record.fields.get("TextDataAsset").filter(|f| !f.value.is_null()) {
+        fields.insert("TextDataAsset".to_owned(), UpdateFieldValue::new(asset.value.clone()));
+    }
     Some(RecordUpdate {
         record_name: record.record_name.clone(),
         record_type: record.record_type.clone(),

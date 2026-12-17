@@ -226,6 +226,209 @@ fn shown_after_merging(mut held: Held, doc: &NoteDocument) -> usize {
     held.values().flatten().count()
 }
 
+/// A faithful start-ID / RGA graph model of Apple's `TTMergeableString`:
+/// incoming substrings are visited in descending `(clock, replica)` sibling
+/// order and matched to existing local substrings by start `TopoID`. A piece
+/// that starts inside an unsplit local run misses lookup, creates a duplicate
+/// node, and fails `[self check:]` with `TopoText Code=-2`.
+#[derive(Clone)]
+struct MergeNode {
+    replica: Vec<u8>,
+    clock: u32,
+    length: u32,
+    tombstone: bool,
+    anchor: (u32, Vec<u8>),
+    children: Vec<usize>,
+}
+
+#[derive(Clone)]
+struct MergeGraph {
+    nodes: Vec<MergeNode>,
+}
+
+impl MergeGraph {
+    fn from_doc(doc: &NoteDocument, apple_reads: bool) -> Self {
+        let mut doc = doc.clone();
+        if apple_reads {
+            doc.replicas.sort_by(|a, b| a.id.cmp(&b.id));
+        }
+        let replica_of = |n: u32| match n {
+            0 => Vec::new(),
+            i => doc.replicas[i as usize - 1].id.clone(),
+        };
+        let nodes = doc
+            .runs
+            .iter()
+            .map(|r| MergeNode {
+                replica: replica_of(r.coord.replica),
+                clock: r.coord.clock,
+                length: r.length,
+                tombstone: r.tombstone,
+                anchor: (r.anchor.clock, replica_of(r.anchor.replica)),
+                children: r.sequence.iter().map(|&c| c as usize).collect(),
+            })
+            .collect();
+        Self { nodes }
+    }
+
+    fn ordered_nodes(&self) -> Vec<usize> {
+        // Topological order honoring RGA descending `(clock, replica)` sibling priority.
+        let n = self.nodes.len();
+        let mut indegree = vec![0usize; n];
+        for node in &self.nodes {
+            for &c in &node.children {
+                indegree[c] += 1;
+            }
+        }
+        let mut ready: Vec<usize> = (0..n).filter(|&i| indegree[i] == 0).collect();
+        let mut order = Vec::with_capacity(n);
+        while !ready.is_empty() {
+            ready.sort_by(|&a, &b| {
+                let na = &self.nodes[a];
+                let nb = &self.nodes[b];
+                // Start first, end last, otherwise descending (clock, replica) as RGA visits siblings.
+                let rank = |node: &MergeNode| {
+                    if node.replica.is_empty() && node.clock == 0 {
+                        0u8
+                    } else if node.replica.is_empty() && node.clock == 0xffff_ffff {
+                        2u8
+                    } else {
+                        1u8
+                    }
+                };
+                rank(na)
+                    .cmp(&rank(nb))
+                    .then_with(|| nb.clock.cmp(&na.clock))
+                    .then_with(|| nb.replica.cmp(&na.replica))
+            });
+            let u = ready.remove(0);
+            order.push(u);
+            for &v in &self.nodes[u].children {
+                indegree[v] -= 1;
+                if indegree[v] == 0 {
+                    ready.push(v);
+                }
+            }
+        }
+        order
+    }
+
+    fn merge(&mut self, incoming: &MergeGraph) -> Result<u32, &'static str> {
+        let mut by_start: BTreeMap<(Vec<u8>, u32), usize> = BTreeMap::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            if !node.replica.is_empty() && node.length > 0 {
+                by_start.insert((node.replica.clone(), node.clock), i);
+            }
+        }
+        let end_idx = self
+            .nodes
+            .iter()
+            .position(|n| n.replica.is_empty() && n.clock == 0xffff_ffff)
+            .unwrap();
+        let mut mapped: Vec<(usize, usize)> = vec![(0, 0); incoming.nodes.len()];
+        for u in incoming.ordered_nodes() {
+            let inc = &incoming.nodes[u];
+            if inc.replica.is_empty() {
+                mapped[u] = if inc.clock == 0 { (0, 0) } else { (end_idx, end_idx) };
+                continue;
+            }
+            let mut cur_clock = inc.clock;
+            let mut rem = inc.length;
+            let mut first: Option<usize> = None;
+            let mut last: Option<usize> = None;
+            while rem > 0 {
+                let idx = if let Some(&found) = by_start.get(&(inc.replica.clone(), cur_clock)) {
+                    if self.nodes[found].length > rem {
+                        let tail_clock = cur_clock + rem;
+                        let tail_len = self.nodes[found].length - rem;
+                        let tail_idx = self.nodes.len();
+                        let tail = MergeNode {
+                            replica: self.nodes[found].replica.clone(),
+                            clock: tail_clock,
+                            length: tail_len,
+                            tombstone: self.nodes[found].tombstone,
+                            anchor: self.nodes[found].anchor.clone(),
+                            children: std::mem::replace(&mut self.nodes[found].children, vec![tail_idx]),
+                        };
+                        self.nodes[found].length = rem;
+                        self.nodes.push(tail);
+                        by_start.insert((inc.replica.clone(), tail_clock), tail_idx);
+                    }
+                    let node = &mut self.nodes[found];
+                    if inc.anchor > node.anchor || (inc.anchor == node.anchor && inc.tombstone) {
+                        node.tombstone = inc.tombstone;
+                        node.anchor = inc.anchor.clone();
+                    }
+                    let take = node.length;
+                    cur_clock += take;
+                    rem -= take;
+                    found
+                } else {
+                    let new_idx = self.nodes.len();
+                    self.nodes.push(MergeNode {
+                        replica: inc.replica.clone(),
+                        clock: cur_clock,
+                        length: rem,
+                        tombstone: inc.tombstone,
+                        anchor: inc.anchor.clone(),
+                        children: Vec::new(),
+                    });
+                    by_start.insert((inc.replica.clone(), cur_clock), new_idx);
+                    rem = 0;
+                    new_idx
+                };
+                if first.is_none() {
+                    first = Some(idx);
+                }
+                if let Some(prev) = last
+                    && !self.nodes[prev].children.contains(&idx)
+                {
+                    self.nodes[prev].children.push(idx);
+                }
+                last = Some(idx);
+            }
+            mapped[u] = (first.unwrap(), last.unwrap());
+        }
+        for (u, inc) in incoming.nodes.iter().enumerate() {
+            let (_, u_last) = mapped[u];
+            for &v in &inc.children {
+                let (v_first, _) = mapped[v];
+                if u_last != v_first && !self.nodes[u_last].children.contains(&v_first) {
+                    self.nodes[u_last].children.push(v_first);
+                }
+            }
+        }
+        // Check 1: duplicate character IDs (`TopoText Code=-2`).
+        let mut by_rep: BTreeMap<&[u8], Vec<(u32, u32)>> = BTreeMap::new();
+        for node in &self.nodes {
+            if !node.replica.is_empty() && node.length > 0 {
+                by_rep
+                    .entry(&node.replica)
+                    .or_default()
+                    .push((node.clock, node.clock + node.length));
+            }
+        }
+        for spans in by_rep.values_mut() {
+            spans.sort_unstable();
+            for pair in spans.windows(2) {
+                if pair[0].1 > pair[1].0 {
+                    return Err("two characters with the same id");
+                }
+            }
+        }
+        // Check 2: graph must be acyclic.
+        if self.ordered_nodes().len() != self.nodes.len() {
+            return Err("graph has a cycle");
+        }
+        Ok(self
+            .nodes
+            .iter()
+            .filter(|n| !n.replica.is_empty() && !n.tombstone)
+            .map(|n| n.length)
+            .sum())
+    }
+}
+
 /// A device shows a repaired note once whatever it had of it: the note
 /// before it was out of order, the damaged one as that device reads it, or
 /// an earlier damaged one. Sorting the table alone doubled it.
@@ -236,12 +439,15 @@ fn a_note_left_out_of_order_is_merged_by_every_device_once_it_is_repaired() {
     for other_first in [false, true] {
         let mut doc = simple_document("Black lentils, 45 grams");
         let mut devices = vec![as_written(&doc)];
+        let mut graphs = vec![MergeGraph::from_doc(&doc, false)];
         if other_first {
             edited_out_of_order(&mut doc, "Black lentils, 45 grams dry", OTHER);
             devices.extend([as_written(&doc), as_apple_reads(&doc)]);
+            graphs.extend([MergeGraph::from_doc(&doc, false), MergeGraph::from_doc(&doc, true)]);
         }
         edited_out_of_order(&mut doc, "Lentils, 45 grams, ~150 cooked", OURS);
         devices.extend([as_written(&doc), as_apple_reads(&doc)]);
+        graphs.extend([MergeGraph::from_doc(&doc, false), MergeGraph::from_doc(&doc, true)]);
         assert!(!replicas_in_order(&doc));
         let shown = len16(&doc.text);
         assert_eq!(
@@ -258,11 +464,20 @@ fn a_note_left_out_of_order_is_merged_by_every_device_once_it_is_repaired() {
             (&doc.text, &doc.attribute_runs)
         );
         assert_eq!(reencode_and_decode(&repaired), doc.text);
-        for run in repaired.runs.iter().filter(|run| run.tombstone) {
-            assert_eq!(
-                run.sequence,
-                [repaired.runs.len() as u32 - 1],
-                "in no order with another"
+        let end = repaired.runs.len() as u32 - 1;
+        for (i, run) in repaired.runs.iter().enumerate() {
+            if !run.tombstone {
+                continue;
+            }
+            assert_eq!(run.sequence.len(), 1);
+            let next = run.sequence[0];
+            assert!(
+                next == end
+                    || (next as usize == i + 1
+                        && repaired.runs[next as usize].tombstone
+                        && repaired.runs[next as usize].coord.replica == run.coord.replica
+                        && run.coord.clock + run.length == repaired.runs[next as usize].coord.clock),
+                "tombstones only chain to clock-adjacent pieces of the same replica"
             );
         }
         // The next edit does the same on its way.
@@ -273,11 +488,138 @@ fn a_note_left_out_of_order_is_merged_by_every_device_once_it_is_repaired() {
             assert_eq!(shown_after_merging(held.clone(), &repaired), shown);
             assert_eq!(shown_after_merging(held, &edited), shown + 1);
         }
+        let repaired_graph = MergeGraph::from_doc(&repaired, true);
+        let edited_graph = MergeGraph::from_doc(&edited, true);
+        for g in graphs {
+            assert_eq!(g.clone().merge(&repaired_graph), Ok(shown as u32));
+            assert_eq!(g.clone().merge(&edited_graph), Ok(shown as u32 + 1));
+        }
 
         let again = repaired.clone();
         repair_replica_order(&mut repaired, &OURS).unwrap();
         assert_eq!(repaired, again, "repaired once is repaired");
     }
+}
+
+/// Regression test for the start-ID / RGA failure: an Apple device holds an
+/// unsplit run `(A, 0..100)` that an out-of-order edit cut into many pieces.
+/// Hanging those pieces directly off the origin makes RGA visit higher clocks
+/// first and fail with `TopoText Code=-2` ("two characters with the same id");
+/// chaining contiguous pieces of the same replica splits `(A, 0..100)` in order.
+#[test]
+fn repair_chains_cut_pieces_so_an_unsplit_device_merges_without_duplicate_ids() {
+    const OURS: [u8; 16] = [0x12; 16];
+    let original_text = "alpha bravo charlie delta echo foxtrot golf hotel india juliet";
+    let mut doc = simple_document(original_text);
+    let device_before = MergeGraph::from_doc(&doc, false);
+
+    // Multiple mid-run edits out of order cut REPLICA_A's single run into pieces.
+    edited_out_of_order(
+        &mut doc,
+        "ALPHA bravo CHARLIE delta ECHO foxtrot GOLF hotel INDIA juliet!",
+        OURS,
+    );
+    assert!(!replicas_in_order(&doc));
+
+    // A device that merged the unsorted doc holds both its unsplit original
+    // run and the misread pieces.
+    let mut device_after_unsorted = device_before.clone();
+    assert!(device_after_unsorted.merge(&MergeGraph::from_doc(&doc, true)).is_ok());
+
+    let mut repaired = doc.clone();
+    repair_replica_order(&mut repaired, &OURS).unwrap();
+    validate_document_invariants(&repaired).unwrap();
+
+    // Without chaining (hanging every cut piece directly off the origin), RGA
+    // visits higher-clock pieces first and hits TopoText Code=-2 on the unsplit device.
+    let mut flat = repaired.clone();
+    let end = flat.runs.len() as u32 - 1;
+    flat.runs[0].sequence = (1..end).collect();
+    for r in &mut flat.runs[1..end as usize] {
+        r.sequence = vec![end];
+    }
+    assert_eq!(
+        device_before.clone().merge(&MergeGraph::from_doc(&flat, true)),
+        Err("two characters with the same id")
+    );
+
+    let incoming = MergeGraph::from_doc(&repaired, true);
+    let expected = len16(&doc.text) as u32;
+    assert_eq!(device_before.clone().merge(&incoming), Ok(expected));
+    assert_eq!(device_after_unsorted.clone().merge(&incoming), Ok(expected));
+}
+
+/// A replica that inserted text earlier in the note (`4..10` placed before
+/// `0..4`) must NOT have `0..4` chained to `4..10` (that would create a cycle
+/// when merging with a device holding `4..10 -> 0..4`), while pieces cut from
+/// inside `0..4` (`0..1` and `1..4`) still chain `0..1 -> 1..4`.
+#[test]
+fn repair_does_not_chain_reversed_same_replica_edits() {
+    const OURS: [u8; 16] = [0x12; 16];
+    let mut doc = make_document(
+        "world!hell",
+        vec![run(1, 4, 6, (1, 0), &[2]), run(1, 0, 4, (1, 0), &[3])],
+        &[10],
+    );
+    let device_before = MergeGraph::from_doc(&doc, false);
+    // Cut inside 0..4 ("hell" -> "hXll") out of order.
+    edited_out_of_order(&mut doc, "world!hXll", OURS);
+    assert!(!replicas_in_order(&doc));
+
+    let mut repaired = doc.clone();
+    repair_replica_order(&mut repaired, &OURS).unwrap();
+    validate_document_invariants(&repaired).unwrap();
+
+    let incoming = MergeGraph::from_doc(&repaired, true);
+    let expected = len16(&doc.text) as u32;
+    assert_eq!(device_before.clone().merge(&incoming), Ok(expected));
+    // Also merges cleanly against a device that replaced its local note with the misread view.
+    let device_misread = MergeGraph::from_doc(&doc, true);
+    assert_eq!(device_misread.clone().merge(&incoming), Ok(expected));
+}
+
+/// Overlapping clock ranges between true and misread replicas (`falseCom`)
+/// stay split at every boundary across all readings and merge cleanly.
+#[test]
+fn repair_splits_and_merges_overlapping_misread_ranges() {
+    const OURS: [u8; 16] = [0x12; 16];
+    let mut doc = make_document(
+        "abcdefghijKLMNOPQRST",
+        vec![run(1, 0, 10, (1, 0), &[2]), run(2, 0, 10, (2, 0), &[3])],
+        &[10, 10],
+    );
+    let device_before = MergeGraph::from_doc(&doc, false);
+    // Out-of-order edit shifts replica indices so REPLICA_A (0..10) and
+    // REPLICA_B (0..10) overlap under the sorted reading.
+    edited_out_of_order(&mut doc, "abcXYZghijKLM123QRST", OURS);
+    assert!(!replicas_in_order(&doc));
+
+    let mut repaired = doc.clone();
+    repair_replica_order(&mut repaired, &OURS).unwrap();
+    validate_document_invariants(&repaired).unwrap();
+    let incoming = MergeGraph::from_doc(&repaired, true);
+    let expected = len16(&doc.text) as u32;
+    assert_eq!(device_before.clone().merge(&incoming), Ok(expected));
+    assert_eq!(MergeGraph::from_doc(&doc, true).merge(&incoming), Ok(expected));
+}
+
+#[test]
+fn repair_raises_style_clock_past_replica_table_counters() {
+    const OURS: [u8; 16] = [0x12; 16];
+    let mut doc = simple_document("Hello world");
+    doc.replicas[0].counters[1] = 500;
+    edited_out_of_order(&mut doc, "Hello!", OURS);
+    // Simulate an existing replica whose table counter[1] exceeds every run's anchor.
+    doc.replicas[0].counters[1] = 500;
+    repair_replica_order(&mut doc, &OURS).unwrap();
+    let min_tombstone_clock = doc
+        .runs
+        .iter()
+        .filter(|r| r.tombstone)
+        .map(|r| r.anchor.clock)
+        .min()
+        .unwrap();
+    assert!(min_tombstone_clock > 500, "got {min_tombstone_clock}");
 }
 
 #[test]
