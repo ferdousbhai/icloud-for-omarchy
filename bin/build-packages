@@ -10,6 +10,21 @@ if (( EUID == 0 )); then
   [[ ${ICLOUD_ARCH_ROOT:-} == 1 ]] || { echo 'Run as a regular Arch user.' >&2; exit 1; }
   pacman -S --noconfirm --needed base-devel "${makedepends[@]}"
   pacman -Scc --noconfirm
+  # Arch installs rustc under /usr, so sccache hashes all of /usr/lib/*.so and invalidates
+  # the Rust cache on any unrelated library update. Isolate rustc's sysroot to rust/LLVM libs.
+  if [[ -n ${SCCACHE_BIN:-} && -x $SCCACHE_BIN && $(rustc --print=sysroot) == /usr ]]; then
+    rm -rf /tmp/rust-sysroot
+    mkdir -p /tmp/rust-sysroot/bin /tmp/rust-sysroot/lib
+    ln -s /usr/lib/rustlib /tmp/rust-sysroot/lib/rustlib
+    for so in /usr/lib/librustc_driver-*.so /usr/lib/libstd-*.so /usr/lib/libLLVM*.so; do
+      [[ -e $so ]] && ln -s "$so" /tmp/rust-sysroot/lib/
+    done
+    printf '%s\n' '#!/bin/sh' \
+      'for a in "$@"; do case "$a" in --sysroot|--sysroot=*) exec /usr/bin/rustc "$@" ;; esac; done' \
+      'exec /usr/bin/rustc --sysroot /tmp/rust-sysroot "$@"' \
+      > /tmp/rust-sysroot/bin/rustc
+    chmod +x /tmp/rust-sysroot/bin/rustc
+  fi
   exec runuser -u builder -- "$PWD/bin/build-packages" "$@"
 fi
 for tool in makepkg cargo rustc; do
@@ -35,6 +50,7 @@ cleanup() {
 }
 trap cleanup EXIT
 if [[ -n ${SCCACHE_BIN:-} && -x $SCCACHE_BIN ]]; then
+  [[ ! -x /tmp/rust-sysroot/bin/rustc ]] || export RUSTC=/tmp/rust-sysroot/bin/rustc
   "$SCCACHE_BIN" --start-server || true
   unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
   export RUSTC_WRAPPER="$SCCACHE_BIN" SCCACHE_IGNORE_SERVER_IO_ERROR=1
