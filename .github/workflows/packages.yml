@@ -49,8 +49,8 @@ jobs:
             cargo-downloads-${{ matrix.arch }}-
       - name: Install Arch chroot tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y arch-install-scripts zstd
+          sudo apt-get -o Acquire::Languages=none update
+          sudo apt-get install -y --no-install-recommends arch-install-scripts zstd
       - name: Build and test packages
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_SCCACHE_ACCESS_KEY_ID }}

@@ -200,10 +200,18 @@ if (( ${#jobs_list[@]} > 1 )); then
   root=$(mktemp -d /tmp/icloud-qa.XXXXXX)
   beside=${QA_JOBS:-$(( $(nproc) / 2 ))}
   (( beside >= 1 )) || beside=1
-  for i in "${!jobs_list[@]}"; do
+  # Start the largest QA scripts first so a long script does not drag out the tail.
+  mapfile -t order < <(
+    for i in "${!jobs_list[@]}"; do
+      p=${jobs_list[i]}
+      [[ -f $p ]] || p=$repo/$p
+      printf '%d %d\n' "$(wc -c < "$p")" "$i"
+    done | sort -rn | awk '{print $2}'
+  )
+  for idx in "${order[@]}"; do
     while (( $(jobs -rp | wc -l) >= beside )); do wait -n || true; done
-    "$repo/bin/qa" "${jobs_list[i]}" > "$root/$i" 2>&1 &
-    runs+=($!)
+    "$repo/bin/qa" "${jobs_list[idx]}" > "$root/$idx" 2>&1 &
+    runs[idx]=$!
   done
   for i in "${!jobs_list[@]}"; do
     if wait "${runs[i]}"; then cat "$root/$i"; else failed=1; cat "$root/$i" >&2; fi

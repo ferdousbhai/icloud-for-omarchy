@@ -41,6 +41,8 @@ if [[ -n ${SCCACHE_BUCKET:-} && -n ${RUSTC_WRAPPER:-} && -x $RUSTC_WRAPPER ]]; t
 fi
 if [[ $architecture == x86_64 ]]; then
   printf 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch\n' > "$root/etc/pacman.d/mirrorlist"
+else
+  printf 'Server = https://ca.us.mirror.archlinuxarm.org/$arch/$repo\n' > "$root/etc/pacman.d/mirrorlist"
 fi
 # arch-chroot otherwise bind-mounts the host /run, including its live buses.
 rm -f "$root/etc/resolv.conf"
@@ -48,6 +50,11 @@ cp -L /etc/resolv.conf "$root/etc/resolv.conf"
 mount -t tmpfs -o mode=0755 tmpfs /run
 arch-chroot "$root" bash -euc '
   sed -i "/^\[options\]$/a DisableSandbox" /etc/pacman.conf
+  sed -i "s/^#ParallelDownloads.*/ParallelDownloads = 10/" /etc/pacman.conf
+  if [[ $(uname -m) == aarch64 ]]; then
+    # Disposable chroot: never boots a kernel, so skip kernel/firmware/initramfs upgrades.
+    sed -i "/^\[options\]$/a IgnorePkg = linux-aarch64 linux-firmware linux-firmware-* mkinitcpio" /etc/pacman.conf
+  fi
   pacman-key --init
   if [[ $(uname -m) == aarch64 ]]; then pacman-key --populate archlinuxarm; else pacman-key --populate archlinux; fi
   pacman -Syu --noconfirm --needed curl gnupg shadow diffutils

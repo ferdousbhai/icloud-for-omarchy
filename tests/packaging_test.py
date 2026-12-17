@@ -277,7 +277,7 @@ class Packaging(unittest.TestCase):
         # And main is checked in full every night, or when asked.
         self.assertIn("  schedule:", triggers)
         self.assertIn("  workflow_dispatch:", triggers)
-        self.assertIn("container: archlinux:", workflow)
+        self.assertRegex(workflow, r"container:(?:\s+archlinux:|\n\s+image:\s+archlinux:)")
         # CI named to the tests, so Notes' black-box suite cannot be skipped, and as a regular user.
         self.assertIn('as_builder=(runuser -u builder -- env CI=true ', workflow)
         self.assertIn('"${as_builder[@]}" bin/check ${{ steps.scope.outputs.arguments }}', workflow)

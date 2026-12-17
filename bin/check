@@ -155,18 +155,20 @@ fi
 # printing each one's output in order once it finishes.
 script_names=()
 script_cmds=()
-if selected installer; then
-  script_names+=("the installers (tests/install_test.sh)")
-  script_cmds+=("tests/install_test.sh")
-else
-  skipped+=(installer)
-fi
+if [[ ${ICLOUD_CHECK_SKIP_HOST_SCRIPTS:-0} != 1 ]]; then
+  if selected installer; then
+    script_names+=("the installers (tests/install_test.sh)")
+    script_cmds+=("tests/install_test.sh")
+  else
+    skipped+=(installer)
+  fi
 
-if selected packaging; then
-  script_names+=("packaging and release (tests/packaging_test.py)")
-  script_cmds+=("python3 tests/packaging_test.py")
-else
-  skipped+=(packaging)
+  if selected packaging; then
+    script_names+=("packaging and release (tests/packaging_test.py)")
+    script_cmds+=("python3 tests/packaging_test.py")
+  else
+    skipped+=(packaging)
+  fi
 fi
 
 # The bar widget (manifest.json, plugin/), in a Quickshell of its own on made-up status files. It needs quickshell,
