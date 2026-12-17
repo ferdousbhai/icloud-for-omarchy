@@ -107,18 +107,26 @@ A cache is a trade: time to restore and save, against work avoided on a hit. It 
   restore only.
 - Also check the total: GitHub evicts past 10 GB per repository, so a few large per-release
   entries push out the one that mattered.
+- In Rust workspaces, keying on the whole `Cargo.lock` spawns a new multi-hundred-MB cache on
+  every workspace version bump; hash only third-party packages (entries with `source` in
+  `Cargo.lock`) plus the compiler/system-library versions.
 
 **A cache that never hits, or hits and doesn't help.**
 - Evidence: "cache miss" on every run; or a hit, and the build step is no faster (absolute
   paths or timestamps differ on a fresh runner, so the tool rebuilds anyway).
 - Fix: fix the key or the path (inside a container, `$HOME` and the build folder may not be
   where the cache action looks); or drop it.
+- With `sccache` on Arch Linux, a 100% C/C++ hit rate alongside 0% Rust hits usually means
+  either `sccache` is hashing all of `/usr/lib/*.so` (Arch's `rustc` sysroot is `/usr`) or a
+  random `mktemp -d` is leaking into `--remap-path-prefix` in `RUSTFLAGS`. See `r2-sccache.md`.
 
 **No cache where one would pay.**
 - Evidence: every run downloads and builds the same dependencies, and the lockfile rarely
   changes.
 - Fix: cache keyed on the lockfile and the toolchain or image version. One job saves; the
-  others restore.
+  others restore. For Rust/C/C++ release/tag builds, Arch package builds, or cross-repo shared
+  crates, see `r2-sccache.md` (pure R2 `sccache` for native packages; hybrid trimmed `target/` +
+  R2 `sccache` for everyday check jobs).
 
 ## The workflow
 

@@ -31,13 +31,11 @@ jobs:
           fetch-depth: 0
       - name: Set up R2 sccache
         if: ${{ vars.R2_SCCACHE_BUCKET != '' }}
-        uses: lockyer-labs/setup-build-caching@3a847ce6490f96158e387405f5a0ef551369aadf # v0.1.1
+        uses: ferdousbhai/setup-r2-sccache@e7442ce6f2f14b490ed3c18bee72cfed05583e56 # v1.0.0
         with:
-          backend: s3
-          s3-bucket: ${{ vars.R2_SCCACHE_BUCKET }}
-          s3-endpoint: ${{ vars.R2_SCCACHE_ENDPOINT }}
-          s3-key-prefix: v1/
-          summary: false
+          bucket: ${{ vars.R2_SCCACHE_BUCKET }}
+          endpoint: ${{ vars.R2_SCCACHE_ENDPOINT }}
+          start-server: false
       - name: Restore Cargo downloads
         uses: actions/cache/restore@v6
         id: downloads

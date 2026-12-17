@@ -63,14 +63,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Set up R2 sccache
-        if: ${{ vars.R2_SCCACHE_BUCKET != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        uses: lockyer-labs/setup-build-caching@3a847ce6490f96158e387405f5a0ef551369aadf # v0.1.1
-        with:
-          backend: s3
-          s3-bucket: ${{ vars.R2_SCCACHE_BUCKET }}
-          s3-endpoint: ${{ vars.R2_SCCACHE_ENDPOINT }}
-          s3-key-prefix: v1/
       # Key the dependency cache on Arch's toolchain/system libs and third-party crates only (excluding workspace
       # versions), so release bumps reuse the cache instead of piling up 1.4 GB entries past GitHub's 10 GB cap.
       - name: Key dependency cache
@@ -126,38 +118,23 @@ jobs:
         run: |
           useradd -m builder
           chown -R builder:builder .
-      # Start sccache as builder with R2 creds scoped only to the daemon, so bin/check and tests never see AWS_*.
-      - name: Start sccache server
+      # Install sccache, isolate Arch's /usr rustc sysroot, and start the daemon as builder with R2 creds scoped only to it.
+      - name: Set up R2 sccache
         if: ${{ vars.R2_SCCACHE_BUCKET != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-        shell: bash
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_SCCACHE_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SCCACHE_SECRET_ACCESS_KEY }}
-          SCCACHE_SKIP_CACHE_CHECK: "1"
-        run: |
-          if [[ $(rustc --print=sysroot) == /usr ]]; then
-            rm -rf /tmp/rust-sysroot
-            mkdir -p /tmp/rust-sysroot/bin /tmp/rust-sysroot/lib
-            ln -s /usr/lib/rustlib /tmp/rust-sysroot/lib/rustlib
-            for so in /usr/lib/librustc_driver-*.so /usr/lib/libstd-*.so /usr/lib/libLLVM*.so; do
-              [[ -e $so ]] && ln -s "$so" /tmp/rust-sysroot/lib/
-            done
-            cat > /tmp/rust-sysroot/bin/rustc <<'WRAPPER'
-          #!/bin/sh
-          for a in "$@"; do case "$a" in --sysroot|--sysroot=*) exec /usr/bin/rustc "$@" ;; esac; done
-          exec /usr/bin/rustc --sysroot /tmp/rust-sysroot "$@"
-          WRAPPER
-            chmod +x /tmp/rust-sysroot/bin/rustc
-            echo "RUSTC=/tmp/rust-sysroot/bin/rustc" >> "$GITHUB_ENV"
-          fi
-          runuser -u builder -- "$RUSTC_WRAPPER" --start-server || true
+        uses: ferdousbhai/setup-r2-sccache@e7442ce6f2f14b490ed3c18bee72cfed05583e56 # v1.0.0
+        with:
+          bucket: ${{ vars.R2_SCCACHE_BUCKET }}
+          endpoint: ${{ vars.R2_SCCACHE_ENDPOINT }}
+          access-key-id: ${{ secrets.R2_SCCACHE_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.R2_SCCACHE_SECRET_ACCESS_KEY }}
+          run-as: builder
       # As a regular user, as the packages' check() runs: root passes the permission checks some tests rely on.
       # CI is named to the tests, so Notes' black-box suite cannot be skipped: bin/check builds its binary first.
       - name: Run bin/check
         timeout-minutes: 30
         shell: bash
         run: |
-          as_builder=(runuser -u builder -- env CI=true HOME=/home/builder CARGO_HOME="$PWD/dist/cargo-check" CARGO_INCREMENTAL=0 SCCACHE_IGNORE_SERVER_IO_ERROR=1)
+          as_builder=(runuser -u builder -- env CI=true HOME=/home/builder CARGO_HOME="$PWD/dist/cargo-check")
           set -o pipefail
           "${as_builder[@]}" bin/check ${{ steps.scope.outputs.arguments }} 2>&1 | tee /tmp/check.log
       # A group that was skipped has not passed: the summary says what ran and what did not.

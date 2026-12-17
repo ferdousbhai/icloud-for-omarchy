@@ -181,3 +181,4 @@ produced false test failures the first time).
 - `references/changed-only.md` - running only what a change affects, and the safety net it needs.
 - `references/flaky.md` - a test that fails now and then: reproduce, find the cause, prove the fix.
 - `references/many-repos.md` - the same work across several repositories with one agent each.
+- `references/r2-sccache.md` - Cloudflare R2 + `sccache` via `ferdousbhai/setup-r2-sccache`, pure R2 vs hybrid caching, and Arch sysroot traps.
