@@ -700,7 +700,9 @@ fn tiny_sync_pushes_then_pulls_over_one_connection() {
             "private/records/lookup",
             "private/records/modify",
             "private/changes/zone",
-            "shared/changes/database"
+            "shared/changes/database",
+            // The vault's first sync looks at every note (`cmd::replica_order`).
+            "private/records/lookup"
         ]
     );
     let sync = read_json(&expected("tiny-sync/stdout.json"));

@@ -3063,7 +3063,8 @@ fn a_sync_whose_second_push_fails_keeps_what_the_first_one_did() {
     let lookups = fake.zone().lookups;
 
     let mut zone = start.zone.clone();
-    zone.fail_lookups_from = lookups;
+    // The last one is the repair's (`cmd::replica_order`), after the pushes.
+    zone.fail_lookups_from = lookups - 1;
     let fake = Fake::start(zone);
     let place = Place::copy_of(&start.place);
     let synced = run(&fake, &place, "sync", &Crash::default());

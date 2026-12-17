@@ -11,15 +11,18 @@
 //! the last pull, the push runs again after the pull has merged that change,
 //! and its entries take the refused move's place in the push half (when it
 //! fails, the first push's result stays, with its error: `push_again`).
+//! Last, once per vault, notes an earlier version left out of order are put
+//! right (`replica_order`).
 
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::SyncProgress;
 use super::errors::{EXIT_ERROR, EXIT_OK, Error};
 use super::pull::{self, PullSummary};
 use super::push::{self, LocalChange, PushOptions, PushResult};
 use super::remote::{Connector, DefaultConnector, SharedConnector};
+use super::replica_order;
+use super::{NoticeLevel, SyncNotice, SyncProgress};
 use crate::vault::base::read_base_copy;
 use crate::vault::commits::Committed;
 use crate::vault::gitlog::{self, Source};
@@ -121,6 +124,22 @@ pub fn run_sync_with(
             }
             // What the first push did stays reported, with the error.
             Err(error) => push_again = Some(error),
+        }
+    }
+    if let (Ok(push), Some(Ok(_)), None) = (&mut push, &pull, &push_again) {
+        // Not what the sync was for: it stands, and the next one tries again.
+        match replica_order::repair(&shared, target_dir) {
+            Ok(0) => {}
+            Ok(notes) => {
+                let noun = if notes == 1 { "note" } else { "notes" };
+                push.notices.push(SyncNotice {
+                    level: NoticeLevel::Info,
+                    message: format!(
+                        "Repaired {notes} {noun} that could stop Notes syncing on an iPhone, iPad or Mac; the text is unchanged"
+                    ),
+                });
+            }
+            Err(error) => icloud_app::cli::warning(&error.to_string()),
         }
     }
     SyncOutcome { push, pull, push_again }

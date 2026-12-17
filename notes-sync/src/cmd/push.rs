@@ -3995,20 +3995,22 @@ fn reparent_notes<T: Transport>(
     let mut refused = None;
     for (update, result) in updates.iter().zip(db.update_records_independently(&private, &updates)?) {
         match &result {
-            // Only `parent` changed: a note tracked at the version before
-            // this is tracked at this one.
-            RecordUpdateResult::Ok(record) => {
-                if let Some(entry) = state.notes.get_mut(&update.record_name)
-                    && entry.record_change_tag == update.record_change_tag
-                    && let Some(tag) = &record.record_change_tag
-                {
-                    entry.record_change_tag = tag.clone();
-                }
-            }
+            RecordUpdateResult::Ok(record) => follow_change_tag(state, update, record),
             rejected => refused = refused.or_else(|| rejection(rejected)),
         }
     }
     Ok(refused)
+}
+
+/// After an update that changed nothing the vault holds of a note: tracked at
+/// the version before it, the note is tracked at this one.
+pub(super) fn follow_change_tag(state: &mut CloneState, update: &RecordUpdate, sent: &CloudKitRecord) {
+    if let Some(entry) = state.notes.get_mut(&update.record_name)
+        && entry.record_change_tag == update.record_change_tag
+        && let Some(tag) = &sent.record_change_tag
+    {
+        entry.record_change_tag = tag.clone();
+    }
 }
 
 /// Runs one entry's action - icloud-md's `execute()`.

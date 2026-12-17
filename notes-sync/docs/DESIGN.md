@@ -108,8 +108,9 @@ A note's text (`topotext.String`) numbers its replicas by their place in its clo
 - **Measured on an iPhone, 2026-12-17** (its log, syncing such notes): one `Topotext text clock is too low` for each run past the counter of the replica it is misread as (36 and 11 predicted and logged in two notes); then either the text merged double, or `graph has two characters with the same id` and the phone keeping its own copy as a new note, or a merge that never ends, which stops all of Notes' sync on that device at every launch.
 - **A note saved by a phone after such an edit** (2026-11-17) has the replicas swapped exactly so, and its text in it more than once.
 - Text decoded here is right either way, so nothing shows on this side.
+- **Notes already in iCloud** (`cmd::replica_order`): the first `sync` of a vault in which both halves worked looks up every note, Recently Deleted too, and sends those out of order again with only `TextDataEncrypted` sorted: no edit, no commit, the same modification date. `state.json`'s `replicaOrderLeft` lists the notes still to look at (absent: all; a conflict or an unanswered lookup stays for the next sync; any other refusal does not).
 - A table document's own clock table has the same rule (`table_edit::normalize_topotext_order`).
-- Tests: `tests/integration/doc_document.rs`, `roundtrip_property.rs` (every document it makes).
+- Tests: `tests/integration/doc_document.rs`, `cmd_replica_order.rs`, `roundtrip_property.rs` (every document it makes).
 
 ### New notes listed without their text
 

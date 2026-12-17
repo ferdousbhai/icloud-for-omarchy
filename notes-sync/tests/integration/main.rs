@@ -33,6 +33,7 @@ mod cmd_push_interrupted;
 mod cmd_push_last_line;
 mod cmd_push_tables;
 mod cmd_push_title_mode;
+mod cmd_replica_order;
 mod cmd_restore;
 mod cmd_status;
 mod cmd_sync;

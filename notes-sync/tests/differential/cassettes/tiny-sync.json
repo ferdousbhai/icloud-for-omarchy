@@ -87,7 +87,8 @@
             }
           ]
         }
-      }
+      },
+      "repeat": true
     },
     {
       "note": "the update accepted: new tag 26b (fields echoed as the server would, text not re-read by push)",

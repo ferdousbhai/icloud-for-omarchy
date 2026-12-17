@@ -14,6 +14,7 @@ pub mod plan;
 pub mod pull;
 pub mod push;
 pub mod remote;
+mod replica_order;
 pub mod report;
 pub mod restore;
 pub mod status;
