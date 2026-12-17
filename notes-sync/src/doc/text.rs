@@ -6,7 +6,7 @@ use std::io::Read;
 use super::proto::{Message, topotext, versioned_document};
 use super::{DocError, Result};
 
-/// `VersionedDocument`: the decoded wrapper; its one version carries the
+/// `VersionedDocument`: the decoded wrapper; one of its versions carries the
 /// payload ([`VersionedDocument::data`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct VersionedDocument {
@@ -14,14 +14,23 @@ pub struct VersionedDocument {
 }
 
 impl VersionedDocument {
-    /// `version[0].data` (present: `parse_versioned_document` requires it).
+    /// The payload (present: `parse_versioned_document` requires it).
     pub fn data(&self) -> &[u8] {
-        self.wrapper
-            .version
-            .first()
-            .and_then(|version| version.data.as_deref())
+        payload_index(&self.wrapper)
+            .and_then(|index| self.wrapper.version[index].data.as_deref())
             .unwrap_or(&[])
     }
+}
+
+/// Which version carries the payload: the only one, or the only one with any
+/// data. iCloud.com puts an empty version before a table's when it edits one.
+pub(super) fn payload_index(wrapper: &versioned_document::Document) -> Option<usize> {
+    if wrapper.version.len() == 1 {
+        return Some(0);
+    }
+    let has_data = |version: &versioned_document::Version| version.data.as_ref().is_some_and(|data| !data.is_empty());
+    let mut carrying = (0..wrapper.version.len()).filter(|&index| has_data(&wrapper.version[index]));
+    carrying.next().filter(|_| carrying.next().is_none())
 }
 
 /// The most a note's document may inflate to: far above any real note's
@@ -75,16 +84,17 @@ pub fn decode_note_body_text(compressed: &[u8]) -> Result<String> {
     Ok(decode_note_string(compressed)?.string.unwrap_or_default())
 }
 
-/// `parseVersionedDocument`: exactly one version carrying data, or `Err`.
+/// `parseVersionedDocument`: exactly one version carrying data, or `Err`
+/// ([`payload_index`]).
 pub fn parse_versioned_document(raw: &[u8]) -> Result<VersionedDocument> {
     let wrapper = versioned_document::Document::decode(raw)?;
-    if wrapper.version.len() != 1 {
+    let Some(index) = payload_index(&wrapper) else {
         return Err(DocError::Invalid(format!(
             "Versioned document has {} versions - only exactly one is understood",
             wrapper.version.len()
         )));
-    }
-    if wrapper.version[0].data.is_none() {
+    };
+    if wrapper.version[index].data.is_none() {
         return Err(DocError::Invalid(
             "Versioned document's version carries no data payload".into(),
         ));
@@ -92,14 +102,14 @@ pub fn parse_versioned_document(raw: &[u8]) -> Result<VersionedDocument> {
     Ok(VersionedDocument { wrapper })
 }
 
-/// `encodeVersionedDocument`: the wrapper with `version[0].data` replaced.
+/// `encodeVersionedDocument`: the wrapper with its payload replaced.
 pub fn encode_versioned_document(doc: &VersionedDocument, data: &[u8]) -> Result<Vec<u8>> {
     let mut wrapper = doc.wrapper.clone();
-    let Some(version) = wrapper.version.first_mut() else {
+    let Some(index) = payload_index(&wrapper) else {
         return Err(DocError::Invalid(
             "Versioned document lost its version entry - refusing to encode".into(),
         ));
     };
-    version.data = Some(data.to_vec());
+    wrapper.version[index].data = Some(data.to_vec());
     Ok(wrapper.encode()?)
 }

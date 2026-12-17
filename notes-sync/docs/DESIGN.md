@@ -134,7 +134,8 @@ A table block that is none of the note's own becomes a table of the note. `doc::
 - **Text:** the U+FFFC is inserted as an attachment's is. A table right below a list item or a quote gets the blank line the renderer writes there too (`MarkdownTableBlock::below_item`).
 - **Refused, with the line** (`md/check.rs`, asked by the push and by `check`): a row with another number of cells, a table right beside another, and one the text beside it takes in (a `---` right below makes a heading of it). Shared notes get no tables from here.
 - **Records:** one `Attachment` (uppercase UUID, `parent` = note, `build_table_create_fields`) in the note's atomic `records/modify`; `pendingCreates[].tables` lets a run cut off after it settle.
-- **Verified live 2026-12-16:** iCloud takes the request, and a fresh clone reads the note back as it was written. **Not yet seen on a device:** how Notes shows such a table, and which other fields its own `Attachment` records carry.
+- **Verified live 2026-12-17:** iCloud takes the request, a fresh clone reads the note back as it was written, and iCloud.com shows the table, edits its cells and adds rows. `MinimumSupportedNotesVersion: 2` and the title `Table` are what its own `Attachment` records carry.
+- **iCloud.com saves an edited table as a second version** of the versioned document, after an empty one, its own tables too. `doc/text.rs` reads the one version that has data, and an edit from here keeps the empty one.
 - Tests: `tests/integration/doc_table_new.rs`, `cmd_push_tables.rs`, `roundtrip_property.rs` (adds tables at random).
 
 ### Removing an attachment

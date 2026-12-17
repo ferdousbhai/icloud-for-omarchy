@@ -298,17 +298,18 @@ pub fn build_attachment_create_fields(attachment: &NewAttachmentFields) -> Updat
     fields
 }
 
-/// The fields of a new table's `Attachment` record: `document` is the
-/// table's, compressed.
+/// The fields of a new table's `Attachment` record, as Apple's are:
+/// `document` is the table's, compressed.
 pub fn build_table_create_fields(document: &[u8], note_record_name: &str, now_ms: i64) -> UpdateFields {
     let fields = [
         ("UTI", json!(TABLE_UTI)),
         ("UTIEncrypted", json!(base64_encode(TABLE_UTI.as_bytes()))),
+        ("TitleEncrypted", json!(base64_encode(b"Table"))),
         ("MergeableDataEncrypted", json!(base64_encode(document))),
         ("Note", own_zone_reference(note_record_name)),
         ("CreationDate", json!(now_ms)),
         ("LastModificationDate", json!(now_ms)),
-        ("MinimumSupportedNotesVersion", json!(0)),
+        ("MinimumSupportedNotesVersion", json!(2)),
         ("Deleted", json!(0)),
     ];
     fields

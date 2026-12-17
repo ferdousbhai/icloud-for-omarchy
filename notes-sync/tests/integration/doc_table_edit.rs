@@ -102,6 +102,33 @@ fn validate_table_document_invariants_accepts_every_real_fixture_untouched() {
     }
 }
 
+/// iCloud.com saves an edited table, its own too, as a second version after
+/// an empty one (seen 2026-12-17). Two that both hold something stay refused.
+#[test]
+fn a_table_after_an_empty_version_reads_and_edits_as_one_alone() {
+    for (label, b64) in all_fixtures() {
+        let alone = parse_b64(&b64);
+        let mut doc = alone.clone();
+        let mut empty = doc.wrapper.wrapper.version[0].clone();
+        empty.data = Some(Vec::new());
+        doc.wrapper.wrapper.version.insert(0, empty.clone());
+
+        let encoded = encode_table_document(&doc).unwrap();
+        assert!(table_document_round_trips(&encoded), "{label}");
+        let mut doc = parse_table_document(&encoded).unwrap();
+        assert_eq!(doc.document, alone.document, "{label}");
+
+        let mut desired = grid_from_table_document(&doc).unwrap();
+        desired[0][0].push_str(" edited");
+        let edited = edit_and_verify(&mut doc, &desired);
+        assert_eq!(edited.wrapper.wrapper.version.len(), 2, "{label}");
+        assert_eq!(edited.wrapper.wrapper.version[0], empty, "{label}");
+
+        doc.wrapper.wrapper.version[0].data = Some(vec![0]);
+        assert!(encode_table_document(&doc).is_err(), "{label}");
+    }
+}
+
 // --- ground truth: replay Apple's own scripted evolution -------------------
 
 #[derive(Debug, PartialEq)]

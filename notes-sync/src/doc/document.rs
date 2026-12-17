@@ -7,7 +7,7 @@ use super::embeds::ORC;
 use super::proto::topotext::vector_timestamp::{Clock, clock::ReplicaClock};
 use super::proto::topotext::{self, AttachmentInfo, AttributeRun, CharID, Substring};
 use super::proto::{Message, versioned_document};
-use super::text::parse_versioned_document;
+use super::text::{parse_versioned_document, payload_index};
 use super::{DocError, Result};
 use crate::diff3::diff_indices;
 use crate::js::{from_utf16, len16, utf16};
@@ -86,7 +86,7 @@ fn invalid(message: impl Into<String>) -> DocError {
 /// `parseNoteDocument`: raw (decompressed) versioned-document bytes → model.
 pub fn parse_note_document(raw: &[u8]) -> Result<NoteDocument> {
     let versioned = parse_versioned_document(raw)?;
-    let version = &versioned.wrapper.version[0];
+    let version = &versioned.wrapper.version[payload_index(&versioned.wrapper).unwrap_or(0)];
     let s = topotext::String::decode(versioned.data())?;
     let Some(timestamp) = s.timestamp else {
         return Err(invalid(
