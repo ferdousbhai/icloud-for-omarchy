@@ -53,10 +53,13 @@
 # The log gets a run's verb and its --commit, --file, --message and --yes.
 # ICLOUD_NOTES_SYNC_STUB_GATE=FILE: a sync, pull or push waits while FILE
 # exists, so a test decides when it ends (and changes the vault meanwhile).
+# ICLOUD_NOTES_SYNC_STUB_UNTIL=NAME: it waits until NAME is in the vault.
 orig=("$@")
 gate() {
-  [ -n "${ICLOUD_NOTES_SYNC_STUB_GATE:-}" ] || return 0
-  while [ -e "$ICLOUD_NOTES_SYNC_STUB_GATE" ]; do sleep 0.02; done
+  local gate=${ICLOUD_NOTES_SYNC_STUB_GATE:-} until=${ICLOUD_NOTES_SYNC_STUB_UNTIL:-}
+  while [ -n "$gate" ] && [ -e "$gate" ]; do sleep 0.02; done
+  # A vault that is gone was a run's that ended without it.
+  while [ -n "$until" ] && [ -d "$ICLOUD_NOTES_VAULT" ] && [ ! -e "$ICLOUD_NOTES_VAULT/$until" ]; do sleep 0.02; done
 }
 quiet="" json="" styled="" ids="" count="" yes="" records="" message="" dry="" logged=""
 files=()
