@@ -11,7 +11,7 @@ use icloud_notes_sync::cmd::NoProgress;
 use icloud_notes_sync::cmd::remote::{Connector, FnConnector, Remote};
 use icloud_notes_sync::cmd::sync::run_sync_with;
 use icloud_notes_sync::doc::document::{
-    ApplyTextEditOptions, NoteDocument, apply_text_edit, encode_note_document, parse_note_document,
+    ApplyTextEditOptions, NoteDocument, apply_text_edit, encode_note_document, parse_note_document, replicas_in_order,
 };
 use icloud_notes_sync::doc::text::{compress_note_document, decompress_note_document};
 use icloud_notes_sync::js::{base64_decode, base64_encode};
@@ -27,10 +27,6 @@ fn document(server: &Server, name: &str) -> NoteDocument {
     let record = server.record(name).unwrap();
     let text = record["fields"]["TextDataEncrypted"]["value"].as_str().unwrap();
     parse_note_document(&decompress_note_document(&base64_decode(text)).unwrap()).unwrap()
-}
-
-fn in_order(doc: &NoteDocument) -> bool {
-    doc.replicas.is_sorted_by(|a, b| a.id < b.id)
 }
 
 /// `name` as 0.21 left it: edited by a replica that sorts first and is last
@@ -62,7 +58,7 @@ fn set_up() -> (tempfile::TempDir, PathBuf, Arc<Server>) {
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     put_out_of_order(&server, NOTE);
-    assert!(!in_order(&document(&server, NOTE)));
+    assert!(!replicas_in_order(&document(&server, NOTE)));
     (dir, vault, server)
 }
 
@@ -88,7 +84,7 @@ fn a_note_left_out_of_order_is_sent_again_once_with_nothing_else_changed() {
     let fields: Vec<&String> = sent["fields"].as_object().unwrap().keys().collect();
     assert_eq!(fields, ["TextDataEncrypted"]);
     let after = document(&server, NOTE);
-    assert!(in_order(&after));
+    assert!(replicas_in_order(&after));
     assert_eq!(
         (&after.text, &after.attribute_runs),
         (&before.text, &before.attribute_runs)
@@ -146,7 +142,7 @@ fn a_note_in_recently_deleted_is_repaired_too() {
     assert!(
         [NOTE, TRASHED, PUT_BACK]
             .iter()
-            .all(|name| in_order(&document(&server, name)))
+            .all(|name| replicas_in_order(&document(&server, name)))
     );
 }
 
@@ -194,11 +190,11 @@ fn a_conflict_is_tried_again_and_a_refusal_is_not() {
         let (_dir, vault, server) = set_up();
         let connector = refusing_once(&server, code);
         assert_eq!(sync(&connector, &vault), Vec::<String>::new(), "{code}");
-        assert!(!in_order(&document(&server, NOTE)));
+        assert!(!replicas_in_order(&document(&server, NOTE)));
         let left = if again { json!([NOTE]) } else { json!([]) };
         assert_eq!(state(&vault).extra[LEFT], left, "{code}");
         let says = sync(&connector, &vault);
         assert_eq!(says.len(), usize::from(again), "{code}: {says:?}");
-        assert_eq!(in_order(&document(&server, NOTE)), again, "{code}");
+        assert_eq!(replicas_in_order(&document(&server, NOTE)), again, "{code}");
     }
 }

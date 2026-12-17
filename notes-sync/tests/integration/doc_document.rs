@@ -1,9 +1,11 @@
 //! The note CRDT document. Originally derived from icloud-md's tests.
 
+use std::collections::BTreeMap;
+
 use icloud_notes_sync::doc::document::{
     ApplyTextEditOptions, NoteDocument, ReplicaEntry, RunCoord, Splice, TextRun, apply_formatting_op, apply_text_edit,
     build_initial_note_document, compute_splice, compute_splices, encode_note_document, note_document_round_trips,
-    parse_note_document, run_is_sentinel, sort_replicas, validate_document_invariants,
+    parse_note_document, repair_replica_order, replicas_in_order, run_is_sentinel, validate_document_invariants,
 };
 use icloud_notes_sync::doc::proto::topotext::{self, AttachmentInfo, AttributeRun, ParagraphStyle};
 use icloud_notes_sync::doc::proto::{Message, versioned_document};
@@ -176,32 +178,116 @@ fn a_replica_that_sorts_first_is_put_first_and_every_run_keeps_its_author() {
     validate_document_invariants(&doc).unwrap();
 }
 
-#[test]
-fn a_table_an_earlier_version_left_out_of_order_is_sorted_by_the_next_edit() {
-    let mut doc = make_document(
-        "aaabbb",
-        vec![run(1, 0, 3, (2, 4), &[2]), run(2, 3, 3, (1, 0), &[3])],
-        &[3, 6],
-    );
-    doc.replicas[1] = ReplicaEntry {
-        id: vec![0x12; 16],
-        counters: vec![6, 5],
-    };
-    let before = authors(&doc);
-    let mut sorted = doc.clone();
-    assert!(sort_replicas(&mut sorted));
-    assert_eq!(authors(&sorted), before);
-    assert_eq!(sorted.replicas[0].counters, vec![6, 5]);
-    assert!(!sort_replicas(&mut sorted), "sorted once is sorted");
-    validate_document_invariants(&sorted).unwrap();
+/// `doc` edited as versions up to 0.21 did: a new replica's entry goes last.
+fn edited_out_of_order(doc: &mut NoteDocument, text: &str, replica: [u8; 16]) {
+    // Stands for the replica through the edit, and sorts last.
+    const LAST: [u8; 16] = [0xff; 16];
+    apply_text_edit(doc, text, &opts(LAST)).unwrap();
+    let entry = doc.replicas.last_mut().unwrap();
+    assert_eq!(entry.id, LAST);
+    entry.id = replica.to_vec();
+}
 
-    assert!(apply_text_edit(&mut doc, "aaabbb!", &opts([0x12; 16])).unwrap());
-    assert_eq!(doc.replicas, {
-        let mut grown = sorted.replicas;
-        grown[0].counters[0] = 7;
-        grown
-    });
-    assert_eq!(reencode_and_decode(&doc), "aaabbb!");
+/// The characters a device has: who wrote each, and what it is (`None` once
+/// it is deleted).
+type Held = BTreeMap<Author, Option<u16>>;
+
+/// What an Apple device takes `doc` for: a replica number is a place in the
+/// sorted table.
+fn as_apple_reads(doc: &NoteDocument) -> Held {
+    let mut doc = doc.clone();
+    doc.replicas.sort_by(|a, b| a.id.cmp(&b.id));
+    as_written(&doc)
+}
+
+/// What `doc` says: a replica number is a place in its own table.
+fn as_written(doc: &NoteDocument) -> Held {
+    let mut text = doc.text.encode_utf16();
+    let mut held = Held::new();
+    for (run, (length, [(writer, clock), _])) in doc.runs.iter().zip(authors(doc)) {
+        for character in (clock..).take(length as usize) {
+            let unit = (!run.tombstone).then(|| text.next().unwrap());
+            assert_eq!(
+                held.insert((writer.clone(), character), unit),
+                None,
+                "one name, one character"
+            );
+        }
+    }
+    held
+}
+
+/// How many characters a device holding `held` shows after taking in `doc`.
+fn shown_after_merging(mut held: Held, doc: &NoteDocument) -> usize {
+    for (name, unit) in as_apple_reads(doc) {
+        let mine = held.entry(name).or_insert(unit);
+        *mine = mine.and(unit);
+    }
+    held.values().flatten().count()
+}
+
+/// A device shows a repaired note once whatever it had of it: the note
+/// before it was out of order, the damaged one as that device reads it, or
+/// an earlier damaged one. Sorting the table alone doubled it.
+#[test]
+fn a_note_left_out_of_order_is_merged_by_every_device_once_it_is_repaired() {
+    const OURS: [u8; 16] = [0x12; 16];
+    const OTHER: [u8; 16] = [0x66; 16];
+    for other_first in [false, true] {
+        let mut doc = simple_document("Black lentils, 45 grams");
+        let mut devices = vec![as_written(&doc)];
+        if other_first {
+            edited_out_of_order(&mut doc, "Black lentils, 45 grams dry", OTHER);
+            devices.extend([as_written(&doc), as_apple_reads(&doc)]);
+        }
+        edited_out_of_order(&mut doc, "Lentils, 45 grams, ~150 cooked", OURS);
+        devices.extend([as_written(&doc), as_apple_reads(&doc)]);
+        assert!(!replicas_in_order(&doc));
+        let shown = len16(&doc.text);
+        assert_eq!(
+            shown_after_merging(devices[0].clone(), &doc),
+            shown + 23,
+            "what went wrong"
+        );
+
+        let mut repaired = doc.clone();
+        repair_replica_order(&mut repaired, &OURS).unwrap();
+        assert!(replicas_in_order(&repaired));
+        assert_eq!(
+            (&repaired.text, &repaired.attribute_runs),
+            (&doc.text, &doc.attribute_runs)
+        );
+        assert_eq!(reencode_and_decode(&repaired), doc.text);
+        for run in repaired.runs.iter().filter(|run| run.tombstone) {
+            assert_eq!(
+                run.sequence,
+                [repaired.runs.len() as u32 - 1],
+                "in no order with another"
+            );
+        }
+        // The next edit does the same on its way.
+        let mut edited = doc.clone();
+        assert!(apply_text_edit(&mut edited, &format!("{}!", doc.text), &opts(OURS)).unwrap());
+        validate_document_invariants(&edited).unwrap();
+        for held in devices {
+            assert_eq!(shown_after_merging(held.clone(), &repaired), shown);
+            assert_eq!(shown_after_merging(held, &edited), shown + 1);
+        }
+
+        let again = repaired.clone();
+        repair_replica_order(&mut repaired, &OURS).unwrap();
+        assert_eq!(repaired, again, "repaired once is repaired");
+    }
+}
+
+#[test]
+fn a_note_out_of_order_with_no_text_left_is_repaired() {
+    let mut doc = simple_document("Hello");
+    edited_out_of_order(&mut doc, "", [0x12; 16]);
+    let held = as_apple_reads(&doc);
+    repair_replica_order(&mut doc, &[0x12; 16]).unwrap();
+    assert_eq!((doc.text.as_str(), shown_after_merging(held, &doc)), ("", 0));
+    assert_eq!(reencode_and_decode(&doc), "");
 }
 
 #[test]

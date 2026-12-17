@@ -1,8 +1,8 @@
 //! Once per vault: the notes versions up to 0.21 left in iCloud with their
-//! replica table out of order (DESIGN.md, "Replica order") are sent again
-//! with it sorted, nothing else in them changed. Until then an iPhone, iPad
-//! or Mac can stop syncing Notes at any of them, with nothing to show for it
-//! here, so this does not wait for an edit or a commit.
+//! replica table out of order (DESIGN.md, "Replica order") are sent again as
+//! every device can merge them, text and formatting unchanged. Until then an
+//! iPhone, iPad or Mac can stop syncing Notes at any of them, with nothing to
+//! show for it here, so this does not wait for an edit or a commit.
 
 use std::path::Path;
 
@@ -10,10 +10,13 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use super::errors::Error;
-use super::push::follow_change_tag;
+use super::push::{follow_change_tag, own_replica};
 use super::remote::{Connector, resolve_folder_account};
 use crate::cloudkit::{CloudKitRecord, RecordUpdate, RecordUpdateResult, UpdateFieldValue, UpdateFields, note_zone};
-use crate::doc::document::{encode_note_document, note_document_round_trips, parse_note_document, sort_replicas};
+use crate::doc::document::{
+    NoteDocument, encode_note_document, note_document_round_trips, parse_note_document, repair_replica_order,
+    replicas_in_order,
+};
 use crate::doc::text::{compress_note_document, decompress_note_document};
 use crate::js;
 use crate::vault::migrate::read_vault;
@@ -50,7 +53,10 @@ pub(super) fn repair(connector: &dyn Connector, target_dir: &Path) -> Result<usi
         let zone = note_zone(owner.as_deref());
         let (records, unanswered) = remote.db.lookup_records_and_failures(&zone, names)?;
         left.extend(unanswered.into_iter().map(|(name, _)| name));
-        let updates: Vec<RecordUpdate> = records.iter().filter_map(in_order).collect();
+        let mut updates = Vec::new();
+        for (record, doc) in records.iter().filter_map(|r| Some((r, out_of_order(r)?))) {
+            updates.extend(repaired(record, doc, &own_replica(&mut state)?));
+        }
         let results = remote.db.update_records_independently(&zone, &updates)?;
         for (update, result) in updates.iter().zip(results) {
             match result {
@@ -71,21 +77,22 @@ pub(super) fn repair(connector: &dyn Connector, target_dir: &Path) -> Result<usi
     Ok(sent)
 }
 
-/// The update that puts a note's replica table in order; `None` for one in
-/// order already, and for one this tool would not edit either.
-fn in_order(record: &CloudKitRecord) -> Option<RecordUpdate> {
+/// A note's document when its replica table is out of order; `None` too for
+/// one this tool would not edit either.
+fn out_of_order(record: &CloudKitRecord) -> Option<NoteDocument> {
     let text = record.fields.get("TextDataEncrypted")?.value.as_str()?;
     let raw = decompress_note_document(&js::base64_decode(text)).ok()?;
     if record.is_deleted() || !note_document_round_trips(&raw) {
         return None;
     }
-    let mut doc = parse_note_document(&raw).ok()?;
-    if !sort_replicas(&mut doc) {
-        return None;
-    }
-    let sorted = js::base64_encode(&compress_note_document(&encode_note_document(&doc).ok()?));
+    parse_note_document(&raw).ok().filter(|doc| !replicas_in_order(doc))
+}
+
+fn repaired(record: &CloudKitRecord, mut doc: NoteDocument, replica: &[u8; 16]) -> Option<RecordUpdate> {
+    repair_replica_order(&mut doc, replica).ok()?;
+    let value = js::base64_encode(&compress_note_document(&encode_note_document(&doc).ok()?));
     let mut fields = UpdateFields::new();
-    fields.insert("TextDataEncrypted".to_owned(), UpdateFieldValue::new(json!(sorted)));
+    fields.insert("TextDataEncrypted".to_owned(), UpdateFieldValue::new(json!(value)));
     Some(RecordUpdate {
         record_name: record.record_name.clone(),
         record_type: record.record_type.clone(),

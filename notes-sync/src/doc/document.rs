@@ -3,6 +3,8 @@
 //! Offsets, lengths and clocks count UTF-16 code units, as in icloud-md and
 //! on the wire; `text` is held as a `String` and converted where needed.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::embeds::ORC;
 use super::proto::topotext::vector_timestamp::{Clock, clock::ReplicaClock};
 use super::proto::topotext::{self, AttachmentInfo, AttributeRun, CharID, Substring};
@@ -166,7 +168,7 @@ fn apply_splices(
     new_text: &str,
     options: &ApplyTextEditOptions,
 ) -> Result<()> {
-    let replica_index = ensure_replica(doc, &options.replica_id);
+    let replica_index = ensure_replica(doc, &options.replica_id)?;
     let style_clock_floor = style_clock_seed(doc, replica_index)?;
     let mut max_assigned_style_clock: i64 = -1;
 
@@ -949,7 +951,7 @@ fn tombstone_visible_range(
 /// `applyFormattingOp`: restamps every visible substring overlapping the
 /// ranges with (us, max(old + 1, floor)) and advances the style clock.
 pub fn apply_formatting_op(doc: &mut NoteDocument, ranges: &[(usize, usize)], replica_id: &[u8; 16]) -> Result<()> {
-    let replica_index = ensure_replica(doc, replica_id);
+    let replica_index = ensure_replica(doc, replica_id)?;
     let style_clock_floor = style_clock_seed(doc, replica_index)?;
     let mut max_assigned: i64 = -1;
     for &(start, end) in ranges {
@@ -1053,8 +1055,10 @@ fn insert_visible_text(doc: &mut NoteDocument, start: usize, length: usize, repl
 
 /// `ensureReplica`: the 1-based replica-table index for `replica_id`, adding
 /// an entry (both clocks at the table's maxima) on first contact. The table
-/// is left in UUID order ([`sort_replicas`]).
-fn ensure_replica(doc: &mut NoteDocument, replica_id: &[u8; 16]) -> u32 {
+/// is left in UUID order, as Apple's apps take it to be; a document that
+/// came out of order is written anew ([`repair_replica_order`]).
+fn ensure_replica(doc: &mut NoteDocument, replica_id: &[u8; 16]) -> Result<u32> {
+    let misread = (!replicas_in_order(doc)).then(|| misread_characters(doc));
     if !doc.replicas.iter().any(|r| r.id == replica_id) {
         let highest = |counter: usize| {
             let clocks = doc.replicas.iter().filter_map(|r| r.counters.get(counter).copied());
@@ -1067,21 +1071,31 @@ fn ensure_replica(doc: &mut NoteDocument, replica_id: &[u8; 16]) -> u32 {
         });
     }
     sort_replicas(doc);
-    let index = doc.replicas.iter().position(|r| r.id == replica_id);
+    let index = replica_number(doc, replica_id);
+    if let Some(misread) = misread {
+        write_anew(doc, &misread, index)?;
+    }
+    Ok(index)
+}
+
+/// Whether the replica table is in UUID order, as Apple's apps take it to be.
+pub fn replicas_in_order(doc: &NoteDocument) -> bool {
+    in_order(&doc.replicas)
+}
+
+fn in_order(table: &[ReplicaEntry]) -> bool {
+    table.is_sorted_by(|a, b| a.id <= b.id)
+}
+
+/// The 1-based place of a replica in the table; 0 when it is not there.
+fn replica_number(doc: &NoteDocument, id: &[u8]) -> u32 {
+    let index = doc.replicas.iter().position(|r| r.id == id);
     index.map_or(0, |i| i as u32 + 1)
 }
 
 /// Puts the replica table in UUID order, every run still naming the replica
-/// it named. Apple's apps take a run's replica number as a place in the
-/// sorted table, whatever order the table was written in: out of order, they
-/// credit characters to the wrong replica, and merging the note with their
-/// own copy then fails, doubles its text or never ends (DESIGN.md, "Replica
-/// order"). Versions up to 0.21 added this tool's entry last, so a note they
-/// edited is put right by its next edit.
-pub fn sort_replicas(doc: &mut NoteDocument) -> bool {
-    if doc.replicas.is_sorted_by(|a, b| a.id <= b.id) {
-        return false;
-    }
+/// it named.
+fn sort_replicas(doc: &mut NoteDocument) {
     let mut order: Vec<usize> = (0..doc.replicas.len()).collect();
     order.sort_by(|&a, &b| doc.replicas[a].id.cmp(&doc.replicas[b].id));
     let mut new_number = vec![0u32; order.len() + 1];
@@ -1095,7 +1109,128 @@ pub fn sort_replicas(doc: &mut NoteDocument) -> bool {
         }
     }
     doc.replicas = order.iter().map(|&old| doc.replicas[old].clone()).collect();
-    true
+}
+
+/// Makes a document whose replica table is out of order one every device can
+/// merge, its text and formatting unchanged.
+///
+/// Apple's apps take a run's replica number as a place in the sorted table,
+/// whatever order the table was written in, so out of order they credit
+/// characters to the wrong replica (DESIGN.md, "Replica order"). Sorting the
+/// table is not enough: a device that has taken the document in that way
+/// holds the same text under other names, and would show it twice. So every
+/// character is deleted under its every name, and the text written anew.
+/// Versions up to 0.21 left such documents.
+pub fn repair_replica_order(doc: &mut NoteDocument, replica_id: &[u8; 16]) -> Result<()> {
+    validate_document_invariants(doc)?;
+    ensure_replica(doc, replica_id)?;
+    validate_document_invariants(doc)
+}
+
+/// Characters a replica wrote: its UUID, the first one's clock, how many.
+type Characters = (Vec<u8>, u32, u32);
+
+fn characters(doc: &NoteDocument, table: &[ReplicaEntry]) -> Vec<Characters> {
+    let written = doc.runs.iter().filter(|run| !run_is_sentinel(run) && run.length > 0);
+    written
+        .filter_map(|run| {
+            let replica = table.get((run.coord.replica as usize).checked_sub(1)?)?;
+            Some((replica.id.clone(), run.coord.clock, run.length))
+        })
+        .collect()
+}
+
+/// The document's characters under every name a device may have them by: a
+/// tool that leaves the table out of order adds its entry last, so a table a
+/// device has read before this one is a beginning of it.
+fn misread_characters(doc: &NoteDocument) -> Vec<Characters> {
+    let tables = (2..=doc.replicas.len()).map(|entries| &doc.replicas[..entries]);
+    tables
+        .filter(|table| !in_order(table))
+        .flat_map(|table| {
+            let mut table = table.to_vec();
+            table.sort_by(|a, b| a.id.cmp(&b.id));
+            characters(doc, &table)
+        })
+        .collect()
+}
+
+/// Deletes every character of the document and every one in `misread`, and
+/// writes the whole text again as replica `ours` (1-based). The deleted ones
+/// are left without an order among them: the readings disagree on it, and a
+/// device cannot merge an order that contradicts its own.
+fn write_anew(doc: &mut NoteDocument, misread: &[Characters], ours: u32) -> Result<()> {
+    let style_clock = {
+        let styled = doc.runs.iter().filter(|run| !run_is_sentinel(run));
+        let highest = styled.map(|run| run.anchor.clock).max().unwrap_or(0);
+        (highest.saturating_add(TOMBSTONE_STYLE_CLOCK_BIAS)).max(style_clock_seed(doc, ours)?)
+    };
+    let mut by_replica: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
+    for (id, clock, length) in characters(doc, &doc.replicas).iter().chain(misread) {
+        let end = clock
+            .checked_add(*length)
+            .ok_or_else(|| invalid("A run's clock is out of range"))?;
+        by_replica
+            .entry(replica_number(doc, id))
+            .or_default()
+            .push((*clock, end));
+    }
+    let mut runs = Vec::new();
+    for (&replica, spans) in &by_replica {
+        let counters = &mut doc.replicas[replica as usize - 1].counters;
+        let end = spans.iter().map(|&(_, end)| end).max().unwrap_or(0);
+        set_counter(counters, 0, end.max(counters.first().copied().unwrap_or(0)));
+        // Cut wherever a run begins or ends in any reading.
+        let cuts: BTreeSet<u32> = spans.iter().flat_map(|&(start, end)| [start, end]).collect();
+        let cuts: Vec<u32> = cuts.into_iter().collect();
+        for piece in cuts.windows(2) {
+            if spans.iter().any(|&(start, end)| start <= piece[0] && piece[1] <= end) {
+                runs.push(TextRun {
+                    coord: RunCoord {
+                        replica,
+                        clock: piece[0],
+                    },
+                    length: piece[1] - piece[0],
+                    anchor: RunCoord {
+                        replica: ours,
+                        clock: style_clock,
+                    },
+                    tombstone: true,
+                    sequence: Vec::new(),
+                });
+            }
+        }
+    }
+    let our_counters = &mut doc.replicas[ours as usize - 1].counters;
+    set_counter(our_counters, 1, style_clock.saturating_add(1));
+    let length = len16(&doc.text) as u32;
+    if length > 0 {
+        let clock = our_counters[0];
+        runs.push(TextRun {
+            coord: RunCoord { replica: ours, clock },
+            length,
+            anchor: RunCoord {
+                replica: ours,
+                clock: 0,
+            },
+            tombstone: false,
+            sequence: Vec::new(),
+        });
+        our_counters[0] = clock
+            .checked_add(length)
+            .ok_or_else(|| invalid("Our replica's clock is out of range"))?;
+    }
+    // The origin leads to each of them, and each to the end.
+    let end = runs.len() as u32 + 1;
+    for run in &mut runs {
+        run.sequence = vec![end];
+    }
+    doc.runs = initial_runs();
+    if end > 1 {
+        doc.runs[0].sequence = (1..end).collect();
+    }
+    doc.runs.splice(1..1, runs);
+    Ok(())
 }
 
 /// `styleClockSeed`.

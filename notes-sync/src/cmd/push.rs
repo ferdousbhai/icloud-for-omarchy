@@ -1869,14 +1869,7 @@ fn plan_push(
         });
     }
 
-    let replica_id = match &state.replica_id {
-        Some(id) => id.clone(),
-        None => js::base64_encode(&rt::random_bytes(16)),
-    };
-    state.replica_id = Some(replica_id.clone());
-    let replica_bytes: [u8; 16] = js::base64_decode(&replica_id).try_into().map_err(|_| {
-        Error::CorruptStateFile("state.json has a malformed replicaId (expected 16 bytes, base64-encoded)".into())
-    })?;
+    let replica_bytes = own_replica(&mut state)?;
 
     let mut create_candidates: Vec<CreateCandidate> = Vec::new();
     for u in &untracked {
@@ -4000,6 +3993,16 @@ fn reparent_notes<T: Transport>(
         }
     }
     Ok(refused)
+}
+
+/// The replica this vault writes notes as, chosen on first use.
+pub(super) fn own_replica(state: &mut CloneState) -> Result<[u8; 16], Error> {
+    let id = state
+        .replica_id
+        .get_or_insert_with(|| js::base64_encode(&rt::random_bytes(16)));
+    js::base64_decode(id).try_into().map_err(|_| {
+        Error::CorruptStateFile("state.json has a malformed replicaId (expected 16 bytes, base64-encoded)".into())
+    })
 }
 
 /// After an update that changed nothing the vault holds of a note: tracked at
