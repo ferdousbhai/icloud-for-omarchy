@@ -752,3 +752,155 @@ fn a_merge_that_cannot_be_written_whole_leaves_the_note_as_it_was() {
     );
     assert_eq!(read(dir, "Notes/Note.md"), local);
 }
+
+// --- metadata-only remote updates -----------------------------------------------------
+
+/// Apple devices routinely re-save a note's metadata (e.g. adding `parent`,
+/// `AttachmentViewType`, or moving folders), bumping `recordChangeTag` without
+/// changing `TextDataEncrypted`. Because `push` stores the user's unescaped
+/// Markdown in `base/` while `md::render` escapes literal `~` and `` ` ``,
+/// pulling or pushing across a metadata-only save must neither rewrite a clean
+/// file with `\~` / `` \` `` nor inject diff3 conflict markers into a dirty one.
+#[test]
+fn metadata_only_remote_change_preserves_unescaped_clean_file_and_avoids_dirty_conflicts() {
+    use std::sync::Arc;
+
+    use icloud_notes_sync::cmd::NoProgress;
+    use icloud_notes_sync::cmd::pull::run_pull_with;
+    use icloud_notes_sync::cmd::push::{PushOptions, run_push_with};
+    use icloud_notes_sync::vault::state::read_clone_state;
+    use serde_json::json;
+
+    use crate::cmd_push_attach::{NOTE, NOTE_FILE, Server, cloned_vault, serve};
+
+    let dir = tempfile::tempdir().unwrap();
+    let vault = cloned_vault(dir.path());
+    let server = Arc::new(Server::with_note());
+
+    // Push user Markdown containing literal `~` and backticks.
+    let authored = "Test Note\n\nTarget ~150 grams and run `cargo test` daily.\n";
+    let with_id = format!("---\napple-note-id: {NOTE}\n---\n\n{authored}");
+    std::fs::write(vault.join(NOTE_FILE), &with_id).unwrap();
+    let pushed = run_push_with(&serve(&server), &vault, &mut |_| {}, &PushOptions::default()).unwrap();
+    assert_eq!(pushed.pushed, Some(1), "{pushed:?}");
+    assert_eq!(read(&vault, NOTE_FILE), with_id);
+
+    // 1. Clean file + metadata-only remote save (recordChangeTag bumped, same TextDataEncrypted).
+    {
+        let mut records = server.records.lock().unwrap();
+        records[0]["recordChangeTag"] = json!("meta-1");
+        records[0]["fields"]["PaperStyleType"] = json!({ "value": 0, "type": "INT64" });
+    }
+    let pulled = run_pull_with(&serve(&server), &vault, &mut NoProgress, &mut |_| {}).unwrap();
+    assert_eq!((pulled.updated, pulled.merged), (0, 0), "{pulled:?}");
+    assert!(pulled.conflicts.is_empty(), "{pulled:?}");
+    assert_eq!(read(&vault, NOTE_FILE), with_id);
+    let st = read_clone_state(&vault).unwrap().unwrap();
+    assert_eq!(st.notes[NOTE].record_change_tag, "meta-1");
+    assert_eq!(
+        local_file_state(&vault, &st.notes[NOTE], NOTE, TitleMode::InBody).unwrap(),
+        LocalFileState::Clean
+    );
+
+    // 2. Dirty file editing the line with `~` and `` ` `` + another metadata-only remote save.
+    let edited = "---\napple-note-id: 03667d1d-eee8-4e98-82fb-8c5cd02fd9d1\n---\n\nTest Note\n\nTarget ~160 grams and run `cargo test --all` daily.\n";
+    std::fs::write(vault.join(NOTE_FILE), edited).unwrap();
+    server.records.lock().unwrap()[0]["recordChangeTag"] = json!("meta-2");
+
+    let pulled = run_pull_with(&serve(&server), &vault, &mut NoProgress, &mut |_| {}).unwrap();
+    assert_eq!((pulled.updated, pulled.merged), (0, 0), "{pulled:?}");
+    assert!(pulled.conflicts.is_empty(), "{pulled:?}");
+    assert_eq!(read(&vault, NOTE_FILE), edited);
+    assert!(!read(&vault, NOTE_FILE).contains("<<<<<<<"));
+    assert_eq!(
+        read_clone_state(&vault).unwrap().unwrap().notes[NOTE].record_change_tag,
+        "meta-2"
+    );
+
+    // 3. Push a dirty file across a metadata-only remote save (even with no history snapshot).
+    let _ = std::fs::remove_dir_all(vault.join(".icloud-notes/history"));
+    server.records.lock().unwrap()[0]["recordChangeTag"] = json!("meta-3");
+    let pushed = run_push_with(&serve(&server), &vault, &mut |_| {}, &PushOptions::default()).unwrap();
+    assert_eq!(pushed.pushed, Some(1), "{pushed:?}");
+    assert!(pushed.failures().is_empty(), "{pushed:?}");
+    assert_eq!(read(&vault, NOTE_FILE), edited);
+    let (remote_text, _) = server.note_text(NOTE);
+    assert!(
+        remote_text.contains("~160") && remote_text.contains("`cargo test --all`"),
+        "{remote_text}"
+    );
+}
+
+/// A real remote edit still pulls and updates normally, and a metadata-only
+/// folder move still relocates the file without rewriting its Markdown.
+#[test]
+fn metadata_only_folder_move_relocates_without_escaping_and_real_edits_still_pull() {
+    use std::sync::Arc;
+
+    use icloud_notes_sync::cmd::NoProgress;
+    use icloud_notes_sync::cmd::pull::{PullChangeKind, run_pull_with};
+    use icloud_notes_sync::cmd::push::{PushOptions, run_push_with};
+    use icloud_notes_sync::doc::document::{
+        ApplyTextEditOptions, apply_text_edit, encode_note_document, parse_note_document,
+    };
+    use icloud_notes_sync::doc::text::{compress_note_document, decompress_note_document};
+    use icloud_notes_sync::js::{base64_decode, base64_encode};
+    use serde_json::json;
+
+    use crate::cmd_push_attach::{NOTE, NOTE_FILE, Server, cloned_vault, reference, serve};
+
+    let dir = tempfile::tempdir().unwrap();
+    let vault = cloned_vault(dir.path());
+    let server = Arc::new(Server::with_note());
+
+    let with_id = format!("---\napple-note-id: {NOTE}\n---\n\nTest Note\n\nAbout ~200 and `ls`.\n");
+    std::fs::write(vault.join(NOTE_FILE), &with_id).unwrap();
+    assert_eq!(
+        run_push_with(&serve(&server), &vault, &mut |_| {}, &PushOptions::default())
+            .unwrap()
+            .pushed,
+        Some(1)
+    );
+
+    // Move note into a remote folder without changing its text.
+    {
+        let mut records = server.records.lock().unwrap();
+        records.push(json!({
+            "recordName": "FOLDER-WORK",
+            "recordType": "Folder",
+            "recordChangeTag": "f1",
+            "fields": {
+                "TitleEncrypted": { "value": base64_encode(b"Work"), "type": "ENCRYPTED_BYTES" },
+            },
+        }));
+        records[0]["recordChangeTag"] = json!("moved-1");
+        records[0]["fields"]["Folder"] = json!({ "value": reference("FOLDER-WORK"), "type": "REFERENCE" });
+        records[0]["fields"]["Folders"] = json!({ "value": [reference("FOLDER-WORK")], "type": "REFERENCE_LIST" });
+    }
+    let pulled = run_pull_with(&serve(&server), &vault, &mut NoProgress, &mut |_| {}).unwrap();
+    assert_eq!(pulled.updated, 0, "{pulled:?}");
+    assert!(
+        pulled
+            .changes
+            .iter()
+            .any(|c| c.kind == PullChangeKind::Move && c.file == "Work/Test Note.md"),
+        "{pulled:?}"
+    );
+    assert_eq!(read(&vault, "Work/Test Note.md"), with_id);
+
+    // Now make a genuine remote text edit and verify pull still applies it.
+    {
+        let mut records = server.records.lock().unwrap();
+        let tde = records[0]["fields"]["TextDataEncrypted"]["value"].as_str().unwrap();
+        let mut doc = parse_note_document(&decompress_note_document(&base64_decode(tde)).unwrap()).unwrap();
+        let edited = doc.text.replace("~200", "~250");
+        apply_text_edit(&mut doc, &edited, &ApplyTextEditOptions { replica_id: [0xee; 16] }).unwrap();
+        records[0]["fields"]["TextDataEncrypted"]["value"] = json!(base64_encode(&compress_note_document(
+            &encode_note_document(&doc).unwrap()
+        )));
+        records[0]["recordChangeTag"] = json!("edited-2");
+    }
+    let pulled = run_pull_with(&serve(&server), &vault, &mut NoProgress, &mut |_| {}).unwrap();
+    assert_eq!(pulled.updated, 1, "{pulled:?}");
+    assert!(read(&vault, "Work/Test Note.md").contains("250"));
+}

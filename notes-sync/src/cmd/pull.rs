@@ -11,8 +11,8 @@ use super::report::{LISTING_INDENT, labelled_line, remark_line};
 use super::{
     Error, LeftAnywhere, NoticeLevel, OTHER_ZONES_RECORD_NAME, PENDING_DIRS_KEY, SyncNotice, SyncProgress,
     UNSAFE_RECORD_NAME, UNSHARED_KEY, attachment_lookup_notice, is_purged, left_untouched, redo_downloads,
-    remove_left_files, shared_zone_tokens_and_records, skipped_note_notice, skipped_zone_notice, skipped_zone_owner,
-    unshared_note_ids, used_names_for, zone_for_owner,
+    remote_body_matches_base, remove_left_files, shared_zone_tokens_and_records, skipped_note_notice,
+    skipped_zone_notice, skipped_zone_owner, unshared_note_ids, used_names_for, zone_for_owner,
 };
 use crate::cloudkit::client::{DownloadQueue, merge_looked_up_records, needs_body_lookup};
 use crate::cloudkit::{CloudKitRecord, DatabaseScope, NoteZone, SharedZoneChanges, Transport, note_zone};
@@ -32,7 +32,7 @@ use crate::vault::attachments::{
 use crate::vault::base::{merge_base, read_base_copy, remove_base_copy, write_base_copy_of};
 use crate::vault::epoch::record_epoch;
 use crate::vault::folders::{reconcile_note_placements, relocate_note_attachments_among, remove_stale_dirs};
-use crate::vault::history::{VersionSnapshotInput, record_version};
+use crate::vault::history::{VersionSnapshotInput, latest_version, record_version};
 use crate::vault::layout::{
     PreviousLayout, VaultLayout, build_vault_layout, expected_note_dir, note_dir_of, place_note, previous_layout_dirs,
 };
@@ -527,6 +527,11 @@ pub fn run_pull_with(
                         ),
                     )],
                 };
+                let prev_note_snapshot = if existing.is_some() {
+                    latest_version(target_dir, &record.record_name)?
+                } else {
+                    None
+                };
                 let mut recorded_new_snapshot = false;
                 if let Some(text) = record.fields.get("TextDataEncrypted").and_then(|f| f.value.as_str()) {
                     recorded_new_snapshot |= record_version(
@@ -616,6 +621,7 @@ pub fn run_pull_with(
                 // carries (deleted with its folder's, for the next push to
                 // delete): made again, it would keep the folder in iCloud.
                 let into_gone_dir = own_file_gone && claimants.is_empty() && !target_dir.join(&note_dir).is_dir();
+                let mut embeds_changed = false;
                 if !decoded.embed_slots.is_empty() || tracks_embeds {
                     if claimed_attachment_dirs.insert(attachment_dir.clone()) {
                         claim_untracked_attachment_names(
@@ -642,6 +648,17 @@ pub fn run_pull_with(
                         None,
                         &attachment_dir,
                     )?;
+                    embeds_changed = !resolved.stale_attachment_record_names.is_empty()
+                        || !resolved.stale_table_attachment_record_names.is_empty()
+                        || downloads.len() > queued_before
+                        || resolved
+                            .attachments
+                            .iter()
+                            .any(|(rn, entry)| tracked.attachments.get(rn) != Some(entry))
+                        || resolved
+                            .table_attachments
+                            .keys()
+                            .any(|rn| !tracked.table_attachments.contains_key(rn));
                     body_text = resolved.body_text;
                     for stale in &resolved.stale_attachment_record_names {
                         if let Some(entry) = tracked.attachments.get(stale) {
@@ -656,6 +673,10 @@ pub fn run_pull_with(
                     }
                     tracked.table_attachments.extend(resolved.table_attachments);
                     for snapshot in &resolved.table_attachment_snapshots {
+                        let prev_table_b64 = latest_version(target_dir, &snapshot.record_name)?.map(|s| s.value_base64);
+                        if prev_table_b64.as_deref() != Some(snapshot.value_base64.as_str()) {
+                            embeds_changed = true;
+                        }
                         recorded_new_snapshot |= record_version(
                             target_dir,
                             &VersionSnapshotInput::table(
@@ -737,6 +758,7 @@ pub fn run_pull_with(
                     return Ok(());
                 };
 
+                let was_refreshed = refreshed.contains(&record.record_name);
                 // The tracked entry brought up to this record (where its file
                 // and its folder are is each case's own).
                 let refreshed = |entry: &NoteEntry| -> NoteEntry {
@@ -751,6 +773,29 @@ pub fn run_pull_with(
                     entry
                 };
                 let local = local_file_state(target_dir, &existing, &record.record_name, title_mode)?;
+                if !(local == LocalFileState::Missing && existing.shared_zone_owner.is_some())
+                    && !was_refreshed
+                    && remote_body_matches_base(
+                        target_dir,
+                        record,
+                        &existing,
+                        &decoded,
+                        &body_text,
+                        recorded_title.as_deref(),
+                        title_mode,
+                        prev_note_snapshot.as_ref(),
+                        embeds_changed,
+                    )?
+                {
+                    let mut entry = refreshed(&existing);
+                    let moved_locally = local == LocalFileState::Missing
+                        && !note_id_claimants(target_dir, &tracked.notes, &record.record_name, title_mode)?.is_empty();
+                    if !moved_locally {
+                        entry.folder_record_name = placement.folder_record_name.clone();
+                    }
+                    tracked.notes.insert(record.record_name.clone(), entry);
+                    return Ok(());
+                }
                 // A note someone shared with you can't be deleted from here
                 // (push refuses), so its file comes back below.
                 if local == LocalFileState::Missing && existing.shared_zone_owner.is_none() {

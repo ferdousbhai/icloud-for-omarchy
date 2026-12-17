@@ -328,3 +328,78 @@ pub(crate) fn is_purged(record: &CloudKitRecord) -> bool {
         .and_then(|f| f.value.as_f64())
         .is_some_and(|v| v != 0.0)
 }
+
+/// Whether `decoded` carries the same note content as the tracked `base` copy
+/// (e.g., another device re-saved only record metadata such as `parent` or
+/// `Folder`, advancing `recordChangeTag` without editing the note's text).
+///
+/// Skipping text rewrites and diff3 when content is unchanged keeps a clean
+/// file from being rewritten with the renderer's escaped spelling (`~` -> `\~`,
+/// `` ` `` -> `` \` ``) and keeps a dirty file from getting spurious conflict
+/// markers against an unescaped base copy.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn remote_body_matches_base(
+    target_dir: &std::path::Path,
+    record: &CloudKitRecord,
+    existing: &crate::vault::state::NoteEntry,
+    decoded: &crate::doc::decode::DecodedNote,
+    body_text: &str,
+    recorded_title: Option<&str>,
+    title_mode: crate::vault::state::TitleMode,
+    prev_snapshot: Option<&crate::vault::history::VersionSnapshot>,
+    embeds_changed: bool,
+) -> Result<bool, Error> {
+    if embeds_changed
+        || existing.unpublishable_reason != decoded.unpublishable_reason
+        || existing.frontmatter_title.as_deref() != recorded_title
+    {
+        return Ok(false);
+    }
+    let Some(base) = crate::vault::base::read_base_copy(target_dir, &record.record_name)? else {
+        return Ok(false);
+    };
+    if title_mode == crate::vault::state::TitleMode::Filename
+        && recorded_title.is_none()
+        && !crate::md::filename::file_name_carries_title(
+            crate::js::posix::basename(&existing.file),
+            &decoded.title_line,
+        )
+    {
+        return Ok(false);
+    }
+    if let Some(prev) = prev_snapshot
+        && !existing.record_change_tag.is_empty()
+        && prev.record_change_tag == existing.record_change_tag
+        && record.fields.get("TextDataEncrypted").and_then(|f| f.value.as_str()) == Some(prev.value_base64.as_str())
+    {
+        return Ok(true);
+    }
+    if base == body_text {
+        return Ok(true);
+    }
+    if !decoded.embed_slots.is_empty() {
+        return Ok(false);
+    }
+    let Some(remote_paragraphs) = decoded.format.as_deref() else {
+        return Ok(false);
+    };
+    let Ok(parsed) = crate::md::parse::parse_note_markdown(&base) else {
+        return Ok(false);
+    };
+    let Ok(desired) = push::restore_stripped_title(decoded, parsed, None) else {
+        return Ok(false);
+    };
+    let remote_trimmed: Vec<crate::doc::format::FormatParagraph> = remote_paragraphs
+        .iter()
+        .map(crate::doc::format::trim_trailing_whitespace)
+        .collect();
+    let base_trimmed: Vec<crate::doc::format::FormatParagraph> = desired
+        .paragraphs
+        .iter()
+        .map(crate::doc::format::trim_trailing_whitespace)
+        .collect();
+    Ok(
+        crate::md::parse::joined_text(&base_trimmed) == crate::md::parse::joined_text(&remote_trimmed)
+            && crate::doc::format::formats_round_trip_equal(&remote_trimmed, &base_trimmed),
+    )
+}

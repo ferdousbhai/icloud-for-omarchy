@@ -398,8 +398,24 @@ fn a_planned_merge_is_not_written_over_a_later_save() {
         hook: Some(hook),
         ..Server::with_note()
     });
-    // Another device touched the note: only its change tag differs.
-    server.records.lock().unwrap()[0]["recordChangeTag"] = json!("26z");
+    // Another device edited the note's text in iCloud since our last pull.
+    {
+        use icloud_notes_sync::doc::document::{
+            ApplyTextEditOptions, apply_text_edit, encode_note_document, parse_note_document,
+        };
+        use icloud_notes_sync::doc::text::{compress_note_document, decompress_note_document};
+        use icloud_notes_sync::js::{base64_decode, base64_encode};
+
+        let mut records = server.records.lock().unwrap();
+        let tde = records[0]["fields"]["TextDataEncrypted"]["value"].as_str().unwrap();
+        let mut doc = parse_note_document(&decompress_note_document(&base64_decode(tde)).unwrap()).unwrap();
+        let edited = doc.text.replacen('\n', "\nRemote line.\n", 1);
+        apply_text_edit(&mut doc, &edited, &ApplyTextEditOptions { replica_id: [0xee; 16] }).unwrap();
+        records[0]["fields"]["TextDataEncrypted"]["value"] = json!(base64_encode(&compress_note_document(
+            &encode_note_document(&doc).unwrap()
+        )));
+        records[0]["recordChangeTag"] = json!("26z");
+    }
     append(&vault, NOTE_FILE, "\nA line added before the push.\n");
 
     let result = push(&server, &vault);

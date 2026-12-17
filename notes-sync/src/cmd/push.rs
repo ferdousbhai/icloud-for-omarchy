@@ -15,7 +15,10 @@ use super::plan::{
     TextUpdateRefusal, count_unchanged_notes,
 };
 use super::remote::{Connector, Remote, resolve_folder_account};
-use super::{Error, NoticeLevel, PENDING_DIRS_KEY, SyncNotice, is_in_trash, is_purged, unshared_note_ids};
+use super::{
+    Error, NoticeLevel, PENDING_DIRS_KEY, SyncNotice, is_in_trash, is_purged, remote_body_matches_base,
+    unshared_note_ids,
+};
 use crate::cloudkit::{
     CloudKitRecord, CreateExtras, Database, NoteZone, RecordOp, RecordUpdate, RecordUpdateResult, Transport,
     UpdateFieldValue, UpdateFields, note_zone,
@@ -65,7 +68,7 @@ use crate::vault::commits::{Committed, Version};
 use crate::vault::epoch::record_epoch;
 use crate::vault::folders::{PlannedFolder, plan_folder_creates, relocate_note_attachments};
 use crate::vault::history::{
-    VersionSnapshotInput, history_record_names, record_version, recording_suppressed, without_recording,
+    VersionSnapshotInput, history_record_names, latest_version, record_version, recording_suppressed, without_recording,
 };
 use crate::vault::layout::{PreviousLayout, StateDirInfo, note_dir_of, reference_record_name, state_dir_index};
 use crate::vault::local::{
@@ -2374,6 +2377,7 @@ fn plan_push(
             continue;
         };
 
+        let prev_note_snapshot = latest_version(target_dir, &record.record_name)?;
         if let Some(text) = record.fields.get("TextDataEncrypted").and_then(|f| f.value.as_str()) {
             record_version(
                 target_dir,
@@ -2391,44 +2395,67 @@ fn plan_push(
         let mut merged: Option<RemoteMerge> = None;
         if record.record_change_tag.clone().unwrap_or_default() != c.entry.record_change_tag {
             let classified = classify_note_record(record, &ClassifyOptions { title_mode });
-            let (remote_text, remote_title) = match &classified {
-                NoteDecodeResult::Ok(d) if d.embed_slots.is_empty() => (d.markdown_text.clone(), d.title_line.clone()),
+            let decoded = match &classified {
+                NoteDecodeResult::Ok(d) if d.embed_slots.is_empty() => d,
                 _ => {
                     entries.push(refuse(Refusal::UpdateChangedRemotelyUnmergeable));
                     continue;
                 }
             };
-            let remote_tag = record
-                .record_change_tag
-                .clone()
-                .unwrap_or_else(|| c.entry.record_change_tag.clone());
-            let mut merge = merge_remote_change(
+            let recorded_title = crate::md::filename::title_needing_frontmatter(&decoded.title_line, title_mode);
+            let tracks_embeds = state
+                .attachments
+                .as_ref()
+                .is_some_and(|a| a.values().any(|e| e.note_record_name == record.record_name))
+                || state
+                    .table_attachments
+                    .as_ref()
+                    .is_some_and(|t| t.values().any(|e| e.note_record_name == record.record_name));
+            if !remote_body_matches_base(
                 target_dir,
-                &c.record_name,
-                &c.frontmatter,
-                &c.local_text,
-                &remote_text,
-                &remote_tag,
-            )?;
-            // A title a file name can carry (one that can't stays where the
-            // next pull puts it).
-            if crate::md::filename::title_needing_frontmatter(&remote_title, title_mode).is_none()
-                && title_mode == TitleMode::Filename
-            {
-                merge.remote_title = Some(remote_title);
+                record,
+                &c.entry,
+                decoded,
+                &decoded.markdown_text,
+                recorded_title.as_deref(),
+                title_mode,
+                prev_note_snapshot.as_ref(),
+                tracks_embeds,
+            )? {
+                let remote_text = decoded.markdown_text.clone();
+                let remote_title = decoded.title_line.clone();
+                let remote_tag = record
+                    .record_change_tag
+                    .clone()
+                    .unwrap_or_else(|| c.entry.record_change_tag.clone());
+                let mut merge = merge_remote_change(
+                    target_dir,
+                    &c.record_name,
+                    &c.frontmatter,
+                    &c.local_text,
+                    &remote_text,
+                    &remote_tag,
+                )?;
+                // A title a file name can carry (one that can't stays where the
+                // next pull puts it).
+                if crate::md::filename::title_needing_frontmatter(&remote_title, title_mode).is_none()
+                    && title_mode == TitleMode::Filename
+                {
+                    merge.remote_title = Some(remote_title);
+                }
+                if merge.has_conflict {
+                    entries.push(ExecutablePlanEntry::with(
+                        PlanEntry::refused(PlanEntryKind::Update, file.clone(), Refusal::MergedWithConflicts),
+                        Action::WriteMerge {
+                            record_name: c.record_name.clone(),
+                            entry: c.entry.clone(),
+                            merged: merge,
+                        },
+                    ));
+                    continue;
+                }
+                merged = Some(merge);
             }
-            if merge.has_conflict {
-                entries.push(ExecutablePlanEntry::with(
-                    PlanEntry::refused(PlanEntryKind::Update, file.clone(), Refusal::MergedWithConflicts),
-                    Action::WriteMerge {
-                        record_name: c.record_name.clone(),
-                        entry: c.entry.clone(),
-                        merged: merge,
-                    },
-                ));
-                continue;
-            }
-            merged = Some(merge);
         }
         let local_text = merged.as_ref().map_or(c.local_text.as_str(), |m| m.text.as_str());
 
