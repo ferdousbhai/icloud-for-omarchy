@@ -173,17 +173,19 @@ fi
 
 # The bar widget (manifest.json, plugin/), in a Quickshell of its own on made-up status files. It needs quickshell,
 # which a machine that only builds the apps may lack: there it is said and left out, but never in CI.
-if selected plugin; then
-  if command -v qs >/dev/null || command -v quickshell >/dev/null || [[ -n ${CI:-} ]]; then
-    script_names+=("the bar widget (tests/plugin_test.sh)")
-    script_cmds+=("tests/plugin_test.sh")
+if [[ ${ICLOUD_CHECK_SKIP_PLUGIN:-0} != 1 ]]; then
+  if selected plugin; then
+    if command -v qs >/dev/null || command -v quickshell >/dev/null || [[ -n ${CI:-} ]]; then
+      script_names+=("the bar widget (tests/plugin_test.sh)")
+      script_cmds+=("tests/plugin_test.sh")
+    else
+      step "the bar widget (tests/plugin_test.sh)"
+      echo "not run: quickshell is not installed"
+      skipped+=(plugin)
+    fi
   else
-    step "the bar widget (tests/plugin_test.sh)"
-    echo "not run: quickshell is not installed"
     skipped+=(plugin)
   fi
-else
-  skipped+=(plugin)
 fi
 
 if ((${#script_cmds[@]} == 1)); then

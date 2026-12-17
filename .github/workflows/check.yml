@@ -51,14 +51,13 @@ jobs:
       # The build dependencies of packaging/PKGBUILD (makedepends), and what the tests run beside them: git and
       # python for the packaging tests, node for the sign-in page's script, sqlite for the catalog, and a font, without
       # which the windows have no text to lay out. gtk4 brings gtk4-broadwayd, the QA scripts' display; webkitgtk-6.0
-      # draws Mail's messages. quickshell, qt6-declarative (qmllint) and jq run the bar widget's test
-      # (tests/plugin_test.sh).
+      # draws Mail's messages. The bar widget runs in its own parallel `plugin` job below.
       - name: Install what the build and the tests need
         timeout-minutes: 10
         run: |
           sed -i 's/^#ParallelDownloads.*/ParallelDownloads = 10/' /etc/pacman.conf
           pacman -Syu --noconfirm --needed rust git dbus gtk4 libshumate webkitgtk-6.0 \
-            sqlite python nodejs util-linux procps-ng ttf-dejavu quickshell qt6-declarative jq
+            sqlite python nodejs util-linux procps-ng ttf-dejavu
       # With its history, so that the commit main was at before a push is there to compare with. Without the token,
       # which nothing here pushes or fetches with: checkout keeps it in a file only root can read, that the clone's
       # config includes, and git run as builder would stop at it.
@@ -133,12 +132,12 @@ jobs:
           run-as: builder
       # As a regular user, as the packages' check() runs: root passes the permission checks some tests rely on.
       # CI is named to the tests, so Notes' black-box suite cannot be skipped: bin/check builds its binary first.
-      # The parallel `scripts` job runs tests/install_test.sh and tests/packaging_test.py on the runner itself.
+      # The parallel `scripts` and `plugin` jobs run install_test.sh, packaging_test.py and plugin_test.sh.
       - name: Run bin/check
         timeout-minutes: 30
         shell: bash
         run: |
-          as_builder=(runuser -u builder -- env CI=true HOME=/home/builder CARGO_HOME="$PWD/dist/cargo-check" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 RUSTFLAGS="-C link-arg=-fuse-ld=lld" ICLOUD_CHECK_SKIP_HOST_SCRIPTS=1 QA_JOBS=4)
+          as_builder=(runuser -u builder -- env CI=true HOME=/home/builder CARGO_HOME="$PWD/dist/cargo-check" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 RUSTFLAGS="-C link-arg=-fuse-ld=lld" ICLOUD_CHECK_SKIP_HOST_SCRIPTS=1 ICLOUD_CHECK_SKIP_PLUGIN=1 QA_JOBS=4)
           set -o pipefail
           "${as_builder[@]}" bin/check ${{ steps.scope.outputs.arguments }} 2>&1 | tee /tmp/check.log
       # A group that was skipped has not passed: the summary says what ran and what did not.
@@ -182,3 +181,19 @@ jobs:
             dist/cargo-check/git/db
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
+  # The Omarchy shell bar widget (manifest.json, plugin/), run offscreen in Quickshell in parallel with `check`.
+  plugin:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: archlinux:latest
+    steps:
+      - name: Install what the bar widget test needs
+        run: |
+          sed -i 's/^#ParallelDownloads.*/ParallelDownloads = 10/' /etc/pacman.conf
+          pacman -Syu --noconfirm --needed git quickshell qt6-declarative jq ttf-dejavu
+      - uses: actions/checkout@v7
+      - name: Run tests/plugin_test.sh
+        run: |
+          git config --global --add safe.directory "$PWD"
+          tests/plugin_test.sh

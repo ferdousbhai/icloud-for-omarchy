@@ -51,12 +51,16 @@ mount -t tmpfs -o mode=0755 tmpfs /run
 arch-chroot "$root" bash -euc '
   sed -i "/^\[options\]$/a DisableSandbox" /etc/pacman.conf
   sed -i "s/^#ParallelDownloads.*/ParallelDownloads = 10/" /etc/pacman.conf
-  if [[ $(uname -m) == aarch64 ]]; then
-    # Disposable chroot: never boots a kernel, so skip kernel/firmware/initramfs upgrades.
-    sed -i "/^\[options\]$/a IgnorePkg = linux-aarch64 linux-firmware linux-firmware-* mkinitcpio" /etc/pacman.conf
-  fi
   pacman-key --init
-  if [[ $(uname -m) == aarch64 ]]; then pacman-key --populate archlinuxarm; else pacman-key --populate archlinux; fi
+  if [[ $(uname -m) == aarch64 ]]; then
+    pacman-key --populate archlinuxarm
+    # Disposable chroot: never boots a kernel, so drop kernel/firmware/initramfs before upgrading
+    # (IgnorePkg alone still lets systemd/kmod upgrades trigger the slow mkinitcpio hook).
+    kernel=$(pacman -Qq | grep -E "^(linux-(aarch64|firmware)|mkinitcpio)" || true)
+    [[ -z $kernel ]] || pacman -Rdd --noconfirm $kernel
+  else
+    pacman-key --populate archlinux
+  fi
   pacman -Syu --noconfirm --needed curl gnupg shadow diffutils
   useradd -m builder
   chown -R builder:builder /output /cargo /target
