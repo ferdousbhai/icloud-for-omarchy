@@ -1,0 +1,12 @@
+# Searching: the search box keeps all that is typed while the results follow it. GTK tells of a change a moment after
+# the last key, so the rest of the text is typed just as the first results come in.
+{"do":"wait","role":"label","name":"Ready.","visible":true}
+{"do":"type","role":"search-box","name":"Search notes","text":"eg"}
+{"do":"wait","role":"label","name":"2 results","visible":true}
+{"do":"type","text":"gs, very"}
+{"do":"wait","role":"label","name":"1 result","visible":true}
+{"do":"wait","role":"search-box","name":"Search notes","focused":true,"text":"eggs, very"}
+{"do":"shot","path":"search.png"}
+{"do":"key","keys":"Escape"}
+{"do":"wait","role":"search-box","name":"Search notes","text":""}
+{"do":"quit"}
