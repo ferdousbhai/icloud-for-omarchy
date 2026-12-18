@@ -316,6 +316,11 @@ impl Window {
                 entry
             };
             let search_boxes = [search_box(), search_box()];
+            // Bound, not copied on search-changed: GTK sends that late, and the copy would undo what was typed since.
+            search_boxes[0]
+                .bind_property("text", &search_boxes[1], "text")
+                .bidirectional()
+                .build();
 
             // ---- the panes
             let lists_width = saved.folder_pane + saved.note_pane;
@@ -555,18 +560,18 @@ impl Window {
             glib::Propagation::Proceed
         });
         ui.editor.view.add_controller(keys);
-        for (at, entry) in ui.search_boxes.iter().enumerate() {
+        for entry in &ui.search_boxes {
             let weak = Rc::downgrade(&ui);
             entry.connect_search_changed(move |entry| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.search(&entry.text(), at);
+                    ui.search(&entry.text());
                 }
             });
             // Escape clears the search and goes back to the note.
             let weak = Rc::downgrade(&ui);
-            entry.connect_stop_search(move |_| {
+            entry.connect_stop_search(move |entry| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.search("", 2);
+                    entry.set_text("");
                     ui.editor.view.grab_focus();
                 }
             });
@@ -744,6 +749,7 @@ fn more_menu() -> (gio::Menu, gio::Menu, impl Fn() + 'static) {
         app.remove_all();
         app.append(Some(&tr("Refresh")), Some("win.refresh"));
         app.append(Some(&tr("Sync log")), Some("win.sync-log"));
+        icloud_app_ui::append_version(&app);
     };
     (menu, styles, relabel)
 }
@@ -1160,14 +1166,8 @@ impl Ui {
         self.show_vault();
     }
 
-    /// The search boxes' query, typed into box `from` (2: neither): both
-    /// boxes hold it, and the lists show what it finds.
-    fn search(&self, query: &str, from: usize) {
-        for (at, entry) in self.search_boxes.iter().enumerate() {
-            if at != from && entry.text() != query {
-                entry.set_text(query);
-            }
-        }
+    /// The search boxes' query: the lists show what it finds.
+    fn search(&self, query: &str) {
         if *self.query.borrow() == query {
             return;
         }

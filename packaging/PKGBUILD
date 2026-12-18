@@ -39,6 +39,7 @@ _cargo_env() {
 build() {
   cd "$srcdir/icloud-for-omarchy"
   _cargo_env
+  export ICLOUD_PKGVER=$pkgver  # the version the windows' menus tell
   cargo build --frozen --release --workspace --bins
 }
 

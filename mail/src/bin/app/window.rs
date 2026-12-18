@@ -1673,6 +1673,7 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
     sidebar_header.pack_start(&refresh);
     let compose_button = tip_button(icons::name::COMPOSE, "New Message (c)");
     compose_button.set_action_name(Some("win.compose"));
+    sidebar_header.pack_end(&icloud_app_ui::main_menu_button());
     sidebar_header.pack_end(&compose_button);
     let hint = gtk::Label::builder()
         .xalign(0.0)

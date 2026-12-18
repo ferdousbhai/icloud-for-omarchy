@@ -241,6 +241,7 @@ fn fill_main_menu(menu: &gio::Menu) {
     menu.append(Some(&tr("Preferences")), Some("win.preferences"));
     menu.append(Some(&tr("Keyboard Shortcuts")), Some("win.shortcuts"));
     menu.append(Some(&tr("About Photos")), Some("win.about"));
+    icloud_app_ui::append_version(menu);
 }
 
 /// Every shortcut of the window, for its overlay (`?`, F1) and as the
@@ -1245,7 +1246,7 @@ fn about(window: &gtk::ApplicationWindow) {
     omui::about(
         window,
         &tr("Photos"),
-        env!("CARGO_PKG_VERSION"),
+        icloud_app_ui::VERSION,
         &tr(
             "Browse, download, upload and delete your iCloud photos, over the one iCloud sign-in every app here shares.\n\nBy Ferdous Bhai. MIT License.",
         ),
