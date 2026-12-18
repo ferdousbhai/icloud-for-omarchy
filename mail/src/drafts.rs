@@ -1,5 +1,5 @@
 //! Drafts: a message written and kept, which nothing sends until `draft send` (or iCloud Mail's Send) is asked for.
-//! A draft is a message of iCloud Mail's Drafts mailbox, so its other apps show it too. From cloud-mail v0.9.0
+//! A draft is a message of iCloud Mail's Drafts mailbox, so its other apps show it too. From cloudmail v0.9.0
 //! `crates/cloudmail/src/drafts.rs`.
 
 use icloud_session::output::Response;

@@ -19,7 +19,7 @@ module = importlib.util.module_from_spec(spec)
 loader.exec_module(module)
 
 OWNER = 'icloud-for-omarchy'  # holds the canonical copy of every group
-COPY = 'cloud-mail'  # holds a copy of agent_skill.rs and recall_client.rs
+COPY = 'cloudmail'  # holds a copy of agent_skill.rs and recall_client.rs
 FILES = sum(len(members) for members in module.GROUPS.values())
 
 

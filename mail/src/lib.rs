@@ -1,4 +1,4 @@
-//! iCloud Mail for Omarchy, from the command line: no window. The iCloud Mail half of cloud-mail v0.9.0
+//! iCloud Mail for Omarchy, from the command line: no window. The iCloud Mail half of cloudmail v0.9.0
 //! (`crates/cloudmail-api/src/lib.rs` and `crates/cloudmail/src/main.rs`), one module a source file.
 //!
 //! - [`service`]: iCloud Mail's web services, with the session icloud-sessiond holds.

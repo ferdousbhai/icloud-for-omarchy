@@ -1,5 +1,5 @@
 //! Files sent with a message: reading them, guessing their type, and how much iCloud Mail takes.
-//! From cloud-mail v0.9.0 `crates/cloudmail-api/src/attach.rs`.
+//! From cloudmail v0.9.0 `crates/cloudmail-api/src/attach.rs`.
 
 use std::path::Path;
 

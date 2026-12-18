@@ -1,4 +1,4 @@
-//! Times, addresses and text as the commands show them. From cloud-mail v0.9.0
+//! Times, addresses and text as the commands show them. From cloudmail v0.9.0
 //! `crates/cloudmail-api/src/text.rs`.
 
 use std::path::PathBuf;

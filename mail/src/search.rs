@@ -1,5 +1,5 @@
 //! What a search asks for: words, and refinements iCloud Mail answers a field at a time
-//! (`thread/search`, see `service.rs`). From cloud-mail v0.9.0 `crates/cloudmail-api/src/search.rs`.
+//! (`thread/search`, see `service.rs`). From cloudmail v0.9.0 `crates/cloudmail-api/src/search.rs`.
 
 use jiff::civil::Date;
 

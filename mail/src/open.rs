@@ -1,5 +1,5 @@
 //! What `icloud mail open <ID>` is asked to show, told by the ID's shape alone: a thread or a draft, by the ID every
-//! command prints for it (and says to a harness, `GHOST_SOURCES`). From cloud-mail v0.9.0
+//! command prints for it (and says to a harness, `GHOST_SOURCES`). From cloudmail v0.9.0
 //! `crates/cloudmail-api/src/open.rs`.
 //!
 //! The Mail window (`icloud-mail-app`, the icloud-mail package) shows either, and checks what it is handed with
@@ -67,7 +67,7 @@ mod tests {
             "teyJmIjoiSU5CT1gifQ/meyJmIjoiSU5CT1gifQ",
             "aeyJmIjoiSU5CT1gifQ",
             "meyJmIjoiSU5CT1gifQ",
-            // cloud-mail's, with the account's name before it.
+            // cloudmail's, with the account's name before it.
             "icloud:teyJtIjoiSU5CT1gifQ",
             "icloud:draft:77",
             "https://example.com/",

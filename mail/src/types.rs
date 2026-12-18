@@ -1,4 +1,4 @@
-//! What the commands print: threads, messages, drafts and their files. From cloud-mail v0.9.0
+//! What the commands print: threads, messages, drafts and their files. From cloudmail v0.9.0
 //! `crates/cloudmail-api/src/types.rs`.
 
 use serde::Serialize;

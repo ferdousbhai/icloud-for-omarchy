@@ -1,5 +1,5 @@
 //! What a command showed, said to an agent's harness that asked (`icloud_app::sources`): a thread or a draft as
-//! the item Ghost draws a card of. From cloud-mail v0.9.0 `crates/cloudmail/src/sources.rs`.
+//! the item Ghost draws a card of. From cloudmail v0.9.0 `crates/cloudmail/src/sources.rs`.
 
 pub use icloud_app::sources::How;
 use icloud_app::sources::{self, Item};

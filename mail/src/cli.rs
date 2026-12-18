@@ -1,5 +1,5 @@
 //! The command line: the arguments, and each command's run, as `icloud mail` (the one `icloud` command mounts
-//! [`Cli`] and calls [`run`]). From cloud-mail v0.9.0 `crates/cloudmail/src/cli.rs` and `main.rs`; the commands
+//! [`Cli`] and calls [`run`]). From cloudmail v0.9.0 `crates/cloudmail/src/cli.rs` and `main.rs`; the commands
 //! themselves are in [`crate::mail`] and [`crate::drafts`].
 //!
 //! Output follows the shared product contract ([`icloud_session::output`]): text on a terminal, the JSON

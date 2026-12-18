@@ -1,4 +1,4 @@
-//! What a call to iCloud Mail can fail with. From cloud-mail v0.9.0 `crates/cloudmail-api/src/error.rs`.
+//! What a call to iCloud Mail can fail with. From cloudmail v0.9.0 `crates/cloudmail-api/src/error.rs`.
 
 /// A failure of [`crate::service::Mail`]. The command line turns each into the
 /// contract's error (`cli::failure`).

@@ -1,4 +1,4 @@
-//! Human-readable rendering for terminals. From cloud-mail v0.9.0 `crates/cloudmail/src/render.rs`
+//! Human-readable rendering for terminals. From cloudmail v0.9.0 `crates/cloudmail/src/render.rs`
 //! (and the styling of its `output.rs`).
 
 use std::io::IsTerminal;

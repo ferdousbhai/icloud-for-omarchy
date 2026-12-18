@@ -129,7 +129,7 @@ icloud contacts, in the icloud package)
 ============================================================================
 
 The three are the author's own code, moved here from the iCloud halves of
-Cloudmail 0.9.0 (https://github.com/ferdousbhai/cloud-mail), Cloud Calendar
+Cloudmail 0.9.0 (https://github.com/ferdousbhai/cloudmail), Cloud Calendar
 0.5.0 (https://github.com/ferdousbhai/cloud-calendar) and Cloud Contacts
 0.5.5 (https://github.com/ferdousbhai/cloud-contacts), all MIT, by the same
 author. No third-party code or fixture is copied into them. The request

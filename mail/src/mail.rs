@@ -1,4 +1,4 @@
-//! Reading and sending mail: the commands. From cloud-mail v0.9.0 `crates/cloudmail/src/mail.rs`.
+//! Reading and sending mail: the commands. From cloudmail v0.9.0 `crates/cloudmail/src/mail.rs`.
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};

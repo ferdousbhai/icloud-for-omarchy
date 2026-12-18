@@ -10,22 +10,22 @@ import sys
 GROUPS = {
     'agent_skill.rs': [
         'icloud-for-omarchy/sessiond/src/agent_skill.rs',
-        'cloud-mail/crates/cloudmail/src/agent_skill.rs',
+        'cloudmail/crates/cloudmail/src/agent_skill.rs',
         'omacloud/crates/omacloud/src/agent_skill.rs',
     ],
     'recall_client.rs': [
         'icloud-for-omarchy/photos/src/recall_client.rs',
-        'cloud-mail/crates/cloudmail-gtk/src/recall_client.rs',
+        'cloudmail/crates/cloudmail-gtk/src/recall_client.rs',
     ],
     # What `bin/check --changed` runs: the selector and its test. Each repository's rules are its own
     # (bin/check-changed.rules and .cases), and Omacloud has a selector of another design.
     'check-changed': [
         'icloud-for-omarchy/bin/check-changed',
-        'cloud-mail/bin/check-changed',
+        'cloudmail/bin/check-changed',
     ],
     'test-check-changed': [
         'icloud-for-omarchy/bin/test-check-changed',
-        'cloud-mail/bin/test-check-changed',
+        'cloudmail/bin/test-check-changed',
     ],
 }
 MANIFEST = 'shared-support.json'

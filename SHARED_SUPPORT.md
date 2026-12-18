@@ -13,10 +13,10 @@ it. The byte copies that remain are the files in the table below.
 
 | Canonical implementation | Copies |
 | --- | --- |
-| `icloud-for-omarchy/sessiond/src/agent_skill.rs` | `cloud-mail/crates/cloudmail/src/`, `omacloud/crates/omacloud/src/` |
-| `icloud-for-omarchy/photos/src/recall_client.rs` | `cloud-mail/crates/cloudmail-gtk/src/` |
-| `icloud-for-omarchy/bin/check-changed` | `cloud-mail/bin/` |
-| `icloud-for-omarchy/bin/test-check-changed` | `cloud-mail/bin/` |
+| `icloud-for-omarchy/sessiond/src/agent_skill.rs` | `cloudmail/crates/cloudmail/src/`, `omacloud/crates/omacloud/src/` |
+| `icloud-for-omarchy/photos/src/recall_client.rs` | `cloudmail/crates/cloudmail-gtk/src/` |
+| `icloud-for-omarchy/bin/check-changed` | `cloudmail/bin/` |
+| `icloud-for-omarchy/bin/test-check-changed` | `cloudmail/bin/` |
 
 The last two are what `bin/check --changed` stands on: the selector and its
 test. Each repository's rules stay its own (`bin/check-changed.rules` and

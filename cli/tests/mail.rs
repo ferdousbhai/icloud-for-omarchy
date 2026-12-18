@@ -1,6 +1,6 @@
 //! The built `icloud mail` against a fake of iCloud Mail's web services (`mail/tests/support`), through
 //! icloud-session's mock mode: no D-Bus, no Apple account, a scratch home, and a stand-in `xdg-open` that only
-//! records what it was asked to open. The iCloud Mail tests of cloud-mail v0.9.0 `crates/cloudmail/tests/cli.rs`.
+//! records what it was asked to open. The iCloud Mail tests of cloudmail v0.9.0 `crates/cloudmail/tests/cli.rs`.
 
 #[path = "../../mail/tests/support/mod.rs"]
 mod support;

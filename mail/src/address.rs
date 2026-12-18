@@ -1,4 +1,4 @@
-//! Addresses as a header writes them. From cloud-mail v0.9.0 `crates/cloudmail-api/src/gmail.rs`
+//! Addresses as a header writes them. From cloudmail v0.9.0 `crates/cloudmail-api/src/gmail.rs`
 //! (the address helpers its iCloud code used).
 
 use base64::Engine;

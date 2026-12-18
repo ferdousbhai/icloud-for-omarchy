@@ -3,7 +3,7 @@
 //! `--quiet` prints only `data`, `--ids-only` one id per line, `--count` the
 //! number of results. The flags may be combined; the mode is picked by
 //! precedence: ids-only > count > quiet > json > styled > (terminal ? text :
-//! envelope), as in cloud-mail.
+//! envelope), as in cloudmail.
 //!
 //! Envelope: `{"ok":true,"data":…,"summary":"…","meta":{…}}` on stdout; on
 //! failure `{"ok":false,"error":{"code","message","hint"?}}` on one line of
@@ -23,7 +23,7 @@
 //! }
 //! ```
 //!
-//! Mirrors cloud-mail's `crates/cloudmail/src/output.rs`.
+//! Mirrors cloudmail's `crates/cloudmail/src/output.rs`.
 
 use std::io::{IsTerminal, Write};
 
@@ -55,7 +55,7 @@ impl Mode {
 }
 
 /// Whether a command may ask the user something: only in text mode with both
-/// stdin and stdout a terminal (cloud-mail's `Ctx::interactive`). Everywhere
+/// stdin and stdout a terminal (cloudmail's `Ctx::interactive`). Everywhere
 /// else a command that would ask must refuse instead (e.g. a destructive
 /// command without `--yes`: `usage`, exit 1).
 pub fn interactive(mode: Mode) -> bool {
