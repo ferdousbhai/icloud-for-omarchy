@@ -8,8 +8,8 @@ Needs an Apple ID with Advanced Data Protection off, Access iCloud Data on the W
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.22.0/install.sh &&
-  echo "1c7ca40430931dd1a6160623a3a2ccc96e680d825fb88e8e26916e4565b4d341  $f" | sha256sum -c && bash "$f" icloud-reminders'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.23.0/install.sh &&
+  echo "1eb8322c0e1c7b8f3423654a7fb97fa7f50fd70563fa3051353a414d23500812  $f" | sha256sum -c && bash "$f" icloud-reminders'
 ```
 
 Installer starts `icloud-reminders-background.timer` immediately. See the root [README](../README.md#install) for installer details and uninstalling.
