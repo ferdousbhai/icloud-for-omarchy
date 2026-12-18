@@ -16,8 +16,8 @@ for pkg in "${pkgs[@]}"; do
   case $pkg in
     # The command line, from every app's library, and the sign-in's two programs; iCloud Drive's commands are in it.
     icloud | icloud-drive) cargo_args+=(-p icloud) ;;
-    # The window and the sync engine, one package.
-    icloud-notes) cargo_args+=(-p icloud-notes -p icloud-notes-sync) ;;
+    # The window; icloud-notes-sync is linked into icloud and icloud-notes-app as a library.
+    icloud-notes) cargo_args+=(-p icloud-notes) ;;
     # Every other package is the crate of its own name.
     *)
       if [[ " ${pkgname[*]} " != *" $pkg "* ]]; then

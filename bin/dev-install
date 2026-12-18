@@ -12,9 +12,9 @@ bin_dir="$HOME/.local/bin"
 services_dir="${XDG_DATA_HOME:-$HOME/.local/share}/dbus-1/services"
 
 cargo build --release --locked -p icloud --bins
-for bin in icloud icloud-sessiond icloud-session-signin; do
-  install -Dm755 "target/release/$bin" "$bin_dir/$bin"
-done
+install -Dm755 target/release/icloud "$bin_dir/icloud"
+ln -sf icloud "$bin_dir/icloud-sessiond"
+ln -sf icloud "$bin_dir/icloud-session-signin"
 # The CLI an earlier dev install linked to the daemon; `icloud auth` is it now.
 rm -f "$bin_dir/icloud-session"
 install -d "$services_dir"

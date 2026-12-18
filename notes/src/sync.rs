@@ -4,7 +4,6 @@
 //! machine mode), parsed and never logged as it is; its stderr is progress
 //! and warnings, which are logged.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use icloud_session::Status;
@@ -12,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::backend::Backend;
 use crate::commit::{Commit, Uncommitted};
-use crate::engine::{self, Finished, Running, TOOL, object};
+use crate::engine::{self, Finished, Running, SyncEngine, TOOL, object};
 use crate::lock::Taken;
 use crate::session;
 
@@ -87,7 +86,7 @@ pub(crate) struct State {
     /// The engine runs, or waits for the lock: saves wait for it to end.
     pub(crate) running: bool,
     /// The engine and its arguments, while the run waits for the lock.
-    waiting: Option<(PathBuf, Vec<String>)>,
+    waiting: Option<(SyncEngine, Vec<String>)>,
     mode: Mode,
     label: &'static str,
     log: String,

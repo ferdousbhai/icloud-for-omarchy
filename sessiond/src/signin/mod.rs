@@ -1,7 +1,7 @@
 //! The sign-in window: Apple's own sign-in page in a Chromium window of its
 //! own ([`browser`]), watched over the DevTools protocol until it has signed
-//! in. `icloud-session-signin` (`cli/src/bin/icloud-session-signin.rs`) is its
-//! command; what it reads and prints is described there.
+//! in. `icloud-session-signin` (`cli/src/signin_bin.rs`) is its command; what
+//! it reads and prints is described there.
 //!
 //! Only a person signs in, unless the daemon hands the stored password
 //! (`--autofill`). The window captures what the page's sign-in left in the

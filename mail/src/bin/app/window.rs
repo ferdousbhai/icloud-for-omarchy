@@ -10,35 +10,138 @@
 //! with its Undo, has gone, or the window closes.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
+use icloud_app::push;
 use icloud_app_ui::{SignInBanner, sign_in_ask};
 use icloud_mail::open::Target;
 use icloud_mail::search::SearchQuery;
 use icloud_mail::service::{Mail, ThreadQuery};
-use icloud_mail::text::{bare_email, local_zone, short_time_at};
+use icloud_mail::text::bare_email;
 use icloud_mail::types::{Address, Draft, OutgoingAttachment, ThreadDetail, ThreadSummary};
-use jiff::ZonedDateTime;
-use jiff::tz::TimeZone;
 use omui::{background, i18n, icons, tr};
 use webkit6::prelude::*;
 
 use crate::compose::{self, Kind, Seed};
 use crate::page;
+use crate::rows;
 
 /// How many conversations a page of the list asks for; more come as it is scrolled to its end.
 const PAGE: u32 = 50;
-/// How often the list is asked for again while the window is the active one.
+/// How often the list is asked for again while the window is the active one (and push is not up).
 const POLL_SECS: u32 = 60;
 /// How long the Undo of a move or a delete stays.
 const UNDO_SECONDS: u32 = 6;
 /// The most unread conversations the Inbox's count is read from.
 const COUNT_LIMIT: u32 = 200;
+/// Bounded LRU cache of fetched conversations so switching back and forth with j/k is instantaneous.
+const THREAD_CACHE_CAP: usize = 48;
+/// Two uncached opens closer than this coalesce into one request after [`OPEN_COALESCE_DELAY`], so holding j/k
+/// through a list doesn't flood iCloud with cancelled fetches.
+const OPEN_RAPID_WINDOW: Duration = Duration::from_millis(120);
+const OPEN_COALESCE_DELAY: Duration = Duration::from_millis(50);
+/// Coalesces bursts of iCloud push notices into one soft refresh.
+const PUSH_DEBOUNCE: Duration = Duration::from_millis(150);
+
+static NEXT_WINDOW_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    /// Main-thread registry of open windows for waking [`Window`] from background push threads via `MainContext::invoke`.
+    static PUSH_TARGETS: RefCell<HashMap<u64, Weak<Window>>> = RefCell::new(HashMap::new());
+}
+
+/// Visible virtualized list slots keyed by `GtkListItem` pointer, so in-place summary updates rebind live rows.
+type RowPool = Rc<RefCell<HashMap<usize, (glib::WeakRef<gtk::ListItem>, rows::ThreadRowWidgets)>>>;
+
+/// What determines the WebView HTML for the open conversation: if nothing here changed, skip reloading WebKit.
+#[derive(PartialEq)]
+struct RenderKey {
+    thread_id: String,
+    message_ids: Vec<String>,
+    remote_images: bool,
+    tokens: omui::Tokens,
+    radius: i32,
+    language: String,
+}
+
+/// Bounded LRU cache of loaded [`ThreadDetail`]s, validated against fresh list summaries so stale bodies are dropped.
+struct ThreadCache {
+    entries: VecDeque<ThreadDetail>,
+    cap: usize,
+}
+
+impl ThreadCache {
+    fn new(cap: usize) -> Self {
+        Self {
+            entries: VecDeque::with_capacity(cap),
+            cap,
+        }
+    }
+
+    fn put(&mut self, detail: ThreadDetail) {
+        if let Some(pos) = self.entries.iter().position(|d| d.thread.id == detail.thread.id) {
+            self.entries.remove(pos);
+        }
+        if self.entries.len() >= self.cap {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(detail);
+    }
+
+    /// Returns a cached conversation if `summary` still agrees on `last_at`, `message_count`, and `folder`, updating
+    /// the cached summary metadata in place (e.g. `unread`) so soft-refresh edits stay current.
+    fn get(&mut self, id: &str, summary: Option<&ThreadSummary>) -> Option<ThreadDetail> {
+        let summary = summary?;
+        let pos = self.entries.iter().position(|d| d.thread.id == id)?;
+        let fresh = {
+            let cached = &self.entries[pos];
+            cached.thread.last_at == summary.last_at
+                && cached.thread.message_count == summary.message_count
+                && cached.thread.folder == summary.folder
+        };
+        if !fresh {
+            self.entries.remove(pos);
+            return None;
+        }
+        let mut detail = self.entries.remove(pos)?;
+        detail.thread = summary.clone();
+        self.entries.push_back(detail.clone());
+        Some(detail)
+    }
+
+    fn update_summary(&mut self, id: &str, change: impl FnOnce(&mut ThreadSummary)) {
+        if let Some(d) = self.entries.iter_mut().find(|d| d.thread.id == id) {
+            change(&mut d.thread);
+        }
+    }
+
+    fn remove(&mut self, id: &str) {
+        self.entries.retain(|d| d.thread.id != id);
+    }
+
+    fn invalidate_changed(&mut self, summaries: &[ThreadSummary]) {
+        self.entries
+            .retain(|cached| match summaries.iter().find(|s| s.id == cached.thread.id) {
+                Some(s) => {
+                    cached.thread.last_at == s.last_at
+                        && cached.thread.message_count == s.message_count
+                        && cached.thread.folder == s.folder
+                }
+                None => true,
+            });
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
 
 /// A mailbox in the sidebar, by its place there (and its key, 1 to 5).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -155,6 +258,7 @@ struct Actions {
 }
 
 pub struct Window {
+    id: u64,
     pub window: gtk::ApplicationWindow,
     pub mail: Arc<Mail>,
     /// The account's addresses, the usual one first, once read.
@@ -171,7 +275,11 @@ pub struct Window {
     inner: omui::Split,
     list_title: omui::Title,
     search: gtk::SearchEntry,
-    list: gtk::ListBox,
+    thread_store: gio::ListStore,
+    thread_selection: gtk::SingleSelection,
+    list_view: gtk::ListView,
+    list_ctx: Rc<RefCell<rows::ListRenderCtx>>,
+    row_pool: RowPool,
     scroller: gtk::ScrolledWindow,
     list_stack: gtk::Stack,
     empty: omui::EmptyState,
@@ -186,6 +294,11 @@ pub struct Window {
     drafts: RefCell<Vec<Draft>>,
     /// The conversation open in the reading pane, once read.
     current: RefCell<Option<ThreadDetail>>,
+    /// Bounded LRU cache of fetched conversations for instant revisits.
+    thread_cache: RefCell<ThreadCache>,
+    last_render: RefCell<Option<RenderKey>>,
+    last_open_at: Cell<Option<Instant>>,
+    open_timer: RefCell<Option<glib::SourceId>>,
     /// The conversation being read, or open: what the reading pane is for.
     opening: RefCell<Option<String>>,
     /// The conversation whose remote pictures were asked for (L).
@@ -202,8 +315,13 @@ pub struct Window {
     wanted: RefCell<Option<String>>,
     deleting: RefCell<Vec<Rc<Deleting>>>,
     last_error: RefCell<Option<String>>,
-    /// The local date when rows were last rebuilt, so silent polls skip full widget teardown when unchanged.
+    /// The local date when rows were last rebuilt, so silent polls skip unnecessary clock rebinds when unchanged.
     rendered_date: Cell<Option<jiff::civil::Date>>,
+    push_live: Cell<bool>,
+    push_was_down: Cell<bool>,
+    push_stop: RefCell<Option<Arc<AtomicBool>>>,
+    push_debounce: RefCell<Option<glib::SourceId>>,
+    last_sync: Cell<Instant>,
     keys: omui::Keys,
 }
 
@@ -218,6 +336,9 @@ impl Window {
                         this.mail.reset();
                         *this.identities.borrow_mut() = None;
                         *this.current.borrow_mut() = None;
+                        *this.last_render.borrow_mut() = None;
+                        this.thread_cache.borrow_mut().clear();
+                        this.start_push();
                         this.refresh();
                     }
                 },
@@ -229,6 +350,7 @@ impl Window {
             );
             build(app, banner)
         });
+        PUSH_TARGETS.with(|m| m.borrow_mut().insert(this.id, Rc::downgrade(&this)));
         // A window that is closing takes its toasts with it: the deletes still waiting on one are sent now, while the
         // application is there to be held until they are done.
         let weak = Rc::downgrade(&this);
@@ -242,9 +364,17 @@ impl Window {
             glib::Propagation::Proceed
         });
         // The window's state lives as long as the window: the application holds the window, and the window this.
+        let win_id = this.id;
         let keep_alive = RefCell::new(Some(this.clone()));
-        this.window
-            .connect_destroy(move |_| drop(keep_alive.borrow_mut().take()));
+        this.window.connect_destroy(move |_| {
+            PUSH_TARGETS.with(|m| m.borrow_mut().remove(&win_id));
+            if let Some(this) = keep_alive.borrow_mut().take() {
+                this.stop_push();
+                if let Some(timer) = this.open_timer.take() {
+                    timer.remove();
+                }
+            }
+        });
         this.connect();
         this.add_keys();
         shortcuts(&this.window, false);
@@ -270,12 +400,18 @@ impl Window {
         this.select_box(View::Inbox);
         this.relabel();
         this.refresh();
+        this.start_push();
         let weak = Rc::downgrade(&this);
         glib::timeout_add_seconds_local(POLL_SECS, move || {
             let Some(this) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
-            if this.window.is_active() && !this.window.is_suspended() && !this.loading.get() {
+            if this.window.is_active()
+                && !this.window.is_suspended()
+                && !this.loading.get()
+                && (!this.push_live.get() || this.last_sync.get().elapsed() >= push::RECHECK)
+            {
+                this.last_sync.set(Instant::now());
                 this.load_list(true);
                 this.count_unread();
             }
@@ -295,11 +431,91 @@ impl Window {
                 *self.wanted.borrow_mut() = Some(id.clone());
                 self.outer.set_show_content(true);
                 self.inner.set_show_content(true);
-                self.open_thread(&id);
+                self.open_thread(&id, true);
             }
             Some(Target::Draft(id)) => self.open_draft(&id),
             None => {}
         }
+    }
+
+    // ---- push ----
+
+    fn start_push(self: &Rc<Self>) {
+        self.stop_push();
+        let stop = Arc::new(AtomicBool::new(false));
+        let Some(rx) = push::start_with_stop(&[push::Topic::Mail], stop.clone()) else {
+            return;
+        };
+        *self.push_stop.borrow_mut() = Some(stop.clone());
+        let win_id = self.id;
+        let _ = std::thread::Builder::new()
+            .name("icloud-mail-push".into())
+            .spawn(move || {
+                loop {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    match rx.recv_timeout(Duration::from_secs(1)) {
+                        Ok(event) => {
+                            glib::MainContext::default().invoke(move || {
+                                let target = PUSH_TARGETS.with(|m| m.borrow().get(&win_id).and_then(Weak::upgrade));
+                                if let Some(this) = target {
+                                    this.on_push_event(event);
+                                }
+                            });
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+            });
+    }
+
+    fn stop_push(&self) {
+        self.push_live.set(false);
+        if let Some(timer) = self.push_debounce.take() {
+            timer.remove();
+        }
+        if let Some(stop) = self.push_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn on_push_event(self: &Rc<Self>, event: push::Event) {
+        match event {
+            push::Event::Up => {
+                let reconnected = self.push_was_down.replace(false);
+                self.push_live.set(true);
+                if reconnected {
+                    self.schedule_push_sync();
+                }
+            }
+            push::Event::Changed(_) => {
+                self.push_live.set(true);
+                self.schedule_push_sync();
+            }
+            push::Event::Down(_) => {
+                self.push_live.set(false);
+                self.push_was_down.set(true);
+            }
+        }
+    }
+
+    fn schedule_push_sync(self: &Rc<Self>) {
+        if self.push_debounce.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_local_once(PUSH_DEBOUNCE, move || {
+            let Some(this) = weak.upgrade() else { return };
+            this.push_debounce.borrow_mut().take();
+            if !this.loading.get() {
+                this.last_sync.set(Instant::now());
+                this.load_list(true);
+                this.count_unread();
+            }
+        });
+        *self.push_debounce.borrow_mut() = Some(timer);
     }
 
     // ---- what the window says ----
@@ -328,8 +544,9 @@ impl Window {
                 // A reply joins the conversation on screen: read again, it shows the reply.
                 let open = self.opening.borrow().clone();
                 if let (Some(_), Some(id)) = (thread, open) {
+                    self.thread_cache.borrow_mut().remove(&id);
                     self.current.borrow_mut().take();
-                    self.open_thread(&id);
+                    self.open_thread(&id, true);
                 }
             }
             Done::DraftSaved => self.toast(&tr("Draft saved")),
@@ -348,7 +565,9 @@ impl Window {
             "j and k move through the list, 1 to 5 open a mailbox, and ? shows every key.",
         ));
         if !self.loading.get() {
-            self.rebuild_rows();
+            let today = self.list_ctx.borrow_mut().refresh_clock();
+            self.rendered_date.set(Some(today));
+            self.rebind_visible_rows();
         }
         self.update_titles();
         self.render_current();
@@ -430,30 +649,32 @@ impl Window {
             }
         });
         let weak = Rc::downgrade(self);
-        self.list.connect_row_selected(move |_, row| {
-            let (Some(this), Some(row)) = (weak.upgrade(), row) else {
-                return;
-            };
+        self.thread_selection.connect_selected_notify(move |sel| {
+            let Some(this) = weak.upgrade() else { return };
             if this.suppress.get() {
                 return;
             }
-            let id = row.widget_name().to_string();
+            let pos = sel.selected();
+            if pos == gtk::INVALID_LIST_POSITION {
+                return;
+            }
+            let Some(id) = this.item_id(pos) else { return };
             if this.in_drafts() {
                 this.show_draft_hint();
             } else {
-                this.open_thread(&id);
+                this.open_thread(&id, false);
             }
         });
         // A click or Enter on a conversation shows it in a narrow window; on a draft, opens it to write.
         let weak = Rc::downgrade(self);
-        self.list.connect_row_activated(move |_, row| {
+        self.list_view.connect_activate(move |_, pos| {
             let Some(this) = weak.upgrade() else { return };
-            let id = row.widget_name().to_string();
+            let Some(id) = this.item_id(pos) else { return };
             if this.in_drafts() {
                 this.open_draft(&id);
             } else {
                 if this.opening.borrow().as_deref() != Some(id.as_str()) {
-                    this.open_thread(&id);
+                    this.open_thread(&id, false);
                 }
                 this.inner.set_show_content(true);
             }
@@ -531,6 +752,7 @@ impl Window {
         };
         action("refresh", |this| {
             *this.last_error.borrow_mut() = None;
+            this.thread_cache.borrow_mut().clear();
             this.refresh();
             this.toast(&tr("Refreshed"));
         });
@@ -566,8 +788,8 @@ impl Window {
         on("o", |this| this.focus_reader());
         on("Return", |this| {
             if this.in_drafts() {
-                if let Some(row) = this.list.selected_row() {
-                    this.open_draft(&row.widget_name());
+                if let Some(id) = this.selected_id() {
+                    this.open_draft(&id);
                 }
             } else {
                 this.focus_reader();
@@ -588,6 +810,7 @@ impl Window {
         on("<Shift>l", |this| this.load_images());
         on("<Shift>r", |this| {
             *this.last_error.borrow_mut() = None;
+            this.thread_cache.borrow_mut().clear();
             this.refresh();
             this.toast(&tr("Refreshed"));
         });
@@ -702,17 +925,35 @@ impl Window {
                     Ok(listed) => {
                         this.banner.hide();
                         *this.last_error.borrow_mut() = None;
-                        let today = ZonedDateTime::now().with_time_zone(local_zone()).date();
+                        this.last_sync.set(Instant::now());
+                        let today = this.list_ctx.borrow_mut().refresh_clock();
                         let unchanged = match listed {
-                            Listed::Threads(list) => {
+                            Listed::Threads(mut list) => {
                                 this.exhausted
                                     .set(list.len() < PAGE as usize || !this.query.borrow().is_empty());
+                                // A refresh while a delete waits out its undo still has the conversation; keep it out.
+                                let deleting = this.deleting.borrow();
+                                list.retain(|t| !deleting.iter().any(|d| d.id == t.id));
+                                drop(deleting);
+                                // A conversation opened and marked read while the list was in flight stays read unless
+                                // newer mail arrived in it.
+                                if let Some(open) = this.current.borrow().as_ref()
+                                    && !open.thread.unread
+                                    && let Some(row) = list.iter_mut().find(|t| {
+                                        t.id == open.thread.id
+                                            && t.last_at == open.thread.last_at
+                                            && t.message_count == open.thread.message_count
+                                    })
+                                {
+                                    row.unread = false;
+                                }
+                                this.thread_cache.borrow_mut().invalidate_changed(&list);
                                 let expected_page = if list.is_empty() { "empty" } else { "list" };
                                 let same = soft
                                     && !this.in_drafts()
                                     && this.rendered_date.get() == Some(today)
                                     && *this.threads.borrow() == list
-                                    && this.list.first_child().is_some() == !list.is_empty()
+                                    && (this.thread_store.n_items() > 0) == !list.is_empty()
                                     && this.list_stack.visible_child_name().as_deref() == Some(expected_page);
                                 if !same {
                                     *this.threads.borrow_mut() = list;
@@ -727,7 +968,7 @@ impl Window {
                                     && this.in_drafts()
                                     && this.rendered_date.get() == Some(today)
                                     && *this.drafts.borrow() == list
-                                    && this.list.first_child().is_some() == !list.is_empty()
+                                    && (this.thread_store.n_items() > 0) == !list.is_empty()
                                     && this.list_stack.visible_child_name().as_deref() == Some(expected_page);
                                 if !same {
                                     *this.drafts.borrow_mut() = list;
@@ -738,6 +979,10 @@ impl Window {
                         };
                         if !unchanged {
                             this.rebuild_rows();
+                        }
+                        if this.view.get() == View::Inbox && this.query.borrow().is_empty() && this.exhausted.get() {
+                            let unread = this.threads.borrow().iter().filter(|t| t.unread).count();
+                            this.set_inbox_count(unread);
                         }
                         this.update_titles();
                         // What `open ID` asked for, chosen once the list holds it.
@@ -750,7 +995,7 @@ impl Window {
                     }
                     Err(e) => {
                         this.list_stack
-                            .set_visible_child_name(if this.list.row_at_index(0).is_some() {
+                            .set_visible_child_name(if this.thread_store.n_items() > 0 {
                                 "list"
                             } else {
                                 "empty"
@@ -798,13 +1043,13 @@ impl Window {
                         };
                         if new.is_empty() {
                             this.exhausted.set(true);
+                        } else {
+                            let objs: Vec<glib::BoxedAnyObject> =
+                                new.iter().cloned().map(glib::BoxedAnyObject::new).collect();
+                            let pos = this.thread_store.n_items();
+                            this.threads.borrow_mut().extend(new);
+                            this.thread_store.splice(pos, 0, &objs);
                         }
-                        let zone = local_zone();
-                        let now = ZonedDateTime::now().with_time_zone(zone.clone());
-                        for t in &new {
-                            this.list.append(&thread_row_at(t, &now, &zone));
-                        }
-                        this.threads.borrow_mut().extend(new);
                         this.update_titles();
                     }
                     Err(e) => this.failed(&e),
@@ -815,6 +1060,16 @@ impl Window {
 
     /// How many conversations in the Inbox are unread, beside it in the sidebar.
     fn count_unread(self: &Rc<Self>) {
+        // When the entire Inbox is already loaded, compute the badge locally without a redundant request.
+        if self.view.get() == View::Inbox
+            && self.query.borrow().is_empty()
+            && self.exhausted.get()
+            && !self.loading.get()
+        {
+            let unread = self.threads.borrow().iter().filter(|t| t.unread).count();
+            self.set_inbox_count(unread);
+            return;
+        }
         let (mail, weak) = (self.mail.clone(), Rc::downgrade(self));
         background(
             move || {
@@ -852,88 +1107,162 @@ impl Window {
         }
     }
 
-    fn rebuild_rows(&self) {
-        let selected = self.list.selected_row().map(|r| r.widget_name().to_string());
-        let zone = local_zone();
-        let now = ZonedDateTime::now().with_time_zone(zone.clone());
-        self.rendered_date.set(Some(now.date()));
-        self.suppress.set(true);
-        self.list.remove_all();
+    fn item_id(&self, pos: u32) -> Option<String> {
+        self.thread_store
+            .item(pos)
+            .and_downcast::<glib::BoxedAnyObject>()
+            .map(|obj| obj.borrow::<ThreadSummary>().id.clone())
+    }
+
+    fn selected_index(&self) -> Option<usize> {
+        let pos = self.thread_selection.selected();
+        (pos != gtk::INVALID_LIST_POSITION).then_some(pos as usize)
+    }
+
+    fn selected_id(&self) -> Option<String> {
+        let pos = self.thread_selection.selected();
+        (pos != gtk::INVALID_LIST_POSITION).then(|| self.item_id(pos)).flatten()
+    }
+
+    fn row_index_of(&self, id: &str) -> Option<u32> {
         if self.in_drafts() {
-            for d in self.drafts.borrow().iter() {
-                self.list.append(&draft_row_at(d, &now, &zone));
-            }
+            self.drafts.borrow().iter().position(|d| d.id == id).map(|i| i as u32)
         } else {
-            for t in self.threads.borrow().iter() {
-                self.list.append(&thread_row_at(t, &now, &zone));
+            self.threads.borrow().iter().position(|t| t.id == id).map(|i| i as u32)
+        }
+    }
+
+    fn rebind_visible_rows(&self) {
+        let ctx = self.list_ctx.borrow();
+        let pool = self.row_pool.borrow();
+        for (item_ref, widgets) in pool.values() {
+            let Some(list_item) = item_ref.upgrade() else { continue };
+            let Some(obj) = list_item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                continue;
+            };
+            let thread = obj.borrow::<ThreadSummary>();
+            widgets.bind(&thread, &ctx);
+        }
+    }
+
+    fn rebind_row_at(&self, idx: usize) {
+        let pos = idx as u32;
+        let ctx = self.list_ctx.borrow();
+        let pool = self.row_pool.borrow();
+        for (item_ref, widgets) in pool.values() {
+            let Some(list_item) = item_ref.upgrade() else { continue };
+            if list_item.position() == pos {
+                if let Some(obj) = list_item.item().and_downcast::<glib::BoxedAnyObject>() {
+                    let thread = obj.borrow::<ThreadSummary>();
+                    widgets.bind(&thread, &ctx);
+                }
+                break;
             }
         }
-        // The open conversation stays chosen; the list's keyboard place too.
-        let keep = selected.or_else(|| self.opening.borrow().clone());
-        if let Some(id) = keep
-            && let Some(row) = self.row_of(&id)
-        {
-            self.list.select_row(Some(&row));
+    }
+
+    fn focus_thread_row(&self, pos: u32) {
+        if pos != gtk::INVALID_LIST_POSITION && pos < self.thread_store.n_items() {
+            self.list_view.scroll_to(pos, gtk::ListScrollFlags::FOCUS, None);
+            if !self.list_view.has_focus() && self.list_view.focus_child().is_none() {
+                self.list_view.grab_focus();
+            }
+        }
+    }
+
+    fn rebuild_rows(&self) {
+        let keep = self.selected_id().or_else(|| self.opening.borrow().clone());
+        let had_focus = self.list_view.focus_child().is_some() || self.list_view.has_focus();
+        let drafts = self.in_drafts();
+        let (ctx_changed, today) = {
+            let mut ctx = self.list_ctx.borrow_mut();
+            let today = ctx.refresh_clock();
+            let date_changed = self.rendered_date.get() != Some(today);
+            let mode_changed = ctx.drafts != drafts;
+            ctx.drafts = drafts;
+            (date_changed || mode_changed, today)
+        };
+        self.rendered_date.set(Some(today));
+
+        self.suppress.set(true);
+        let target = if drafts {
+            let items: Vec<ThreadSummary> = self.drafts.borrow().iter().map(rows::draft_summary).collect();
+            rows::sync_store(&self.thread_store, &items, |idx| self.rebind_row_at(idx));
+            keep.as_deref()
+                .and_then(|id| items.iter().position(|t| t.id == id))
+                .map_or(gtk::INVALID_LIST_POSITION, |i| i as u32)
+        } else {
+            let threads = self.threads.borrow();
+            rows::sync_store(&self.thread_store, &threads, |idx| self.rebind_row_at(idx));
+            keep.as_deref()
+                .and_then(|id| threads.iter().position(|t| t.id == id))
+                .map_or(gtk::INVALID_LIST_POSITION, |i| i as u32)
+        };
+        if ctx_changed {
+            self.rebind_visible_rows();
+        }
+        if self.thread_selection.selected() != target {
+            self.thread_selection.set_selected(target);
         }
         self.suppress.set(false);
-        let any = self.list.first_child().is_some();
+        let any = self.thread_store.n_items() > 0;
         if !self.loading.get() || any {
             self.list_stack
                 .set_visible_child_name(if any { "list" } else { "empty" });
         }
-    }
-
-    fn row_of(&self, id: &str) -> Option<gtk::ListBoxRow> {
-        let mut child = self.list.first_child();
-        while let Some(w) = child {
-            child = w.next_sibling();
-            if let Ok(row) = w.downcast::<gtk::ListBoxRow>()
-                && row.widget_name() == id
-            {
-                return Some(row);
-            }
+        if had_focus && target != gtk::INVALID_LIST_POSITION {
+            self.focus_thread_row(target);
         }
-        None
     }
 
     /// Chooses the row of `id` without opening it again (it is open), and gives it the keyboard.
     fn select_id(&self, id: &str) -> bool {
-        let Some(row) = self.row_of(id) else { return false };
+        let Some(pos) = self.row_index_of(id) else {
+            return false;
+        };
         self.suppress.set(true);
-        self.list.select_row(Some(&row));
+        if self.thread_selection.selected() != pos {
+            self.thread_selection.set_selected(pos);
+        }
         self.suppress.set(false);
-        row.grab_focus();
+        self.focus_thread_row(pos);
         true
     }
 
     fn list_focus(&self) {
-        match self.list.selected_row().or_else(|| self.list.row_at_index(0)) {
-            Some(row) => {
-                row.grab_focus();
-            }
-            None => {
-                self.list.grab_focus();
-            }
+        let pos = self.thread_selection.selected();
+        if pos != gtk::INVALID_LIST_POSITION && pos < self.thread_store.n_items() {
+            self.focus_thread_row(pos);
+        } else {
+            self.list_view.grab_focus();
         }
     }
 
     fn move_selection(self: &Rc<Self>, delta: i32) {
-        let next = match self.list.selected_row() {
-            Some(row) => row.index() + delta,
+        let count = self.thread_store.n_items() as i32;
+        if count == 0 {
+            return;
+        }
+        let next = match self.selected_index() {
+            Some(i) => (i as i32 + delta).clamp(0, count - 1),
             None if delta > 0 => 0,
             None => return,
-        };
-        if let Some(row) = self.list.row_at_index(next) {
-            self.list.select_row(Some(&row));
-            row.grab_focus();
+        } as u32;
+        if self.thread_selection.selected() != next {
+            self.thread_selection.set_selected(next);
         }
+        self.focus_thread_row(next);
     }
 
     // ---- reading ----
 
     fn clear_reader(&self) {
+        if let Some(timer) = self.open_timer.take() {
+            timer.remove();
+        }
         self.open_gen.set(self.open_gen.get() + 1);
         self.current.borrow_mut().take();
+        *self.last_render.borrow_mut() = None;
         self.opening.borrow_mut().take();
         self.reader_stack.set_visible_child_name("empty");
         self.set_actions(None);
@@ -946,21 +1275,63 @@ impl Window {
             .set_description(&tr("Press Enter, or click it, to change, send or discard the draft."));
     }
 
-    fn open_thread(self: &Rc<Self>, id: &str) {
-        if self.opening.borrow().as_deref() == Some(id) && self.current.borrow().is_some() {
+    fn open_thread(self: &Rc<Self>, id: &str, force: bool) {
+        if let Some(timer) = self.open_timer.take() {
+            timer.remove();
+        }
+        if !force && self.opening.borrow().as_deref() == Some(id) && self.current.borrow().is_some() {
             self.reader_stack.set_visible_child_name("thread");
             return;
         }
         let generation = self.open_gen.get() + 1;
         self.open_gen.set(generation);
+        if !force {
+            let summary = self.threads.borrow().iter().find(|t| t.id == id).cloned();
+            if let Some(detail) = self.thread_cache.borrow_mut().get(id, summary.as_ref()) {
+                *self.opening.borrow_mut() = Some(id.to_string());
+                self.last_open_at.set(Some(Instant::now()));
+                self.present_thread_sanitized(detail, generation);
+                return;
+            }
+        }
         *self.opening.borrow_mut() = Some(id.to_string());
         self.current.borrow_mut().take();
+        *self.last_render.borrow_mut() = None;
         self.reader_stack.set_visible_child_name("loading");
         self.set_actions(None);
-        let (mail, weak, id) = (self.mail.clone(), Rc::downgrade(self), id.to_string());
+
+        let now = Instant::now();
+        let rapid = !force
+            && self
+                .last_open_at
+                .get()
+                .is_some_and(|prev| now.duration_since(prev) < OPEN_RAPID_WINDOW);
+        self.last_open_at.set(Some(now));
+        let id = id.to_string();
+        if rapid {
+            let weak = Rc::downgrade(self);
+            let timer = glib::timeout_add_local_once(OPEN_COALESCE_DELAY, move || {
+                let Some(this) = weak.upgrade() else { return };
+                this.open_timer.borrow_mut().take();
+                if this.open_gen.get() == generation {
+                    this.fetch_thread(id, generation);
+                }
+            });
+            *self.open_timer.borrow_mut() = Some(timer);
+        } else {
+            self.fetch_thread(id, generation);
+        }
+    }
+
+    fn fetch_thread(self: &Rc<Self>, id: String, generation: u64) {
+        let (mail, weak) = (self.mail.clone(), Rc::downgrade(self));
         let asked = id.clone();
         background(
-            move || mail.thread(&asked),
+            move || {
+                let detail = mail.thread(&asked)?;
+                page::prewarm_thread(&detail);
+                Ok(detail)
+            },
             move |result| {
                 let Some(this) = weak.upgrade() else { return };
                 if this.open_gen.get() != generation {
@@ -968,29 +1339,8 @@ impl Window {
                 }
                 match result.map_err(Failure::from).and_then(|r| r.map_err(failure)) {
                     Ok(detail) => {
-                        let unread = this
-                            .threads
-                            .borrow()
-                            .iter()
-                            .find(|t| t.id == id)
-                            .map_or(detail.thread.unread, |t| t.unread);
-                        // A conversation `open ID` asked for is shown in its own mailbox.
-                        let wanted = this.wanted.borrow().as_deref() == Some(id.as_str());
-                        let folder = View::of_folder(&detail.thread.folder);
-                        *this.current.borrow_mut() = Some(detail);
-                        this.render_current();
-                        if wanted {
-                            if this.view.get() != folder && this.view.get() != View::All
-                                || !this.query.borrow().is_empty()
-                            {
-                                this.set_view(folder);
-                            } else if this.select_id(&id) {
-                                this.wanted.borrow_mut().take();
-                            }
-                        }
-                        if unread {
-                            this.mark(&id, false, false);
-                        }
+                        this.thread_cache.borrow_mut().put(detail.clone());
+                        this.present_thread(detail);
                     }
                     Err(e) => {
                         this.clear_reader();
@@ -1002,6 +1352,59 @@ impl Window {
                 }
             },
         );
+    }
+
+    /// Presents a cached conversation, moving any uncached `ammonia` HTML sanitization off the GTK main thread first.
+    fn present_thread_sanitized(self: &Rc<Self>, detail: ThreadDetail, generation: u64) {
+        if !page::needs_sanitize(&detail) {
+            self.present_thread(detail);
+            return;
+        }
+        self.current.borrow_mut().take();
+        *self.last_render.borrow_mut() = None;
+        self.reader_stack.set_visible_child_name("loading");
+        self.set_actions(None);
+        let weak = Rc::downgrade(self);
+        background(
+            move || {
+                page::prewarm_thread(&detail);
+                detail
+            },
+            move |result| {
+                let Some(this) = weak.upgrade() else { return };
+                if this.open_gen.get() != generation {
+                    return;
+                }
+                if let Ok(detail) = result {
+                    this.present_thread(detail);
+                }
+            },
+        );
+    }
+
+    fn present_thread(self: &Rc<Self>, detail: ThreadDetail) {
+        let id = detail.thread.id.clone();
+        let unread = self
+            .threads
+            .borrow()
+            .iter()
+            .find(|t| t.id == id)
+            .map_or(detail.thread.unread, |t| t.unread);
+        // A conversation `open ID` asked for is shown in its own mailbox.
+        let wanted = self.wanted.borrow().as_deref() == Some(id.as_str());
+        let folder = View::of_folder(&detail.thread.folder);
+        *self.current.borrow_mut() = Some(detail);
+        self.render_current();
+        if wanted {
+            if self.view.get() != folder && self.view.get() != View::All || !self.query.borrow().is_empty() {
+                self.set_view(folder);
+            } else if self.select_id(&id) {
+                self.wanted.borrow_mut().take();
+            }
+        }
+        if unread {
+            self.mark(&id, false, false);
+        }
     }
 
     fn render_current(&self) {
@@ -1017,8 +1420,24 @@ impl Window {
             self.images_for.borrow_mut().take();
         }
         let images = self.images_for.borrow().is_some();
+        let toks = tokens();
         let radius = omui::Theme::get().map_or(0, |theme| theme.radius());
-        let html = page::thread(detail, &tokens(), radius, images);
+        let key = RenderKey {
+            thread_id: detail.thread.id.clone(),
+            message_ids: detail.messages.iter().map(|m| m.id.clone()).collect(),
+            remote_images: images,
+            tokens: toks,
+            radius,
+            language: i18n::language(),
+        };
+        if self.last_render.borrow().as_ref() == Some(&key)
+            && self.reader_stack.visible_child_name().as_deref() == Some("thread")
+        {
+            self.set_actions(Some(detail));
+            return;
+        }
+        let html = page::thread(detail, &key.tokens, radius, images);
+        *self.last_render.borrow_mut() = Some(key);
         self.webview.load_html(&html, Some("about:blank"));
         // A conversation being opened keeps its spinner until the page is drawn (`connect`); one on screen already
         // is drawn again in place.
@@ -1145,11 +1564,7 @@ impl Window {
         if self.in_drafts() {
             return None;
         }
-        let id = self
-            .opening
-            .borrow()
-            .clone()
-            .or_else(|| self.list.selected_row().map(|r| r.widget_name().to_string()))?;
+        let id = self.opening.borrow().clone().or_else(|| self.selected_id())?;
         let listed = self.threads.borrow().iter().find(|t| t.id == id).cloned();
         listed.or_else(|| {
             self.current
@@ -1162,33 +1577,47 @@ impl Window {
 
     /// Takes a conversation out of the list, the next one opening in its place, as Mail does after a move.
     fn take_out(self: &Rc<Self>, id: &str) {
-        let Some(row) = self.row_of(id) else {
+        self.thread_cache.borrow_mut().remove(id);
+        let Some(index) = self.threads.borrow().iter().position(|t| t.id == id) else {
             if self.opening.borrow().as_deref() == Some(id) {
                 self.clear_reader();
             }
             return;
         };
-        let index = row.index();
-        let chosen = self.list.selected_row().is_some_and(|r| r == row);
-        self.suppress.set(true);
-        self.list.remove(&row);
-        self.suppress.set(false);
-        self.threads.borrow_mut().retain(|t| t.id != id);
+        let pos = index as u32;
+        let chosen = self.thread_selection.selected() == pos;
         let was_open = self.opening.borrow().as_deref() == Some(id);
+        self.threads.borrow_mut().remove(index);
+        self.suppress.set(true);
+        if pos < self.thread_store.n_items() {
+            self.thread_store.remove(pos);
+        }
+        let len = self.thread_store.n_items();
+        let next = if chosen || was_open {
+            if len == 0 {
+                gtk::INVALID_LIST_POSITION
+            } else {
+                pos.min(len - 1)
+            }
+        } else {
+            self.thread_selection.selected()
+        };
+        if chosen || was_open {
+            self.thread_selection.set_selected(next);
+        }
+        self.suppress.set(false);
         if was_open {
             self.clear_reader();
         }
         if chosen || was_open {
-            let next = self
-                .list
-                .row_at_index(index)
-                .or_else(|| self.list.row_at_index(index - 1));
-            match next {
-                Some(row) => {
-                    self.list.select_row(Some(&row));
-                    row.grab_focus();
+            if next != gtk::INVALID_LIST_POSITION {
+                self.focus_thread_row(next);
+                if let Some(next_id) = self.item_id(next) {
+                    self.open_thread(&next_id, false);
                 }
-                None => self.inner.set_show_content(false),
+            } else {
+                self.inner.set_show_content(false);
+                self.list_view.grab_focus();
             }
         }
         self.rebuild_empty();
@@ -1196,7 +1625,7 @@ impl Window {
     }
 
     fn rebuild_empty(&self) {
-        if self.list.row_at_index(0).is_none() {
+        if self.thread_store.n_items() == 0 {
             self.list_stack.set_visible_child_name("empty");
         }
     }
@@ -1220,6 +1649,8 @@ impl Window {
         let stays = self.view.get() == View::All || !self.query.borrow().is_empty();
         if !stays {
             self.take_out(&t.id);
+        } else {
+            self.thread_cache.borrow_mut().remove(&t.id);
         }
         let (mail, weak, id) = (self.mail.clone(), Rc::downgrade(self), t.id.clone());
         background(
@@ -1269,8 +1700,9 @@ impl Window {
                 match result.map_err(Failure::from).and_then(|r| r.map_err(failure)) {
                     Ok(()) => {
                         this.toast(&tr("Undone"));
+                        this.thread_cache.borrow_mut().remove(&back);
                         *this.wanted.borrow_mut() = Some(back.clone());
-                        this.open_thread(&back);
+                        this.open_thread(&back, true);
                         this.load_list(true);
                     }
                     Err(e) => this.failed(&e),
@@ -1307,8 +1739,9 @@ impl Window {
                                 && !to_undo.settled.replace(true)
                             {
                                 this.deleting.borrow_mut().retain(|d| !Rc::ptr_eq(d, &to_undo));
+                                this.thread_cache.borrow_mut().remove(&to_undo.id);
                                 *this.wanted.borrow_mut() = Some(to_undo.id.clone());
-                                this.open_thread(&to_undo.id);
+                                this.open_thread(&to_undo.id, true);
                                 this.load_list(true);
                             }
                         })
@@ -1380,11 +1813,31 @@ impl Window {
     }
 
     fn set_row_unread(&self, id: &str, unread: bool) {
-        if let Some(t) = self.threads.borrow_mut().iter_mut().find(|t| t.id == id) {
-            t.unread = unread;
+        let updated_idx = {
+            let mut threads = self.threads.borrow_mut();
+            threads.iter_mut().enumerate().find_map(|(idx, t)| {
+                if t.id == id {
+                    t.unread = unread;
+                    Some(idx)
+                } else {
+                    None
+                }
+            })
+        };
+        if let Some(d) = self.current.borrow_mut().as_mut()
+            && d.thread.id == id
+        {
+            d.thread.unread = unread;
         }
-        if let Some(row) = self.row_of(id) {
-            set_row_unread(&row, unread);
+        self.thread_cache.borrow_mut().update_summary(id, |t| t.unread = unread);
+        if let Some(idx) = updated_idx
+            && let Some(obj) = self
+                .thread_store
+                .item(idx as u32)
+                .and_downcast::<glib::BoxedAnyObject>()
+        {
+            obj.borrow_mut::<ThreadSummary>().unread = unread;
+            self.rebind_row_at(idx);
         }
         self.update_titles();
     }
@@ -1508,54 +1961,6 @@ fn tokens() -> omui::Tokens {
     omui::Theme::get().map_or_else(omui::Tokens::fallback, |theme| theme.tokens())
 }
 
-/// A row of the conversations: who, when, the subject and the first words, a dot while it is unread.
-fn thread_row_at(t: &ThreadSummary, now: &ZonedDateTime, zone: &TimeZone) -> gtk::ListBoxRow {
-    let label = |text: &str, class: &str| {
-        gtk::Label::builder()
-            .label(text)
-            .xalign(0.0)
-            .ellipsize(pango::EllipsizeMode::End)
-            .single_line_mode(true)
-            .css_classes([class])
-            .build()
-    };
-    let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    top.append(&label(if t.unread { "●" } else { " " }, "unread-dot"));
-    let who = t.sender().unwrap_or_else(|| tr("(unknown)"));
-    let who = if t.message_count > 1 {
-        format!("{who} ({})", i18n::format_int(t.message_count))
-    } else {
-        who
-    };
-    let sender = label(&who, "sender");
-    sender.set_hexpand(true);
-    top.append(&sender);
-    if t.has_attachments {
-        let clip = omui::icon(icons::name::ATTACH);
-        clip.set_pixel_size(12);
-        clip.add_css_class("time");
-        top.append(&clip);
-    }
-    if t.last_at > 0 {
-        top.append(&label(&short_time_at(t.last_at, now, zone), "time"));
-    }
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    body.append(&top);
-    let subject = label(&page::subject_or_placeholder(&t.subject), "subject");
-    subject.set_margin_start(16);
-    body.append(&subject);
-    if !t.snippet.is_empty() {
-        let snippet = label(&t.snippet, "snippet");
-        snippet.set_margin_start(16);
-        body.append(&snippet);
-    }
-    if t.unread {
-        body.add_css_class("unread");
-    }
-    gtk::ListBoxRow::builder().name(&t.id).child(&body).build()
-}
-
-/// A draft's row: whom it is to, when it was saved, its subject and first words.
 /// A search's conversations, each once: iCloud answers for every mailbox a conversation has messages in, and a
 /// conversation with an answer in Sent comes back twice, the same messages each time. The first stays (the Inbox's or
 /// the Archive's, which the search asks before Sent), unread if either is.
@@ -1579,29 +1984,6 @@ fn one_row_each(threads: Vec<ThreadSummary>) -> Vec<ThreadSummary> {
         }
     }
     kept
-}
-
-fn draft_row_at(d: &Draft, now: &ZonedDateTime, zone: &TimeZone) -> gtk::ListBoxRow {
-    let mut t = d.summary();
-    if t.from.is_none() {
-        t.from = Some(Address {
-            name: Some(tr("(no recipient)")),
-            email: String::new(),
-        });
-    }
-    thread_row_at(&t, now, zone)
-}
-
-fn set_row_unread(row: &gtk::ListBoxRow, unread: bool) {
-    let Some(body) = row.child() else { return };
-    omui::set_class(&body, "unread", unread);
-    if let Some(dot) = body
-        .first_child()
-        .and_then(|top| top.first_child())
-        .and_then(|w| w.downcast::<gtk::Label>().ok())
-    {
-        dot.set_label(if unread { "●" } else { " " });
-    }
 }
 
 /// A mailbox's row in the sidebar: its icon, its name and, for the Inbox, its count.
@@ -1705,14 +2087,67 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
         s.set_placeholder_text(Some(&tr("Search Inbox, Archive and Sent")))
     });
     search.add_css_class("mail-search");
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::Single)
+    let thread_store = gio::ListStore::new::<glib::BoxedAnyObject>();
+    let thread_selection = gtk::SingleSelection::builder()
+        .model(&thread_store)
+        .autoselect(false)
+        .can_unselect(true)
+        .selected(gtk::INVALID_LIST_POSITION)
+        .build();
+    let list_ctx = Rc::new(RefCell::new(rows::ListRenderCtx::new()));
+    let row_pool: RowPool = Rc::new(RefCell::new(HashMap::new()));
+    let factory = gtk::SignalListItemFactory::new();
+    {
+        let row_pool = row_pool.clone();
+        factory.connect_setup(move |_, item| {
+            let Some(list_item) = item.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let widgets = rows::ThreadRowWidgets::new();
+            list_item.set_child(Some(&widgets.body));
+            row_pool
+                .borrow_mut()
+                .insert(list_item.as_ptr() as usize, (list_item.downgrade(), widgets));
+        });
+    }
+    {
+        let row_pool = row_pool.clone();
+        let list_ctx = list_ctx.clone();
+        factory.connect_bind(move |_, item| {
+            let Some(list_item) = item.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let Some(obj) = list_item.item().and_downcast::<glib::BoxedAnyObject>() else {
+                return;
+            };
+            let pool = row_pool.borrow();
+            if let Some((_, widgets)) = pool.get(&(list_item.as_ptr() as usize)) {
+                let thread = obj.borrow::<ThreadSummary>();
+                widgets.bind(&thread, &list_ctx.borrow());
+            }
+        });
+    }
+    {
+        let row_pool = row_pool.clone();
+        factory.connect_teardown(move |_, item| {
+            let Some(list_item) = item.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            row_pool.borrow_mut().remove(&(list_item.as_ptr() as usize));
+            list_item.set_child(gtk::Widget::NONE);
+        });
+    }
+    let list_view = gtk::ListView::builder()
+        .model(&thread_selection)
+        .factory(&factory)
+        .single_click_activate(true)
         .css_classes(["threadlist"])
         .build();
     let scroller = gtk::ScrolledWindow::builder()
-        .child(&list)
+        .child(&list_view)
         .vexpand(true)
         .hscrollbar_policy(gtk::PolicyType::Never)
+        .css_classes(["threadlist"])
         .build();
     let empty = omui::EmptyState::new(Some(icons::name::MAIL), "", None).compact();
     let loading = gtk::Spinner::builder()
@@ -1851,6 +2286,7 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
     let keys = omui::Keys::new(&window);
 
     Window {
+        id: NEXT_WINDOW_ID.fetch_add(1, Ordering::Relaxed),
         window,
         mail: Arc::new(Mail::new()),
         identities: RefCell::default(),
@@ -1864,7 +2300,11 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
         inner,
         list_title,
         search,
-        list,
+        thread_store,
+        thread_selection,
+        list_view,
+        list_ctx,
+        row_pool,
         scroller,
         list_stack,
         empty,
@@ -1877,6 +2317,10 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
         threads: RefCell::default(),
         drafts: RefCell::default(),
         current: RefCell::default(),
+        thread_cache: RefCell::new(ThreadCache::new(THREAD_CACHE_CAP)),
+        last_render: RefCell::default(),
+        last_open_at: Cell::new(None),
+        open_timer: RefCell::default(),
         opening: RefCell::default(),
         images_for: RefCell::default(),
         list_gen: Cell::new(0),
@@ -1889,6 +2333,11 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
         deleting: RefCell::default(),
         last_error: RefCell::default(),
         rendered_date: Cell::new(None),
+        push_live: Cell::new(false),
+        push_was_down: Cell::new(false),
+        push_stop: RefCell::default(),
+        push_debounce: RefCell::default(),
+        last_sync: Cell::new(Instant::now()),
         keys,
     }
 }
@@ -2023,6 +2472,7 @@ pub const CSS: &str = "\
   border-radius: var(--om-radius-small);
   margin: 1px 8px;
   padding: 11px 12px;
+  transition: none;
 }
 .threadlist > row:hover { background: alpha(@om_text, 0.045); }
 .threadlist > row:selected, .threadlist > row:selected:hover {
@@ -2103,5 +2553,47 @@ mod tests {
             assert_eq!(View::of_folder(view.folder()), view);
         }
         assert_eq!(View::ALL.len(), 5, "keys 1 to 5");
+    }
+
+    #[test]
+    fn thread_cache_hits_evicts_lru_and_invalidates_stale_summaries() {
+        let make_summary = |id: &str, last_at: i64, count: i64, folder: &str, unread: bool| ThreadSummary {
+            id: id.into(),
+            last_at,
+            message_count: count,
+            folder: folder.into(),
+            unread,
+            ..Default::default()
+        };
+        let make_detail = |s: ThreadSummary| ThreadDetail {
+            thread: s,
+            messages: Vec::new(),
+        };
+
+        let mut cache = ThreadCache::new(2);
+        let s1 = make_summary("t1", 100, 1, "inbox", true);
+        let s2 = make_summary("t2", 200, 1, "inbox", false);
+        let s3 = make_summary("t3", 300, 1, "inbox", true);
+        cache.put(make_detail(s1.clone()));
+        cache.put(make_detail(s2.clone()));
+
+        // Hit on t1 refreshes metadata (e.g. unread flipped) and promotes t1 over t2.
+        let s1_read = make_summary("t1", 100, 1, "inbox", false);
+        let hit = cache.get("t1", Some(&s1_read)).expect("cache hit");
+        assert!(!hit.thread.unread);
+
+        // Inserting t3 evicts t2 (LRU), keeping t1 and t3.
+        cache.put(make_detail(s3.clone()));
+        assert!(cache.get("t2", Some(&s2)).is_none());
+        assert!(cache.get("t1", Some(&s1_read)).is_some());
+
+        // A new message in t1 (message_count or last_at changed) invalidates the cached detail.
+        let s1_replied = make_summary("t1", 150, 2, "inbox", true);
+        cache.invalidate_changed(std::slice::from_ref(&s1_replied));
+        assert!(cache.get("t1", Some(&s1_replied)).is_none());
+
+        // Moving t3 to archive invalidates on lookup.
+        let s3_archived = make_summary("t3", 300, 1, "archive", true);
+        assert!(cache.get("t3", Some(&s3_archived)).is_none());
     }
 }

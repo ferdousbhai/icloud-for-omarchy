@@ -38,6 +38,7 @@
 //!   below it is touched on either side (`status` lists it as not synced).
 //! - The upload URL is on a content host, which takes no cookies.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 
@@ -45,6 +46,12 @@ use serde_json::{Value, json};
 
 /// The top folder's id.
 pub const ROOT_ID: &str = "FOLDER::com.apple.CloudDocs::root";
+/// Folders requested per `retrieveItemDetailsInFolders` POST.
+pub const LIST_BATCH_SIZE: usize = 32;
+/// Items sent per `createFolders` / `renameItems` / `moveItems` / `moveItemsToTrash` POST.
+pub const MUTATION_BATCH_SIZE: usize = 32;
+/// Concurrent upload/download workers sharing one `Session` connection pool.
+pub const TRANSFER_WORKERS: usize = 6;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -85,6 +92,8 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+/// A listed folder and its direct children.
+pub type Listing = (Node, Vec<Node>);
 
 /// A content host's 401 or 403 means its signed URL expired, not that the
 /// session did (the session crate leaves that call to the tool): a problem
@@ -138,21 +147,46 @@ pub struct Changes {
 }
 
 /// What the engine needs from iCloud Drive.
-pub trait Remote {
+pub trait Remote: Sync {
+    /// How many file uploads/downloads may run concurrently against this remote.
+    fn workers(&self) -> usize {
+        1
+    }
     /// The changes since `token`; with none, only a token to start from.
     /// [`Error::FeedReset`] when the token is no longer accepted.
     fn changes(&self, token: Option<&str>) -> Result<Changes>;
     /// A folder and its direct children. Fails unless the listing is `OK`.
-    fn list(&self, folder_id: &str) -> Result<(Node, Vec<Node>)>;
+    fn list(&self, folder_id: &str) -> Result<Listing>;
+    /// Several folders and their direct children in one or more batched calls.
+    /// The returned vector aligns 1-to-1 with `folder_ids`.
+    fn list_many(&self, folder_ids: &[&str]) -> Result<Vec<Result<Listing>>> {
+        Ok(folder_ids.iter().map(|id| self.list(id)).collect())
+    }
     fn create_folder(&self, parent_id: &str, name: &str) -> Result<Node>;
+    /// Creates several sibling folders inside `parent_id` in one or more batched calls.
+    fn create_folders(&self, parent_id: &str, names: &[&str]) -> Result<Vec<Result<Node>>> {
+        Ok(names.iter().map(|name| self.create_folder(parent_id, name)).collect())
+    }
     /// Uploads `path` as a new file called `name` in `parent`.
     fn upload_new(&self, parent: &Node, name: &str, path: &Path, mtime_ms: i64) -> Result<Node>;
     /// Replaces `node`'s content with `path`; the node keeps its id.
     fn replace(&self, node: &Node, path: &Path, mtime_ms: i64) -> Result<Node>;
     fn rename(&self, node: &Node, name: &str) -> Result<Node>;
+    /// Renames several items in one or more batched calls.
+    fn rename_many(&self, items: &[(&Node, &str)]) -> Result<Vec<Result<Node>>> {
+        Ok(items.iter().map(|(node, name)| self.rename(node, name)).collect())
+    }
     fn move_to(&self, node: &Node, parent_id: &str) -> Result<Node>;
+    /// Moves several items into `parent_id` in one or more batched calls.
+    fn move_many(&self, items: &[&Node], parent_id: &str) -> Result<Vec<Result<Node>>> {
+        Ok(items.iter().map(|node| self.move_to(node, parent_id)).collect())
+    }
     /// Moves to Recently Deleted. Nothing here deletes for good.
     fn trash(&self, node: &Node) -> Result<()>;
+    /// Moves several items to Recently Deleted in one or more batched calls.
+    fn trash_many(&self, nodes: &[&Node]) -> Result<Vec<Result<()>>> {
+        Ok(nodes.iter().map(|node| self.trash(node)).collect())
+    }
     /// Writes the file's bytes to `dest` (a temp name the caller renames).
     fn download(&self, node: &Node, dest: &Path) -> Result<()>;
 }
@@ -234,9 +268,8 @@ pub fn parse_item(v: &Value) -> Result<Node> {
     })
 }
 
-/// A whole `retrieveItemDetailsInFolders` answer for one folder.
-pub fn parse_listing(folder_id: &str, answer: &Value) -> Result<(Node, Vec<Node>)> {
-    let folder = &answer[0];
+/// One entry of a `retrieveItemDetailsInFolders` answer.
+fn parse_listing_entry(folder_id: &str, folder: &Value) -> Result<(Node, Vec<Node>)> {
     let status = folder["status"].as_str().unwrap_or("missing");
     if status != "OK" {
         return Err(Error::Listing {
@@ -261,6 +294,41 @@ pub fn parse_listing(folder_id: &str, answer: &Value) -> Result<(Node, Vec<Node>
     }
     let children = items.iter().map(parse_item).collect::<Result<Vec<_>>>()?;
     Ok((parse_item(folder)?, children))
+}
+
+/// A whole `retrieveItemDetailsInFolders` answer for one folder.
+pub fn parse_listing(folder_id: &str, answer: &Value) -> Result<(Node, Vec<Node>)> {
+    parse_listing_entry(folder_id, &answer[0])
+}
+
+/// A batched `retrieveItemDetailsInFolders` answer for `folder_ids`, matched by `drivewsid`
+/// (with positional fallback when an error entry omits `drivewsid`).
+pub fn parse_listings(folder_ids: &[&str], answer: &Value) -> Result<Vec<Result<Listing>>> {
+    let Some(entries) = answer.as_array() else {
+        return Err(Error::Api("folder listing answer was not a list".into()));
+    };
+    let by_id: HashMap<&str, &Value> = entries
+        .iter()
+        .filter_map(|entry| {
+            entry["drivewsid"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map(|id| (id, entry))
+        })
+        .collect();
+    let positional = entries.len() == folder_ids.len();
+    let mut out = Vec::with_capacity(folder_ids.len());
+    for (i, &id) in folder_ids.iter().enumerate() {
+        let entry = by_id.get(id).copied().or_else(|| positional.then(|| &entries[i]));
+        match entry {
+            Some(v) => out.push(parse_listing_entry(id, v)),
+            None => out.push(Err(Error::Listing {
+                id: id.to_string(),
+                status: "missing".to_string(),
+            })),
+        }
+    }
+    Ok(out)
 }
 
 /// The `document` of an `update/documents` answer (`add_file`,
@@ -325,15 +393,87 @@ pub fn parse_changes(zone: &Value, changes: &mut Changes) -> Result<()> {
     }
 }
 
-/// The one item of a `renameItems` / `moveItems` / `createFolders` answer,
+/// One item of a `renameItems` / `moveItems` / `createFolders` answer,
 /// which must say `OK`.
-fn parse_changed(answer: &Value, list: &str, what: &str) -> Result<Node> {
-    let item = &answer[list][0];
+fn parse_changed_entry(item: &Value, what: &str) -> Result<Node> {
     match item["status"].as_str() {
         Some("OK") => parse_item(item),
         Some(status) => Err(Error::Refused(format!("{what} refused: {status}"))),
         None => Err(Error::Api(format!("{what} answered with no status"))),
     }
+}
+
+fn parse_changed(answer: &Value, list: &str, what: &str) -> Result<Node> {
+    parse_changed_entry(&answer[list][0], what)
+}
+
+/// Parses a batched `createFolders` / `renameItems` / `moveItems` answer aligned to `keys`.
+/// Each key is matched against `key_field` (and `fallback_field`, if set), falling back to
+/// positional alignment when array lengths match.
+pub fn parse_changed_many(
+    answer: &Value,
+    list: &str,
+    keys: &[&str],
+    key_field: &str,
+    fallback_field: Option<&str>,
+    what: &str,
+) -> Result<Vec<Result<Node>>> {
+    let Some(entries) = answer[list].as_array() else {
+        return Err(Error::Api(format!("{what} answered without {list}")));
+    };
+    let mut by_key: HashMap<&str, &Value> = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        if let Some(k) = entry[key_field].as_str().filter(|s| !s.is_empty()) {
+            by_key.insert(k, entry);
+        }
+        if let Some(fb) = fallback_field
+            && let Some(k) = entry[fb].as_str().filter(|s| !s.is_empty())
+        {
+            by_key.entry(k).or_insert(entry);
+        }
+    }
+    let positional = entries.len() == keys.len();
+    let mut out = Vec::with_capacity(keys.len());
+    for (i, &key) in keys.iter().enumerate() {
+        let entry = by_key.get(key).copied().or_else(|| positional.then(|| &entries[i]));
+        match entry {
+            Some(v) => out.push(parse_changed_entry(v, what)),
+            None => out.push(Err(Error::Api(format!("{what} answered with no status")))),
+        }
+    }
+    Ok(out)
+}
+
+/// Parses a batched `moveItemsToTrash` answer aligned to `nodes`.
+pub fn parse_trash_many(answer: &Value, nodes: &[&Node]) -> Result<Vec<Result<()>>> {
+    let Some(entries) = answer["items"].as_array() else {
+        return Err(Error::Api("moving to Recently Deleted answered without items".into()));
+    };
+    let mut by_key: HashMap<&str, &Value> = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        for field in ["clientId", "drivewsid"] {
+            if let Some(k) = entry[field].as_str().filter(|s| !s.is_empty()) {
+                by_key.entry(k).or_insert(entry);
+            }
+        }
+    }
+    let positional = entries.len() == nodes.len();
+    let mut out = Vec::with_capacity(nodes.len());
+    for (i, node) in nodes.iter().enumerate() {
+        let entry = by_key
+            .get(node.id.as_str())
+            .copied()
+            .or_else(|| positional.then(|| &entries[i]));
+        match entry.and_then(|e| e["status"].as_str()) {
+            Some("OK") => out.push(Ok(())),
+            other => out.push(Err(Error::Api(format!(
+                "moving {} to Recently Deleted refused: {}",
+                node.name,
+                other.unwrap_or("no status")
+            )))),
+        }
+    }
+    Ok(out)
 }
 
 // ----------------------------------------------------------------- the API
@@ -474,6 +614,10 @@ fn file_flags() -> Value {
 }
 
 impl Remote for DriveApi {
+    fn workers(&self) -> usize {
+        TRANSFER_WORKERS
+    }
+
     fn changes(&self, token: Option<&str>) -> Result<Changes> {
         let url = format!(
             "{}/database/1/com.apple.clouddocs/production/private/changes/zone",
@@ -518,6 +662,22 @@ impl Remote for DriveApi {
         parse_listing(folder_id, &answer)
     }
 
+    fn list_many(&self, folder_ids: &[&str]) -> Result<Vec<Result<Listing>>> {
+        if folder_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity(folder_ids.len());
+        for chunk in folder_ids.chunks(LIST_BATCH_SIZE) {
+            let body: Vec<Value> = chunk
+                .iter()
+                .map(|id| json!({"drivewsid": id, "partialData": false, "includeHierarchy": false}))
+                .collect();
+            let answer = self.drivews("retrieveItemDetailsInFolders", &Value::Array(body))?;
+            out.extend(parse_listings(chunk, &answer)?);
+        }
+        Ok(out)
+    }
+
     fn create_folder(&self, parent_id: &str, name: &str) -> Result<Node> {
         let client_id = format!("FOLDER::UNKNOWN_ZONE::TempId-{}", uuid::Uuid::new_v4());
         let answer = self.drivews(
@@ -525,6 +685,40 @@ impl Remote for DriveApi {
             &json!({"destinationDrivewsId": parent_id, "folders": [{"clientId": client_id, "name": name}]}),
         )?;
         parse_changed(&answer, "folders", "creating the folder")
+    }
+
+    fn create_folders(&self, parent_id: &str, names: &[&str]) -> Result<Vec<Result<Node>>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        if names.len() == 1 {
+            return Ok(vec![self.create_folder(parent_id, names[0])]);
+        }
+        let mut out = Vec::with_capacity(names.len());
+        for chunk in names.chunks(MUTATION_BATCH_SIZE) {
+            let client_ids: Vec<String> = (0..chunk.len())
+                .map(|_| format!("FOLDER::UNKNOWN_ZONE::TempId-{}", uuid::Uuid::new_v4()))
+                .collect();
+            let folders: Vec<Value> = client_ids
+                .iter()
+                .zip(chunk)
+                .map(|(cid, name)| json!({"clientId": cid, "name": name}))
+                .collect();
+            let answer = self.drivews(
+                "createFolders",
+                &json!({"destinationDrivewsId": parent_id, "folders": folders}),
+            )?;
+            let keys: Vec<&str> = client_ids.iter().map(String::as_str).collect();
+            out.extend(parse_changed_many(
+                &answer,
+                "folders",
+                &keys,
+                "clientId",
+                None,
+                "creating the folder",
+            )?);
+        }
+        Ok(out)
     }
 
     fn upload_new(&self, parent: &Node, name: &str, path: &Path, mtime_ms: i64) -> Result<Node> {
@@ -579,12 +773,66 @@ impl Remote for DriveApi {
         parse_changed(&answer, "items", "the rename")
     }
 
+    fn rename_many(&self, items: &[(&Node, &str)]) -> Result<Vec<Result<Node>>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        if items.len() == 1 {
+            return Ok(vec![self.rename(items[0].0, items[0].1)]);
+        }
+        let mut out = Vec::with_capacity(items.len());
+        for chunk in items.chunks(MUTATION_BATCH_SIZE) {
+            let body: Vec<Value> = chunk
+                .iter()
+                .map(|(node, name)| json!({"drivewsid": node.id, "etag": node.etag, "name": name}))
+                .collect();
+            let answer = self.drivews("renameItems", &json!({"items": body}))?;
+            let keys: Vec<&str> = chunk.iter().map(|(n, _)| n.id.as_str()).collect();
+            out.extend(parse_changed_many(
+                &answer,
+                "items",
+                &keys,
+                "drivewsid",
+                None,
+                "the rename",
+            )?);
+        }
+        Ok(out)
+    }
+
     fn move_to(&self, node: &Node, parent_id: &str) -> Result<Node> {
         let answer = self.drivews(
             "moveItems",
             &json!({"destinationDrivewsId": parent_id, "items": [{"drivewsid": node.id, "etag": node.etag, "clientId": node.id}]}),
         )?;
         parse_changed(&answer, "items", "the move")
+    }
+
+    fn move_many(&self, items: &[&Node], parent_id: &str) -> Result<Vec<Result<Node>>> {
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        if items.len() == 1 {
+            return Ok(vec![self.move_to(items[0], parent_id)]);
+        }
+        let mut out = Vec::with_capacity(items.len());
+        for chunk in items.chunks(MUTATION_BATCH_SIZE) {
+            let body: Vec<Value> = chunk
+                .iter()
+                .map(|node| json!({"drivewsid": node.id, "etag": node.etag, "clientId": node.id}))
+                .collect();
+            let answer = self.drivews("moveItems", &json!({"destinationDrivewsId": parent_id, "items": body}))?;
+            let keys: Vec<&str> = chunk.iter().map(|n| n.id.as_str()).collect();
+            out.extend(parse_changed_many(
+                &answer,
+                "items",
+                &keys,
+                "clientId",
+                Some("drivewsid"),
+                "the move",
+            )?);
+        }
+        Ok(out)
     }
 
     fn trash(&self, node: &Node) -> Result<()> {
@@ -600,6 +848,25 @@ impl Remote for DriveApi {
                 other.unwrap_or("no status")
             ))),
         }
+    }
+
+    fn trash_many(&self, nodes: &[&Node]) -> Result<Vec<Result<()>>> {
+        if nodes.is_empty() {
+            return Ok(Vec::new());
+        }
+        if nodes.len() == 1 {
+            return Ok(vec![self.trash(nodes[0])]);
+        }
+        let mut out = Vec::with_capacity(nodes.len());
+        for chunk in nodes.chunks(MUTATION_BATCH_SIZE) {
+            let body: Vec<Value> = chunk
+                .iter()
+                .map(|node| json!({"drivewsid": node.id, "etag": node.etag, "clientId": node.id}))
+                .collect();
+            let answer = self.drivews("moveItemsToTrash", &json!({"items": body}))?;
+            out.extend(parse_trash_many(&answer, chunk)?);
+        }
+        Ok(out)
     }
 
     fn download(&self, node: &Node, dest: &Path) -> Result<()> {
@@ -703,5 +970,70 @@ mod tests {
         assert_eq!(node.parent, "FOLDER::com.apple.CloudDocs::P1");
         let refused = json!({"results": [{"status": {"error_message": "nope", "status_code": 12}}]});
         assert!(parse_document(&refused, "z").is_err());
+    }
+
+    #[test]
+    fn batched_listings_match_out_of_order_and_handle_errors() {
+        let answer = json!([
+            {"drivewsid": "FOLDER::z::B", "type": "FOLDER", "name": "B", "items": [], "numberOfItems": 0, "status": "OK"},
+            {"drivewsid": "FOLDER::z::A", "type": "FOLDER", "name": "A", "items": [
+                {"drivewsid": "FILE::z::1", "docwsid": "1", "zone": "z", "parentId": "FOLDER::z::A",
+                 "name": "x", "extension": "txt", "type": "FILE", "etag": "e1", "size": 5}
+            ], "numberOfItems": 1, "status": "OK"},
+            {"drivewsid": "FOLDER::z::C", "type": "FOLDER", "items": [], "numberOfItems": 2, "status": "OK"},
+            {"drivewsid": "FOLDER::z::D", "items": [], "numberOfItems": 0, "status": "ID_INVALID"},
+        ]);
+        let parsed = parse_listings(
+            &["FOLDER::z::A", "FOLDER::z::B", "FOLDER::z::C", "FOLDER::z::D"],
+            &answer,
+        )
+        .unwrap();
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed[0].as_ref().unwrap().1.len(), 1);
+        assert_eq!(parsed[1].as_ref().unwrap().0.name, "B");
+        assert!(matches!(
+            parsed[2],
+            Err(Error::Partial {
+                listed: 0,
+                total: 2,
+                ..
+            })
+        ));
+        assert!(matches!(parsed[3], Err(Error::Listing { .. })));
+    }
+
+    #[test]
+    fn batched_mutations_align_by_key_and_report_per_item_refusals() {
+        let answer = json!({"folders": [
+            {"clientId": "c2", "drivewsid": "FOLDER::z::2", "name": "Two", "type": "FOLDER", "status": "OK"},
+            {"clientId": "c1", "status": "NAME_NOT_ALLOWED"},
+        ]});
+        let res = parse_changed_many(&answer, "folders", &["c1", "c2"], "clientId", None, "creating").unwrap();
+        assert!(matches!(res[0], Err(Error::Refused(_))));
+        assert_eq!(res[1].as_ref().unwrap().name, "Two");
+
+        let n1 = Node {
+            id: "FILE::z::1".into(),
+            docwsid: "1".into(),
+            zone: "z".into(),
+            parent: ROOT_ID.into(),
+            name: "a.txt".into(),
+            kind: Kind::File,
+            etag: "e1".into(),
+            size: 1,
+            mtime_ms: 0,
+        };
+        let n2 = Node {
+            id: "FILE::z::2".into(),
+            name: "b.txt".into(),
+            ..n1.clone()
+        };
+        let trash_answer = json!({"items": [
+            {"clientId": "FILE::z::2", "status": "ID_INVALID"},
+            {"clientId": "FILE::z::1", "status": "OK"},
+        ]});
+        let trash_res = parse_trash_many(&trash_answer, &[&n1, &n2]).unwrap();
+        assert!(trash_res[0].is_ok());
+        assert!(trash_res[1].is_err());
     }
 }

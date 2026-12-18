@@ -10,10 +10,9 @@
 //     reminders.json, which Reminders' timer writes each minute. Both are watched, never polled.
 //   - `icloud auth --quiet status` once as the widget starts, and when the card opens while no
 //     session.json has been read: the file goes with the login session, and a daemon before 0.15.0 writes none.
-//   - each time the card opens, and at no other time, what the apps keep on this computer: `icloud drive`,
-//     `icloud photos` and `icloud notes` `--quiet status`, `icloud findmy --quiet list --cached` (the devices
-//     as Find My last heard of them, no device woken), `icloud notes --quiet list --limit 3` and
-//     `icloud photos --quiet list --limit 5`. None is shown in the bar.
+//   - each time the card opens, and at no other time, what the apps keep on this computer: a single
+//     `icloud bar --quiet` call returning local status for Drive, Photos and Notes plus the cached Find My
+//     devices (no device woken), the 3 notes changed last and the 5 newest photos. None is shown in the bar.
 // What goes to iCloud, and only because of the card:
 //   - a click on a due reminder's box: `icloud reminders edit ID --done`, and `--undone` for the Undo that follows;
 //   - a thumbnail one of the five newest photos lacks: `icloud photos export --thumb ID`, once for an item, in a round
@@ -102,14 +101,6 @@ BarWidget {
   function seconds(value) {
     var n = Number(value)
     return n > 0 && n < 1e11 ? n : 0
-  }
-  // An answer that is a list: [] for anything else, or one too long to be read.
-  function listed(text) {
-    var said = []
-    if (String(text).length <= root.answerLength) {
-      try { said = JSON.parse(text) } catch (e) { said = [] }
-    }
-    return Array.isArray(said) ? said : []
   }
   // How many of something an app holds, for the fact beside its dot: -1 when it does not say.
   function amount(value) {
@@ -464,60 +455,104 @@ BarWidget {
   // [{ id, thumb }]: the newest photos of the catalog, thumb the preview in Photos' cache or "".
   property var recentPhotos: []
   function askApps() {
-    if (has("icloud-drive")) askingDrive.running = true
-    if (has("icloud-photos")) { askingPhotos.running = true; listingPhotos.running = true }
-    else root.recentPhotos = []
-    if (has("icloud-notes")) { askingNotes.running = true; listingNotes.running = true }
-    else root.recentNotes = []
-    if (has("icloud-findmy")) askingFindmy.running = true
-    else root.findmy = { devices: [], total: 0, at: 0 }
+    if (!has("icloud-photos")) root.recentPhotos = []
+    if (!has("icloud-notes")) root.recentNotes = []
+    if (!has("icloud-findmy")) root.findmy = { devices: [], total: 0, at: 0 }
+    if (has("icloud-drive") || has("icloud-photos") || has("icloud-notes") || has("icloud-findmy")) root.reread(askingBar)
   }
   Process {
-    id: askingFindmy
-    command: root.capped(["icloud", "findmy", "--quiet", "list", "--cached"])
+    id: askingBar
+    property bool again: false
+    command: root.capped(["icloud", "bar", "--quiet"])
     stdout: StdioCollector {
       onStreamFinished: {
-        var said = root.listed(text)
-        var out = []
-        var total = 0
-        var at = 0
-        for (let i = 0; i < said.length && i < 100; i++) {
-          const d = said[i]
-          const name = d && typeof d === "object" ? root.line(d.name, root.nameLength) : ""
-          if (name === "") continue
-          total++
-          if (at === 0) at = root.seconds(d.as_of_unix)
-          if (out.length >= root.devicesShown) continue
-          const level = Math.round(Number(d.battery_percent))
-          out.push({
-            id: root.deviceId(d.id) ? d.id : "",
-            name: name,
-            battery: typeof d.battery_percent === "number" && level >= 0 && level <= 100 ? level : -1,
-            charging: d.charging === true,
-            online: d.online === true
-          })
-        }
+        const all = root.object(text)
         root.tick()
-        root.findmy = { devices: out, total: total, at: at }
+        if (root.has("icloud-drive")) {
+          const d = all.drive && typeof all.drive === "object" && !Array.isArray(all.drive) ? all.drive : {}
+          const dProblem = d.problem && typeof d.problem === "object" ? String(d.problem.code || "error") : ""
+          const dSynced = typeof d.last_sync === "string" ? Date.parse(d.last_sync.slice(0, 40)) / 1000 : 0
+          root.drive = {
+            asked: true,
+            answered: d.sync === "on" || d.sync === "off",
+            on: d.sync === "on",
+            left: !!d.left,
+            problem: dProblem,
+            synced: root.seconds(dSynced),
+            held: root.amount(d.files)
+          }
+        }
+        if (root.has("icloud-photos")) {
+          const p = all.photos && typeof all.photos === "object" && !Array.isArray(all.photos) ? all.photos : {}
+          root.photos = {
+            asked: true,
+            answered: p.last_sync_unix !== undefined || p.signed_in !== undefined,
+            left: !!p.left,
+            synced: root.seconds(p.last_sync_unix),
+            held: root.amount(p.assets)
+          }
+          const pList = Array.isArray(all.recent_photos) ? all.recent_photos : []
+          const pOut = []
+          // A Photos of 0.15.5 or before says of no item where its preview is: there is nothing to draw then,
+          // and nothing to fetch that could be drawn, so there are no photos here.
+          for (let i = 0; i < pList.length && i < 20 && pOut.length < root.photosShown; i++) {
+            const item = pList[i]
+            if (item && typeof item === "object" && root.photoId(item.id) && item.thumb_path !== undefined) pOut.push({ id: item.id, thumb: root.thumbFile(item.thumb_path) })
+          }
+          root.recentPhotos = pOut
+        }
+        if (root.has("icloud-notes")) {
+          const n = all.notes && typeof all.notes === "object" && !Array.isArray(all.notes) ? all.notes : {}
+          const flagged = n.flagged && typeof n.flagged === "object" ? n.flagged.conflict : null
+          const nProblem = n.problem && typeof n.problem === "object" ? String(n.problem.code || "error") : ""
+          const nSynced = typeof n.last_sync === "string" ? Date.parse(n.last_sync.slice(0, 40)) / 1000 : 0
+          root.notes = {
+            asked: true,
+            answered: typeof n.cloned === "boolean",
+            left: n.left_icloud === true,
+            cloned: n.cloned === true,
+            tool: n.sync_tool !== false,
+            conflicts: typeof n.conflicts === "number" ? root.count(n.conflicts) : Array.isArray(flagged) ? root.count(flagged.length) : 0,
+            problem: nProblem,
+            synced: root.seconds(nSynced),
+            held: root.amount(n.notes)
+          }
+          const nList = Array.isArray(all.recent_notes) ? all.recent_notes : []
+          const nOut = []
+          for (let i = 0; i < nList.length && i < 20 && nOut.length < root.notesShown; i++) {
+            const note = nList[i]
+            const title = note && typeof note === "object" ? root.line(note.title, root.titleLength) : ""
+            if (title !== "") nOut.push({ id: root.noteId(note.path) ? note.path : "", title: title, at: root.seconds(Number(note.modified_ms) / 1000) })
+          }
+          root.recentNotes = nOut
+        }
+        if (root.has("icloud-findmy")) {
+          const fList = Array.isArray(all.findmy) ? all.findmy : []
+          const fOut = []
+          let total = 0
+          let at = 0
+          for (let i = 0; i < fList.length && i < 100; i++) {
+            const dev = fList[i]
+            const name = dev && typeof dev === "object" ? root.line(dev.name, root.nameLength) : ""
+            if (name === "") continue
+            total++
+            if (at === 0) at = root.seconds(dev.as_of_unix)
+            if (fOut.length >= root.devicesShown) continue
+            const level = Math.round(Number(dev.battery_percent))
+            fOut.push({
+              id: root.deviceId(dev.id) ? dev.id : "",
+              name: name,
+              battery: typeof dev.battery_percent === "number" && level >= 0 && level <= 100 ? level : -1,
+              charging: dev.charging === true,
+              online: dev.online === true
+            })
+          }
+          root.findmy = { devices: fOut, total: total, at: at }
+        }
+        if (root.has("icloud-photos")) root.wantThumbs()
       }
     }
-  }
-  Process {
-    id: listingNotes
-    command: root.capped(["icloud", "notes", "--quiet", "list", "--limit", "3"])
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var said = root.listed(text)
-        var out = []
-        for (let i = 0; i < said.length && i < 20 && out.length < root.notesShown; i++) {
-          const n = said[i]
-          const title = n && typeof n === "object" ? root.line(n.title, root.titleLength) : ""
-          if (title !== "") out.push({ id: root.noteId(n.path) ? n.path : "", title: title, at: root.seconds(Number(n.modified_ms) / 1000) })
-        }
-        root.tick()
-        root.recentNotes = out
-      }
-    }
+    onExited: root.readEnded(askingBar)
   }
 
   // Photos' own preview cache: a picture is drawn only from a file straight in it.
@@ -529,24 +564,6 @@ BarWidget {
   function thumbFile(path) {
     if (typeof path !== "string" || path.length > 1024 || path.indexOf(root.thumbsFolder) !== 0) return ""
     return /^[^\/.?#%\u0000-\u001f\u007f][^\/?#%\u0000-\u001f\u007f]{0,200}\.(jpg|jpeg|png)$/.test(path.slice(root.thumbsFolder.length)) ? path : ""
-  }
-  Process {
-    id: listingPhotos
-    command: root.capped(["icloud", "photos", "--quiet", "list", "--limit", "5"])
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var said = root.listed(text)
-        var out = []
-        // A Photos of 0.15.5 or before says of no item where its preview is: there is nothing to draw then,
-        // and nothing to fetch that could be drawn, so there are no photos here.
-        for (let i = 0; i < said.length && i < 20 && out.length < root.photosShown; i++) {
-          const item = said[i]
-          if (item && typeof item === "object" && root.photoId(item.id) && item.thumb_path !== undefined) out.push({ id: item.id, thumb: root.thumbFile(item.thumb_path) })
-        }
-        root.recentPhotos = out
-        root.wantThumbs()
-      }
-    }
   }
 
   // The previews the newest photos lack come from iCloud, by Photos' own `thumb`: one item after another, each
@@ -614,7 +631,7 @@ BarWidget {
   function nextThumb() {
     if (root.thumbsWaiting.length === 0) {
       root.thumbing = ""
-      if (root.has("icloud-photos")) listingPhotos.running = true
+      if (root.has("icloud-photos")) root.reread(askingBar)
       return
     }
     root.thumbing = root.thumbsWaiting[0]
@@ -625,69 +642,6 @@ BarWidget {
     id: thumber
     command: ["icloud", "photos", "--quiet", "export", "--thumb", root.thumbing]
     onRunningChanged: if (!running && root.thumbing !== "") Qt.callLater(function() { if (!thumber.running && root.thumbing !== "") root.nextThumb() })
-  }
-  Process {
-    id: askingNotes
-    command: root.capped(["icloud", "notes", "--quiet", "status"])
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var said = root.object(text)
-        var flagged = said.flagged && typeof said.flagged === "object" ? said.flagged.conflict : null
-        var problem = said.problem && typeof said.problem === "object" ? String(said.problem.code || "error") : ""
-        var synced = typeof said.last_sync === "string" ? Date.parse(said.last_sync.slice(0, 40)) / 1000 : 0
-        root.tick()
-        root.notes = {
-          asked: true,
-          answered: typeof said.cloned === "boolean",
-          left: said.left_icloud === true,
-          cloned: said.cloned === true,
-          tool: said.sync_tool !== false,
-          conflicts: Array.isArray(flagged) ? root.count(flagged.length) : 0,
-          problem: problem,
-          synced: root.seconds(synced),
-          held: root.amount(said.notes)
-        }
-      }
-    }
-  }
-  Process {
-    id: askingDrive
-    command: root.capped(["icloud", "drive", "--quiet", "status"])
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var said = root.object(text)
-        var problem = said.problem && typeof said.problem === "object" ? String(said.problem.code || "error") : ""
-        var synced = typeof said.last_sync === "string" ? Date.parse(said.last_sync.slice(0, 40)) / 1000 : 0
-        root.tick()
-        root.drive = {
-          asked: true,
-          answered: said.sync === "on" || said.sync === "off",
-          on: said.sync === "on",
-          left: !!said.left,
-          problem: problem,
-          synced: root.seconds(synced),
-          held: root.amount(said.files)
-        }
-      }
-    }
-  }
-  Process {
-    id: askingPhotos
-    command: root.capped(["icloud", "photos", "--quiet", "status"])
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var said = root.object(text)
-        root.tick()
-        root.photos = {
-          asked: true,
-          answered: said.last_sync_unix !== undefined || said.signed_in !== undefined,
-          left: !!said.left,
-          synced: root.seconds(said.last_sync_unix),
-          held: root.amount(said.assets)
-        }
-        root.wantThumbs()
-      }
-    }
   }
 
   // The widget's words, in the language picked in Omarchy and followed as it changes (i18n/en.json).

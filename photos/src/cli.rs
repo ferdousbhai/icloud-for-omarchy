@@ -462,6 +462,53 @@ fn cancelled(msg: impl Into<String>) -> CliError {
 }
 
 /// Runs `icloud photos` as parsed, in the output mode `icloud` chose; returns the exit code.
+/// Compact local Photos status and newest items for `icloud bar`: opens the
+/// SQLite catalog once (never creates it), counts rows via `COUNT(*)` without
+/// stating every library file, and never touches `icloud-sessiond`.
+pub fn bar_snapshot(limit: usize) -> (Value, Value) {
+    let dirs = Dirs::from_env();
+    let settings = Settings::load(&dirs);
+    let ctx = Ctx {
+        mode: OutMode::Quiet,
+        dirs,
+        settings,
+    };
+    let left = left_here(&ctx).map(|l| json!({ "at": l.at, "folder": l.folder }));
+    let catalog = ctx.dirs.catalog();
+    let (assets, last_sync, recent) = if catalog.exists() {
+        let Ok(cat) = ctx.catalog() else {
+            return (Value::Null, json!([]));
+        };
+        let Ok(count) = cat.count() else {
+            return (Value::Null, json!([]));
+        };
+        let last = cat
+            .meta(LAST_SYNC_KEY)
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok());
+        let rows = cat.search(&Find::default(), |_| true, limit).unwrap_or_default();
+        let items: Vec<Value> = rows
+            .iter()
+            .map(|r| {
+                json!({
+                    "id": r.id,
+                    "thumb_path": existing(&r.thumb_path),
+                })
+            })
+            .collect();
+        (count.max(0) as usize, last, items)
+    } else {
+        (0, None, Vec::new())
+    };
+    let status = json!({
+        "assets": assets,
+        "last_sync_unix": last_sync,
+        "left": left,
+    });
+    (status, Value::Array(recent))
+}
+
 pub fn run(cli: Cli, mode: OutMode) -> u8 {
     match dispatch(cli, mode) {
         Ok(resp) => resp.print(mode),

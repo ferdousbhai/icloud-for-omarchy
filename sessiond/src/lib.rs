@@ -1,7 +1,7 @@
-//! The daemon's modules, shared by its two binaries: `icloud-sessiond`
-//! (`cli/src/bin/icloud-sessiond.rs`) and `icloud-session-signin`, plus the
-//! `icloud auth`, `icloud skill` and `icloud leave` commands (`src/cli.rs`)
-//! mounted by `icloud`.
+//! The daemon's modules, shared by `icloud-sessiond` (`cli/src/sessiond_bin.rs`)
+//! and `icloud-session-signin` (`cli/src/signin_bin.rs`) — both dispatched via
+//! multicall symlinks to `icloud` — plus the `icloud auth`, `icloud skill` and
+//! `icloud leave` commands (`src/cli.rs`) mounted by `icloud`.
 
 mod agent_skill;
 pub mod apple;

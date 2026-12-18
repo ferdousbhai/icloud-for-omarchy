@@ -16,6 +16,7 @@ pub mod commit;
 pub mod engine;
 mod files;
 mod help;
+pub mod index;
 mod json;
 pub mod lock;
 pub mod notetree;

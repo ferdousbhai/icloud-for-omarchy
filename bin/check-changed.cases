@@ -48,15 +48,15 @@ drive/src/engine.rs sessiond/src/apple.rs AGENTS.md     => sessiond drive cli
 
 # What Cargo does not know of: the engine Notes runs, the skill compiled into the daemon, the QA's runner, and what
 # the packaging and installer tests read (the pages, for their install command).
-notes-sync/src/cmd/push.rs                              => notes-sync notes qa-notes
-notes-sync/tests/differential/cassettes/tiny-clone.json => notes-sync notes qa-notes
+notes-sync/src/cmd/push.rs                              => notes-sync notes cli qa-notes
+notes-sync/tests/differential/cassettes/tiny-clone.json => notes-sync notes cli qa-notes
 docs/skills/icloud/SKILL.md                             => sessiond cli installer
 README.md                                               => installer
 docs/CLI.md                                             => installer
 drive/README.md                                         => drive cli installer
 findmy/README.md                                        => findmy cli qa-findmy installer
 notes/README.md                                         => notes cli qa-notes installer
-notes-sync/README.md                                    => notes-sync notes qa-notes installer
+notes-sync/README.md                                    => notes-sync notes cli qa-notes installer
 reminders/README.md                                     => reminders cli qa-reminders installer
 mail/README.md                                          => mail cli qa-mail installer
 calendar/README.md                                      => calendar cli qa-calendar installer
@@ -64,7 +64,7 @@ contacts/README.md                                      => contacts cli qa-conta
 contacts/Cargo.toml                                     => contacts cli qa-contacts packaging
 bin/qa                                                  => qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts qa-calendar
 drive/Cargo.toml                                        => drive cli packaging
-notes-sync/Cargo.toml                                   => notes-sync notes qa-notes packaging
+notes-sync/Cargo.toml                                   => notes-sync notes cli qa-notes packaging
 session/Cargo.toml                                      => everything
 photos/data/icloud-photos.desktop                       => photos cli qa-photos packaging
 sessiond/data/icloud-session.desktop                    => sessiond cli packaging

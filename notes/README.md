@@ -1,6 +1,6 @@
 # Notes (icloud-notes)
 
-GTK4 Apple Notes app (`icloud-notes`), two-way Markdown vault at `~/Documents/Notes` (`XDG_DOCUMENTS_DIR`), 1-minute background sync timer, and headless CLI (`icloud notes`, in `icloud`). Powered by the bundled Rust sync engine `/usr/lib/icloud-notes/icloud-notes-sync` ([notes-sync/](../notes-sync/README.md), originally derived from [icloud-md](https://github.com/coddingtonbear/icloud-md)) over the shared `icloud auth` session.
+GTK4 Apple Notes app (`icloud-notes`), two-way Markdown vault at `~/Documents/Notes` (`XDG_DOCUMENTS_DIR`), 1-minute background sync timer, and headless CLI (`icloud notes`, in `icloud`). Powered by the linked Rust sync engine ([notes-sync/](../notes-sync/README.md), originally derived from [icloud-md](https://github.com/coddingtonbear/icloud-md)) over the shared `icloud auth` session.
 
 ## Requirements and install
 

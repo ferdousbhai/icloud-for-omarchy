@@ -18,3 +18,4 @@ pub mod plan;
 pub mod remote;
 pub mod shown;
 pub mod state;
+pub mod watch;

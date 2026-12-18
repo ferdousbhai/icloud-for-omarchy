@@ -8,9 +8,9 @@ repository.workspace = true
 publish = false
 
 # The library has no toolkit in it: the vault, the note list and tree, the
-# lock, saving and its guardrails, the merge of unsaved edits, and the
-# command line. The sync engine is icloud-notes-sync, run as a separate
-# process. The window is the binary icloud-notes-app.
+# lock, saving and its guardrails, the merge of unsaved edits, the linked
+# `icloud-notes-sync` engine, and the command line. The window is the binary
+# `icloud-notes-app`.
 [lib]
 name = "icloud_notes"
 
@@ -41,6 +41,8 @@ path = "tests/blackbox/main.rs"
 icloud-session.workspace = true
 # The left-iCloud record's place (app/).
 icloud-app.workspace = true
+# The sync engine, linked directly in-process (ICLOUD_NOTES_SYNC_BIN still overrides for tests/QA).
+icloud-notes-sync = { path = "../notes-sync" }
 # `icloud notes`'s grammar (command.rs).
 clap.workspace = true
 # Folder names sort as Apple Notes sorts them (numeric, ignoring case).

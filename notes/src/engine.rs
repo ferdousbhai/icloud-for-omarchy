@@ -1,6 +1,7 @@
-//! The sync engine, icloud-notes-sync, as a separate process: where it is,
-//! what it says about the vault (`vault-info`), and a run of it with the
-//! vault's lock handed down.
+//! The sync engine (`icloud-notes-sync`): linked directly in-process in
+//! production builds ([`SyncEngine::Builtin`]), or run as an external process
+//! when `$ICLOUD_NOTES_SYNC_BIN` overrides it for tests and QA
+//! ([`SyncEngine::External`]).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
@@ -8,7 +9,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,26 +21,49 @@ use crate::files::{absolute_clean, os_error_text};
 
 /// The engine's name, as the log shows a run of it.
 pub const TOOL: &str = "icloud-notes-sync";
-/// Where the icloud-notes package installs it, off PATH.
-const PACKAGED: &str = "/usr/lib/icloud-notes/icloud-notes-sync";
-/// How long `vault-info` may take.
+/// How long an external `vault-info` subprocess may take.
 const VAULT_INFO_LIMIT: Duration = Duration::from_secs(10);
+
+/// How `icloud-notes` invokes the sync engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncEngine {
+    /// Linked directly into this binary via `icloud_notes_sync`: zero
+    /// subprocesses and zero JSON-pipe IPC.
+    Builtin,
+    /// An external executable (set via `$ICLOUD_NOTES_SYNC_BIN` in tests/QA).
+    External(PathBuf),
+}
+
+impl SyncEngine {
+    /// Short key identifying this engine choice for caches.
+    pub fn key(&self) -> String {
+        match self {
+            SyncEngine::Builtin => "<builtin>".into(),
+            SyncEngine::External(path) => path.display().to_string(),
+        }
+    }
+
+    /// How `icloud notes status` describes the engine in text mode.
+    pub fn display(&self) -> String {
+        match self {
+            SyncEngine::Builtin => "built-in".into(),
+            SyncEngine::External(path) => path.display().to_string(),
+        }
+    }
+}
 
 fn executable(path: &Path) -> Option<PathBuf> {
     (path.is_file() && access(path, Access::EXEC_OK).is_ok()).then(|| absolute_clean(path))
 }
 
-/// The engine to run: `$ICLOUD_NOTES_SYNC_BIN` when set (tests, development;
-/// nothing else is tried then), else the packaged one, else icloud-notes-sync
-/// on PATH (a development build). `None` when none is executable.
-pub fn sync_tool_path() -> Option<PathBuf> {
+/// The engine to run: `$ICLOUD_NOTES_SYNC_BIN` when set (tests, QA; nothing
+/// else is tried then, so pointing it at a nonexistent path simulates a
+/// missing engine), otherwise [`SyncEngine::Builtin`].
+pub fn sync_engine() -> Option<SyncEngine> {
     if let Some(named) = std::env::var_os("ICLOUD_NOTES_SYNC_BIN").filter(|v| !v.is_empty()) {
-        return executable(Path::new(&named));
+        return executable(Path::new(&named)).map(SyncEngine::External);
     }
-    executable(Path::new(PACKAGED)).or_else(|| {
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path).find_map(|dir| executable(&dir.join(TOOL)))
-    })
+    Some(SyncEngine::Builtin)
 }
 
 /// Why the last sync failed, when it did.
@@ -110,6 +134,51 @@ impl Default for VaultInfo {
 }
 
 impl VaultInfo {
+    /// Direct in-process conversion from `icloud_notes_sync`'s `VaultInfo`
+    /// without JSON serialization or spawning a child process.
+    pub fn from_sync(sync_info: icloud_notes_sync::cmd::vault_info::VaultInfo) -> VaultInfo {
+        let last_sync = sync_info.last_sync.map(|sync| LastSync {
+            last_run_ms: sync.last_run_ms,
+            last_ok: sync.last_ok,
+            last_ok_ms: sync.last_ok_ms,
+            problem: sync
+                .problem
+                .filter(|p| !p.code.is_empty() || !p.message.is_empty())
+                .map(|p| SyncProblem {
+                    code: p.code,
+                    message: p.message,
+                }),
+        });
+        let mut info = VaultInfo {
+            title_mode: if sync_info.title_mode == "filename" {
+                "filename"
+            } else {
+                "in-body"
+            }
+            .into(),
+            default_folder_dir: sync_info.default_folder_dir,
+            tracked: HashSet::with_capacity(sync_info.notes.len()),
+            read_only: HashMap::new(),
+            base_files: HashMap::with_capacity(sync_info.notes.len()),
+            last_sync,
+        };
+        let vault = sync_info.vault;
+        for note in sync_info.notes {
+            if note.file.is_empty() {
+                continue;
+            }
+            if let Some(reason) = note.read_only_reason.filter(|r| !r.is_empty()) {
+                info.read_only.insert(note.file.clone(), reason);
+            }
+            if !note.base_file.is_empty() {
+                info.base_files
+                    .insert(note.id, PathBuf::from(format!("{vault}/{}", note.base_file)));
+            }
+            info.tracked.insert(note.file);
+        }
+        info
+    }
+
     /// From `vault-info`'s answer `{titleMode, defaultFolderDir, vault,
     /// notes: [{id, file, readOnlyReason?, baseFile}]}`.
     pub fn from_answer(answer: &Map<String, Value>) -> VaultInfo {
@@ -211,9 +280,18 @@ fn spawn_command(command: &mut Command) -> io::Result<Child> {
     unreachable!()
 }
 
-/// `<engine> --quiet vault-info <vault>`: its answer, or `None` when it
-/// gave none in time (it is stopped then).
-pub fn vault_info(tool: &Path, vault: &Path) -> Option<VaultInfo> {
+/// Reads `vault-info` for `vault`: directly in-process for [`SyncEngine::Builtin`],
+/// or via `<tool> --quiet vault-info <vault>` for [`SyncEngine::External`].
+pub fn vault_info(engine: &SyncEngine, vault: &Path) -> Option<VaultInfo> {
+    match engine {
+        SyncEngine::Builtin => icloud_notes_sync::cmd::vault_info::run_vault_info(vault)
+            .ok()
+            .map(VaultInfo::from_sync),
+        SyncEngine::External(tool) => external_vault_info(tool, vault),
+    }
+}
+
+fn external_vault_info(tool: &Path, vault: &Path) -> Option<VaultInfo> {
     let mut command = Command::new(tool);
     command
         .args(["--quiet", "vault-info"])
@@ -243,14 +321,21 @@ pub fn vault_info(tool: &Path, vault: &Path) -> Option<VaultInfo> {
     Some(VaultInfo::from_answer(answer.as_object().unwrap_or(&Map::new())))
 }
 
-/// A started run of the engine.
+/// A started run of the engine: either an in-process worker thread or an
+/// external child process.
 #[derive(Debug)]
-pub struct Running {
-    child: Child,
-    /// The process itself, which outlives a reused pid: what [`Stopper`] signals.
-    pidfd: Option<Arc<OwnedFd>>,
-    stdout: thread::JoinHandle<Vec<u8>>,
-    stderr: thread::JoinHandle<Vec<u8>>,
+pub enum Running {
+    InProcess {
+        handle: thread::JoinHandle<Finished>,
+        done: Arc<(Mutex<bool>, Condvar)>,
+    },
+    External {
+        child: Child,
+        /// The process itself, which outlives a reused pid: what [`Stopper`] signals.
+        pidfd: Option<Arc<OwnedFd>>,
+        stdout: thread::JoinHandle<Vec<u8>>,
+        stderr: thread::JoinHandle<Vec<u8>>,
+    },
 }
 
 /// What a run left: its exit code, its whole stdout (JSON, in the machine
@@ -262,31 +347,9 @@ pub struct Finished {
     pub stderr: Vec<u8>,
 }
 
-/// Starts `<tool> <args>` in `vault` with the lock held on `lock_fd`.
-///
-/// icloud-notes-sync takes the vault's lock itself (clone, pull, push,
-/// restore), which the caller already holds: it gets the locked descriptor
-/// as `ICLOUD_NOTES_LOCK_FD`, which it checks is open on this vault's lock
-/// file and holds it before trusting it. The descriptor is close-on-exec
-/// everywhere else; only this child keeps it.
-pub fn start(tool: &Path, args: &[String], vault: &Path, lock_fd: RawFd) -> io::Result<Running> {
-    let mut command = Command::new(tool);
-    command
-        .args(args)
-        .current_dir(vault)
-        .env("ICLOUD_NOTES_LOCK_FD", lock_fd.to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // SAFETY: runs in the child between fork and exec, and makes one system
-    // call (fcntl) on a descriptor the parent keeps open for as long as it
-    // holds the lock; nothing is allocated or locked.
-    unsafe {
-        command.pre_exec(move || {
-            fcntl_setfd(BorrowedFd::borrow_raw(lock_fd), FdFlags::empty())?;
-            Ok(())
-        });
-    }
+/// Starts `<engine> <args>` in `vault` with the vault lock already held by this
+/// process on `lock_fd`.
+pub fn start(engine: &SyncEngine, args: &[String], vault: &Path, lock_fd: RawFd) -> io::Result<Running> {
     // Said as the Qt app's process runner says it, which the log shows.
     let child_setup = |what: &str, e: io::Error| {
         io::Error::new(
@@ -295,31 +358,79 @@ pub fn start(tool: &Path, args: &[String], vault: &Path, lock_fd: RawFd) -> io::
         )
     };
     std::fs::read_dir(vault).map_err(|e| child_setup("chdir", e))?;
-    let mut child = spawn_command(&mut command)?;
-    let pid = rustix::process::Pid::from_child(&child);
-    Ok(Running {
-        pidfd: rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
-            .ok()
-            .map(Arc::new),
-        stdout: drain(child.stdout.take()),
-        stderr: drain(child.stderr.take()),
-        child,
-    })
+    match engine {
+        SyncEngine::Builtin => {
+            let args = args.to_vec();
+            let vault = vault.to_path_buf();
+            let done = Arc::new((Mutex::new(false), Condvar::new()));
+            let done_worker = done.clone();
+            let handle = thread::Builder::new().name("icloud-notes-sync".into()).spawn(move || {
+                let captured = icloud_notes_sync::cli::run_captured(&args, &vault, true);
+                let (lock, cvar) = &*done_worker;
+                *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+                cvar.notify_all();
+                Finished {
+                    exit_code: captured.exit_code,
+                    stdout: captured.stdout,
+                    stderr: captured.stderr,
+                }
+            })?;
+            Ok(Running::InProcess { handle, done })
+        }
+        SyncEngine::External(tool) => {
+            let mut command = Command::new(tool);
+            command
+                .args(args)
+                .current_dir(vault)
+                .env("ICLOUD_NOTES_LOCK_FD", lock_fd.to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            // SAFETY: runs in the child between fork and exec, and makes one system
+            // call (fcntl) on a descriptor the parent keeps open for as long as it
+            // holds the lock; nothing is allocated or locked.
+            unsafe {
+                command.pre_exec(move || {
+                    fcntl_setfd(BorrowedFd::borrow_raw(lock_fd), FdFlags::empty())?;
+                    Ok(())
+                });
+            }
+            let mut child = spawn_command(&mut command)?;
+            let pid = rustix::process::Pid::from_child(&child);
+            Ok(Running::External {
+                pidfd: rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
+                    .ok()
+                    .map(Arc::new),
+                stdout: drain(child.stdout.take()),
+                stderr: drain(child.stderr.take()),
+                child,
+            })
+        }
+    }
 }
 
-/// Runs `<tool> <args>` in `vault` without the vault's lock, and waits for its
+/// Runs `<engine> <args>` in `vault` without the vault's lock, and waits for its
 /// data (`args` ask for `--quiet`), also when it exits 1 with a result (a
 /// `check` that found something); its error object when it failed, empty when
 /// it gave none.
-pub fn answer(tool: &Path, args: &[String], vault: &Path) -> Result<Map<String, Value>, Map<String, Value>> {
-    let mut command = Command::new(tool);
-    command.args(args).current_dir(vault).stdin(Stdio::null());
-    let output = command.output().map_err(|_| Map::new())?;
-    let data = object(&output.stdout);
-    if output.status.success() || !data.is_empty() {
+pub fn answer(engine: &SyncEngine, args: &[String], vault: &Path) -> Result<Map<String, Value>, Map<String, Value>> {
+    let (ok, stdout, stderr) = match engine {
+        SyncEngine::Builtin => {
+            let run = icloud_notes_sync::cli::run_captured(args, vault, false);
+            (run.exit_code == 0, run.stdout, run.stderr)
+        }
+        SyncEngine::External(tool) => {
+            let mut command = Command::new(tool);
+            command.args(args).current_dir(vault).stdin(Stdio::null());
+            let output = command.output().map_err(|_| Map::new())?;
+            (output.status.success(), output.stdout, output.stderr)
+        }
+    };
+    let data = object(&stdout);
+    if ok || !data.is_empty() {
         return Ok(data);
     }
-    let error = icloud_session::output::error_line(&output.stderr);
+    let error = icloud_session::output::error_line(&stderr);
     Err(error
         .and_then(|line| line.get("error")?.as_object().cloned())
         .unwrap_or_default())
@@ -327,34 +438,63 @@ pub fn answer(tool: &Path, args: &[String], vault: &Path) -> Result<Map<String, 
 
 impl Running {
     /// Waits for the run to end.
-    pub fn wait(mut self) -> Finished {
-        let exit_code = self.child.wait().map_or(-1, exit_code);
-        Finished {
-            exit_code,
-            stdout: self.stdout.join().unwrap_or_default(),
-            stderr: self.stderr.join().unwrap_or_default(),
+    pub fn wait(self) -> Finished {
+        match self {
+            Running::InProcess { handle, .. } => handle.join().unwrap_or(Finished {
+                exit_code: -1,
+                ..Default::default()
+            }),
+            Running::External {
+                mut child,
+                stdout,
+                stderr,
+                ..
+            } => {
+                let exit_code = child.wait().map_or(-1, exit_code);
+                Finished {
+                    exit_code,
+                    stdout: stdout.join().unwrap_or_default(),
+                    stderr: stderr.join().unwrap_or_default(),
+                }
+            }
         }
     }
 
     /// What stops the run from another thread than the one waiting for it.
     pub fn stopper(&self) -> Stopper {
-        Stopper(self.pidfd.clone())
+        match self {
+            Running::InProcess { done, .. } => Stopper::InProcess(done.clone()),
+            Running::External { pidfd, .. } => Stopper::External(pidfd.clone()),
+        }
     }
 }
 
 /// Stops a run that a thread of its own waits for: the window closing under
 /// its own sync, with a save that waits for that sync.
 #[derive(Debug, Clone)]
-pub struct Stopper(Option<Arc<OwnedFd>>);
+pub enum Stopper {
+    InProcess(Arc<(Mutex<bool>, Condvar)>),
+    External(Option<Arc<OwnedFd>>),
+}
 
 impl Stopper {
-    /// Kills the run and returns once it has ended (the thread waiting for
-    /// it still reaps it); at once when it had ended already.
+    /// Stops an external run via `pidfd` (returning once it has ended), or waits
+    /// briefly for an in-process run to finish so a queued save on window close
+    /// does not race with it.
     pub fn stop(&self) {
-        let Some(pidfd) = &self.0 else { return };
-        if rustix::process::pidfd_send_signal(pidfd.as_fd(), rustix::process::Signal::KILL).is_ok() {
-            let ended = rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT;
-            let _ = rustix::process::waitid(rustix::process::WaitId::PidFd(pidfd.as_fd()), ended);
+        match self {
+            Stopper::InProcess(done) => {
+                let (lock, cvar) = &**done;
+                let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = cvar.wait_timeout_while(guard, Duration::from_secs(2), |finished| !*finished);
+            }
+            Stopper::External(pidfd) => {
+                let Some(pidfd) = pidfd else { return };
+                if rustix::process::pidfd_send_signal(pidfd.as_fd(), rustix::process::Signal::KILL).is_ok() {
+                    let ended = rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT;
+                    let _ = rustix::process::waitid(rustix::process::WaitId::PidFd(pidfd.as_fd()), ended);
+                }
+            }
         }
     }
 }

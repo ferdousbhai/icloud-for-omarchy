@@ -11,6 +11,7 @@
 //! | `js` | JavaScript/Node semantics the derived code relies on |
 //! | `crash` | named crash points (debug builds), for the tests that kill a run |
 
+pub mod cli;
 pub mod cloudkit;
 pub mod cmd;
 pub mod crash;

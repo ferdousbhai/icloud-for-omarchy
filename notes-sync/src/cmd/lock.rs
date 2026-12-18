@@ -176,6 +176,19 @@ pub fn lock_vault(vault: &Path, wait: Option<Duration>) -> Result<VaultLock, Err
     Ok(VaultLock { file, own: true })
 }
 
+/// Takes the vault lock, or returns `Ok(None)` when the in-process caller
+/// already holds the vault's lock (`already_locked`).
+pub fn lock_vault_if_needed(
+    vault: &Path,
+    wait: Option<Duration>,
+    already_locked: bool,
+) -> Result<Option<VaultLock>, Error> {
+    if already_locked {
+        return Ok(None);
+    }
+    lock_vault(vault, wait).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

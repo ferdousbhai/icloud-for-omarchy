@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 
 use crate::attachments::{self, Attachment, attachments_for};
 use crate::commit::{Commit, Uncommitted};
-use crate::engine::{self, VaultInfo};
+use crate::engine::{self, SyncEngine, VaultInfo};
 use crate::files::{for_each_note_file, modified_ms, note_folders, os_error_text, read_text, write_text};
 use crate::lock::{Taken, VaultLock};
 use crate::notetree::TreeNote;
@@ -203,7 +203,7 @@ pub struct Backend {
     pub(crate) vault: Vault,
     pub(crate) lock: VaultLock,
     /// The sync engine, when there is one to run.
-    pub(crate) engine: Option<PathBuf>,
+    pub(crate) engine: Option<SyncEngine>,
 
     vault_info: Rc<VaultInfo>,
     vault_info_key: String,
@@ -270,11 +270,11 @@ impl Backend {
     /// engine this computer has. Takes no lock: a caller that changes the
     /// vault or syncs it does ([`Backend::lock_vault`]).
     pub fn new(vault: Vault, role: Role) -> Backend {
-        Backend::with_engine(vault, role, engine::sync_tool_path())
+        Backend::with_engine(vault, role, engine::sync_engine())
     }
 
     /// [`Backend::new`] with `engine` as the sync engine (`None`: none is installed).
-    pub fn with_engine(vault: Vault, role: Role, engine: Option<PathBuf>) -> Backend {
+    pub fn with_engine(vault: Vault, role: Role, engine: Option<SyncEngine>) -> Backend {
         let lock = VaultLock::new(vault.lock_path());
         let mut backend = Backend::empty(vault, role, lock, engine);
         backend.refresh();
@@ -282,15 +282,15 @@ impl Backend {
     }
 
     /// Background-sync backend over an already-locked vault: skips the initial
-    /// vault/note scan and `vault-info` subprocess since `icloud notes background`
+    /// vault/note scan and `vault-info` read since `icloud notes background`
     /// only invokes the sync engine and exits.
     pub(crate) fn for_background(vault: Vault, lock: VaultLock) -> Backend {
-        let mut backend = Backend::empty(vault, Role::Background, lock, engine::sync_tool_path());
+        let mut backend = Backend::empty(vault, Role::Background, lock, engine::sync_engine());
         backend.read_edited();
         backend
     }
 
-    fn empty(vault: Vault, role: Role, lock: VaultLock, engine: Option<PathBuf>) -> Backend {
+    fn empty(vault: Vault, role: Role, lock: VaultLock, engine: Option<SyncEngine>) -> Backend {
         Backend {
             role,
             vault,
@@ -327,9 +327,9 @@ impl Backend {
         &self.vault
     }
 
-    /// The sync engine's binary, when one is installed.
-    pub fn engine(&self) -> Option<&Path> {
-        self.engine.as_deref()
+    /// The sync engine, when available.
+    pub fn engine(&self) -> Option<&SyncEngine> {
+        self.engine.as_ref()
     }
 
     /// What happened since the last call.
@@ -373,7 +373,7 @@ impl Backend {
     fn vault_info_key(&self) -> String {
         format!(
             "{}\n{}\n{}\n{}",
-            self.engine.as_deref().unwrap_or(Path::new("")).display(),
+            self.engine.as_ref().map_or_else(String::new, SyncEngine::key),
             self.vault.absolute().display(),
             self.vault.state_stamp(),
             self.vault.background_stamp()

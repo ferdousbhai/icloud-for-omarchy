@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,7 +19,32 @@ use serde_json::{Value, json};
 use zbus::Connection;
 
 const DSID: &str = "12345";
-const DAEMON: &str = env!("CARGO_BIN_EXE_icloud-sessiond");
+
+/// Atomically installs a multicall symlink `<name> -> icloud` beside the test `icloud` binary.
+fn multicall_link(name: &str) -> String {
+    let dir = cli_bin().parent().expect("icloud binary has parent dir");
+    let dst = dir.join(name);
+    if fs::read_link(&dst).ok().as_deref() == Some(Path::new("icloud")) {
+        return dst.to_string_lossy().into_owned();
+    }
+    let tmp = dir.join(format!(".{name}.{}.link", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    std::os::unix::fs::symlink("icloud", &tmp).unwrap();
+    fs::rename(&tmp, &dst).unwrap();
+    dst.to_string_lossy().into_owned()
+}
+
+/// The daemon multicall symlink (`icloud-sessiond -> icloud`).
+fn daemon_bin() -> &'static str {
+    static PATH: OnceLock<String> = OnceLock::new();
+    PATH.get_or_init(|| multicall_link("icloud-sessiond"))
+}
+
+/// The sign-in multicall symlink (`icloud-session-signin -> icloud`).
+fn signin_bin() -> &'static str {
+    static PATH: OnceLock<String> = OnceLock::new();
+    PATH.get_or_init(|| multicall_link("icloud-session-signin"))
+}
 
 /// The command line: `icloud`, whose `auth`, `skill` and `leave` talk to the daemon.
 fn cli_bin() -> &'static Path {
@@ -307,7 +332,7 @@ impl Default for Opts<'_> {
             renew_secs: None,
             seed: true,
             log: false,
-            exec: DAEMON,
+            exec: daemon_bin(),
             crash: false,
         }
     }
@@ -354,8 +379,9 @@ impl Env {
   f='{root}/arm-'$v
   [ -e "$f" ] && export ICLOUD_SESSIOND_${{v}}_AT="$(cat "$f")" && rm -f "$f"
 done
-exec '{DAEMON}' "$@""#,
-                    root = root.display()
+exec '{daemon}' "$@""#,
+                    root = root.display(),
+                    daemon = daemon_bin(),
                 ),
             )
         } else {
@@ -1143,7 +1169,7 @@ printf 'HOME=/elsewhere\nWAYLAND_DISPLAY=wayland-7\nDISPLAY=:7\nXDG_CURRENT_DESK
     let daemon = write_script(
         dir.path(),
         "sessiond",
-        &format!("PATH='{}':\"$PATH\" exec '{DAEMON}' \"$@\"", bin.display()),
+        &format!("PATH='{}':\"$PATH\" exec '{}' \"$@\"", bin.display(), daemon_bin()),
     );
     let seen = dir.path().join("seen");
     let signin = write_script(
@@ -2326,11 +2352,19 @@ fn one_executable_answers_to_both_names() {
         String::from_utf8(out.stdout).unwrap()
     };
     let v = env!("CARGO_PKG_VERSION");
-    assert_eq!(version(Path::new(DAEMON)), format!("icloud-sessiond {v}\n"));
+    assert_eq!(version(Path::new(daemon_bin())), format!("icloud-sessiond {v}\n"));
+    assert_eq!(version(Path::new(signin_bin())), format!("icloud-session-signin {v}\n"));
     assert_eq!(version(cli_bin()), format!("icloud {v}\n"));
     // Run as the daemon it takes no commands; as the CLI it does. A stray
     // argument is a failure like any other, exit 1, with its usage on stderr.
-    let out = Command::new(DAEMON).arg("status").env_clear().output().unwrap();
+    let out = Command::new(daemon_bin()).arg("status").env_clear().output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(
+        out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).starts_with("usage:"),
+        "{out:?}"
+    );
+    // Run as the sign-in helper, an unknown argument also prints usage and exits 1.
+    let out = Command::new(signin_bin()).arg("--bogus").env_clear().output().unwrap();
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(
         out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).starts_with("usage:"),
@@ -2530,7 +2564,7 @@ fn a_second_daemon_does_not_take_over() {
     let env = Env::start(Opts::default());
     let conn = env.conn();
     icloud_session::status_on(&conn).unwrap();
-    let out = Command::new(DAEMON)
+    let out = Command::new(daemon_bin())
         .env_clear()
         .env("DBUS_SESSION_BUS_ADDRESS", &env.address)
         .env("HOME", env.root().join("home"))
@@ -5458,7 +5492,7 @@ fi"#,
         /// bus would start it.
         fn another_daemon(&self) -> Child {
             let root = self.env.root();
-            Command::new(DAEMON)
+            Command::new(daemon_bin())
                 .env_clear()
                 .env("DBUS_SESSION_BUS_ADDRESS", &self.env.address)
                 .env("HOME", root.join("home"))

@@ -347,15 +347,24 @@ impl Response {
         (text, None)
     }
 
+    /// Writes the result to `stdout` (and any `--ids-only` note to `stderr`)
+    /// in `mode`, returning the exit code (0 unless set to 1 with
+    /// [`Response::exit`]).
+    pub fn write_to(&self, mode: Mode, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+        let (text, note) = self.render(mode);
+        if let Some(note) = note {
+            let _ = writeln!(stderr, "{note}");
+        }
+        if !text.is_empty() {
+            let _ = writeln!(stdout, "{text}");
+        }
+        self.exit
+    }
+
     /// Writes the result to stdout in `mode` and returns the exit code (0
     /// unless set to 1 with [`Response::exit`]).
     pub fn print(&self, mode: Mode) -> u8 {
-        let (text, note) = self.render(mode);
-        if let Some(note) = note {
-            eprintln!("{note}");
-        }
-        write_line(&text);
-        self.exit
+        self.write_to(mode, &mut std::io::stdout(), &mut std::io::stderr())
     }
 }
 
@@ -630,13 +639,6 @@ pub fn terminal_safe(s: &str) -> String {
             }
         })
         .collect()
-}
-
-fn write_line(text: &str) {
-    if !text.is_empty() {
-        // Ignore EPIPE (e.g. `… | head`).
-        let _ = writeln!(std::io::stdout(), "{text}");
-    }
 }
 
 #[cfg(test)]

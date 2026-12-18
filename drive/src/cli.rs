@@ -10,6 +10,7 @@
 //! kind, with the error on stderr so stdout holds only results.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -21,18 +22,23 @@ use icloud_app::sources::{self, How};
 use icloud_session::cli::EXIT_ERROR;
 use icloud_session::output::{self, CliError, Mode, Response};
 use icloud_session::time::rfc3339;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::engine::{self, Engine, Fetched, Outcome};
 use crate::remote::{self, DriveApi, ROOT_ID};
 use crate::shown::{self, Shown};
 use crate::state::State;
+use crate::watch::LocalWatch;
 
 const SERVICE: &str = "icloud-drive.service";
 /// The app's name for [`leave`]'s record.
 const APP: &str = "icloud-drive";
-/// How long the background service rests between syncs.
+/// How long the background service rests between periodic remote sync checks.
 const INTERVAL: Duration = Duration::from_secs(30);
+/// Coalesce window for local `inotify` events before waking a sync pass.
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(250);
+/// Wait past `plan::SETTLE_NS` (2 s) after local writes so the woken pass syncs immediately.
+const WATCH_SETTLE: Duration = Duration::from_millis(2_100);
 /// How long `sync` waits for the background service's pass to end.
 const SYNC_WAIT: Duration = Duration::from_secs(120);
 
@@ -852,11 +858,8 @@ fn sync_once(paths: &Paths, dry_run: bool, allow_deletes: bool, mode: Mode) -> R
         .exit(exit))
 }
 
-/// Notes the last failure (or clears it) for `status`.
-fn record(paths: &Paths, error: Option<&CliError>) {
-    let Ok(state) = State::open(&paths.state_dir) else {
-        return;
-    };
+/// Notes the last failure (or clears it) on an already-open [`State`].
+fn record_on(state: &State, error: Option<&CliError>) {
     let _ = match error {
         Some(e) => state
             .set_meta("last_error", &e.message)
@@ -869,8 +872,158 @@ fn record(paths: &Paths, error: Option<&CliError>) {
     };
 }
 
+/// Notes the last failure (or clears it) for `status`.
+fn record(paths: &Paths, error: Option<&CliError>) {
+    let Ok(state) = State::open(&paths.state_dir) else {
+        return;
+    };
+    record_on(&state, error);
+}
+
+fn state_db_ino(paths: &Paths) -> Option<u64> {
+    fs::metadata(paths.state_dir.join("state.db")).ok().map(|m| m.ino())
+}
+
+/// Keeps `DriveApi` (D-Bus + pooled TLS `ureq::Agent`) and `State` (SQLite + prepared statements)
+/// warm across passes in [`run_forever`].
+struct WarmRunner {
+    api: Option<DriveApi>,
+    state: Option<(State, Option<u64>)>,
+    bound: bool,
+    host: String,
+    had_error: Option<bool>,
+    last_recorded_error: Option<(String, String, String)>,
+}
+
+impl WarmRunner {
+    fn new() -> Self {
+        Self {
+            api: None,
+            state: None,
+            bound: false,
+            host: hostname(),
+            had_error: None,
+            last_recorded_error: None,
+        }
+    }
+
+    fn ensure_state(&mut self, paths: &Paths) -> Result<&State, engine::Error> {
+        let current_ino = state_db_ino(paths);
+        let stale = self
+            .state
+            .as_ref()
+            .is_some_and(|(_, ino)| current_ino.is_some() && *ino != current_ino);
+        if stale {
+            self.state = None;
+            self.bound = false;
+            self.had_error = None;
+        }
+        if self.state.is_none() {
+            let state = State::open(&paths.state_dir)?;
+            let ino = state_db_ino(paths);
+            if self.had_error.is_none() {
+                self.had_error = Some(state.meta("last_error")?.is_some());
+            }
+            self.state = Some((state, ino));
+            self.bound = false;
+        }
+        Ok(&self.state.as_ref().unwrap().0)
+    }
+
+    fn sync_pass(&mut self, paths: &Paths) -> Result<Outcome, engine::Error> {
+        if self.api.is_none() {
+            self.api = Some(DriveApi::connect()?);
+            self.bound = false;
+        }
+        let _ = self.ensure_state(paths)?;
+        let (state, ino) = self.state.take().unwrap();
+        if !self.bound {
+            let dsid = self.api.as_ref().unwrap().dsid();
+            if let Err(e) = engine::bind(&state, dsid, &paths.folder, &paths.top) {
+                self.state = Some((state, ino));
+                if matches!(e, engine::Error::OtherAccount { .. }) {
+                    self.api = None;
+                }
+                return Err(e);
+            }
+            self.bound = true;
+        }
+        let (result, state) = {
+            let api = self.api.as_ref().unwrap();
+            let mut engine = Engine {
+                remote: api,
+                state,
+                root: paths.folder.clone(),
+                top: engine::top_node(&paths.top),
+                trash_dir: engine::default_trash_dir(),
+                host: self.host.clone(),
+                progress: Box::new(|line| println!("{line}")),
+            };
+            let result = engine.sync(false, false);
+            (result, engine.state)
+        };
+        let keep_state = !matches!(&result, Err(engine::Error::Db(_)));
+        if keep_state {
+            let ino = state_db_ino(paths);
+            self.state = Some((state, ino));
+        } else {
+            self.bound = false;
+        }
+        match result {
+            Ok(outcome) => {
+                if let Err(e) = leave::hold(&paths.folder) {
+                    icloud_app::cli::warning(&format!("could not mark {} as iCloud's: {e}", paths.folder.display()));
+                }
+                Ok(outcome)
+            }
+            Err(e) => {
+                if matches!(
+                    &e,
+                    engine::Error::Remote(remote::Error::Session(
+                        icloud_session::Error::SignInRequired | icloud_session::Error::Http { status: 401 | 421, .. }
+                    )) | engine::Error::OtherAccount { .. }
+                ) {
+                    self.api = None;
+                    self.bound = false;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn record_outcome(&mut self, paths: &Paths, error: Option<&CliError>) {
+        match error {
+            None => {
+                if self.had_error != Some(false) {
+                    if let Ok(state) = self.ensure_state(paths) {
+                        record_on(state, None);
+                    }
+                    self.had_error = Some(false);
+                    self.last_recorded_error = None;
+                }
+            }
+            Some(e) => {
+                let key = (
+                    e.code.to_string(),
+                    e.message.clone(),
+                    e.hint.clone().unwrap_or_default(),
+                );
+                if self.had_error != Some(true) || self.last_recorded_error.as_ref() != Some(&key) {
+                    if let Ok(state) = self.ensure_state(paths) {
+                        record_on(state, Some(e));
+                    }
+                    self.had_error = Some(true);
+                    self.last_recorded_error = Some(key);
+                }
+            }
+        }
+    }
+}
+
 fn run_forever(paths: &Paths, interval: Duration) -> Result<Response, CliError> {
     let mut last_code = String::new();
+    let mut runner = WarmRunner::new();
+    let mut watch = LocalWatch::new(paths.folder.clone());
     loop {
         // Held only for the pass, so a `sync` from the command line can run
         // between passes.
@@ -881,13 +1034,13 @@ fn run_forever(paths: &Paths, interval: Duration) -> Result<Response, CliError> 
             println!("{}", leave::left_error("iCloud Drive", &left).message);
             return Ok(Response::silent());
         }
-        let result = one_sync(paths, false, false, Box::new(|line| println!("{line}")));
+        let result = runner.sync_pass(paths);
         match result {
             Ok(outcome) => {
                 for problem in &outcome.problems {
                     eprintln!("failed: {problem}");
                 }
-                record(paths, None);
+                runner.record_outcome(paths, None);
                 last_code.clear();
             }
             Err(e) => {
@@ -897,11 +1050,20 @@ fn run_forever(paths: &Paths, interval: Duration) -> Result<Response, CliError> 
                     eprintln!("{}", error.message);
                     last_code.clone_from(&error.code);
                 }
-                record(paths, Some(&error));
+                runner.record_outcome(paths, Some(&error));
             }
         }
+        if let Some(w) = &mut watch {
+            w.sync_watches();
+            w.drain();
+        }
         drop(held);
-        std::thread::sleep(interval);
+        match &mut watch {
+            Some(w) => {
+                let _ = w.wait_or_timeout(interval, WATCH_DEBOUNCE, WATCH_SETTLE);
+            }
+            None => std::thread::sleep(interval),
+        }
     }
 }
 
@@ -1012,6 +1174,45 @@ fn status(paths: &Paths) -> Result<Response, CliError> {
     // Signed out, the status is still the answer, but a script checking the exit status learns it cannot sync.
     let exit = if signed_in == Some(false) { EXIT_ERROR } else { 0 };
     Ok(Response::new(data, summary).human(text.join("\n")).exit(exit))
+}
+
+/// Compact local Drive status for `icloud bar`: reads `state.db` if it exists
+/// (never creates it), checks only `is-active`, and never calls `icloud-sessiond`.
+pub fn bar_status() -> Value {
+    if let Some(left) = left_here() {
+        return json!({
+            "sync": "off",
+            "left": {"at": rfc3339(i64::try_from(left.at).unwrap_or(0)), "folder": left.folder},
+        });
+    }
+    let state_dir = engine::default_state_dir();
+    let (files, last_sync, last_error, code) = if state_dir.join("state.db").exists() {
+        let Ok(state) = State::open(&state_dir) else {
+            return Value::Null;
+        };
+        let Ok((files, _)) = state.count() else {
+            return Value::Null;
+        };
+        let last_sync = state
+            .meta("last_sync_ms")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .map(|ms| rfc3339(ms / 1000));
+        let last_error = state.meta("last_error").ok().flatten();
+        let code = state.meta("last_error_code").ok().flatten();
+        (files, last_sync, last_error, code)
+    } else {
+        (0, None, None, None)
+    };
+    let running = service_state("is-active");
+    json!({
+        "sync": if running { "on" } else { "off" },
+        "left": Value::Null,
+        "files": files,
+        "last_sync": last_sync,
+        "problem": last_error.map(|message| json!({"code": code, "message": message})),
+    })
 }
 
 #[cfg(test)]

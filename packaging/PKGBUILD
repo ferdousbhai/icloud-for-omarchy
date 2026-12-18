@@ -162,10 +162,11 @@ package_icloud() {
               'brave-origin-bin: the sign-in window'
               'microsoft-edge-stable-bin: the sign-in window')
   cd "$srcdir/icloud-for-omarchy"
-  local bin app
-  for bin in icloud icloud-sessiond icloud-session-signin; do
-    _release_bin "$bin" "usr/bin/$bin"
-  done
+  local app
+  # One multicall binary serves `icloud`, `icloud-sessiond`, and `icloud-session-signin` via argv[0].
+  _release_bin icloud usr/bin/icloud
+  ln -s icloud "$pkgdir/usr/bin/icloud-sessiond"
+  ln -s icloud "$pkgdir/usr/bin/icloud-session-signin"
   # D-Bus activation, no systemd unit: the bus starts the daemon on the
   # first call and it exits when idle.
   install -Dm644 sessiond/data/io.github.ferdousbhai.ICloudSession.service \
@@ -213,9 +214,9 @@ package_icloud-notes() {
   conflicts=('icloud-notes-sync')
   # The command line (`icloud notes`) and the timer's sync link no toolkit; the window (and
   # export-pdf, which lays out a page) is icloud-notes-app, in /usr/lib/icloud-notes/.
+  # The sync engine (icloud-notes-sync) is linked directly into `icloud` and `icloud-notes-app`
+  # as a library rather than shipping a separate binary.
   _package_gtk_app
-  # The engine, run by the app and by `icloud notes`; not a command of its own.
-  _release_bin icloud-notes-sync usr/lib/icloud-notes/icloud-notes-sync
   install -Dm644 notes-sync/README.md "$pkgdir/usr/share/doc/$pkgname/notes-sync.md"
   # Background sync while the app is closed; it does nothing for a user
   # with no cloned notes.

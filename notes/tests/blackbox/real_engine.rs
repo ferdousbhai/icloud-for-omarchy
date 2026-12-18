@@ -273,3 +273,63 @@ fn a_vault_of_another_account_is_refused_by_the_engine_and_is_no_sign_in() {
     );
     assert_eq!(w.session.reports(), 0);
 }
+
+#[test]
+fn built_in_in_process_engine_runs_clone_status_commit_check_history_and_sync() {
+    let Some(w) = World::new() else { return };
+    w.session.set_dsid(CASSETTE_DSID);
+    let run_builtin = |args: &[&str], cassette_name: &str| {
+        w.cmd(args)
+            .replay(&cassette(cassette_name))
+            .env("ICLOUD_NOTES_SYNC_BIN", "")
+            .run()
+    };
+    let clone = run_builtin(&["clone"], "tiny-clone.json").ok();
+    assert_eq!(
+        (
+            &clone["runs"][0]["command"],
+            &clone["runs"][0]["ok"],
+            &clone["runs"][0]["result"]["written"]
+        ),
+        (&json!("clone"), &json!(true), &json!(1))
+    );
+    let status = run_builtin(&["status"], "tiny-lookup.json").ok();
+    assert_eq!(
+        (
+            &status["cloned"],
+            &status["sync_tool"],
+            &status["title_mode"],
+            &status["notes"]
+        ),
+        (&json!(true), &json!(true), &json!("in-body"), &json!(1))
+    );
+    let styled_status = w.cmd(["status"]).styled().env("ICLOUD_NOTES_SYNC_BIN", "").run();
+    assert!(
+        styled_status.out.contains("\nSync tool:   built-in\n"),
+        "{styled_status:#?}"
+    );
+
+    // Edit locally -> status detects uncommitted via in-process commit --dry-run,
+    // check runs in-process passthrough, commit runs in-process + sync.
+    w.write(NOTE, format!("{}\nAdded via built-in engine.", w.read(NOTE)));
+    let status2 = run_builtin(&["status"], "tiny-lookup.json").ok();
+    assert_eq!(
+        (&status2["uncommitted"], &status2["unsent"]),
+        (&json!([{"kind": "update", "file": NOTE}]), &json!([]))
+    );
+    assert_eq!(run_builtin(&["check"], "tiny-lookup.json").code, 0);
+    let history = run_builtin(&["--quiet", "history", "Test Note"], "tiny-lookup.json");
+    assert_eq!(history.code, 0);
+    assert_eq!(history.doc()["mode"], "epochs");
+
+    // In-process sync with nothing committed yet (pull noop).
+    let sync = run_builtin(&["sync"], "tiny-pull-noop.json").ok();
+    assert_eq!(
+        (
+            &sync["runs"][0]["command"],
+            &sync["runs"][0]["ok"],
+            &sync["runs"][1]["ok"]
+        ),
+        (&json!("push"), &json!(true), &json!(true))
+    );
+}

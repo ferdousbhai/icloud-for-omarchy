@@ -13,6 +13,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gtk::{gio, glib, prelude::*};
@@ -152,6 +153,8 @@ pub struct Ui {
     pub search_truncated: Cell<bool>,
     /// Recall's ranking by meaning: which search it is for, and its delay.
     pub meaning: crate::search::Meaning,
+    /// In-memory, stat-cached search index shared with background search threads.
+    pub search_index: Arc<icloud_notes::index::SearchIndex>,
     search_boxes: [gtk::SearchEntry; 2],
     autosave: RefCell<Option<glib::SourceId>>,
     /// The editor's font zoom (Ctrl++, Ctrl+-, Ctrl+0), and the style that sets it.
@@ -442,6 +445,7 @@ impl Window {
                 hits: RefCell::default(),
                 search_truncated: Cell::new(false),
                 meaning: Default::default(),
+                search_index: Arc::new(icloud_notes::index::SearchIndex::new()),
                 search_boxes,
                 tree_summary,
                 autosave: RefCell::default(),
@@ -808,6 +812,7 @@ impl Ui {
         }
         self.sync_status_button();
         self.show_vault();
+        self.warm_search_index();
     }
 
     // ---- the layouts ---------------------------------------------------------------
@@ -992,7 +997,7 @@ impl Ui {
     }
 
     /// The lists of the layout on screen.
-    fn show_lists(&self) {
+    pub(crate) fn show_lists(&self) {
         if self.narrow.get() {
             let expanded = self.expanded.borrow().clone();
             let weak = self.weak();
@@ -1635,6 +1640,10 @@ impl Ui {
         for event in events {
             match event {
                 Event::VaultChanged => {
+                    self.invalidate_search_index();
+                    if self.query.borrow().trim().chars().count() >= 2 {
+                        self.refresh_search();
+                    }
                     self.show_lists();
                     ui.sync_soon();
                 }

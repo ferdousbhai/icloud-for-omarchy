@@ -5,10 +5,14 @@
 //!
 //! No GTK is linked: an app's window is its own `*-app` binary, which `icloud <app> open` runs in its place.
 
+mod bar;
 mod records;
 mod schema;
+mod sessiond_bin;
+mod signin_bin;
 
 use std::ffi::OsString;
+use std::path::Path;
 
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand};
 use icloud_session::cli::{EXIT_ERROR, EXIT_OK};
@@ -83,6 +87,8 @@ enum App {
     /// `icloud <app> leave` in turn; the first that fails stops the rest. Prints {left: [{app, result}], skipped:
     /// [{app, why}], failed: {app, code, message} or null}; exits 1 when one failed.
     Leave(icloud_sessiond::cli::LeaveArgs),
+    /// Local status and recent items across iCloud Drive, Photos, Notes and Find My, for the Omarchy bar widget
+    Bar,
     /// Every command as JSON: its options, effect, output shape and error codes
     ///
     /// With PATH (`mail.list`, or `mail` for an app's), only those commands.
@@ -255,6 +261,7 @@ fn run(argv: Vec<OsString>) -> u8 {
         App::Photos(cli) => icloud_photos::cli::run(cli, mode),
         App::Findmy(cli) => icloud_findmy::cli::run(cli, mode),
         App::Open { reference } => open(&reference, &argv, mode),
+        App::Bar => bar::run().print(mode),
         App::Schema { path, markdown } => print_schema(&tree(), path.as_deref(), markdown, mode),
     }
 }
@@ -334,7 +341,25 @@ fn print_schema(root: &clap::Command, path: Option<&str>, markdown: bool, mode: 
 }
 
 fn main() {
-    std::process::exit(run(std::env::args_os().collect()).into());
+    let argv: Vec<OsString> = std::env::args_os().collect();
+    if let Some(name) = argv
+        .first()
+        .and_then(|a| Path::new(a).file_name())
+        .and_then(|n| n.to_str())
+    {
+        match name {
+            "icloud-sessiond" => {
+                let _ = rustix::thread::set_name(c"icloud-sessiond");
+                std::process::exit(sessiond_bin::main().into());
+            }
+            "icloud-session-signin" => {
+                let _ = rustix::thread::set_name(c"icloud-session-");
+                std::process::exit(signin_bin::main().into());
+            }
+            _ => {}
+        }
+    }
+    std::process::exit(run(argv).into());
 }
 
 #[cfg(test)]

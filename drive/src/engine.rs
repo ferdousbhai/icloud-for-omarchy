@@ -3,10 +3,12 @@
 //! it did as it finishes, so a run that stops half way (no network, a sign
 //! out, a crash) is picked up by the next from wherever both sides stand.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::crash;
 use crate::local::{self, Entry};
@@ -160,25 +162,69 @@ fn describe(op: &Op) -> String {
     }
 }
 
+/// A failure from `Remote` that concerns one item rather than the whole sync.
+fn is_remote_item_problem(e: &remote::Error) -> bool {
+    match e {
+        remote::Error::Api(_)
+        | remote::Error::Refused(_)
+        | remote::Error::Stale(_)
+        | remote::Error::Package(_)
+        | remote::Error::Listing { .. }
+        | remote::Error::Partial { .. }
+        | remote::Error::Unanswered(_)
+        | remote::Error::Io(_) => true,
+        remote::Error::Session(icloud_session::Error::Http { status, .. }) => {
+            (400..500).contains(status) && !matches!(status, 401 | 421 | 423 | 429)
+        }
+        _ => false,
+    }
+}
+
 /// A failure that concerns one item: the sync goes on with the rest. Any
 /// other (no network, signed out, iCloud in trouble) ends the run.
 fn is_item_problem(e: &Error) -> bool {
     match e {
-        Error::Remote(
-            remote::Error::Api(_)
-            | remote::Error::Refused(_)
-            | remote::Error::Stale(_)
-            | remote::Error::Package(_)
-            | remote::Error::Listing { .. }
-            | remote::Error::Partial { .. }
-            | remote::Error::Unanswered(_),
-        ) => true,
-        Error::Remote(remote::Error::Session(icloud_session::Error::Http { status, .. })) => {
-            (400..500).contains(status) && !matches!(status, 401 | 421 | 423 | 429)
-        }
-        Error::Remote(remote::Error::Io(_)) | Error::Io(_) => true,
+        Error::Remote(e) => is_remote_item_problem(e),
+        Error::Io(_) => true,
         _ => false,
     }
+}
+
+/// Reconciles an uploaded/replaced `sent` node against its parent folder's listing,
+/// keeping the listed node when either etag or `(size, mtime)` agrees and otherwise
+/// preserving `sent`'s metadata so a concurrent remote edit is detected next round.
+fn reconcile_listed(kids: &[Node], sent: &Node) -> Option<Node> {
+    let listed = kids.iter().find(|k| k.id == sent.id)?.clone();
+    // An answer's etag or date may not be spelled as a listing's: the
+    // same size and date, or the same etag, is the same version.
+    let same_content = listed.size == sent.size && (listed.mtime_ms - sent.mtime_ms).abs() <= plan::SAME_TIME_MS;
+    if listed.etag == sent.etag || same_content {
+        return Some(listed);
+    }
+    Some(Node {
+        size: sent.size,
+        mtime_ms: sent.mtime_ms,
+        etag: sent.etag.clone(),
+        ..listed
+    })
+}
+
+/// Whether `changes` names `node` or anything below it in `snapshot`.
+fn changed_below_with(changes: &remote::Changes, snapshot: &Snapshot, node: &Node) -> bool {
+    let Some(top) = snapshot.paths.get(&node.id) else {
+        return true;
+    };
+    let below: HashSet<&str> = snapshot
+        .paths
+        .iter()
+        .filter(|(_, p)| crate::state::is_under(p, top))
+        .filter_map(|(id, _)| snapshot.nodes.get(id).map(|n| n.docwsid.as_str()))
+        .collect();
+    changes
+        .files
+        .iter()
+        .chain(&changes.folders)
+        .any(|d| below.contains(d.rsplit("::").next().unwrap_or_default()))
 }
 
 impl<R: Remote> Engine<'_, R> {
@@ -281,56 +327,67 @@ impl<R: Remote> Engine<'_, R> {
         let mut out = Vec::new();
         let mut capped = Vec::new();
         let mut to_list = vec![self.top.id.clone()];
-        while let Some(folder) = to_list.pop() {
-            let kids = match self.remote.list(&folder) {
-                Ok((_, kids)) => {
-                    if !dry_run && folder != self.top.id {
+        while !to_list.is_empty() {
+            let take = to_list.len().min(remote::LIST_BATCH_SIZE);
+            let batch: Vec<String> = to_list.drain(..take).collect();
+            let refs: Vec<&str> = batch.iter().map(String::as_str).collect();
+            let results = self.remote.list_many(&refs)?;
+            if results.len() != batch.len() {
+                return Err(Error::Remote(remote::Error::Api(
+                    "folder listing batch size mismatch".into(),
+                )));
+            }
+            for (folder, res) in batch.into_iter().zip(results) {
+                let kids = match res {
+                    Ok((_, kids)) => {
+                        if !dry_run && folder != self.top.id {
+                            let key = short(&folder);
+                            if short_listed.remove(&key) {
+                                self.state.clear_meta(&key)?;
+                            }
+                        }
+                        kids
+                    }
+                    Err(e @ remote::Error::Partial { .. }) if folder != self.top.id => {
                         let key = short(&folder);
-                        if short_listed.remove(&key) {
-                            self.state.clear_meta(&key)?;
+                        if !short_listed.contains(&key) {
+                            if !dry_run {
+                                self.state.set_meta(&key, &now_ms().to_string())?;
+                                short_listed.insert(key);
+                            }
+                            return Err(e.into());
                         }
+                        capped.push((folder, format!("{e}, so nothing in it is synced")));
+                        continue;
                     }
-                    kids
-                }
-                Err(e @ remote::Error::Partial { .. }) if folder != self.top.id => {
-                    let key = short(&folder);
-                    if !short_listed.contains(&key) {
-                        if !dry_run {
-                            self.state.set_meta(&key, &now_ms().to_string())?;
-                            short_listed.insert(key);
-                        }
-                        return Err(e.into());
-                    }
-                    capped.push((folder, format!("{e}, so nothing in it is synced")));
-                    continue;
-                }
-                Err(e) => return Err(e.into()),
-            };
-            for kid in kids {
-                if kid.kind == Kind::Folder {
-                    let unchanged = by_id.get(kid.id.as_str()).is_some_and(|c| c.etag == kid.etag)
-                        && !must_list.contains(&kid.docwsid)
-                        && !short_listed.contains(&short(&kid.id));
-                    if unchanged {
-                        let mut reuse = vec![kid.id.as_str()];
-                        while let Some(id) = reuse.pop() {
-                            for node in children.get(id).into_iter().flatten() {
-                                out.push((*node).clone());
-                                if node.kind == Kind::Folder {
-                                    if short_listed.contains(&short(&node.id)) {
-                                        // Its contents were never cached.
-                                        to_list.push(node.id.clone());
-                                    } else {
-                                        reuse.push(node.id.as_str());
+                    Err(e) => return Err(e.into()),
+                };
+                for kid in kids {
+                    if kid.kind == Kind::Folder {
+                        let unchanged = by_id.get(kid.id.as_str()).is_some_and(|c| c.etag == kid.etag)
+                            && !must_list.contains(&kid.docwsid)
+                            && !short_listed.contains(&short(&kid.id));
+                        if unchanged {
+                            let mut reuse = vec![kid.id.as_str()];
+                            while let Some(id) = reuse.pop() {
+                                for node in children.get(id).into_iter().flatten() {
+                                    out.push((*node).clone());
+                                    if node.kind == Kind::Folder {
+                                        if short_listed.contains(&short(&node.id)) {
+                                            // Its contents were never cached.
+                                            to_list.push(node.id.clone());
+                                        } else {
+                                            reuse.push(node.id.as_str());
+                                        }
                                     }
                                 }
                             }
+                        } else {
+                            to_list.push(kid.id.clone());
                         }
-                    } else {
-                        to_list.push(kid.id.clone());
                     }
+                    out.push(kid);
                 }
-                out.push(kid);
             }
         }
         Ok((out, capped))
@@ -585,72 +642,1152 @@ impl<R: Remote> Engine<'_, R> {
         Ok(pending)
     }
 
+    fn effective_workers(&self) -> usize {
+        if crash::is_armed() {
+            1
+        } else {
+            self.remote.workers().max(1)
+        }
+    }
+
+    fn record_stuck(&self, op: &Op, failed: String, applied: &mut Applied) -> Result<()> {
+        match op {
+            Op::RemoteMove { id, to } | Op::RemoteAside { id, to, .. } => {
+                let from = self.state.row(id)?.map(|row| row.path);
+                applied.stuck.push(Stuck {
+                    paths: from.into_iter().chain([to.clone()]).collect(),
+                    shown: (
+                        to.clone(),
+                        format!("it could not be moved or renamed in iCloud: {failed}"),
+                    ),
+                });
+            }
+            Op::LocalMove { id, from, to } => {
+                let row = self.state.row(id)?.map(|row| row.path);
+                applied.stuck.push(Stuck {
+                    paths: row.into_iter().chain([from.clone(), to.clone()]).collect(),
+                    shown: (
+                        from.clone(),
+                        format!("it could not be moved to {to} as in iCloud: {failed}"),
+                    ),
+                });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn apply_one_recorded(
+        &mut self,
+        op: &Op,
+        snapshot: &Snapshot,
+        outcome: &mut Outcome,
+        applied: &mut Applied,
+    ) -> Result<()> {
+        let line = describe(op);
+        (self.progress)(&line);
+        let failed = match (self.apply_one(op, snapshot), op) {
+            (Ok(true), _) => {
+                outcome.done.push(line);
+                return Ok(());
+            }
+            (Ok(false), _) => "something else is in the way for now".to_string(),
+            // Changed in iCloud in a way its size and date did not show:
+            // both are kept, ours as a conflicted copy, and the next
+            // round downloads iCloud's and uploads the copy.
+            (Err(Error::Remote(remote::Error::Stale(_))), Op::Replace { id, path }) => {
+                // The row goes first. While it stood, a file no longer
+                // at its name (set aside and the run stopped there, or
+                // gone meanwhile) would read as removed here, and take
+                // to Recently Deleted a version this computer never saw.
+                self.state.forget(id)?;
+                match self.set_aside(path) {
+                    Ok(()) => {
+                        outcome.done.push(format!(
+                            "keep {path} as a conflicted copy (it changed in iCloud meanwhile)"
+                        ));
+                        applied.set_aside = true;
+                    }
+                    // The file went meanwhile: this file's problem, and
+                    // the next sync brings iCloud's version back.
+                    Err(e) => outcome.problems.push(format!("{line}: {e}")),
+                }
+                return Ok(());
+            }
+            (Err(e), _) if is_item_problem(&e) => {
+                outcome.problems.push(format!("{line}: {e}"));
+                e.to_string()
+            }
+            // No network, signed out, iCloud in trouble: the run ends,
+            // and the next one starts from wherever both sides stand.
+            (Err(e), _) => return Err(e),
+        };
+        self.record_stuck(op, failed, applied)
+    }
+
     fn apply(&mut self, plan: &Plan, snapshot: &Snapshot, outcome: &mut Outcome) -> Result<Applied> {
         let mut applied = Applied::default();
+        let has_moves = plan.ops.iter().any(|op| {
+            matches!(
+                op,
+                Op::LocalMove { .. } | Op::RemoteMove { .. } | Op::RemoteAside { .. }
+            )
+        });
+        if has_moves {
+            self.apply_moves(&plan.ops, snapshot, outcome, &mut applied)?;
+            return Ok(applied);
+        }
+
+        // Content round: no moves are present. Execute in dependency-safe phases:
+        // 1. Local/state prep (Forget, SetAside, TrashLocal, Adopt, MkdirLocal) in plan order
+        // 2. Batched TrashRemote (coalesced parent re-listings + single feed check + batch trash)
+        // 3. Parent-before-child MkdirRemote waves (batched per parent)
+        // 4. Parallel Download / KeepBoth (bounded workers)
+        // 5. Parallel Upload / Replace + coalesced parent re-listing (1x per parent after batch)
+        let mut trash_remote = Vec::new();
+        let mut mkdir_remote = Vec::new();
+        let mut downloads = Vec::new();
+        let mut uploads = Vec::new();
         for op in &plan.ops {
+            match op {
+                Op::TrashRemote { .. } => trash_remote.push(op),
+                Op::MkdirRemote { .. } => mkdir_remote.push(op),
+                Op::Download { .. } | Op::KeepBoth { .. } => downloads.push(op),
+                Op::Upload { .. } | Op::Replace { .. } => uploads.push(op),
+                _ => self.apply_one_recorded(op, snapshot, outcome, &mut applied)?,
+            }
+        }
+        self.apply_trash_remote_batch(&trash_remote, snapshot, outcome)?;
+        self.apply_mkdir_remote_batch(&mkdir_remote, outcome)?;
+        self.apply_downloads_batch(&downloads, snapshot, outcome)?;
+        self.apply_uploads_batch(&uploads, outcome, &mut applied)?;
+        Ok(applied)
+    }
+
+    /// Carries out a move round, preserving relative ordering while batching consecutive
+    /// `MkdirRemote`, `TrashRemote`, `RemoteAside`, and compatible `RemoteMove` ops.
+    fn apply_moves(
+        &mut self,
+        ops: &[Op],
+        snapshot: &Snapshot,
+        outcome: &mut Outcome,
+        applied: &mut Applied,
+    ) -> Result<()> {
+        let mut i = 0;
+        while i < ops.len() {
+            match &ops[i] {
+                Op::MkdirRemote { .. } => {
+                    let start = i;
+                    while i < ops.len() && matches!(ops[i], Op::MkdirRemote { .. }) {
+                        i += 1;
+                    }
+                    let slice: Vec<&Op> = ops[start..i].iter().collect();
+                    self.apply_mkdir_remote_batch(&slice, outcome)?;
+                }
+                Op::TrashRemote { .. } => {
+                    let start = i;
+                    while i < ops.len() && matches!(ops[i], Op::TrashRemote { .. }) {
+                        i += 1;
+                    }
+                    let slice: Vec<&Op> = ops[start..i].iter().collect();
+                    self.apply_trash_remote_batch(&slice, snapshot, outcome)?;
+                }
+                Op::RemoteAside { .. } => {
+                    let start = i;
+                    while i < ops.len() && matches!(ops[i], Op::RemoteAside { .. }) {
+                        i += 1;
+                    }
+                    if i - start == 1 {
+                        self.apply_one_recorded(&ops[start], snapshot, outcome, applied)?;
+                    } else {
+                        self.apply_remote_aside_batch(&ops[start..i], snapshot, outcome, applied)?;
+                    }
+                }
+                Op::RemoteMove { .. } => {
+                    let start = i;
+                    while i < ops.len() && matches!(ops[i], Op::RemoteMove { .. }) {
+                        i += 1;
+                    }
+                    if i - start == 1 {
+                        self.apply_one_recorded(&ops[start], snapshot, outcome, applied)?;
+                    } else {
+                        self.apply_remote_move_batch(&ops[start..i], snapshot, outcome, applied)?;
+                    }
+                }
+                op => {
+                    self.apply_one_recorded(op, snapshot, outcome, applied)?;
+                    i += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_remote_aside_batch(
+        &mut self,
+        ops: &[Op],
+        snapshot: &Snapshot,
+        outcome: &mut Outcome,
+        applied: &mut Applied,
+    ) -> Result<()> {
+        struct Ready<'a> {
+            op: &'a Op,
+            line: String,
+            id: &'a str,
+            to: &'a str,
+            name: &'a str,
+            row: Row,
+            node: Node,
+            untouched: bool,
+        }
+        let mut to_rename: Vec<Ready<'_>> = Vec::new();
+        for op in ops {
+            let Op::RemoteAside { id, to, name } = op else { continue };
             let line = describe(op);
             (self.progress)(&line);
-            let failed = match (self.apply_one(op, snapshot), op) {
-                (Ok(true), _) => {
-                    outcome.done.push(line);
-                    continue;
-                }
-                (Ok(false), _) => "something else is in the way for now".to_string(),
-                // Changed in iCloud in a way its size and date did not show:
-                // both are kept, ours as a conflicted copy, and the next
-                // round downloads iCloud's and uploads the copy.
-                (Err(Error::Remote(remote::Error::Stale(_))), Op::Replace { id, path }) => {
-                    // The row goes first. While it stood, a file no longer
-                    // at its name (set aside and the run stopped there, or
-                    // gone meanwhile) would read as removed here, and take
-                    // to Recently Deleted a version this computer never saw.
-                    self.state.forget(id)?;
-                    match self.set_aside(path) {
-                        Ok(()) => {
-                            outcome.done.push(format!(
-                                "keep {path} as a conflicted copy (it changed in iCloud meanwhile)"
-                            ));
-                            applied.set_aside = true;
-                        }
-                        // The file went meanwhile: this file's problem, and
-                        // the next sync brings iCloud's version back.
-                        Err(e) => outcome.problems.push(format!("{line}: {e}")),
-                    }
-                    continue;
-                }
-                (Err(e), _) if is_item_problem(&e) => {
-                    outcome.problems.push(format!("{line}: {e}"));
-                    e.to_string()
-                }
-                // No network, signed out, iCloud in trouble: the run ends,
-                // and the next one starts from wherever both sides stand.
-                (Err(e), _) => return Err(e),
+            let Some(row) = self.state.row(id)? else {
+                self.record_stuck(op, "something else is in the way for now".into(), applied)?;
+                continue;
             };
+            if let Err(e) = self.need_stat(to) {
+                if is_item_problem(&e) {
+                    outcome.problems.push(format!("{line}: {e}"));
+                    self.record_stuck(op, e.to_string(), applied)?;
+                    continue;
+                }
+                return Err(e);
+            }
+            let node = snapshot.nodes.get(id).cloned().unwrap_or_else(|| row.node.clone());
+            self.state.set_pending_move(id, to)?;
+            if &node.name == name {
+                self.put_moved(node, to, &row)?;
+                outcome.done.push(line);
+                continue;
+            }
+            let untouched = node.parent == row.node.parent && node.name == row.node.name;
+            to_rename.push(Ready {
+                op,
+                line,
+                id,
+                to,
+                name,
+                row,
+                node,
+                untouched,
+            });
+        }
+        if to_rename.is_empty() {
+            return Ok(());
+        }
+        let reqs: Vec<(&Node, &str)> = to_rename.iter().map(|r| (&r.node, r.name)).collect();
+        let results = match self.remote.rename_many(&reqs) {
+            Ok(results) if results.len() == to_rename.len() => results,
+            Ok(_) => {
+                return Err(Error::Remote(remote::Error::Api("batched rename size mismatch".into())));
+            }
+            Err(e) => {
+                let err = Error::from(e);
+                if is_item_problem(&err) {
+                    for item in to_rename {
+                        outcome.problems.push(format!("{}: {err}", item.line));
+                        self.record_stuck(item.op, err.to_string(), applied)?;
+                    }
+                    return Ok(());
+                }
+                return Err(err);
+            }
+        };
+        for (item, res) in to_rename.into_iter().zip(results) {
+            match self.unless_refused(res, item.id, item.untouched) {
+                Ok(node) => {
+                    crash::point("remote.rename");
+                    self.put_moved(node, item.to, &item.row)?;
+                    outcome.done.push(item.line);
+                }
+                Err(e) if is_item_problem(&e) => {
+                    outcome.problems.push(format!("{}: {e}", item.line));
+                    self.record_stuck(item.op, e.to_string(), applied)?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_remote_move_batch(
+        &mut self,
+        ops: &[Op],
+        snapshot: &Snapshot,
+        outcome: &mut Outcome,
+        applied: &mut Applied,
+    ) -> Result<()> {
+        // Pure same-folder renames and pure same-parent moves without ancestor/descendant overlap
+        // or destination name collisions can batch cleanly; compound moves fall back to `apply_one`.
+        struct Prepared<'a> {
+            op: &'a Op,
+            line: String,
+            id: &'a str,
+            to: &'a str,
+            row: Row,
+            node: Node,
+            untouched: bool,
+        }
+        let mut pure_renames: Vec<Prepared<'_>> = Vec::new();
+        let mut pure_moves_by_parent: BTreeMap<String, Vec<Prepared<'_>>> = BTreeMap::new();
+        let mut fallback: Vec<&Op> = Vec::new();
+
+        // Check if any op in the run moves/renames a folder that is an ancestor of another op's path.
+        let moving_folders: Vec<&str> = ops
+            .iter()
+            .filter_map(|op| {
+                let Op::RemoteMove { id, to } = op else { return None };
+                self.state
+                    .row(id)
+                    .ok()
+                    .flatten()
+                    .filter(|r| r.local.is_dir)
+                    .map(|_| to.as_str())
+            })
+            .collect();
+        let has_hierarchy = !moving_folders.is_empty()
+            && ops.iter().any(|op| {
+                let Op::RemoteMove { to, .. } = op else { return false };
+                moving_folders
+                    .iter()
+                    .any(|f| *f != to.as_str() && state::is_under(to, f))
+            });
+        if has_hierarchy {
+            for op in ops {
+                self.apply_one_recorded(op, snapshot, outcome, applied)?;
+            }
+            return Ok(());
+        }
+
+        for op in ops {
+            let Op::RemoteMove { id, to } = op else { continue };
+            let Ok(Some(row)) = self.state.row(id) else {
+                fallback.push(op);
+                continue;
+            };
+            let Ok(_) = self.need_stat(to) else {
+                fallback.push(op);
+                continue;
+            };
+            let Ok(parent) = self.parent_node(to) else {
+                fallback.push(op);
+                continue;
+            };
+            let node = snapshot.nodes.get(id).cloned().unwrap_or_else(|| row.node.clone());
+            let same_parent = node.parent == parent.id;
+            let same_name = node.name == name_of(to);
+            let untouched = node.parent == row.node.parent && node.name == row.node.name;
+            let line = describe(op);
+            if same_parent && !same_name {
+                pure_renames.push(Prepared {
+                    op,
+                    line,
+                    id,
+                    to,
+                    row,
+                    node,
+                    untouched,
+                });
+            } else if !same_parent && same_name {
+                pure_moves_by_parent
+                    .entry(parent.id.clone())
+                    .or_default()
+                    .push(Prepared {
+                        op,
+                        line,
+                        id,
+                        to,
+                        row,
+                        node,
+                        untouched,
+                    });
+            } else {
+                fallback.push(op);
+            }
+        }
+
+        if pure_renames.len() == 1 {
+            fallback.push(pure_renames.pop().unwrap().op);
+        } else if !pure_renames.is_empty() {
+            for item in &pure_renames {
+                (self.progress)(&item.line);
+                self.state.set_pending_move(item.id, item.to)?;
+            }
+            let reqs: Vec<(&Node, &str)> = pure_renames.iter().map(|r| (&r.node, name_of(r.to))).collect();
+            let results = self.remote.rename_many(&reqs)?;
+            if results.len() != pure_renames.len() {
+                return Err(Error::Remote(remote::Error::Api("batched rename size mismatch".into())));
+            }
+            for (item, res) in pure_renames.into_iter().zip(results) {
+                match self.unless_refused(res, item.id, item.untouched) {
+                    Ok(node) => {
+                        crash::point("remote.rename");
+                        self.put_moved(node, item.to, &item.row)?;
+                        self.state.clear_pending_move(item.id)?;
+                        outcome.done.push(item.line);
+                    }
+                    Err(e) if is_item_problem(&e) => {
+                        outcome.problems.push(format!("{}: {e}", item.line));
+                        self.record_stuck(item.op, e.to_string(), applied)?;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+
+        for (parent_id, mut group) in pure_moves_by_parent {
+            if group.len() == 1 {
+                fallback.push(group.pop().unwrap().op);
+                continue;
+            }
+            for item in &group {
+                (self.progress)(&item.line);
+                self.state.set_pending_move(item.id, item.to)?;
+            }
+            let reqs: Vec<&Node> = group.iter().map(|r| &r.node).collect();
+            let results = self.remote.move_many(&reqs, &parent_id)?;
+            if results.len() != group.len() {
+                return Err(Error::Remote(remote::Error::Api("batched move size mismatch".into())));
+            }
+            for (item, res) in group.into_iter().zip(results) {
+                match self.unless_refused(res, item.id, item.untouched) {
+                    Ok(node) => {
+                        crash::point("remote.move_to");
+                        self.put_moved(node, item.to, &item.row)?;
+                        self.state.clear_pending_move(item.id)?;
+                        outcome.done.push(item.line);
+                    }
+                    Err(e) if is_item_problem(&e) => {
+                        outcome.problems.push(format!("{}: {e}", item.line));
+                        self.record_stuck(item.op, e.to_string(), applied)?;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+
+        for op in fallback {
+            self.apply_one_recorded(op, snapshot, outcome, applied)?;
+        }
+        Ok(())
+    }
+
+    /// Creates remote folders in parent-before-child depth order, batching sibling folders
+    /// under the same parent into a single `createFolders` request.
+    fn apply_mkdir_remote_batch(&mut self, ops: &[&Op], outcome: &mut Outcome) -> Result<()> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let mut by_depth: BTreeMap<usize, Vec<&Op>> = BTreeMap::new();
+        for &op in ops {
+            let Op::MkdirRemote { path } = op else { continue };
+            let depth = path.bytes().filter(|&b| b == b'/').count();
+            by_depth.entry(depth).or_default().push(op);
+        }
+        for (_, level) in by_depth {
+            let mut by_parent: BTreeMap<&str, Vec<&Op>> = BTreeMap::new();
+            for op in level {
+                let Op::MkdirRemote { path } = op else { continue };
+                by_parent.entry(parent_of(path)).or_default().push(op);
+            }
+            for (_, group) in by_parent {
+                if group.len() == 1 {
+                    let mut dummy = Applied::default();
+                    self.apply_one_recorded(group[0], &Snapshot::default(), outcome, &mut dummy)?;
+                    continue;
+                }
+                struct Ready<'a> {
+                    path: &'a str,
+                    line: String,
+                    local: Entry,
+                }
+                let mut parent_id = None;
+                let mut ready = Vec::new();
+                for op in group {
+                    let Op::MkdirRemote { path } = op else { continue };
+                    let line = describe(op);
+                    (self.progress)(&line);
+                    let local = match self.need_stat(path) {
+                        Ok(local) => local,
+                        Err(e) if is_item_problem(&e) => {
+                            outcome.problems.push(format!("{line}: {e}"));
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    if parent_id.is_none() {
+                        match self.parent_node(path) {
+                            Ok(p) => parent_id = Some(p.id),
+                            Err(e) if is_item_problem(&e) => {
+                                outcome.problems.push(format!("{line}: {e}"));
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    self.state.set_sending(path, "", &local)?;
+                    ready.push(Ready { path, line, local });
+                }
+                let (Some(parent_id), false) = (parent_id, ready.is_empty()) else {
+                    continue;
+                };
+                let names: Vec<&str> = ready.iter().map(|r| name_of(r.path)).collect();
+                let results = self.remote.create_folders(&parent_id, &names)?;
+                if results.len() != ready.len() {
+                    return Err(Error::Remote(remote::Error::Api(
+                        "batched createFolders size mismatch".into(),
+                    )));
+                }
+                for (item, res) in ready.into_iter().zip(results) {
+                    match self.unsent(res, item.path) {
+                        Ok(node) => {
+                            crash::point("remote.create_folder");
+                            self.put(node, item.path, item.local)?;
+                            self.state.clear_sending(item.path)?;
+                            outcome.done.push(item.line);
+                        }
+                        Err(e) if is_item_problem(&e) => {
+                            outcome.problems.push(format!("{}: {e}", item.line));
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Trashes remote items in one batch: coalesces parent folder verification to 1 listing per
+    /// unique parent, shares a single change-feed query across all folders being trashed, and
+    /// sends one batched `moveItemsToTrash` request.
+    fn apply_trash_remote_batch(&mut self, ops: &[&Op], snapshot: &Snapshot, outcome: &mut Outcome) -> Result<()> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        if ops.len() == 1 {
+            let mut dummy = Applied::default();
+            return self.apply_one_recorded(ops[0], snapshot, outcome, &mut dummy);
+        }
+        struct Candidate<'a> {
+            path: &'a str,
+            line: String,
+            node: Node,
+        }
+        let mut candidates = Vec::new();
+        for &op in ops {
+            let Op::TrashRemote { id, path } = op else { continue };
+            let line = describe(op);
+            (self.progress)(&line);
+            let Some(row) = self.state.row(id)? else {
+                continue;
+            };
+            if self.stat(path)?.is_some_and(|e| e.ino == row.local.ino) {
+                continue;
+            }
+            let node = snapshot.nodes.get(id).cloned().unwrap_or(row.node);
+            candidates.push(Candidate { path, line, node });
+        }
+        if candidates.is_empty() {
+            return Ok(());
+        }
+
+        // Coalesce parent verification to 1 listing per unique parent.
+        let mut unique_parents: Vec<String> = Vec::new();
+        let mut seen_parents: HashSet<String> = HashSet::new();
+        for c in &candidates {
+            if seen_parents.insert(c.node.parent.clone()) {
+                unique_parents.push(c.node.parent.clone());
+            }
+        }
+        let parent_refs: Vec<&str> = unique_parents.iter().map(String::as_str).collect();
+        let parent_results = self.remote.list_many(&parent_refs)?;
+        if parent_results.len() != unique_parents.len() {
+            return Err(Error::Remote(remote::Error::Api(
+                "batched parent listing size mismatch".into(),
+            )));
+        }
+        let mut parent_kids: HashMap<String, remote::Result<Vec<Node>>> = HashMap::with_capacity(unique_parents.len());
+        for (pid, res) in unique_parents.into_iter().zip(parent_results) {
+            parent_kids.insert(pid, res.map(|(_, kids)| kids));
+        }
+
+        // Share one change-feed check across all folders in the batch.
+        let has_folder = candidates.iter().any(|c| c.node.kind == Kind::Folder);
+        let feed_changes: Option<Option<remote::Changes>> = if has_folder {
+            match self.state.meta("feed_token")? {
+                None => Some(None),
+                Some(token) => match self.remote.changes(Some(&token)) {
+                    Ok(changes) => Some(Some(changes)),
+                    Err(remote::Error::FeedReset) => Some(None),
+                    Err(e) => {
+                        let err = Error::from(e);
+                        if is_item_problem(&err) {
+                            for c in &candidates {
+                                if c.node.kind == Kind::Folder {
+                                    outcome.problems.push(format!("{}: {err}", c.line));
+                                }
+                            }
+                            Some(None)
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                },
+            }
+        } else {
+            None
+        };
+
+        let mut verified = Vec::new();
+        for c in candidates {
+            match parent_kids.get(&c.node.parent) {
+                Some(Ok(kids)) => {
+                    if !kids.iter().any(|k| k.id == c.node.id && k.etag == c.node.etag) {
+                        continue;
+                    }
+                }
+                Some(Err(e)) => {
+                    if is_remote_item_problem(e) {
+                        outcome.problems.push(format!("{}: {e}", c.line));
+                        continue;
+                    }
+                    let err = parent_kids.remove(&c.node.parent).unwrap().unwrap_err();
+                    return Err(err.into());
+                }
+                None => continue,
+            }
+            if c.node.kind == Kind::Folder {
+                let changed = match feed_changes.as_ref().and_then(|opt| opt.as_ref()) {
+                    Some(changes) => changed_below_with(changes, snapshot, &c.node),
+                    None => true,
+                };
+                if changed {
+                    continue;
+                }
+            }
+            verified.push(c);
+        }
+        if verified.is_empty() {
+            return Ok(());
+        }
+        let nodes: Vec<&Node> = verified.iter().map(|c| &c.node).collect();
+        let results = self.remote.trash_many(&nodes)?;
+        if results.len() != verified.len() {
+            return Err(Error::Remote(remote::Error::Api("batched trash size mismatch".into())));
+        }
+        for (item, res) in verified.into_iter().zip(results) {
+            match res.map_err(Error::from) {
+                Ok(()) => {
+                    crash::point("remote.trash");
+                    self.state.forget_under(item.path)?;
+                    outcome.done.push(item.line);
+                }
+                Err(e) if is_item_problem(&e) => {
+                    outcome.problems.push(format!("{}: {e}", item.line));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Downloads (`Download` and `KeepBoth`) in parallel across up to `effective_workers()`
+    /// threads, then verifies and places them on the main thread in plan order.
+    fn apply_downloads_batch(&mut self, ops: &[&Op], snapshot: &Snapshot, outcome: &mut Outcome) -> Result<()> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let workers = self.effective_workers();
+        if workers <= 1 || ops.len() == 1 {
+            let mut dummy = Applied::default();
+            for &op in ops {
+                self.apply_one_recorded(op, snapshot, outcome, &mut dummy)?;
+            }
+            return Ok(());
+        }
+
+        struct Task<'a> {
+            keep_both: bool,
+            path: &'a str,
+            line: String,
+            node: Node,
+            current: Option<Entry>,
+            temp: PathBuf,
+        }
+        let mut tasks = Vec::new();
+        for &op in ops {
+            let line = describe(op);
+            (self.progress)(&line);
+            let (id, path, keep_both) = match op {
+                Op::Download { id, path } => (id.as_str(), path.as_str(), false),
+                Op::KeepBoth { id, path } => (id.as_str(), path.as_str(), true),
+                _ => continue,
+            };
+            let Some(node) = snapshot.nodes.get(id).cloned() else {
+                outcome.problems.push(format!(
+                    "{line}: {}",
+                    remote::Error::Api("the item is no longer listed".into())
+                ));
+                continue;
+            };
+            let current = match self.stat(path) {
+                Ok(c) => c,
+                Err(e) if is_item_problem(&e) => {
+                    outcome.problems.push(format!("{line}: {e}"));
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            if keep_both {
+                if !current.is_some_and(|e| !e.is_dir) {
+                    continue;
+                }
+            } else {
+                let expected = self.state.row(id)?.filter(|r| r.path == path).map(|r| r.local);
+                let safe = match (current, expected) {
+                    (None, _) => true,
+                    (Some(now), Some(then)) => !now.is_dir && now.size == then.size && now.mtime_ns == then.mtime_ns,
+                    (Some(_), None) => false,
+                };
+                if !safe || self.other_case_here(path, None)? {
+                    continue;
+                }
+            }
+            let temp = self
+                .abs(path)
+                .with_file_name(format!(".icloud-drive-{}.part", uuid::Uuid::new_v4().simple()));
+            tasks.push(Task {
+                keep_both,
+                path,
+                line,
+                node,
+                current,
+                temp,
+            });
+        }
+        if tasks.is_empty() {
+            return Ok(());
+        }
+
+        let results: Vec<Mutex<Option<remote::Result<()>>>> = (0..tasks.len()).map(|_| Mutex::new(None)).collect();
+        let next = AtomicUsize::new(0);
+        let abort = AtomicBool::new(false);
+        let remote = self.remote;
+        let thread_count = workers.min(tasks.len());
+        std::thread::scope(|s| {
+            for _ in 0..thread_count {
+                let tasks_ref = &tasks;
+                let results_ref = &results;
+                let next_ref = &next;
+                let abort_ref = &abort;
+                s.spawn(move || {
+                    while !abort_ref.load(Ordering::Relaxed) {
+                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if idx >= tasks_ref.len() {
+                            break;
+                        }
+                        let task = &tasks_ref[idx];
+                        let fetched = remote.download(&task.node, &task.temp).and_then(|()| {
+                            if task.node.mtime_ms > 0 {
+                                local::set_mtime(&task.temp, task.node.mtime_ms)?;
+                            }
+                            Ok(())
+                        });
+                        if let Err(ref e) = fetched
+                            && !is_remote_item_problem(e)
+                        {
+                            abort_ref.store(true, Ordering::Relaxed);
+                        }
+                        *results_ref[idx].lock().unwrap() = Some(fetched);
+                    }
+                });
+            }
+        });
+
+        let mut fatal: Option<Error> = None;
+        for (task, slot) in tasks.into_iter().zip(results) {
+            let Some(res) = slot.into_inner().unwrap() else {
+                let _ = fs::remove_file(&task.temp);
+                continue;
+            };
+            match res {
+                Ok(()) => {
+                    crash::point("local.download_temp");
+                    let placed = (|| -> Result<bool> {
+                        if self.stat(task.path)? != task.current {
+                            let _ = fs::remove_file(&task.temp);
+                            return Ok(false);
+                        }
+                        if task.keep_both {
+                            if same_bytes(&task.temp, &self.abs(task.path))? {
+                                let _ = fs::remove_file(&task.temp);
+                                self.put(task.node, task.path, task.current.unwrap())?;
+                                return Ok(true);
+                            }
+                            if let Err(e) = self.set_aside(task.path) {
+                                let _ = fs::remove_file(&task.temp);
+                                return Err(e.into());
+                            }
+                            self.place(&task.temp, task.path, task.node, false)
+                        } else {
+                            self.place(&task.temp, task.path, task.node, task.current.is_some())
+                        }
+                    })();
+                    match placed {
+                        Ok(true) => outcome.done.push(task.line),
+                        Ok(false) => {}
+                        Err(e) if is_item_problem(&e) => {
+                            let _ = fs::remove_file(&task.temp);
+                            outcome.problems.push(format!("{}: {e}", task.line));
+                        }
+                        Err(e) => {
+                            let _ = fs::remove_file(&task.temp);
+                            if fatal.is_none() {
+                                fatal = Some(e);
+                            }
+                        }
+                    }
+                }
+                Err(remote::Error::Package(_)) => {
+                    let _ = fs::remove_file(&task.temp);
+                    self.state.ignore(
+                        &task.node,
+                        task.path,
+                        "a package (a Pages document, say), which is not synced",
+                    )?;
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&task.temp);
+                    let err = Error::from(e);
+                    if is_item_problem(&err) {
+                        outcome.problems.push(format!("{}: {err}", task.line));
+                    } else if fatal.is_none() {
+                        fatal = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(err) = fatal {
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Uploads and replaces files in parallel across up to `effective_workers()` threads,
+    /// then coalesces parent folder re-listings to 1x per unique parent across the batch
+    /// (preserving `drive/src/remote.rs:28-32` etag/mtime verification).
+    fn apply_uploads_batch(&mut self, ops: &[&Op], outcome: &mut Outcome, applied: &mut Applied) -> Result<()> {
+        if ops.is_empty() {
+            return Ok(());
+        }
+        enum KindTask {
+            Upload { parent: Node },
+            Replace { row: Row },
+        }
+        struct Task<'a> {
+            path: &'a str,
+            abs: PathBuf,
+            line: String,
+            before: Entry,
+            mtime_ms: i64,
+            kind: KindTask,
+        }
+        let mut tasks = Vec::new();
+        for &op in ops {
+            let line = describe(op);
+            (self.progress)(&line);
             match op {
-                Op::RemoteMove { id, to } | Op::RemoteAside { id, to, .. } => {
-                    let from = self.state.row(id)?.map(|row| row.path);
-                    applied.stuck.push(Stuck {
-                        paths: from.into_iter().chain([to.clone()]).collect(),
-                        shown: (
-                            to.clone(),
-                            format!("it could not be moved or renamed in iCloud: {failed}"),
-                        ),
+                Op::Upload { path } => {
+                    let before = match self.need_stat(path) {
+                        Ok(b) => b,
+                        Err(e) if is_item_problem(&e) => {
+                            outcome.problems.push(format!("{line}: {e}"));
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    let parent = match self.parent_node(path) {
+                        Ok(p) => p,
+                        Err(e) if is_item_problem(&e) => {
+                            outcome.problems.push(format!("{line}: {e}"));
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    self.state.set_sending(path, "", &before)?;
+                    tasks.push(Task {
+                        path,
+                        abs: self.abs(path),
+                        line,
+                        before,
+                        mtime_ms: before.mtime_ns / 1_000_000_000 * 1000,
+                        kind: KindTask::Upload { parent },
                     });
                 }
-                Op::LocalMove { id, from, to } => {
-                    let row = self.state.row(id)?.map(|row| row.path);
-                    applied.stuck.push(Stuck {
-                        paths: row.into_iter().chain([from.clone(), to.clone()]).collect(),
-                        shown: (
-                            from.clone(),
-                            format!("it could not be moved to {to} as in iCloud: {failed}"),
-                        ),
+                Op::Replace { id, path } => {
+                    let Some(row) = self.state.row(id)? else {
+                        continue;
+                    };
+                    let before = match self.need_stat(path) {
+                        Ok(b) => b,
+                        Err(e) if is_item_problem(&e) => {
+                            outcome.problems.push(format!("{line}: {e}"));
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    self.state.set_sending(path, id, &before)?;
+                    tasks.push(Task {
+                        path,
+                        abs: self.abs(path),
+                        line,
+                        before,
+                        mtime_ms: before.mtime_ns / 1_000_000_000 * 1000,
+                        kind: KindTask::Replace { row },
                     });
                 }
                 _ => {}
             }
         }
-        Ok(applied)
+        if tasks.is_empty() {
+            return Ok(());
+        }
+
+        let workers = self.effective_workers();
+        let results: Vec<Option<remote::Result<Node>>> = if workers <= 1 || tasks.len() == 1 {
+            let mut out = Vec::with_capacity(tasks.len());
+            let mut stopped = false;
+            for task in &tasks {
+                if stopped {
+                    out.push(None);
+                    continue;
+                }
+                let res = match &task.kind {
+                    KindTask::Upload { parent } => {
+                        self.remote
+                            .upload_new(parent, name_of(task.path), &task.abs, task.mtime_ms)
+                    }
+                    KindTask::Replace { row } => self.remote.replace(&row.node, &task.abs, task.mtime_ms),
+                };
+                if let Err(ref e) = res
+                    && !matches!(e, remote::Error::Stale(_))
+                    && !is_remote_item_problem(e)
+                {
+                    stopped = true;
+                }
+                out.push(Some(res));
+            }
+            out
+        } else {
+            let slots: Vec<Mutex<Option<remote::Result<Node>>>> = (0..tasks.len()).map(|_| Mutex::new(None)).collect();
+            let next = AtomicUsize::new(0);
+            let abort = AtomicBool::new(false);
+            let remote = self.remote;
+            let thread_count = workers.min(tasks.len());
+            std::thread::scope(|s| {
+                for _ in 0..thread_count {
+                    let tasks_ref = &tasks;
+                    let slots_ref = &slots;
+                    let next_ref = &next;
+                    let abort_ref = &abort;
+                    s.spawn(move || {
+                        while !abort_ref.load(Ordering::Relaxed) {
+                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if idx >= tasks_ref.len() {
+                                break;
+                            }
+                            let task = &tasks_ref[idx];
+                            let res = match &task.kind {
+                                KindTask::Upload { parent } => {
+                                    remote.upload_new(parent, name_of(task.path), &task.abs, task.mtime_ms)
+                                }
+                                KindTask::Replace { row } => remote.replace(&row.node, &task.abs, task.mtime_ms),
+                            };
+                            if let Err(ref e) = res
+                                && !matches!(e, remote::Error::Stale(_))
+                                && !is_remote_item_problem(e)
+                            {
+                                abort_ref.store(true, Ordering::Relaxed);
+                            }
+                            *slots_ref[idx].lock().unwrap() = Some(res);
+                        }
+                    });
+                }
+            });
+            slots.into_iter().map(|m| m.into_inner().unwrap()).collect()
+        };
+
+        struct Succeeded<'a> {
+            task: Task<'a>,
+            sent: Node,
+            parent_id: String,
+        }
+        let mut succeeded: Vec<Succeeded<'_>> = Vec::new();
+        let mut fatal: Option<Error> = None;
+
+        for (task, slot) in tasks.into_iter().zip(results) {
+            let Some(res) = slot else {
+                // Never attempted (aborted after an earlier fatal error): clear sending marker.
+                self.state.clear_sending(task.path)?;
+                continue;
+            };
+            match (self.unsent(res, task.path), &task.kind) {
+                (Ok(sent), KindTask::Upload { parent }) => {
+                    crash::point("remote.upload_new");
+                    let parent_id = parent.id.clone();
+                    succeeded.push(Succeeded { task, sent, parent_id });
+                }
+                (Ok(sent), KindTask::Replace { row }) => {
+                    crash::point("remote.replace");
+                    let parent_id = row.node.parent.clone();
+                    succeeded.push(Succeeded { task, sent, parent_id });
+                }
+                (Err(Error::Remote(remote::Error::Stale(_))), KindTask::Replace { row }) => {
+                    self.state.forget(&row.node.id)?;
+                    match self.set_aside(task.path) {
+                        Ok(()) => {
+                            outcome.done.push(format!(
+                                "keep {} as a conflicted copy (it changed in iCloud meanwhile)",
+                                task.path
+                            ));
+                            applied.set_aside = true;
+                        }
+                        Err(e) => outcome.problems.push(format!("{}: {e}", task.line)),
+                    }
+                }
+                (Err(e), _) if is_item_problem(&e) => {
+                    outcome.problems.push(format!("{}: {e}", task.line));
+                }
+                (Err(e), _) => {
+                    if fatal.is_none() {
+                        fatal = Some(e);
+                    }
+                }
+            }
+        }
+
+        if !succeeded.is_empty() {
+            // Coalesce parent re-listings to 1x per unique parent across the entire upload batch.
+            let mut unique_parents: Vec<&str> = Vec::new();
+            let mut seen: HashSet<&str> = HashSet::new();
+            for item in &succeeded {
+                if seen.insert(item.parent_id.as_str()) {
+                    unique_parents.push(item.parent_id.as_str());
+                }
+            }
+            let listing_map: HashMap<String, remote::Result<Vec<Node>>> = match self.remote.list_many(&unique_parents) {
+                Ok(list) if list.len() == unique_parents.len() => unique_parents
+                    .into_iter()
+                    .zip(list)
+                    .map(|(pid, res)| (pid.to_string(), res.map(|(_, kids)| kids)))
+                    .collect(),
+                Ok(_) => {
+                    let err = Error::Remote(remote::Error::Api("batched parent listing size mismatch".into()));
+                    if fatal.is_none() {
+                        fatal = Some(err);
+                    }
+                    HashMap::new()
+                }
+                Err(e) => {
+                    // Record replaced files from their upload answers before failing so they do not
+                    // become false conflicts on the next sync.
+                    for item in &succeeded {
+                        if let KindTask::Replace { row } = &item.task.kind {
+                            let answered = Node {
+                                etag: item.sent.etag.clone(),
+                                size: item.sent.size,
+                                mtime_ms: item.sent.mtime_ms,
+                                ..row.node.clone()
+                            };
+                            let _ = self.put(answered, item.task.path, item.task.before);
+                            let _ = self.state.clear_sending(item.task.path);
+                        }
+                    }
+                    return Err(fatal.unwrap_or_else(|| Error::from(e)));
+                }
+            };
+
+            for item in succeeded {
+                match (&item.task.kind, listing_map.get(&item.parent_id)) {
+                    (KindTask::Upload { .. }, Some(Ok(kids))) => match reconcile_listed(kids, &item.sent) {
+                        Some(node) => {
+                            self.put(node, item.task.path, item.task.before)?;
+                            self.state.clear_sending(item.task.path)?;
+                            outcome.done.push(item.task.line);
+                        }
+                        None => {
+                            let err = remote::Error::Api("the item is not in its folder's listing".into());
+                            outcome.problems.push(format!("{}: {err}", item.task.line));
+                        }
+                    },
+                    (KindTask::Upload { .. }, Some(Err(e))) => {
+                        if is_remote_item_problem(e) {
+                            outcome.problems.push(format!("{}: {e}", item.task.line));
+                        } else if fatal.is_none() {
+                            fatal = Some(Error::Remote(remote::Error::Api(e.to_string())));
+                        }
+                    }
+                    (KindTask::Upload { .. }, None) => {}
+                    (KindTask::Replace { row }, Some(Ok(kids))) => match reconcile_listed(kids, &item.sent) {
+                        Some(node) => {
+                            self.put(node, item.task.path, item.task.before)?;
+                            self.state.clear_sending(item.task.path)?;
+                            outcome.done.push(item.task.line);
+                        }
+                        None => {
+                            let answered = Node {
+                                etag: item.sent.etag.clone(),
+                                size: item.sent.size,
+                                mtime_ms: item.sent.mtime_ms,
+                                ..row.node.clone()
+                            };
+                            self.put(answered, item.task.path, item.task.before)?;
+                            // Not where it was: moved meanwhile or in Recently Deleted.
+                            // Keep the `sending` note so recovery verifies on next round.
+                            outcome.problems.push(format!(
+                                "{}: {}",
+                                item.task.line,
+                                remote::Error::Api("it is no longer in its folder in iCloud".into())
+                            ));
+                        }
+                    },
+                    (KindTask::Replace { row }, Some(Err(e))) => {
+                        let answered = Node {
+                            etag: item.sent.etag.clone(),
+                            size: item.sent.size,
+                            mtime_ms: item.sent.mtime_ms,
+                            ..row.node.clone()
+                        };
+                        self.put(answered, item.task.path, item.task.before)?;
+                        self.state.clear_sending(item.task.path)?;
+                        if is_remote_item_problem(e) {
+                            outcome.problems.push(format!("{}: {e}", item.task.line));
+                        } else if fatal.is_none() {
+                            fatal = Some(Error::Remote(remote::Error::Api(e.to_string())));
+                        }
+                    }
+                    (KindTask::Replace { row }, None) => {
+                        let answered = Node {
+                            etag: item.sent.etag.clone(),
+                            size: item.sent.size,
+                            mtime_ms: item.sent.mtime_ms,
+                            ..row.node.clone()
+                        };
+                        self.put(answered, item.task.path, item.task.before)?;
+                        self.state.clear_sending(item.task.path)?;
+                    }
+                }
+            }
+        }
+
+        if let Some(err) = fatal {
+            return Err(err);
+        }
+        Ok(())
     }
 
     fn abs(&self, path: &str) -> PathBuf {
@@ -751,21 +1888,7 @@ impl<R: Remote> Engine<'_, R> {
     /// the item.
     fn listed_if_there(&self, parent_id: &str, sent: &Node) -> Result<Option<Node>> {
         let (_, kids) = self.remote.list(parent_id)?;
-        let Some(listed) = kids.into_iter().find(|k| k.id == sent.id) else {
-            return Ok(None);
-        };
-        // An answer's etag or date may not be spelled as a listing's: the
-        // same size and date, or the same etag, is the same version.
-        let same_content = listed.size == sent.size && (listed.mtime_ms - sent.mtime_ms).abs() <= plan::SAME_TIME_MS;
-        if listed.etag == sent.etag || same_content {
-            return Ok(Some(listed));
-        }
-        Ok(Some(Node {
-            size: sent.size,
-            mtime_ms: sent.mtime_ms,
-            etag: sent.etag.clone(),
-            ..listed
-        }))
+        Ok(reconcile_listed(&kids, sent))
     }
 
     /// Whether something beside `path` (but `except`) has its name in
@@ -1120,20 +2243,7 @@ impl<R: Remote> Engine<'_, R> {
             Err(remote::Error::FeedReset) => return Ok(true),
             Err(e) => return Err(e.into()),
         };
-        let Some(top) = snapshot.paths.get(&node.id) else {
-            return Ok(true);
-        };
-        let below: HashSet<&str> = snapshot
-            .paths
-            .iter()
-            .filter(|(_, p)| crate::state::is_under(p, top))
-            .filter_map(|(id, _)| snapshot.nodes.get(id).map(|n| n.docwsid.as_str()))
-            .collect();
-        Ok(changes
-            .files
-            .iter()
-            .chain(&changes.folders)
-            .any(|d| below.contains(d.rsplit("::").next().unwrap_or_default())))
+        Ok(changed_below_with(&changes, snapshot, node))
     }
 
     /// iCloud's file, dated as there, in a temp file beside `path`. `None`

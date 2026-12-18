@@ -19,6 +19,69 @@ pub fn rank(collection: &str, query: &str, records: &[Value], limit: usize) -> O
     rank_at(&socket, collection, query, records, limit)
 }
 
+const MAX_FRAME_BYTES: usize = 1_048_576;
+
+enum ExchangeError {
+    Disconnected,
+    Fatal,
+}
+
+struct RecallConn {
+    stream: UnixStream,
+    buf: Vec<u8>,
+}
+
+impl RecallConn {
+    fn connect(socket: &std::path::Path, deadline: Instant) -> Option<Self> {
+        let timeout = deadline.checked_duration_since(Instant::now())?;
+        let stream = UnixStream::connect(socket).ok()?;
+        stream.set_read_timeout(Some(timeout)).ok()?;
+        stream.set_write_timeout(Some(timeout)).ok()?;
+        Some(Self {
+            stream,
+            buf: Vec::new(),
+        })
+    }
+
+    fn exchange(&mut self, bytes: &[u8], deadline: Instant) -> Result<Vec<u8>, ExchangeError> {
+        let timeout = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or(ExchangeError::Fatal)?;
+        self.stream
+            .set_write_timeout(Some(timeout))
+            .map_err(|_| ExchangeError::Disconnected)?;
+        self.stream.write_all(bytes).map_err(|_| ExchangeError::Disconnected)?;
+        loop {
+            if let Some(end) = self.buf.iter().position(|b| *b == b'\n') {
+                if end + 1 > MAX_FRAME_BYTES {
+                    return Err(ExchangeError::Fatal);
+                }
+                let line: Vec<u8> = self.buf.drain(..=end).collect();
+                return Ok(line);
+            }
+            if self.buf.len() > MAX_FRAME_BYTES {
+                return Err(ExchangeError::Fatal);
+            }
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(ExchangeError::Fatal)?;
+            self.stream
+                .set_read_timeout(Some(remaining))
+                .map_err(|_| ExchangeError::Disconnected)?;
+            let mut chunk = [0u8; 8192];
+            let count = match self.stream.read(&mut chunk) {
+                Ok(0) => return Err(ExchangeError::Disconnected),
+                Ok(n) => n,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                    return Err(ExchangeError::Fatal);
+                }
+                Err(_) => return Err(ExchangeError::Disconnected),
+            };
+            self.buf.extend_from_slice(&chunk[..count]);
+        }
+    }
+}
+
 fn rank_at(
     socket: &std::path::Path,
     collection: &str,
@@ -28,40 +91,36 @@ fn rank_at(
 ) -> Option<Vec<String>> {
     let deadline = Instant::now() + Duration::from_secs(6);
     let mut hits = Vec::new();
+    let mut conn: Option<RecallConn> = None;
     for batch in records.chunks(32) {
         let mut bytes = serde_json::to_vec(
             &json!({"api":1,"op":"records.search","collection":collection,"query":query,"records":batch,"limit":32}),
         )
         .ok()?;
-        if bytes.len() >= 1_048_576 {
+        if bytes.len() >= MAX_FRAME_BYTES {
             return None;
         }
         bytes.push(b'\n');
-        let mut stream = UnixStream::connect(socket).ok()?;
-        let timeout = deadline.checked_duration_since(Instant::now())?;
-        stream.set_read_timeout(Some(timeout)).ok()?;
-        stream.set_write_timeout(Some(timeout)).ok()?;
-        stream.write_all(&bytes).ok()?;
-        let mut line = Vec::new();
-        loop {
-            stream
-                .set_read_timeout(Some(deadline.checked_duration_since(Instant::now())?))
-                .ok()?;
-            let mut chunk = [0u8; 8192];
-            let count = stream.read(&mut chunk).ok()?;
-            if count == 0 {
-                return None;
+        let line = match conn.as_mut() {
+            Some(c) => match c.exchange(&bytes, deadline) {
+                Ok(line) => line,
+                Err(ExchangeError::Disconnected) => {
+                    drop(conn.take());
+                    let mut fresh = RecallConn::connect(socket, deadline)?;
+                    let line = fresh.exchange(&bytes, deadline).ok()?;
+                    conn = Some(fresh);
+                    line
+                }
+                Err(ExchangeError::Fatal) => return None,
+            },
+            None => {
+                let mut fresh = RecallConn::connect(socket, deadline)?;
+                let line = fresh.exchange(&bytes, deadline).ok()?;
+                conn = Some(fresh);
+                line
             }
-            line.extend_from_slice(&chunk[..count]);
-            if line.len() > 1_048_576 {
-                return None;
-            }
-            if let Some(end) = line.iter().position(|b| *b == b'\n') {
-                line.truncate(end + 1);
-                break;
-            }
-        }
-        if line.len() > 1_048_576 || line.last() != Some(&b'\n') {
+        };
+        if line.len() > MAX_FRAME_BYTES || line.last() != Some(&b'\n') {
             return None;
         }
         let reply: Value = serde_json::from_slice(&line).ok()?;
@@ -156,5 +215,68 @@ mod tests {
             worker.join().unwrap();
             std::fs::remove_file(&socket).unwrap();
         }
+    }
+
+    #[test]
+    fn reuses_one_connection_across_batches() {
+        let dir = SocketDir::new();
+        let socket = dir.path();
+        let records: Vec<Value> = (0..70)
+            .map(|i| json!({"id": format!("r{i}"), "text": format!("doc {i}")}))
+            .collect();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let accepts = std::sync::Arc::new(AtomicUsize::new(0));
+        let requests = std::sync::Arc::new(AtomicUsize::new(0));
+        let accepts_srv = accepts.clone();
+        let requests_srv = requests.clone();
+        let worker = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            accepts_srv.fetch_add(1, Ordering::SeqCst);
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let batch_idx = requests_srv.fetch_add(1, Ordering::SeqCst);
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let first_id = req["records"][0]["id"].as_str().unwrap();
+                let score = (batch_idx + 1) as f64 / 10.0;
+                let reply = json!({"api": 1, "meaning": true, "hits": [{"id": first_id, "score": score}]});
+                writeln!(stream, "{reply}").unwrap();
+            }
+        });
+        let ranked = rank_at(&socket, "test", "doc", &records, 10).unwrap();
+        worker.join().unwrap();
+        assert_eq!(accepts.load(Ordering::SeqCst), 1);
+        assert_eq!(requests.load(Ordering::SeqCst), 3);
+        assert_eq!(ranked, vec!["r64", "r32", "r0"]);
+    }
+
+    #[test]
+    fn reconnects_once_if_server_closes_between_batches() {
+        let dir = SocketDir::new();
+        let socket = dir.path();
+        let records: Vec<Value> = (0..40)
+            .map(|i| json!({"id": format!("r{i}"), "text": format!("doc {i}")}))
+            .collect();
+        let listener = UnixListener::bind(&socket).unwrap();
+        let worker = std::thread::spawn(move || {
+            for batch in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let first_id = req["records"][0]["id"].as_str().unwrap();
+                let reply = json!({"api": 1, "meaning": true, "hits": [{"id": first_id, "score": (batch + 1) as f64}]});
+                writeln!(stream, "{reply}").unwrap();
+                // Drop stream immediately after answering 1 batch to simulate single-request servers.
+            }
+        });
+        let ranked = rank_at(&socket, "test", "doc", &records, 10).unwrap();
+        worker.join().unwrap();
+        assert_eq!(ranked, vec!["r32", "r0"]);
     }
 }

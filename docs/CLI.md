@@ -4,9 +4,9 @@ Every iCloud app in this suite runs headlessly from the terminal or an agent thr
 
 ## Architecture and binaries
 
-- `/usr/bin/icloud` (package `icloud`): single GTK-free CLI built from every app's library crate. `--help` and `icloud schema` need no display.
+- `/usr/bin/icloud` (package `icloud`): single GTK-free multicall binary built from every app's library crate. Symlinked as `/usr/bin/icloud-sessiond` and `/usr/bin/icloud-session-signin` via `argv[0]` dispatch. `--help` and `icloud schema` need no display.
 - `/usr/lib/icloud-<app>/icloud-<app>-app` (symlinked at `/usr/bin/icloud-<app>-app`, packaged per app): GTK4 window binaries accepting only `open [ID]`. `icloud <app> open [ID]` (or `icloud open <app>:<id>`) validates the ID, launches or focuses the window, and routes to the item (`notes`, `reminders`, `mail`, `contacts`, `calendar`, `findmy`); without the window package, `mail open` and `calendar open` fall back to icloud.com via `xdg-open`. `photos open` and `drive open` open the file in the desktop default app.
-- `/usr/lib/icloud-notes/icloud-notes-sync` (package `icloud-notes`, off `PATH`): Notes sync engine invoked by `icloud notes`, the Notes window, and the background timer. Notes' CLI lives in the `notes` crate (not the engine) so the window and CLI share the exact same save guardrails, read-only rules, conflict resolver, and vault flock. Override binary path with `ICLOUD_NOTES_SYNC_BIN` in dev/tests.
+- Notes' sync engine (`icloud-notes-sync`) is linked directly into `icloud` and `icloud-notes-app` as a library rather than shipping a separate binary, so the window, CLI, and background timer share the exact same save guardrails, read-only rules, conflict resolver, and vault flock with no IPC subprocess. Override with `ICLOUD_NOTES_SYNC_BIN` in dev/tests.
 - **Scope:** Mail, Calendar, Contacts, and Reminders talk to iCloud only (no linked accounts). Per-app omissions live under `Limits` in each crate's README ([mail](../mail/README.md#limits), [calendar](../calendar/README.md#limits), [contacts](../contacts/README.md#limits), [notes](../notes/README.md#limits), [photos](../photos/README.md#limits), [reminders](../reminders/README.md#limits), [findmy](../findmy/README.md#limits), [drive](../drive/README.md#limits)).
 - **Human-only operations:** interactive Apple sign-in (`icloud auth sign-in`) and Find My password entry (`icloud auth sign-in --find-my`) require a person in Apple's page unless the password is stored once in the keyring via `icloud auth password add`.
 
@@ -16,6 +16,7 @@ Every iCloud app in this suite runs headlessly from the terminal or an agent thr
 icloud [OUTPUT FLAGS] <app> [APP OPTIONS] <verb> [ARGS]          main resource
 icloud [OUTPUT FLAGS] <app> [APP OPTIONS] <noun> <verb> [ARGS]   secondary resource
 icloud open <app>:<id>                                           open any item by prefixed id
+icloud bar                                                       local status + recent items snapshot for the bar widget
 icloud schema [PATH] [--markdown]                                machine-readable command catalog
 icloud skill [show|install|remove]                               embedded agent skill
 icloud leave [APP...]                                            leave iCloud for Omacloud across apps

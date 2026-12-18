@@ -109,3 +109,12 @@ pub fn disarm() -> Vec<&'static str> {
     #[cfg(not(debug_assertions))]
     Vec::new()
 }
+
+/// Whether a crash-point hook is armed on this thread (always `false` in release builds).
+#[inline]
+pub fn is_armed() -> bool {
+    #[cfg(debug_assertions)]
+    return HOOK.with_borrow(|hook| hook.is_some());
+    #[cfg(not(debug_assertions))]
+    false
+}

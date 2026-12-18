@@ -7,6 +7,7 @@
 
 mod compose;
 mod page;
+mod rows;
 mod window;
 
 use std::cell::RefCell;

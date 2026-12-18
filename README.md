@@ -25,7 +25,7 @@ sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
 | Directory | Package | Role |
 |---|---|---|
 | [cli/](cli/), [session/](session/README.md), [sessiond/](sessiond/) | `icloud` | Unified `icloud` CLI (no GTK), `icloud-sessiond` D-Bus daemon, `icloud-session-signin` browser sign-in helper, and Mail/Calendar/Contacts CLIs. |
-| [notes/](notes/README.md), [notes-sync/](notes-sync/README.md) | `icloud-notes` | Notes GTK4 window, `icloud-notes-sync` engine (`/usr/lib/icloud-notes/`), and 1-minute background sync timer. |
+| [notes/](notes/README.md), [notes-sync/](notes-sync/README.md) | `icloud-notes` | Notes GTK4 window (with linked `icloud-notes-sync` engine) and 1-minute background sync timer. |
 | [photos/](photos/README.md) | `icloud-photos` | Photos GTK4 window. |
 | [findmy/](findmy/README.md) | `icloud-findmy` | Find My GTK4 + libshumate map window. |
 | [reminders/](reminders/README.md) | `icloud-reminders` | Reminders GTK4 window and 1-minute sync/notification timer. |

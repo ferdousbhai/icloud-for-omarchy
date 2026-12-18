@@ -26,7 +26,7 @@ app/Cargo.toml                            everything  # icloud-app: every crate 
 app/src/*                                 everything
 app/ui/*                                  app-ui notes photos findmy reminders mail contacts calendar cli qa-notes qa-photos qa-findmy qa-reminders qa-mail qa-contacts qa-calendar  # icloud-app-ui: the windows
 sessiond/*                                sessiond cli  # the `icloud` crate builds the daemon and the sign-in window from it, and runs `icloud auth`
-notes-sync/*                              notes-sync
+notes-sync/*                              notes-sync notes cli qa-notes  # linked into icloud-notes and icloud; black-box suite and QA also use its cassettes/stub
 notes/*                                   notes cli qa-notes
 photos/*                                  photos cli qa-photos
 findmy/*                                  findmy cli qa-findmy
@@ -38,7 +38,6 @@ contacts/*                                contacts cli qa-contacts
 cli/*                                     notes cli   # icloud: the one command, which links every app's library; Notes' black-box suite drives `icloud notes`
 
 # What Cargo does not know of.
-notes-sync/*                              notes qa-notes  # Notes runs the engine as a separate process: its black-box suite drives the real one and reads tests/differential/cassettes, and the QA's stub engine hands on to it
 docs/skills/*                             sessiond cli  # sessiond/src/cli.rs compiles SKILL.md into `icloud skill show`
 README.md                                 installer   # the installer test holds every page's install command to install.sh's SHA-256
 docs/*.md                                 installer

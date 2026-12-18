@@ -32,8 +32,11 @@
 {"do":"wait","role":"list-item","name":"Kitchen tap","visible":true}
 {"do":"key","keys":"4"}
 {"do":"wait","role":"list-item","name":"All Mail","selected":true}
-{"do":"wait","role":"list-item","name":"Your tickets: Oslo to Bergen","visible":true}
 {"do":"wait","role":"list-item","name":"Photos from the lake","visible":true}
+{"do":"wait","role":"list-item","name":"Kitchen tap","visible":true}
+{"do":"key","keys":"j"}
+{"do":"key","keys":"End"}
+{"do":"wait","role":"list-item","name":"Your tickets: Oslo to Bergen","visible":true}
 {"do":"key","keys":"5"}
 {"do":"wait","role":"list-item","name":"Drafts","selected":true}
 {"do":"wait","role":"list-item","name":"Thank-you note for the dinner","visible":true}

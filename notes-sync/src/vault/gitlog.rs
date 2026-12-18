@@ -33,6 +33,12 @@ use crate::doc::decode::{ClassifyOptions, NoteDecodeResult, classify_note_record
 
 const DIR_NAME: &str = "history.git";
 const BRANCH: &str = "refs/heads/main";
+/// Pack and loose-object thresholds matching git's `gc.auto` defaults (50 packs
+/// or ~6700 loose objects, approximated by 27 files in the single `objects/17`
+/// fan-out bucket). Checking these in Rust lets commits avoid spawning `git gc`
+/// on the synchronous critical path and lets syncs skip `git gc` until needed.
+const GC_AUTO_PACKS: usize = 50;
+const GC_AUTO_BUCKET_17: usize = 27;
 
 pub fn path(target_dir: &Path) -> PathBuf {
     state_dir(target_dir).join(DIR_NAME)
@@ -221,12 +227,38 @@ impl Log {
         let _ = std::fs::remove_file(self.dir.join(format!("{BRANCH}.lock")));
         run(import, &stream)?;
         self.new = false;
-        // Loose objects are packed now and then; not worth failing for.
-        let mut gc = git(&self.dir);
-        gc.args(["-c", "gc.autoDetach=false", "gc", "--auto", "--quiet"]);
-        let _ = run(gc, b"");
         Ok(())
     }
+}
+
+fn needs_gc(dir: &Path) -> bool {
+    if let Ok(entries) = std::fs::read_dir(dir.join("objects/pack")) {
+        let packs = entries
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".pack"))
+            .take(GC_AUTO_PACKS)
+            .count();
+        if packs >= GC_AUTO_PACKS {
+            return true;
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(dir.join("objects/17"))
+        && entries.take(GC_AUTO_BUCKET_17).count() >= GC_AUTO_BUCKET_17
+    {
+        return true;
+    }
+    false
+}
+
+/// Packs loose objects / coalesces packs once the bare history repo reaches
+/// git's auto-gc threshold; runs only off the synchronous commit critical path.
+fn gc_if_needed(dir: &Path) {
+    if !needs_gc(dir) {
+        return;
+    }
+    let mut gc = git(dir);
+    gc.args(["-c", "gc.autoDetach=false", "gc", "--auto", "--quiet"]);
+    let _ = run(gc, b"");
 }
 
 /// What a change did, in a word and a path: a commit's message when nobody
@@ -383,7 +415,9 @@ pub fn follow(target_dir: &Path, state: &CloneState, source: Source) -> Result<(
         files: BTreeMap::from([(path, None)]),
     }));
     entries.sort_by_key(|e| e.at_ms);
-    log.add(&entries)
+    log.add(&entries)?;
+    gc_if_needed(&log.dir);
+    Ok(())
 }
 
 /// A new history: the versions kept so far of every note, under the name the
@@ -469,5 +503,38 @@ fn snapshot_markdown(snapshot: VersionSnapshot, title_mode: TitleMode) -> Option
     match classify_note_record(&record, &ClassifyOptions { title_mode }) {
         NoteDecodeResult::Ok(note) => Some(note.markdown_text.replace('\u{fffc}', "")),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn needs_gc_only_triggers_at_git_auto_thresholds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        assert!(!needs_gc(dir));
+
+        let pack_dir = dir.join("objects/pack");
+        std::fs::create_dir_all(&pack_dir).unwrap();
+        for i in 0..(GC_AUTO_PACKS - 1) {
+            std::fs::write(pack_dir.join(format!("pack-{i}.pack")), b"").unwrap();
+        }
+        assert!(!needs_gc(dir));
+        std::fs::write(pack_dir.join("pack-last.pack"), b"").unwrap();
+        assert!(needs_gc(dir));
+
+        // Reset packs and verify the loose-object bucket threshold.
+        std::fs::remove_dir_all(&pack_dir).unwrap();
+        assert!(!needs_gc(dir));
+        let bucket = dir.join("objects/17");
+        std::fs::create_dir_all(&bucket).unwrap();
+        for i in 0..(GC_AUTO_BUCKET_17 - 1) {
+            std::fs::write(bucket.join(format!("{i:038x}")), b"").unwrap();
+        }
+        assert!(!needs_gc(dir));
+        std::fs::write(bucket.join(format!("{:038x}", GC_AUTO_BUCKET_17)), b"").unwrap();
+        assert!(needs_gc(dir));
     }
 }

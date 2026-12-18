@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use icloud_notes::backend::{Backend, Event, Role};
+use icloud_notes::engine::SyncEngine;
 use icloud_notes::sync::{Kind, Started};
 use icloud_notes::vault::Vault;
 
@@ -42,7 +43,11 @@ impl World {
         );
         fs::write(&engine, script).unwrap();
         fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
-        let mut backend = Backend::with_engine(Vault::at(vault.to_string_lossy()), Role::App, Some(engine));
+        let mut backend = Backend::with_engine(
+            Vault::at(vault.to_string_lossy()),
+            Role::App,
+            Some(SyncEngine::External(engine)),
+        );
         backend.open_note("Q.md");
         assert_eq!(backend.current_note(), "Q.md");
         backend.take_events();

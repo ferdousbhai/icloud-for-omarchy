@@ -82,16 +82,22 @@ impl Config {
     }
 }
 
-/// `$ICLOUD_SESSION_SIGNIN_BIN`, else `icloud-session-signin` beside this
-/// executable, else on `PATH`.
+/// `$ICLOUD_SESSION_SIGNIN_BIN`, else `icloud-session-signin` beside `argv[0]`
+/// or this executable, else on `PATH`.
 fn signin_bin() -> PathBuf {
     if let Some(bin) = std::env::var_os("ICLOUD_SESSION_SIGNIN_BIN").filter(|v| !v.is_empty()) {
         return bin.into();
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join("icloud-session-signin")))
-        .filter(|p| p.exists())
+    let beside = |p: PathBuf| {
+        let candidate = p.parent()?.join("icloud-session-signin");
+        candidate.exists().then_some(candidate)
+    };
+    std::env::args_os()
+        .next()
+        .map(PathBuf::from)
+        .filter(|p| p.components().count() > 1)
+        .and_then(beside)
+        .or_else(|| std::env::current_exe().ok().and_then(beside))
         .unwrap_or_else(|| "icloud-session-signin".into())
 }
 

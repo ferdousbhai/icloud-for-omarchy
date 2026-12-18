@@ -29,7 +29,7 @@ use std::ffi::OsStr;
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -44,7 +44,7 @@ use serde_json::{Map, Value, json};
 
 use crate::backend::{Backend, Refusal, Role};
 use crate::commit::Uncommitted;
-use crate::engine;
+use crate::engine::{self, SyncEngine};
 use crate::files::os_error_text;
 use crate::files::utf8;
 use crate::help::{self, Spec};
@@ -497,7 +497,9 @@ fn titled(title: &str, file: &str) -> String {
 /// Every note in the given folder (all of them for ""), as the window
 /// lists them: its note list's order, details and badges.
 fn scan_notes(b: &mut Backend, folder: &str) -> Vec<Note> {
-    b.refresh();
+    if b.folders().is_empty() {
+        b.refresh();
+    }
     b.set_current_folder(folder);
     b.notes()
         .iter()
@@ -570,8 +572,11 @@ fn resolve_note(b: &mut Backend, arg: &str) -> Result<Note, CliError> {
 
 /// Makes the note the backend's open one, as a click in the list does.
 fn open_note(b: &mut Backend, n: &Note) -> Result<(), CliError> {
-    b.set_current_folder(&n.folder);
-    b.refresh();
+    if b.current_folder() != n.folder {
+        b.set_current_folder(&n.folder);
+    } else if b.folders().is_empty() {
+        b.refresh();
+    }
     b.open_note(&n.file);
     if b.current_note() != n.file {
         return Err(failure("not_found", EXIT_ERROR, format!("could not open {}", n.path())));
@@ -685,8 +690,8 @@ fn need_sign_in(b: &mut Backend) -> Result<(), CliError> {
 }
 
 /// The sync engine, which a command that syncs cannot do without.
-fn need_sync_tool(b: &Backend) -> Result<PathBuf, CliError> {
-    b.engine().map(Path::to_path_buf).ok_or_else(|| {
+fn need_sync_tool(b: &Backend) -> Result<SyncEngine, CliError> {
+    b.engine().cloned().ok_or_else(|| {
         failure(
             "sync_tool_missing",
             EXIT_ERROR,
@@ -885,42 +890,50 @@ fn run_sync(b: &mut Backend, what: &str) -> SyncOutcome {
     result
 }
 
-/// Becomes icloud-notes-sync itself (exec) for push --dry-run,
-/// commit --dry-run, history, diff, restore and leave, in the vault: its output, errors and exit codes
-/// are this tool's. It speaks the same output contract, so the output flags
-/// are passed on as given (it resolves them the same way); with none,
-/// --styled on a terminal and --json otherwise, which is what this tool
-/// would pick. The engine takes the vault's lock where it needs it (restore;
-/// the others only read), honouring --wait.
+/// Runs icloud-notes-sync (in-process for [`SyncEngine::Builtin`], or `exec` for
+/// [`SyncEngine::External`]) for push --dry-run, commit --dry-run, history, diff,
+/// restore and leave, in the vault: its output, errors and exit codes are this
+/// tool's. It speaks the same output contract, so the output flags are passed on
+/// as given (it resolves them the same way); with none, --styled on a terminal
+/// and --json otherwise, which is what this tool would pick. The engine takes the
+/// vault's lock where it needs it (restore; the others only read), honouring --wait.
 fn exec_engine(b: &Backend, a: &Args, tool_args: &[&str]) -> u8 {
     let tool = match need_sync_tool(b) {
         Ok(tool) => tool,
         Err(f) => return report(&f, a.mode),
     };
-    let mut command = Command::new(tool);
+    let mut full_args: Vec<String> = Vec::new();
     if a.flags.given.is_empty() {
-        command.arg(if io::stdout().is_terminal() {
-            "--styled"
+        full_args.push(if io::stdout().is_terminal() {
+            "--styled".into()
         } else {
-            "--json"
+            "--json".into()
         });
     } else {
-        command.args(&a.flags.given);
+        full_args.extend(a.flags.given.iter().cloned());
     }
     if let Some(wait) = a.value("--wait") {
-        command.args(["--wait", wait]);
+        full_args.push("--wait".into());
+        full_args.push(wait.into());
     }
-    command.args(tool_args);
-    let root = b.vault().root();
-    if std::env::set_current_dir(root).is_err() {
-        return report(&error(format!("cannot enter {root}")), a.mode);
+    full_args.extend(tool_args.iter().map(|s| (*s).to_string()));
+    match tool {
+        SyncEngine::Builtin => icloud_notes_sync::cli::run_passthrough(&full_args, b.vault().path()),
+        SyncEngine::External(path) => {
+            let mut command = Command::new(path);
+            command.args(&full_args);
+            let root = b.vault().root();
+            if std::env::set_current_dir(root).is_err() {
+                return report(&error(format!("cannot enter {root}")), a.mode);
+            }
+            // Only returns on failure; on success the engine replaces this process.
+            let failed = command.exec();
+            report(
+                &error(format!("icloud-notes-sync did not run: {}", os_error_text(&failed))),
+                a.mode,
+            )
+        }
     }
-    // Only returns on failure; on success the engine replaces this process.
-    let failed = command.exec();
-    report(
-        &error(format!("icloud-notes-sync did not run: {}", os_error_text(&failed))),
-        a.mode,
-    )
 }
 
 // ---- input -------------------------------------------------------------------
@@ -1114,7 +1127,7 @@ fn status(b: &mut Backend) -> Done {
     let folders = if cloned || left { b.folders().len() - 1 } else { 0 };
     let known = b.sign_in_known();
     let root = b.vault().root().to_string();
-    let tool = b.engine().map(Path::to_path_buf);
+    let tool = b.engine().cloned();
     let last_sync = if !left && cloned { b.last_sync() } else { None };
     // Unknown (null) without an engine to ask, as the rest of the status still is.
     let waiting = if !left && cloned { waiting(b).ok() } else { None };
@@ -1162,7 +1175,7 @@ fn status(b: &mut Backend) -> Done {
         ),
         format!(
             "Sync tool:   {}",
-            tool.map_or("missing".to_string(), |tool| tool.display().to_string())
+            tool.as_ref().map_or_else(|| "missing".to_string(), SyncEngine::display)
         ),
     ];
     if !left && cloned {
@@ -1891,8 +1904,43 @@ fn file_args(files: Vec<String>) -> Vec<String> {
     files.into_iter().flat_map(|file| ["--file".into(), file]).collect()
 }
 
+fn local_change_to_uncommitted(change: &icloud_notes_sync::cmd::push::LocalChange) -> Uncommitted {
+    use icloud_notes_sync::cmd::plan::PlanEntryKind;
+    let kind = match change.kind {
+        PlanEntryKind::Create => "create",
+        PlanEntryKind::CreateFolder => "createFolder",
+        PlanEntryKind::RenameFolder => "renameFolder",
+        PlanEntryKind::DeleteFolder => "deleteFolder",
+        PlanEntryKind::Update => "update",
+        PlanEntryKind::Delete => "delete",
+        PlanEntryKind::Move => "move",
+        PlanEntryKind::Rename => "rename",
+    };
+    Uncommitted {
+        kind: kind.to_string(),
+        file: change.file.clone(),
+        previous_file: change.previous_file.clone().unwrap_or_default(),
+    }
+}
+
 /// What is not committed, and what is but has not reached iCloud yet.
 fn waiting(b: &Backend) -> Result<(Vec<Uncommitted>, Vec<Uncommitted>), CliError> {
+    if matches!(b.engine(), Some(SyncEngine::Builtin))
+        && !icloud_notes_sync::vault::state::is_legacy_state_dir(b.vault().path())
+    {
+        left_failure(b.vault())?;
+        let options = icloud_notes_sync::cmd::commit::CommitOptions {
+            message: None,
+            files: Vec::new(),
+            allow_deletes: false,
+            dry_run: true,
+        };
+        let r = icloud_notes_sync::cmd::commit::run_commit(b.vault().path(), &options).map_err(CliError::from)?;
+        return Ok((
+            r.committed.iter().map(local_change_to_uncommitted).collect(),
+            r.unsent.iter().map(local_change_to_uncommitted).collect(),
+        ));
+    }
     let preview = engine_answer(b, "commit", vec!["--dry-run".into()])?;
     Ok((
         Uncommitted::list(preview.get("committed")),
@@ -2310,6 +2358,47 @@ pub fn open_request(argv: &[String], vault: Option<&str>) -> Result<Option<Strin
         return Err(report(&f, mode));
     }
     Ok(Some(id.to_owned()))
+}
+
+/// Compact local Notes status and most recently modified notes for `icloud bar`:
+/// scans the vault once with in-process `vault-info`, never touches `icloud-sessiond`,
+/// and skips `commit --dry-run` (uncommitted/unsent counts are not shown in the bar).
+pub fn bar_snapshot(limit: usize) -> (Value, Value) {
+    let mut b = Backend::new(Vault::locate(None), Role::Cli);
+    let (cloned, left) = (b.vault().cloned(), b.vault().left_icloud());
+    let mut count = 0usize;
+    let mut conflicts = 0usize;
+    let mut recent = Vec::new();
+    if cloned || left {
+        let notes = b.notes();
+        count = notes.len();
+        for (idx, file) in notes.iter().enumerate() {
+            if b.note_flags(file).contains(&"conflict") {
+                conflicts += 1;
+            }
+            if idx < limit {
+                let details = b.note_details(file);
+                recent.push(json!({
+                    "path": file,
+                    "title": details.title,
+                    "modified_ms": details.modified_ms,
+                }));
+            }
+        }
+    }
+    let last_sync = if !left && cloned { b.last_sync() } else { None };
+    let last_sync_iso = last_sync.as_ref().and_then(|s| s.last_ok_ms()).map(iso);
+    let problem = last_sync.as_ref().and_then(|s| s.problem());
+    let status = json!({
+        "cloned": cloned,
+        "left_icloud": left,
+        "sync_tool": b.engine().is_some(),
+        "notes": count,
+        "conflicts": conflicts,
+        "last_sync": last_sync_iso,
+        "problem": problem.as_ref().map(|p| json!({"code": p.code, "message": p.message})),
+    });
+    (status, Value::Array(recent))
 }
 
 /// Runs the command line on `argv` (without the program's name).

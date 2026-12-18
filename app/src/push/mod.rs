@@ -150,7 +150,8 @@ pub fn start(topics: &[Topic]) -> Option<Receiver<Event>> {
     start_with_stop(topics, Arc::new(AtomicBool::new(false)))
 }
 
-fn start_with_stop(topics: &[Topic], stop: Arc<AtomicBool>) -> Option<Receiver<Event>> {
+/// Like [`start`], with a caller-owned stop flag that lets a window or service end the channel promptly on shutdown.
+pub fn start_with_stop(topics: &[Topic], stop: Arc<AtomicBool>) -> Option<Receiver<Event>> {
     let endpoint = Endpoint::find()?;
     let (tx, rx) = mpsc::sync_channel(QUEUE);
     let topics = topics.to_vec();

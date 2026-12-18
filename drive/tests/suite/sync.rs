@@ -1538,10 +1538,10 @@ fn a_replace_icloud_takes_for_an_item_in_recently_deleted_leaves_nothing_in_step
     bed.write("b.txt", "two");
     bed.settle();
     bed.cloud.0.borrow_mut().replaces_trashed = true;
-    bed.write("a.txt", "uno");
+    fs::remove_file(bed.root().join("a.txt")).unwrap();
     bed.write("b.txt", "edited");
     // Removed in iCloud after the sync listed it, before its replace (in
-    // the listing after a.txt's).
+    // the pre-trash listing for a.txt).
     let at = bed.cloud.0.borrow().listings + 1;
     let gone = MidOp::Remove {
         id: bed.cloud.id_at("b.txt").unwrap(),
@@ -1786,4 +1786,129 @@ fn signed_out_nothing_is_fetched() {
     fs::rename(bed.root(), bed.dir.path().join("away")).unwrap();
     assert!(matches!(bed.fetch_one("Docs/Taxes.pdf"), Err(Error::FolderMissing(_))));
     assert!(!bed.root().exists());
+}
+
+#[test]
+fn folder_listings_are_batched_per_level() {
+    let bed = Bed::new();
+    for i in 0..10 {
+        let dir = bed.cloud.folder(ROOT_ID, &format!("Folder{i:02}"));
+        bed.cloud.file(&dir.id, "f.txt", &format!("v{i}"), bed.time());
+    }
+    bed.sync();
+    // 1 batch for ROOT_ID + 1 batch for all 10 sibling folders = 2 batched list_many calls.
+    assert_eq!(bed.cloud.0.borrow().list_calls, 2);
+    assert_eq!(bed.cloud.0.borrow().listings, 11);
+}
+
+#[test]
+fn uploads_and_downloads_run_in_parallel_and_coalesce_parent_relistings() {
+    let bed = Bed::new();
+    bed.cloud.0.borrow_mut().workers = 4;
+    bed.cloud.0.borrow_mut().transfer_delay_ms = 25;
+
+    // Upload 8 files into 2 new nested folders (4 per folder).
+    for dir in ["Alpha", "Beta"] {
+        for i in 0..4 {
+            bed.write(&format!("{dir}/sub/f{i}.txt"), &format!("{dir}-{i}"));
+        }
+    }
+    bed.sync();
+    // Peak upload concurrency must exceed 1 when workers = 4.
+    assert!(
+        bed.cloud.peak_transfers() >= 2,
+        "expected parallel uploads, peak={}",
+        bed.cloud.peak_transfers()
+    );
+    // Parent folder creation: 1 batched call for [Alpha, Beta] at depth 0, then 2 single calls for sub.
+    assert_eq!(bed.cloud.0.borrow().create_folder_calls, 1);
+    // 8 uploaded files across 2 parent folders should coalesce into 1 batched parent re-listing (2 folders listed),
+    // NOT 8 sequential parent listings.
+    // Total list_calls during first sync: 1 (crawl root) + 1 (coalesced post-upload re-list of Alpha/sub & Beta/sub) = 2.
+    assert_eq!(bed.cloud.0.borrow().list_calls, 2);
+    assert_eq!(
+        bed.cloud.0.borrow().listings,
+        3,
+        "root + 2 coalesced parent re-listings"
+    );
+
+    // Settle feed token from the first sync, then edit 6 files locally and verify Replace
+    // also coalesces parent re-listings to 1x per parent.
+    bed.settle();
+    let before_calls = bed.cloud.0.borrow().list_calls;
+    let before_listings = bed.cloud.0.borrow().listings;
+    bed.cloud.reset_peak_transfers();
+    for dir in ["Alpha", "Beta"] {
+        for i in 0..3 {
+            bed.write(&format!("{dir}/sub/f{i}.txt"), &format!("{dir}-{i}-v2"));
+        }
+    }
+    bed.sync();
+    assert!(bed.cloud.peak_transfers() >= 2, "expected parallel replaces");
+    // Crawl lists root (1 call, unchanged etags reused), then 1 coalesced post-replace re-list of 2 parents.
+    assert_eq!(bed.cloud.0.borrow().list_calls - before_calls, 2);
+    assert_eq!(bed.cloud.0.borrow().listings - before_listings, 3);
+
+    // Now add 8 remote files and verify parallel download.
+    let alpha_sub = bed.cloud.id_at("Alpha/sub").unwrap();
+    for i in 0..8 {
+        bed.cloud
+            .file(&alpha_sub, &format!("remote{i}.txt"), &format!("r{i}"), bed.time());
+    }
+    bed.cloud.reset_peak_transfers();
+    bed.settle();
+    assert!(
+        bed.cloud.peak_transfers() >= 2,
+        "expected parallel downloads, peak={}",
+        bed.cloud.peak_transfers()
+    );
+    for i in 0..8 {
+        assert_eq!(
+            bed.read(&format!("Alpha/sub/remote{i}.txt")).as_deref(),
+            Some(format!("r{i}").as_str())
+        );
+    }
+}
+
+#[test]
+fn remote_trash_and_moves_are_batched() {
+    let bed = Bed::new();
+    let docs = bed.cloud.folder(ROOT_ID, "Docs");
+    let dest = bed.cloud.folder(ROOT_ID, "Dest");
+    for i in 0..5 {
+        bed.cloud
+            .file(&docs.id, &format!("d{i}.txt"), &format!("d{i}"), bed.time());
+    }
+    for i in 0..3 {
+        bed.cloud
+            .file(ROOT_ID, &format!("m{i}.txt"), &format!("m{i}"), bed.time());
+    }
+    bed.settle();
+
+    // Move 3 files into Dest in one round -> 1 batched move_many call.
+    let before_moves = bed.cloud.0.borrow().move_calls;
+    for i in 0..3 {
+        fs::rename(
+            bed.root().join(format!("m{i}.txt")),
+            bed.root().join(format!("Dest/m{i}.txt")),
+        )
+        .unwrap();
+    }
+    bed.settle();
+    assert_eq!(bed.cloud.0.borrow().move_calls - before_moves, 1);
+    for i in 0..3 {
+        let id = bed.cloud.id_at(&format!("Dest/m{i}.txt")).unwrap();
+        assert_eq!(bed.cloud.0.borrow().nodes[&id].parent, dest.id);
+    }
+
+    // Delete 5 files locally -> 1 coalesced parent listing + 1 batched trash_many call.
+    let before_trash = bed.cloud.0.borrow().trash_calls;
+    let before_listings = bed.cloud.0.borrow().listings;
+    for i in 0..5 {
+        fs::remove_file(bed.root().join(format!("Docs/d{i}.txt"))).unwrap();
+    }
+    bed.sync();
+    assert_eq!(bed.cloud.0.borrow().trash_calls - before_trash, 1);
+    // 1 listing for root during crawl + 1 coalesced parent listing for Docs before trash = 2.
+    assert_eq!(bed.cloud.0.borrow().listings - before_listings, 2);
 }

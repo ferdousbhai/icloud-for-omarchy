@@ -11,6 +11,9 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use icloud_drive::engine::{self, Engine, Error, Fetched, Outcome};
 use icloud_drive::local;
@@ -40,6 +43,22 @@ pub struct Cloud {
     pub counter: u64,
     pub uploads: usize,
     pub listings: usize,
+    /// Number of batched `list_many` calls issued.
+    pub list_calls: usize,
+    /// Number of batched `create_folders` calls issued.
+    pub create_folder_calls: usize,
+    /// Number of batched `rename_many` calls issued.
+    pub rename_calls: usize,
+    /// Number of batched `move_many` calls issued.
+    pub move_calls: usize,
+    /// Number of batched `trash_many` calls issued.
+    pub trash_calls: usize,
+    /// Number of `changes` calls issued.
+    pub change_calls: usize,
+    /// Concurrent upload/download worker count advertised by `Fake::workers`.
+    pub workers: usize,
+    /// Simulated per-transfer sleep (outside the lock) to exercise parallel worker overlap.
+    pub transfer_delay_ms: u64,
     /// How many files were downloaded.
     pub downloads: usize,
     /// Nobody is signed in: iCloud is asked nothing.
@@ -101,8 +120,38 @@ pub fn docwsid_of(id: &str) -> String {
     id.rsplit("::").next().unwrap().to_string()
 }
 
+/// Thread-safe interior mutability wrapper exposing `RefCell`-compatible `borrow`/`borrow_mut`.
 #[derive(Default)]
-pub struct Fake(pub RefCell<Cloud>);
+pub struct SyncCell<T>(Mutex<T>);
+
+impl<T> SyncCell<T> {
+    pub fn borrow(&self) -> MutexGuard<'_, T> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn borrow_mut(&self) -> MutexGuard<'_, T> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[derive(Default)]
+pub struct Fake(pub SyncCell<Cloud>, pub AtomicUsize, pub AtomicUsize);
+
+impl Fake {
+    fn enter_transfer(&self) -> u64 {
+        let now = self.1.fetch_add(1, Ordering::SeqCst) + 1;
+        self.2.fetch_max(now, Ordering::SeqCst);
+        self.0.borrow().transfer_delay_ms
+    }
+    fn leave_transfer(&self) {
+        self.1.fetch_sub(1, Ordering::SeqCst);
+    }
+    pub fn peak_transfers(&self) -> usize {
+        self.2.load(Ordering::SeqCst)
+    }
+    pub fn reset_peak_transfers(&self) {
+        self.2.store(0, Ordering::SeqCst);
+    }
+}
 
 impl Cloud {
     pub fn may_move(&self) -> remote::Result<()> {
@@ -422,8 +471,12 @@ impl Fake {
 }
 
 impl Remote for Fake {
+    fn workers(&self) -> usize {
+        self.0.borrow().workers.max(1)
+    }
     fn changes(&self, token: Option<&str>) -> remote::Result<remote::Changes> {
         let mut c = self.0.borrow_mut();
+        c.change_calls += 1;
         if c.signed_out {
             return Err(remote::Error::Session(icloud_session::Error::SignInRequired));
         }
@@ -486,65 +539,93 @@ impl Remote for Fake {
         }
         Ok((folder, kids))
     }
+    fn list_many(&self, folder_ids: &[&str]) -> remote::Result<Vec<remote::Result<remote::Listing>>> {
+        if !folder_ids.is_empty() {
+            self.0.borrow_mut().list_calls += 1;
+        }
+        Ok(folder_ids.iter().map(|id| self.list(id)).collect())
+    }
     fn create_folder(&self, parent_id: &str, name: &str) -> remote::Result<Node> {
         let mut c = self.0.borrow_mut();
         c.may_name(name)?;
         c.parent_exists(parent_id)?;
         Ok(c.add(parent_id, name, Kind::Folder, b"", 0))
     }
+    fn create_folders(&self, parent_id: &str, names: &[&str]) -> remote::Result<Vec<remote::Result<Node>>> {
+        if !names.is_empty() {
+            self.0.borrow_mut().create_folder_calls += 1;
+        }
+        Ok(names.iter().map(|name| self.create_folder(parent_id, name)).collect())
+    }
     fn upload_new(&self, parent: &Node, name: &str, path: &Path, mtime_ms: i64) -> remote::Result<Node> {
-        let bytes = fs::read(path)?;
-        let mut c = self.0.borrow_mut();
-        if c.refused_names.iter().chain(&c.never_names).any(|n| n == name) {
-            return Err(remote::Error::Api("upload refused: NAME_NOT_ALLOWED".into()));
+        let delay = self.enter_transfer();
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay));
         }
-        c.parent_exists(&parent.id)?;
-        c.uploads += 1;
-        let node = c.add(&parent.id, name, Kind::File, &bytes, mtime_ms);
-        if std::mem::take(&mut c.upload_unanswered_once) {
-            return Err(remote::Error::Unanswered("answered without a document".into()));
-        }
-        Ok(node)
+        let result = (|| {
+            let bytes = fs::read(path)?;
+            let mut c = self.0.borrow_mut();
+            if c.refused_names.iter().chain(&c.never_names).any(|n| n == name) {
+                return Err(remote::Error::Api("upload refused: NAME_NOT_ALLOWED".into()));
+            }
+            c.parent_exists(&parent.id)?;
+            c.uploads += 1;
+            let node = c.add(&parent.id, name, Kind::File, &bytes, mtime_ms);
+            if std::mem::take(&mut c.upload_unanswered_once) {
+                return Err(remote::Error::Unanswered("answered without a document".into()));
+            }
+            Ok(node)
+        })();
+        self.leave_transfer();
+        result
     }
     fn replace(&self, node: &Node, path: &Path, mtime_ms: i64) -> remote::Result<Node> {
-        let bytes = fs::read(path)?;
-        let mut c = self.0.borrow_mut();
-        // `allow_conflict: false`: a stale etag is refused, as iCloud does.
-        if c.nodes.get(&node.id).is_some_and(|n| n.etag != node.etag) {
-            if let Some(gone) = c.stale_removes.take() {
-                fs::remove_file(gone)?;
+        let delay = self.enter_transfer();
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
+        let result = (|| {
+            let bytes = fs::read(path)?;
+            let mut c = self.0.borrow_mut();
+            // `allow_conflict: false`: a stale etag is refused, as iCloud does.
+            if c.nodes.get(&node.id).is_some_and(|n| n.etag != node.etag) {
+                if let Some(gone) = c.stale_removes.take() {
+                    fs::remove_file(gone)?;
+                }
+                return Err(remote::Error::Stale(node.name.clone()));
             }
-            return Err(remote::Error::Stale(node.name.clone()));
-        }
-        if !c.nodes.contains_key(&node.id) {
-            if c.replaces_trashed && c.trashed.contains(&node.id) {
-                // Taken, in Recently Deleted. Kept apart, so that what the
-                // trash holds is still what was removed.
-                c.replaced_in_trash.push(bytes);
-                let n = c.tick();
-                return Ok(Node {
-                    etag: format!("e{n}"),
-                    size: c.replaced_in_trash.last().unwrap().len() as u64,
-                    mtime_ms: mtime_ms + 5_000,
-                    ..node.clone()
-                });
+            if !c.nodes.contains_key(&node.id) {
+                if c.replaces_trashed && c.trashed.contains(&node.id) {
+                    // Taken, in Recently Deleted. Kept apart, so that what the
+                    // trash holds is still what was removed.
+                    c.replaced_in_trash.push(bytes);
+                    let n = c.tick();
+                    return Ok(Node {
+                        etag: format!("e{n}"),
+                        size: c.replaced_in_trash.last().unwrap().len() as u64,
+                        mtime_ms: mtime_ms + 5_000,
+                        ..node.clone()
+                    });
+                }
+                return Err(remote::Error::Api("gone".into()));
             }
-            return Err(remote::Error::Api("gone".into()));
-        }
-        c.uploads += 1;
-        c.listing_fails_once = c.listing_fails_after_replace;
-        c.content.insert(node.id.clone(), bytes.clone());
-        let n = c.nodes.get_mut(&node.id).unwrap();
-        let resized = n.size != bytes.len() as u64;
-        n.size = bytes.len() as u64;
-        // A replaced file gets the time of the replacement, not the one sent.
-        n.mtime_ms = mtime_ms + 5_000;
-        if resized {
-            c.touch(&node.id)
-        } else {
-            c.touch_item(&node.id)
-        }
-        Ok(c.nodes[&node.id].clone())
+            c.uploads += 1;
+            c.listing_fails_once = c.listing_fails_after_replace;
+            c.content.insert(node.id.clone(), bytes.clone());
+            let n = c.nodes.get_mut(&node.id).unwrap();
+            let resized = n.size != bytes.len() as u64;
+            n.size = bytes.len() as u64;
+            // A replaced file gets the time of the replacement, not the one sent.
+            n.mtime_ms = mtime_ms + 5_000;
+            if resized {
+                c.touch(&node.id)
+            } else {
+                c.touch_item(&node.id)
+            }
+            Ok(c.nodes[&node.id].clone())
+        })();
+        self.leave_transfer();
+        result
     }
     fn rename(&self, node: &Node, name: &str) -> remote::Result<Node> {
         let mut c = self.0.borrow_mut();
@@ -558,6 +639,12 @@ impl Remote for Fake {
         }
         c.rename_item(&node.id, name);
         Ok(c.nodes[&node.id].clone())
+    }
+    fn rename_many(&self, items: &[(&Node, &str)]) -> remote::Result<Vec<remote::Result<Node>>> {
+        if !items.is_empty() {
+            self.0.borrow_mut().rename_calls += 1;
+        }
+        Ok(items.iter().map(|(node, name)| self.rename(node, name)).collect())
     }
     fn move_to(&self, node: &Node, parent_id: &str) -> remote::Result<Node> {
         let mut c = self.0.borrow_mut();
@@ -576,6 +663,12 @@ impl Remote for Fake {
         c.move_item(&node.id, parent_id);
         Ok(c.nodes[&node.id].clone())
     }
+    fn move_many(&self, items: &[&Node], parent_id: &str) -> remote::Result<Vec<remote::Result<Node>>> {
+        if !items.is_empty() {
+            self.0.borrow_mut().move_calls += 1;
+        }
+        Ok(items.iter().map(|node| self.move_to(node, parent_id)).collect())
+    }
     fn trash(&self, node: &Node) -> remote::Result<()> {
         let mut c = self.0.borrow_mut();
         if !c.nodes.contains_key(&node.id) {
@@ -587,28 +680,44 @@ impl Remote for Fake {
         c.remove(&node.id);
         Ok(())
     }
+    fn trash_many(&self, nodes: &[&Node]) -> remote::Result<Vec<remote::Result<()>>> {
+        if !nodes.is_empty() {
+            self.0.borrow_mut().trash_calls += 1;
+        }
+        Ok(nodes.iter().map(|node| self.trash(node)).collect())
+    }
     fn download(&self, node: &Node, dest: &Path) -> remote::Result<()> {
-        let c = self.0.borrow();
-        if c.packages.contains(&node.id) {
-            return Err(remote::Error::Package(node.name.clone()));
+        let delay = self.enter_transfer();
+        if delay > 0 {
+            std::thread::sleep(Duration::from_millis(delay));
         }
-        fs::write(dest, &c.content[&node.id])?;
-        drop(c);
-        self.0.borrow_mut().downloads += 1;
-        // The person saves the file here while it comes down.
-        let during = self.0.borrow_mut().during_download.take();
-        if let Some((text, mtime_ms)) = during {
-            let path = dest.with_file_name(&node.name);
-            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
-                self.0.borrow_mut().during_download = Some((text, mtime_ms));
-                return Ok(());
+        let result = (|| {
+            let bytes = {
+                let c = self.0.borrow();
+                if c.packages.contains(&node.id) {
+                    return Err(remote::Error::Package(node.name.clone()));
+                }
+                c.content[&node.id].clone()
+            };
+            fs::write(dest, &bytes)?;
+            self.0.borrow_mut().downloads += 1;
+            // The person saves the file here while it comes down.
+            let during = self.0.borrow_mut().during_download.take();
+            if let Some((text, mtime_ms)) = during {
+                let path = dest.with_file_name(&node.name);
+                if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                    self.0.borrow_mut().during_download = Some((text, mtime_ms));
+                    return Ok(());
+                }
+                let old = fs::read_to_string(&path).ok();
+                fs::write(&path, &text)?;
+                local::set_mtime(&path, mtime_ms)?;
+                self.0.borrow_mut().download_edited = Some(old);
             }
-            let old = fs::read_to_string(&path).ok();
-            fs::write(&path, &text)?;
-            local::set_mtime(&path, mtime_ms)?;
-            self.0.borrow_mut().download_edited = Some(old);
-        }
-        Ok(())
+            Ok(())
+        })();
+        self.leave_transfer();
+        result
     }
 }
 

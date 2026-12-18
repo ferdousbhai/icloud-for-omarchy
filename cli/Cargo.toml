@@ -7,22 +7,13 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-# One program, `icloud <app> <verb>`, built from the apps' libraries: no GTK is linked (the windows are the apps'
-# own `*-app` binaries, which `icloud <app> open` runs). docs/CLI.md is its contract.
+# One multicall program, `icloud <app> <verb>`, built from the apps' libraries: no GTK is linked (the windows are
+# the apps' own `*-app` binaries, which `icloud <app> open` runs). Invoked through symlinks named `icloud-sessiond`
+# or `icloud-session-signin`, it dispatches to the D-Bus daemon or browser sign-in helper without duplicating binary
+# footprint. docs/CLI.md is its contract.
 [[bin]]
 name = "icloud"
 path = "src/main.rs"
-
-# The sign-in's two programs, from icloud-sessiond's library: the D-Bus service (started by D-Bus activation) and
-# the sign-in window (Chromium, started and watched by sessiond/src/signin/; no toolkit is linked for it). They are
-# here, with `icloud`, because the one package installs the three and the daemon's tests run `icloud auth`.
-[[bin]]
-name = "icloud-sessiond"
-path = "src/bin/icloud-sessiond.rs"
-
-[[bin]]
-name = "icloud-session-signin"
-path = "src/bin/icloud-session-signin.rs"
 
 [dependencies]
 icloud-session = { workspace = true, features = ["clap"] }
@@ -38,6 +29,7 @@ icloud-drive = { path = "../drive" }
 icloud-photos = { path = "../photos", default-features = false }
 icloud-findmy = { path = "../findmy", default-features = false }
 clap.workspace = true
+rustix = { workspace = true, features = ["thread"] }
 serde_json.workspace = true
 
 [dev-dependencies]

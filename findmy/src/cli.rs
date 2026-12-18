@@ -287,6 +287,33 @@ fn parse_duration(s: &str) -> Result<i64, String> {
     Ok(total)
 }
 
+/// Cached Find My devices (compact fields only) for `icloud bar`: reads
+/// `seen.json` directly with zero SQLite, D-Bus, or network traffic.
+pub fn bar_devices(limit: usize) -> Value {
+    let Some(path) = seen::default_path() else {
+        return json!([]);
+    };
+    let Ok(Some(seen)) = seen::load(&path) else {
+        return json!([]);
+    };
+    let items: Vec<Value> = seen
+        .devices
+        .iter()
+        .take(limit)
+        .map(|d| {
+            json!({
+                "id": d.id,
+                "name": d.name,
+                "battery_percent": d.battery_percent,
+                "charging": d.charging,
+                "online": d.online,
+                "as_of_unix": seen.at,
+            })
+        })
+        .collect();
+    Value::Array(items)
+}
+
 /// Runs `icloud findmy` as parsed, in the output mode `icloud` chose; returns the exit code.
 pub fn run(args: Cli, mode: Mode) -> u8 {
     let mut cli = Ctx {

@@ -93,13 +93,8 @@ grep -qxF '  readonly property string installPage: "https://github.com/ferdousbh
 commands=$(grep -ohE 'command: (root\.(capped|capRead)\()?(\[[^]]*\]|"[^"]*")\)?' "$plugin/Widget.qml" | LC_ALL=C sort)
 expected=$(LC_ALL=C sort <<'EOF'
 command: root.capped(["icloud", "auth", "--quiet", "status"])
-command: root.capped(["icloud", "drive", "--quiet", "status"])
-command: root.capped(["icloud", "findmy", "--quiet", "list", "--cached"])
-command: root.capped(["icloud", "notes", "--quiet", "list", "--limit", "3"])
-command: root.capped(["icloud", "notes", "--quiet", "status"])
+command: root.capped(["icloud", "bar", "--quiet"])
 command: ["icloud", "photos", "--quiet", "export", "--thumb", root.thumbing]
-command: root.capped(["icloud", "photos", "--quiet", "list", "--limit", "5"])
-command: root.capped(["icloud", "photos", "--quiet", "status"])
 command: ["icloud", "reminders", "--quiet", "edit", root.ticking ? root.ticking.id : "", root.ticking && root.ticking.back ? "--undone" : "--done"]
 command: root.capRead("reminders.json")
 command: root.capRead("session.json")
@@ -221,7 +216,7 @@ mv "$work/stubs/icloud.open" "$work/stubs/icloud"
 # service: the path it runs with here holds what it needs for that and, in bin, only the stand-ins the test puts
 # there. The stand-in for `icloud` says what the test left for it in said/, and notes how it was called.
 # open.sh runs there too, for an item the card opens: with bash and setsid, and no Omarchy launcher.
-for tool in sh mkdir cat head bash setsid; do ln -s "$(command -v "$tool")" "$work/sys/$tool"; done
+for tool in sh mkdir cat head bash setsid jq; do ln -s "$(command -v "$tool")" "$work/sys/$tool"; done
 # The one stand-in for `icloud` answers `<app> --quiet status` with said/icloud-<app> (`auth`: said/icloud),
 # `list --limit N` with said/icloud-<app>.list and `list --cached` with said/icloud-<app>.devices (a status, while
 # said/icloud-<app>.endless is there, with a line said over and over that never ends), and fails an
@@ -231,11 +226,17 @@ for tool in sh mkdir cat head bash setsid; do ln -s "$(command -v "$tool")" "$wo
 icloud_stand_in() {
   {
     printf '#!/bin/sh\necho "icloud $*" >>"%s/calls"\n' "$work"
+    printf 'part() { [ -s "$1" ] && jq -c . "$1" 2>/dev/null || echo null; }\n'
+    printf 'if [ "$1" = "bar" ] && [ "$2" = "--quiet" ]; then\n'
+    printf '  [ ! -e "%s/said/icloud-bar.endless" ] || exec %s %s/endless\n' "$work" "$(command -v yes)" "$work"
+    printf '  if [ -e "%s/said/icloud-bar.raw" ]; then cat "%s/said/icloud-bar.raw"; exit 0; fi\n' "$work" "$work"
+    printf '  printf '\''{"drive":%%s,"photos":%%s,"recent_photos":%%s,"notes":%%s,"recent_notes":%%s,"findmy":%%s}\\n'\'' \\\n'
+    printf '    "$(part "%s/said/icloud-drive")" "$(part "%s/said/icloud-photos")" "$(part "%s/said/icloud-photos.list")" \\\n' "$work" "$work" "$work"
+    printf '    "$(part "%s/said/icloud-notes")" "$(part "%s/said/icloud-notes.list")" "$(part "%s/said/icloud-findmy.devices")"\n' "$work" "$work" "$work"
+    printf '  exit 0\nfi\n'
     printf 'case $1 in auth) said=icloud ;; *) said=icloud-$1 ;; esac\nshift\n'
     printf 'case "$*" in\n'
     printf '  "--quiet status") [ ! -e "%s/said/$said.endless" ] || exec %s %s/endless; cat "%s/said/$said" 2>/dev/null ;;\n' "$work" "$(command -v yes)" "$work" "$work"
-    printf '  "--quiet list --limit "*) cat "%s/said/$said.list" 2>/dev/null ;;\n' "$work"
-    printf '  "--quiet list --cached") cat "%s/said/$said.devices" 2>/dev/null ;;\n' "$work"
     printf '  "--quiet edit "*) [ ! -e "%s/said/$said.fails" ] || exit 1 ;;\n' "$work"
     printf 'esac\nexit 0\n'
   } >"$work/bin/.icloud"
@@ -761,8 +762,8 @@ answers icloud-drive '{"sync":"off","left":{"at":"2026-10-01T00:00:00Z","folder"
 answers icloud-photos "$(jq -c '.left = {at: 1, folder: "/home/alex/Pictures"}' <<<"$(photos null)")"
 open_card
 reads 5 "$head | $tail"
-# No answer, one that is no status, one too long to be one, a time that is no time: a problem, or no time.
-for answer in '' 'half a li' '"on"' "{\"sync\":\"on\",\"pad\":\"$(head -c 70000 /dev/zero | tr '\0' x)\"}"; do
+# No answer, one that is no status, a time that is no time: a problem, or no time.
+for answer in '' 'half a li' '"on"'; do
   answers icloud-drive "$answer"
   answers icloud-photos "$answer"
   open_card
@@ -772,6 +773,11 @@ for answer in '' 'half a li' '"on"' "{\"sync\":\"on\",\"pad\":\"$(head -c 70000 
   open_card
   reads 5 "$head | iCloud Drive | (yellow) | syncing | Photos | (yellow) | not synced yet | $tail"
 done
+# An entire bar snapshot that is too long (>64 KiB) or truncated is dropped cleanly: every app shows a problem.
+printf '{"drive":{"sync":"on"},"pad":"%s"}' "$(head -c 70000 /dev/zero | tr '\0' x)" >"$work/said/icloud-bar.raw"
+open_card
+reads 5 "$head | iCloud Drive | (red) | a problem | Photos | (red) | a problem | Notes | (red) | a problem | Find My | (green)"
+rm -f "$work/said/icloud-bar.raw"
 plain
 
 # ---- the devices, the notes changed last and the newest photos --------------------------------------------------
@@ -822,16 +828,16 @@ notes="Recent notes | Groceries <b>list</b> | 6 minutes ago | Quarterly plan | 2
 reads 5 "$top | $notes | $apps | Find My | (green)"
 ask 'click Groceries <b>list</b>'
 calls 5 "icloud notes open $tricky"
-before_782=$(called 'icloud photos --quiet list')
+before_782=$(called 'icloud bar')
 open_card
 # A path that leaves the vault is no note's id: the title opens Notes.
 ask 'click Up and away'
 ran 5 "bash '$there/open.sh' notes"
 [ "$(grep -c '^icloud notes open ' "$work/calls")" = 1 ] || fail "a path out of the vault reached Notes"
 [ ! -e "$work/pwned" ] || fail "a note's path was run"
-# Wait for the open_card above's background photos list to finish before counting the next round.
+# Wait for the open_card above's background bar snapshot to finish before counting the next round.
 for _ in $(seq 250); do
-  [ "$(called 'icloud photos --quiet list')" -gt "$before_782" ] && break
+  [ "$(called 'icloud bar')" -gt "$before_782" ] && break
   sleep 0.02
 done
 
@@ -845,17 +851,17 @@ photo() { # id thumb-path-or-empty
 }
 answers icloud-photos.list "[$(photo P-1 "$thumbs/P-1.jpg"),$(photo P-2 ''),$(photo 'x; touch pwned' "$thumbs/x.jpg"),$(photo P-3 /etc/passwd),$(photo P-4 "$thumbs/../../../../etc/passwd.jpg"),$(photo P-5 "$thumbs/sub/P-5.jpg"),$(photo P-6 "$thumbs/P-6.jpg"),$(photo P-7 "$thumbs/P-7.jpg")]"
 thumbed=$(called 'icloud photos --quiet export --thumb')
-listed=$(called 'icloud photos --quiet list')
+listed=$(called 'icloud bar')
 open_card
 reads 5 "$top | $notes | Recent photos | [photo] | [tile] | [tile] | [tile] | [tile] | $apps | Find My | (green)"
-# The four without a preview are fetched in the background, one after another, each once; then the catalog is
+# The four without a preview are fetched in the background, one after another, each once; then the bar snapshot is
 # read once more.
 for id in P-2 P-3 P-4 P-5; do calls 8 "icloud photos --quiet export --thumb $id"; done
 for _ in $(seq 250); do
-  [ "$(called 'icloud photos --quiet list')" -ge $((listed + 2)) ] && break
+  [ "$(called 'icloud bar')" -ge $((listed + 2)) ] && break
   sleep 0.02
 done
-[ "$(called 'icloud photos --quiet list')" = $((listed + 2)) ] || fail "the catalog was not read once more after the previews: $(grep -c '^icloud photos --quiet list' "$work/calls")"
+[ "$(called 'icloud bar')" = $((listed + 2)) ] || fail "the bar snapshot was not read once more after the previews: $(called 'icloud bar')"
 [ "$(called 'icloud photos --quiet export --thumb')" = $((thumbed + 4)) ] || fail "the previews fetched: $(grep '^icloud photos --quiet export --thumb' "$work/calls")"
 # A click opens the photo in the desktop's viewer, by Photos' own command.
 ask 'photo 2'
@@ -915,14 +921,9 @@ shows 5 'due lit [1] | iCloud: 1 reminder due today'
 # the sign-in, and never a refresh of anything.
 ran_all=$(LC_ALL=C sort -u "$work/calls")
 expected=$(LC_ALL=C sort <<EOF
-icloud drive --quiet status
-icloud findmy --quiet list --cached
+icloud bar --quiet
 icloud findmy open aVBo+/x==
-icloud notes --quiet list --limit 3
-icloud notes --quiet status
 icloud notes open $tricky
-icloud photos --quiet list --limit 5
-icloud photos --quiet status
 icloud photos --quiet export --thumb P-2
 icloud photos --quiet export --thumb P-3
 icloud photos --quiet export --thumb P-4

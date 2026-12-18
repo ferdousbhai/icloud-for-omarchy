@@ -1,12 +1,11 @@
-//! `icloud-sessiond`: the D-Bus user service that owns the iCloud session.
-//! Started by D-Bus activation; exits when idle. Its commands are `icloud auth`
-//! (src/cli.rs, mounted by the `icloud` binary).
+//! `icloud-sessiond` multicall entry point (dispatched via `argv[0]` symlink to `icloud`):
+//! the D-Bus user service that owns the iCloud session. Started by D-Bus activation;
+//! exits when idle. Its commands are `icloud auth` (`sessiond/src/cli.rs`).
 
-use std::process::ExitCode;
-
+use icloud_session::cli::{EXIT_ERROR, EXIT_OK};
 use icloud_sessiond::daemon;
 
-fn main() -> ExitCode {
+pub fn main() -> u8 {
     let args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
@@ -15,19 +14,19 @@ fn main() -> ExitCode {
         None => {}
         Some("-V" | "--version") => {
             println!("icloud-sessiond {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
+            return EXIT_OK;
         }
         Some(_) => {
             eprintln!("usage: icloud-sessiond   (normally started by D-Bus activation)");
-            return ExitCode::FAILURE;
+            return EXIT_ERROR;
         }
     }
     let daemon = daemon::Daemon::new(daemon::Config::from_env());
     match daemon.run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => EXIT_OK,
         Err(e) => {
             eprintln!("icloud-sessiond: {e}");
-            ExitCode::FAILURE
+            EXIT_ERROR
         }
     }
 }

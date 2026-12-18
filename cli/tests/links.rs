@@ -1,5 +1,6 @@
-//! What the sign-in's two binaries link: no toolkit. The daemon is started for every call an app makes; the
-//! sign-in window is Chromium, a program of its own, so its command links no GTK and no web engine either.
+//! What the multicall `icloud` binary (`icloud`, `icloud-sessiond`, `icloud-session-signin`) links: no toolkit.
+//! The daemon is started for every call an app makes; the sign-in window is Chromium, a program of its own, so
+//! nothing in the `icloud` binary links GTK or a web engine either.
 
 use icloud_app::testing::assert_cli_links_no_gtk;
 
@@ -12,12 +13,7 @@ fn neither_the_daemon_nor_the_sign_in_window_links_a_toolkit() {
         "libsoup-3.0.",
         "libadwaita-1.",
     ];
-    for binary in [
-        env!("CARGO_BIN_EXE_icloud-sessiond"),
-        env!("CARGO_BIN_EXE_icloud-session-signin"),
-    ] {
-        assert_cli_links_no_gtk(binary, None, &toolkits, &[]);
-    }
+    assert_cli_links_no_gtk(env!("CARGO_BIN_EXE_icloud"), None, &toolkits, &[]);
 }
 
 /// What the loader lists for `icloud` (`LD_TRACE_LOADED_OBJECTS`, which runs nothing of it): the C library and what
