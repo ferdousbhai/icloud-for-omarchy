@@ -1751,6 +1751,24 @@ fn background_leaves_the_bar_widget_its_line() {
     let out = env.as_the_timer(&["edit", "REM-MILK", "--undone", "--quiet"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(named(&line).contains(&"REM-MILK".to_owned()));
+
+    // An idle background tick leaves reminders.json and notified.json untouched (same inode = no atomic rewrite).
+    use std::os::unix::fs::MetadataExt;
+    let notified_path = env.dir.path().join("xdg/icloud-reminders/notified.json");
+    let line_ino = std::fs::metadata(&line).unwrap().ino();
+    let notified_ino = std::fs::metadata(&notified_path).unwrap().ino();
+    let out = env.as_the_timer(&["background", "--styled"]);
+    assert_eq!((code(&out), out.stdout.is_empty()), (0, true), "{}", stderr(&out));
+    assert_eq!(
+        std::fs::metadata(&line).unwrap().ino(),
+        line_ino,
+        "idle tick must not rewrite unchanged reminders.json"
+    );
+    assert_eq!(
+        std::fs::metadata(&notified_path).unwrap().ino(),
+        notified_ino,
+        "idle tick must not fsync unchanged notified.json"
+    );
 }
 
 impl Env {

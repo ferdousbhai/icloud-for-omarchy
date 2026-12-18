@@ -25,7 +25,7 @@ Requires an Apple ID with Advanced Data Protection off and Access iCloud Data on
 
 Blocking API (`ureq` + `rustls`/`aws-lc-rs`, `zbus::block_on`, no tokio; cheap to clone and `Send + Sync`).
 
-- `Session::connect()` -> connects over D-Bus, caches `Session()` in-process for <=5 min (invalidated on `Set-Cookie` rotation via `MergeCookiesFor(dsid, ...)`). If another account signs in, existing handles return `SignInRequired`.
+- `Session::connect()` -> connects over D-Bus, caches `Session()` in-process for <=5 min (updated in place on `Set-Cookie` rotation via `MergeCookiesFor(dsid, ...)`, without dropping cached Find My cookies). If another account signs in, existing handles return `SignInRequired`.
 - `s.webservices()` -> map of Apple's service keys (`ckdatabasews`, `findme`, ...) to URLs from `/validate`.
 - `s.get`, `post_json`, `post_file` (streams with `Content-Length`), `download` (atomic + fsync for originals), `download_cache` (atomic, no fsync), `get_bytes`. Attaches cookies, `Origin`/`Referer: https://www.icloud.com`, and client query params.
 - **Automatic retry:** 401/421 on an Apple service host triggers `ReportSignInRequired()` and retries once if still signed in. `findme` host requests use `FindMySession()`, merge cookies via `MergeFindMyCookiesFor`, and retry HTTP 450 once if `ReportFindMyAuthRequired()` re-authorized.

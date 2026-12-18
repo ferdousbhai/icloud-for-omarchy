@@ -2,10 +2,10 @@
 //! Contacts reaches it. Reads are GETs, writes are POSTs of a JSON body:
 //!
 //! - `GET {contacts}/co/startup`: the tokens every later call carries
-//!   (`prefToken`, `syncToken`), the "me" card's id, and the first 500
-//!   contacts (unused: [`Client::fetch`] reads them all from the next call).
+//!   (`prefToken`, `syncToken`), the "me" card's id, and up to the first 500
+//!   contacts (consumed directly by [`Client::fetch`] when complete).
 //! - `GET {contacts}/co/contacts?prefToken&syncToken&limitTo=0&offset=0`:
-//!   every contact.
+//!   every contact (used when `/co/startup` did not include the full book).
 //! - `POST {contacts}/co/contacts/card/?prefToken&syncToken[&method=PUT|DELETE]`
 //!   with `{"contacts": [card]}`: creates (no method), replaces (`PUT`, the
 //!   whole card, with its `etag`) or deletes (`DELETE`, `contactId` and
@@ -39,6 +39,8 @@ pub use crate::error::{Error, Result};
 
 /// The query every call carries (icloud.com's own).
 const QUERY: &str = "clientVersion=2.1&locale=en_US&order=last%2Cfirst";
+/// `/co/startup` includes up to this many contacts before truncating.
+const STARTUP_PAGE_SIZE: usize = 500;
 
 fn bad_response(msg: String) -> Error {
     icloud_session::Error::BadResponse(msg).into()
@@ -96,23 +98,19 @@ impl<'a> Client<'a> {
 
     /// Fresh tokens and the "me" card's id.
     pub fn startup(&self) -> Result<(Tokens, Option<String>)> {
-        let v = self.t.get_json(&format!("{}/co/startup?{QUERY}", self.base))?;
-        let token = |k: &str| {
-            v[k].as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| bad_response(format!("/co/startup has no {k}")))
-        };
-        let tokens = Tokens {
-            pref: token("prefToken")?,
-            sync: token("syncToken")?,
-        };
-        let me = v["meCardId"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-        Ok((tokens, me))
+        let mut v = self.t.get_json(&format!("{}/co/startup?{QUERY}", self.base))?;
+        let start = parse_startup(&mut v)?;
+        Ok((start.tokens, start.me))
     }
 
-    /// Every contact, with fresh tokens.
+    /// Every contact, with fresh tokens. Reuses the contacts `/co/startup`
+    /// already returns when the address book fits in the initial 500-card page.
     pub fn fetch(&self) -> Result<Fetched> {
-        let (tokens, me) = self.startup()?;
+        let mut raw = self.t.get_json(&format!("{}/co/startup?{QUERY}", self.base))?;
+        let Startup { tokens, me, cards } = parse_startup(&mut raw)?;
+        if let Some(cards) = cards {
+            return Ok(Fetched { tokens, me, cards });
+        }
         let mut v = self.t.get_json(&format!(
             "{}/co/contacts?{QUERY}&{}&limitTo=0&offset=0",
             self.base,
@@ -167,6 +165,47 @@ impl<'a> Client<'a> {
             .is_some_and(|ids| ids.iter().any(|d| d == id));
         Ok((tokens.after(&answer), listed))
     }
+}
+
+struct Startup {
+    tokens: Tokens,
+    me: Option<String>,
+    cards: Option<Vec<Map<String, Value>>>,
+}
+
+/// Parses `/co/startup`: tokens, optional `meCardId`, and the full contact
+/// list when the response already holds every card (either `contactsOrder`
+/// confirms total <= returned count, or `contactsOrder` is absent and fewer
+/// than `STARTUP_PAGE_SIZE` cards were returned).
+fn parse_startup(v: &mut Value) -> Result<Startup> {
+    let token = |k: &str| {
+        v[k].as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| bad_response(format!("/co/startup has no {k}")))
+    };
+    let tokens = Tokens {
+        pref: token("prefToken")?,
+        sync: token("syncToken")?,
+    };
+    let me = v["meCardId"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let complete = v["contacts"].as_array().is_some_and(|cards| {
+        v["contactsOrder"]
+            .as_array()
+            .map_or(cards.len() < STARTUP_PAGE_SIZE, |order| cards.len() >= order.len())
+    });
+    let cards = if complete && let Value::Array(raw) = v["contacts"].take() {
+        Some(
+            raw.into_iter()
+                .filter_map(|c| match c {
+                    Value::Object(m) => Some(m),
+                    _ => None,
+                })
+                .collect(),
+        )
+    } else {
+        None
+    };
+    Ok(Startup { tokens, me, cards })
 }
 
 /// The card's own refusal in `errors`, if any.
@@ -242,5 +281,37 @@ mod tests {
         let answer = json!({ "errors": [{ "contactId": "MINE", "errorCode": 412, "errorMessage": "Persist Error" }] });
         let e = saved(&answer, "MINE", &Tokens::default()).unwrap_err();
         assert!(e.is_conflict(), "{e}");
+    }
+
+    #[test]
+    fn startup_reuses_contacts_only_when_complete() {
+        let make_cards = |n: usize| -> Vec<Value> { (0..n).map(|i| json!({ "contactId": format!("C{i}") })).collect() };
+        let make_order = |n: usize| -> Vec<Value> { (0..n).map(|i| json!(format!("C{i}"))).collect() };
+
+        // Under 500 without contactsOrder -> reused.
+        let mut small = json!({ "prefToken": "p", "syncToken": "s", "contacts": make_cards(3) });
+        assert_eq!(parse_startup(&mut small).unwrap().cards.unwrap().len(), 3);
+
+        // Exactly 500 with matching contactsOrder -> reused.
+        let mut exact = json!({
+            "prefToken": "p",
+            "syncToken": "s",
+            "contacts": make_cards(500),
+            "contactsOrder": make_order(500),
+        });
+        assert_eq!(parse_startup(&mut exact).unwrap().cards.unwrap().len(), 500);
+
+        // Exactly 500 without contactsOrder -> falls back to /co/contacts.
+        let mut ambiguous = json!({ "prefToken": "p", "syncToken": "s", "contacts": make_cards(500) });
+        assert!(parse_startup(&mut ambiguous).unwrap().cards.is_none());
+
+        // Truncated (500 of 501) -> falls back to /co/contacts.
+        let mut truncated = json!({
+            "prefToken": "p",
+            "syncToken": "s",
+            "contacts": make_cards(500),
+            "contactsOrder": make_order(501),
+        });
+        assert!(parse_startup(&mut truncated).unwrap().cards.is_none());
     }
 }

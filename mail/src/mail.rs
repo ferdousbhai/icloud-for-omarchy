@@ -293,15 +293,17 @@ pub fn edit_threads(ctx: &Ctx, a: &EditArgs) -> Outcome {
         (None, Some((_, m))) => m.to_string(),
         (None, None) => unreachable!(),
     };
-    each(&a.ids, &verb, |id| {
-        if a.read || a.unread {
-            mail.set_unread(id, a.unread)?;
-        }
-        if let Some((folder, _)) = move_to {
-            mail.move_thread(id, folder)?;
-        }
-        Ok(())
-    })
+    let unread = if a.read {
+        Some(false)
+    } else if a.unread {
+        Some(true)
+    } else {
+        None
+    };
+    let groups = mail
+        .edit_threads(&a.ids, unread, move_to.map(|(folder, _)| folder))
+        .map_err(failure)?;
+    finish_batch(&a.ids, "thread", &verb, THREAD_HINT, groups)
 }
 
 /// `delete`: to iCloud Mail's Trash, where a thread can be restored for 30 days. Asks first at a terminal.
@@ -312,16 +314,50 @@ pub fn delete_threads(ctx: &Ctx, ids: &[String], yes: bool) -> Outcome {
         yes,
         &format!("Move {} to the Trash?", plural(ids.len(), "thread")),
     )?;
-    each(ids, "moved to the Trash", |id| ctx.mail.delete_thread(id))
+    let groups = ctx.mail.delete_threads(ids);
+    finish_batch(ids, "thread", "moved to the Trash", THREAD_HINT, groups)
 }
 
-/// Applies an action to several threads, continuing past failures and reporting each: all failed is the first
-/// failure; some failed is the data, with each failure's error, and exit 1.
-fn each(ids: &[String], verb: &str, f: impl Fn(&str) -> crate::error::Result<()>) -> Outcome {
-    batch(ids, "thread", verb, THREAD_HINT, f)
+fn finish_batch(
+    ids: &[String],
+    noun: &str,
+    verb: &str,
+    list_hint: &str,
+    groups: Vec<(Vec<usize>, crate::error::Result<()>)>,
+) -> Outcome {
+    let mut outcomes: Vec<Option<Result<(), CliError>>> = (0..ids.len()).map(|_| None).collect();
+    for (indices, res) in groups {
+        match res {
+            Ok(()) => {
+                for idx in indices {
+                    outcomes[idx] = Some(Ok(()));
+                }
+            }
+            Err(e) if e.is_not_found() => {
+                for idx in indices {
+                    outcomes[idx] = Some(Err(not_found(format!("no {noun} {}", ids[idx])).hint(list_hint)));
+                }
+            }
+            Err(e) => {
+                let err = failure(e);
+                for idx in indices {
+                    outcomes[idx] = Some(Err(err.clone()));
+                }
+            }
+        }
+    }
+    let mut done = Vec::new();
+    let mut failed: Vec<(String, CliError)> = Vec::new();
+    for (id, outcome) in ids.iter().zip(outcomes) {
+        match outcome.unwrap_or(Ok(())) {
+            Ok(()) => done.push(id.clone()),
+            Err(err) => failed.push((id.clone(), err)),
+        }
+    }
+    batch_response(done, failed, noun, verb)
 }
 
-/// [`each`], for threads or drafts.
+/// [`finish_batch`], for per-item draft operations.
 pub(crate) fn batch(
     ids: &[String],
     noun: &str,
@@ -337,6 +373,10 @@ pub(crate) fn batch(
             Err(e) => failed.push((id.clone(), missing(noun, id, list_hint)(e))),
         }
     }
+    batch_response(done, failed, noun, verb)
+}
+
+fn batch_response(done: Vec<String>, mut failed: Vec<(String, CliError)>, noun: &str, verb: &str) -> Outcome {
     let summary = format!("{} {verb}", plural(done.len(), noun));
     if failed.is_empty() {
         return Ok(Response::new(json!({ "done": done, "failed": [] }), summary).ids(done));

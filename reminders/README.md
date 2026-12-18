@@ -36,7 +36,7 @@ Installer starts `icloud-reminders-background.timer` immediately. See the root [
 ## Notifications
 
 `icloud-reminders-background.timer` runs `icloud reminders background --styled` every minute:
-- Syncs if last attempt is >4 min old (or local files changed), then sends `omarchy-notification-send` once per due time (timed at exact minute, all-day at 09:00, up to 12 h late after sleep; skips items created in the past or already overdue on first run). Click opens Reminders.
+- Syncs if last attempt is >15 min old (or local files changed), then sends `omarchy-notification-send` once per due time (timed at exact minute, all-day at 09:00, up to 12 h late after sleep; skips items created in the past or already overdue on first run). Click opens Reminders.
 - Follows due dates only (ignores extra Apple alarms/location alerts). Disable via `systemctl --user mask --now icloud-reminders-background.timer`; inspect with `journalctl --user -u icloud-reminders-background`.
 
 ## Markdown checklists (`~/Documents/Reminders`)

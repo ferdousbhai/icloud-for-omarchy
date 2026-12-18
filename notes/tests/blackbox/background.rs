@@ -59,6 +59,16 @@ fn a_sync_that_ran_is_logged() {
 fn nothing_due_is_nothing_to_say() {
     let Some(w) = World::seeded() else { return };
     assert_eq!(background(&w, &[("STEP", "idle")]), (0, String::new()));
+
+    // A fresh background.json with no newer commits skips spawning the sync
+    // engine altogether (zero vault-info or background subprocesses).
+    let before = w.stub_log().len();
+    w.write(
+        ".icloud-notes/background.json",
+        format!(r#"{{"lastRunMs":{},"lastOk":true}}"#, icloud_session::time::now_ms()),
+    );
+    assert_eq!(background(&w, &[]), (0, String::new()));
+    assert_eq!(w.stub_log().len(), before);
 }
 
 #[test]

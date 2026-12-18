@@ -3281,7 +3281,9 @@ fn a_session_refuses_to_serve_another_account() {
     let conn = env.conn();
     let s = Session::connect_on_http_fixture(&conn).unwrap();
     let base = s.webservices().unwrap().url("ckdatabasews").unwrap().to_string();
-    s.get(&format!("{base}/data")).unwrap(); // drops the in-process cache
+    s.get(&format!("{base}/data")).unwrap();
+    // Simulate cache expiry so the next request fetches `Session()` after the account switch.
+    s.drop_cache();
 
     icloud_session::sign_out_on(&conn).unwrap();
     let watch = changes(&conn);

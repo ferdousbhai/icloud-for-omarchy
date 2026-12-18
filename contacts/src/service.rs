@@ -162,7 +162,7 @@ impl<'a> Service<'a> {
         };
         let written = match write(c, changes) {
             Err(e) if e.is_conflict() => {
-                let fresh = self
+                let (fresh, _) = self
                     .fresh(c)?
                     .ok_or_else(|| Error::Other(format!("\"{}\" has been deleted", c.display_name())))?;
                 // Judged one after another, as they are applied: a value
@@ -195,21 +195,20 @@ impl<'a> Service<'a> {
         let client = Client::connect(self.t)?;
         let (tokens, listed) = match self.with_tokens(&client, |t| client.delete(t, c.id(), c.etag())) {
             Err(e) if e.is_conflict() => {
-                let Some(fresh) = self.fresh(c)? else {
+                let Some((fresh, tokens)) = self.fresh(c)? else {
                     return Ok(None);
                 };
-                self.with_tokens(&client, |t| client.delete(t, fresh.id(), fresh.etag()))?
+                client.delete(&tokens, fresh.id(), fresh.etag())?
             }
             other => other?,
         };
         if !listed {
             // the answer does not say: look (a sync, which also renews the
-            // cache), and when the card is still there, delete it once more
-            // with fresh tokens
-            let Some(fresh) = self.fresh(c)? else {
+            // cache and tokens), and when the card is still there, delete it
+            // once more with the fresh tokens from that sync
+            let Some((fresh, start)) = self.fresh(c)? else {
                 return Ok(None);
             };
-            let (start, _) = client.startup()?;
             let (tokens, listed) = client.delete(&start, fresh.id(), fresh.etag())?;
             if !listed {
                 if self.fresh(c)?.is_some() {
@@ -227,10 +226,15 @@ impl<'a> Service<'a> {
         Ok(self.record(tokens, |cache| cache.remove(c.id())))
     }
 
-    /// The contact `c` as iCloud has it now (a sync: there is no call for
-    /// one card); `None` when it has been deleted.
-    fn fresh(&self, c: &Contact) -> Result<Option<Contact>> {
+    /// The contact `c` as iCloud has it now, with the fresh tokens from that
+    /// sync (there is no call for one card); `None` when it has been deleted.
+    fn fresh(&self, c: &Contact) -> Result<Option<(Contact, Tokens)>> {
         let (_, cache) = self.sync()?;
-        Ok(cache.contacts.into_iter().find(|o| o.id() == c.id()))
+        let tokens = cache.tokens.unwrap_or_default();
+        Ok(cache
+            .contacts
+            .into_iter()
+            .find(|o| o.id() == c.id())
+            .map(|contact| (contact, tokens)))
     }
 }

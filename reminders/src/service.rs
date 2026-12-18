@@ -19,7 +19,9 @@ use crate::model::{self, Change, List, Parsed, Reminder};
 use crate::store::{Cache, SharedZone, Store};
 
 /// A background run syncs when the last sync is older than this.
-pub const SYNC_EVERY: Duration = Duration::from_secs(4 * 60);
+/// Longer than `icloud-sessiond`'s 5-minute idle exit so the daemon can sleep
+/// between background syncs while matching Notes' 15-minute cadence.
+pub const SYNC_EVERY: Duration = Duration::from_secs(15 * 60);
 
 /// What reading the lists others shared with the account may take in one
 /// sync, the listing of their zones and every zone together: requests,

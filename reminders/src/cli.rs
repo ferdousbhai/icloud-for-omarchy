@@ -393,7 +393,7 @@ enum Command {
         dry_run: bool,
     },
     /// What the systemd timer runs every minute: sync when the last one is
-    /// over 4 minutes old, keep ~/Documents/Reminders (the lists as Markdown
+    /// over 15 minutes old, keep ~/Documents/Reminders (the lists as Markdown
     /// checklists) and iCloud in step, then notify about reminders that
     /// just fell due.
     ///
@@ -916,10 +916,13 @@ impl Ctx<'_> {
         if store.left().map_err(file)?.is_some() {
             return Ok(None);
         }
-        let mut state = store.folder().map_err(file)?.unwrap_or_default();
+        let existing = store.folder().map_err(file)?;
+        let mut state = existing.clone().unwrap_or_default();
         let now = folder::clock().to_zoned_datetime(self.local.clone());
         let result = folder::sync(&self.svc, &dir, &mut state, &now);
-        store.save_folder(&state).map_err(file)?;
+        if existing.as_ref() != Some(&state) || !result.as_ref().is_ok_and(folder::Report::quiet) {
+            store.save_folder(&state).map_err(file)?;
+        }
         Ok(Some(result.map_err(cloud_error)?))
     }
 
@@ -1090,7 +1093,9 @@ impl Ctx<'_> {
                 }
             }
         }
-        store.save_waiting(&next).map_err(file)?;
+        if next != previous {
+            store.save_waiting(&next).map_err(file)?;
+        }
         let count = notified.len();
         let quiet = count == 0 && pinned.is_empty();
         if quiet && self.mode == Mode::Human {
@@ -1111,16 +1116,24 @@ impl Ctx<'_> {
         Ok(Response::new(out, text).ids(titles).count(count))
     }
 
-    /// What the bar widget shows of the reminders, left each minute.
-    /// Never worth failing the timer for.
+    /// What the bar widget shows of the reminders. Rewritten immediately when
+    /// counts or due items change, and refreshed every 3 minutes when unchanged
+    /// (safely inside `plugin/Widget.qml`'s 5-minute `oldAfter` liveness check)
+    /// to avoid waking the widget every idle minute. Never worth failing the
+    /// timer for.
     fn tell_bar<'r>(
         &self,
         dated: impl Iterator<Item = crate::bar::Due<'r>>,
         open: Option<usize>,
         now: &jiff::ZonedDateTime,
     ) {
+        const BAR_REFRESH_SECS: u64 = 180;
         if self.bar {
-            let _ = icloud_app::bar::write("reminders", crate::bar::line(dated, open, now));
+            let _ = icloud_app::bar::write_if_changed(
+                "reminders",
+                crate::bar::line(dated, open, now),
+                Some(BAR_REFRESH_SECS),
+            );
         }
     }
 
@@ -1647,9 +1660,11 @@ impl Ctx<'_> {
                 }
             }
         }
-        store
-            .save_notified(&state)
-            .map_err(|e| other(format!("cannot save notified.json: {e}")))?;
+        if state != previous {
+            store
+                .save_notified(&state)
+                .map_err(|e| other(format!("cannot save notified.json: {e}")))?;
+        }
         let count = notified.len();
         let mut out = json!({ "synced": synced, "sync_error": sync_error, "notified": notified });
         warn(&mut out, sync_warning);

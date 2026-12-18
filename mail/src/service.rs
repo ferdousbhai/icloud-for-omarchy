@@ -1118,10 +1118,33 @@ impl Mail {
                 None => return Ok(Vec::new()),
             },
         };
-        let mut list = Vec::new();
-        for mailbox in mailboxes {
-            list.extend(self.search_mailbox(mailbox, q, q.q.as_deref().map(|words| (ANYFIELD, words)))?);
-        }
+        let mut list = if mailboxes.len() <= 1 {
+            let mut out = Vec::new();
+            for mailbox in mailboxes {
+                out.extend(self.search_mailbox(mailbox, q, q.q.as_deref().map(|words| (ANYFIELD, words)))?);
+            }
+            out
+        } else {
+            // Warm cached identities once before parallel mailbox queries so
+            // workers do not race to fetch `preference/web/all` repeatedly.
+            self.load_identities()?;
+            let text = q.q.as_deref().map(|words| (ANYFIELD, words));
+            let results: Vec<Result<Vec<ThreadSummary>>> = std::thread::scope(|s| {
+                let handles: Vec<_> = mailboxes
+                    .iter()
+                    .map(|&mailbox| s.spawn(move || self.search_mailbox(mailbox, q, text)))
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_else(|_| Err(unexpected("thread/search"))))
+                    .collect()
+            });
+            let mut out = Vec::new();
+            for batch in results {
+                out.extend(batch?);
+            }
+            out
+        };
         list.sort_by_key(|t| std::cmp::Reverse(t.last_at));
         list.truncate(q.limit.max(1) as usize);
         Ok(list)
@@ -1161,10 +1184,33 @@ impl Mail {
         if q.exact.as_deref().is_some_and(|e| e.split_whitespace().count() > 1) {
             notes.push("iCloud Mail finds the words of --exact in any order, not only as the phrase".to_string());
         }
-        let mut out = Vec::new();
-        for mailbox in mailboxes {
-            out.extend(self.search_mailbox_for(mailbox, q, &all, &any, &none, want)?);
-        }
+        let mut out = if mailboxes.len() <= 1 {
+            let mut out = Vec::new();
+            for mailbox in mailboxes {
+                out.extend(self.search_mailbox_for(mailbox, q, &all, &any, &none, want)?);
+            }
+            out
+        } else {
+            self.load_identities()?;
+            let (all_ref, any_ref, none_ref) = (all.as_slice(), any.as_slice(), none.as_slice());
+            let results: Vec<Result<Vec<ThreadSummary>>> = std::thread::scope(|s| {
+                let handles: Vec<_> = mailboxes
+                    .iter()
+                    .map(|&mailbox| {
+                        s.spawn(move || self.search_mailbox_for(mailbox, q, all_ref, any_ref, none_ref, want))
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|h| h.join().unwrap_or_else(|_| Err(unexpected("thread/search"))))
+                    .collect()
+            });
+            let mut out = Vec::new();
+            for batch in results {
+                out.extend(batch?);
+            }
+            out
+        };
         out.sort_by_key(|t| std::cmp::Reverse(t.last_at));
         out.truncate(want);
         Ok(Found { threads: out, notes })
@@ -1316,10 +1362,28 @@ impl Mail {
             return Err(not_found(format!("no iCloud Mail thread {id} (moved or deleted?)")));
         }
         let thread_id = key.clone();
-        let mut messages = Vec::new();
-        for m in &list {
+        // Fetch message bodies in parallel chunks of 8 (matching
+        // `with_attachment_upto`), keeping single-message threads inline.
+        let mut bodies = Vec::with_capacity(list.len());
+        if list.len() == 1 {
+            bodies.push(self.body_and_files(&list[0])?);
+        } else {
+            for chunk in list.chunks(8) {
+                let fetched: Vec<Result<_>> = std::thread::scope(|s| {
+                    let handles: Vec<_> = chunk.iter().map(|m| s.spawn(|| self.body_and_files(m))).collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap_or_else(|_| Err(unexpected("message/get"))))
+                        .collect()
+                });
+                for item in fetched {
+                    bodies.push(item?);
+                }
+            }
+        }
+        let mut messages = Vec::with_capacity(list.len());
+        for (m, (long_header, text, html, attachments)) in list.iter().zip(bodies) {
             let (folder, uid) = (str_of(&m["folder"]), str_of(&m["uid"]));
-            let (long_header, text, html, attachments) = self.body_and_files(m)?;
             let header = mail_parser::MessageParser::default().parse_headers(long_header.as_bytes());
             let reply_to = header
                 .as_ref()
@@ -1441,6 +1505,94 @@ impl Mail {
             json!({ "method": if unread { "REMOVE" } else { "ADD" }, "flags": ["SEEN"], "threadIds": [r.t] }),
         )
         .map(drop)
+    }
+
+    /// Applies optional read/unread flag updates and/or archive/inbox moves across
+    /// `ids`, batching valid thread IDs by source mailbox (chunks of 100) into one
+    /// `thread/flag` and/or `thread/move` call per folder.
+    pub fn edit_threads(
+        &self,
+        ids: &[String],
+        unread: Option<bool>,
+        folder: Option<&str>,
+    ) -> Result<Vec<(Vec<usize>, Result<()>)>> {
+        let dest = match folder {
+            None => None,
+            Some("archive") => Some(ARCHIVE),
+            Some("inbox") => Some(INBOX),
+            Some(other) => {
+                return Err(usage(format!(
+                    "iCloud Mail threads move between the Inbox and the Archive, not \"{other}\""
+                )));
+            }
+        };
+        Ok(self.batch_thread_ops(ids, unread, dest))
+    }
+
+    /// Moves `ids` to iCloud Mail's Trash, batching valid thread IDs by source
+    /// mailbox (chunks of 100) into one `thread/move` call per folder.
+    pub fn delete_threads(&self, ids: &[String]) -> Vec<(Vec<usize>, Result<()>)> {
+        self.batch_thread_ops(ids, None, Some(TRASH))
+    }
+
+    fn batch_thread_ops(
+        &self,
+        ids: &[String],
+        unread: Option<bool>,
+        dest: Option<&str>,
+    ) -> Vec<(Vec<usize>, Result<()>)> {
+        const BATCH_LIMIT: usize = 100;
+        let mut results: Vec<(Vec<usize>, Result<()>)> = Vec::new();
+        let mut by_folder: Vec<(String, Vec<(usize, String)>)> = Vec::new();
+        for (idx, id) in ids.iter().enumerate() {
+            match self.thread_ref(id) {
+                Ok((_, r)) => {
+                    if let Some((_, entries)) = by_folder.iter_mut().find(|(f, _)| *f == r.f) {
+                        entries.push((idx, r.t));
+                    } else {
+                        by_folder.push((r.f, vec![(idx, r.t)]));
+                    }
+                }
+                Err(e) => results.push((vec![idx], Err(e))),
+            }
+        }
+        for (source_folder, entries) in by_folder {
+            for chunk in entries.chunks(BATCH_LIMIT) {
+                let indices: Vec<usize> = chunk.iter().map(|(i, _)| *i).collect();
+                let thread_ids: Vec<&str> = chunk.iter().map(|(_, t)| t.as_str()).collect();
+                let mut outcome: Result<()> = Ok(());
+                if let Some(unread) = unread {
+                    outcome = self
+                        .call(
+                            "thread/flag",
+                            Some(&source_folder),
+                            json!({
+                                "method": if unread { "REMOVE" } else { "ADD" },
+                                "flags": ["SEEN"],
+                                "threadIds": thread_ids,
+                            }),
+                        )
+                        .map(drop);
+                }
+                if outcome.is_ok()
+                    && let Some(dest) = dest
+                {
+                    outcome = self
+                        .call(
+                            "thread/move",
+                            Some(&source_folder),
+                            json!({
+                                "moveMethod": "MOVE",
+                                "destFolder": dest,
+                                "threadIds": thread_ids,
+                            }),
+                        )
+                        .map(drop);
+                }
+                results.push((indices, outcome));
+            }
+        }
+        results
     }
 
     /// The addresses the account sends from, its usual one first.

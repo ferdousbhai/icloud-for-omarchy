@@ -591,6 +591,7 @@ impl Ctx {
         let file = |e: std::io::Error| other(e.to_string());
         let _lock = icloud_app::store::lock(&dir, ".lock").map_err(file)?;
         let mut state = notify::load(&dir).map_err(file)?;
+        let before = state.clone();
         let now = Timestamp::now();
         let mut refreshed = false;
         let mut refresh_error = None;
@@ -640,7 +641,9 @@ impl Ctx {
             }
         }
         notify::tidy(&mut state, now);
-        notify::save(&dir, &state).map_err(file)?;
+        if state != before {
+            notify::save(&dir, &state).map_err(file)?;
+        }
         let count = notified.len();
         if count == 0 && self.mode == Mode::Human {
             return Ok(Response::silent());

@@ -1211,11 +1211,20 @@ fn background_notifies_once_of_an_event_about_to_start() {
     let reads = |env: &Env| env.requests("GET").iter().filter(|r| r.path == "/ca/events").count();
     let before = reads(&env);
     // Run as the timer runs it: text, and none when there is nothing to say.
+    // An idle tick leaves notify.json untouched (same inode = no atomic rewrite/fsync).
+    use std::os::unix::fs::MetadataExt;
+    let state_file = env.path("data/icloud-calendar/notify.json");
+    let ino_before = std::fs::metadata(&state_file).unwrap().ino();
     let out = env.run(&["background", "--styled"]);
     assert_eq!((code(&out), out.stdout.is_empty()), (0, true), "{}", stderr(&out));
     assert_eq!(reads(&env), before);
     assert_eq!(notified().len(), 1);
-    assert!(env.path("data/icloud-calendar/notify.json").is_file());
+    assert!(state_file.is_file());
+    assert_eq!(
+        std::fs::metadata(&state_file).unwrap().ino(),
+        ino_before,
+        "idle tick must not rewrite unchanged notify.json"
+    );
     // A notifier that fails is said and tried again next minute.
     env.add("soon2", "Call", minute(now) + SignedDuration::from_mins(8), json!({}));
     let out = env

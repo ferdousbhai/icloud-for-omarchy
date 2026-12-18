@@ -276,7 +276,22 @@ impl Backend {
     /// [`Backend::new`] with `engine` as the sync engine (`None`: none is installed).
     pub fn with_engine(vault: Vault, role: Role, engine: Option<PathBuf>) -> Backend {
         let lock = VaultLock::new(vault.lock_path());
-        let mut backend = Backend {
+        let mut backend = Backend::empty(vault, role, lock, engine);
+        backend.refresh();
+        backend
+    }
+
+    /// Background-sync backend over an already-locked vault: skips the initial
+    /// vault/note scan and `vault-info` subprocess since `icloud notes background`
+    /// only invokes the sync engine and exits.
+    pub(crate) fn for_background(vault: Vault, lock: VaultLock) -> Backend {
+        let mut backend = Backend::empty(vault, Role::Background, lock, engine::sync_tool_path());
+        backend.read_edited();
+        backend
+    }
+
+    fn empty(vault: Vault, role: Role, lock: VaultLock, engine: Option<PathBuf>) -> Backend {
+        Backend {
             role,
             vault,
             lock,
@@ -305,9 +320,7 @@ impl Backend {
             uncommitted: Vec::new(),
             writing: false,
             sync: crate::sync::State::default(),
-        };
-        backend.refresh();
-        backend
+        }
     }
 
     pub fn vault(&self) -> &Vault {

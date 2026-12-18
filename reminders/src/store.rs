@@ -119,7 +119,7 @@ impl Cache {
     }
 }
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Notified {
     /// False until a background run has seen a synced cache, which marks
     /// what is already due as notified instead of showing every overdue

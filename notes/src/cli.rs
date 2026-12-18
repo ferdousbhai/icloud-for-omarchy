@@ -48,7 +48,7 @@ use crate::engine;
 use crate::files::os_error_text;
 use crate::files::utf8;
 use crate::help::{self, Spec};
-use crate::lock::Taken;
+use crate::lock::{Taken, VaultLock};
 use crate::notify;
 use crate::sync::{Kind, NotSent};
 use crate::syncmodel;
@@ -2383,17 +2383,22 @@ pub fn run_background_sync() -> u8 {
     let root = vault.root().to_string();
     // Never waits for the lock: whoever holds it (the window, which runs
     // the same step itself, or another sync) syncs this vault already.
-    let mut b = Backend::new(vault, Role::Background);
-    match b.lock_vault() {
+    // Acquire the lock and check due timestamps before constructing `Backend`
+    // so idle ticks never spawn `vault-info` or scan every `.md` file.
+    let mut lock = VaultLock::new(vault.lock_path());
+    match lock.try_lock(&format!(
+        "a background sync (icloud notes background, pid {})",
+        std::process::id()
+    )) {
         Taken::Locked => {}
         Taken::Busy => return EXIT_OK,
         Taken::Failed => {
             let message = format!(
                 "Could not open the sync lock {}; not syncing.",
-                b.vault().lock_path().display()
+                vault.lock_path().display()
             );
             notify::report(
-                b.vault().path(),
+                vault.path(),
                 notify::Outcome::Failed {
                     code: "vault_lock",
                     message: &message,
@@ -2404,6 +2409,14 @@ pub fn run_background_sync() -> u8 {
             return EXIT_ERROR;
         }
     }
+    if !background_is_due(
+        &vault,
+        icloud_session::time::now_ms(),
+        i64::from(BACKGROUND_EVERY_SECS) * 1000,
+    ) {
+        return EXIT_OK;
+    }
+    let mut b = Backend::for_background(vault, lock);
     let sync = run_sync(&mut b, "background");
     match (&sync.json, &sync.failure) {
         // Nothing due: nothing to say.
@@ -2468,9 +2481,94 @@ pub fn run_background_sync() -> u8 {
     if failed { EXIT_ERROR } else { EXIT_OK }
 }
 
+/// Offline check matching `notes-sync/src/cmd/background.rs::decide` plus
+/// pending window edits in `edited-in-notes.json`: returns `false` only when
+/// `background.json` shows a sync ran within `every_ms` (without clock
+/// rollback), no newer `committed.json` awaits push, and no window edits wait
+/// to be committed.
+fn background_is_due(vault: &Vault, now_ms: i64, every_ms: i64) -> bool {
+    if vault.left_icloud() {
+        return true;
+    }
+    let state = vault.state_dir();
+    if let Ok(Some(files)) = icloud_app::store::read_json::<Vec<String>>(&state.join("edited-in-notes.json"))
+        && !files.is_empty()
+    {
+        return true;
+    }
+    let Some(last_run_ms) = std::fs::read(state.join("background.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|v| v.get("lastRunMs")?.as_i64())
+    else {
+        return true;
+    };
+    if now_ms - last_run_ms >= every_ms || now_ms < last_run_ms {
+        return true;
+    }
+    if let Ok(bytes) = std::fs::read(state.join("committed.json"))
+        && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
+        && v.get("changes")
+            .and_then(Value::as_object)
+            .is_some_and(|c| !c.is_empty())
+        && v.get("at").and_then(Value::as_i64).is_some_and(|at| at > last_run_ms)
+    {
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
-    use super::note_id;
+    use super::{background_is_due, note_id};
+    use crate::vault::Vault;
+
+    #[test]
+    fn background_is_due_matches_cadence_commits_and_pending_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join(".icloud-notes");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("state.json"), "{}").unwrap();
+        let vault = Vault::at(dir.path().to_string_lossy());
+        let now = 1_800_000_000_000_i64;
+        let every = 900_000_i64;
+
+        // No background.json -> due.
+        assert!(background_is_due(&vault, now, every));
+
+        // Recent run, no commits, no edits -> idle.
+        std::fs::write(
+            state.join("background.json"),
+            format!(r#"{{"lastRunMs":{},"lastOk":true}}"#, now - 60_000),
+        )
+        .unwrap();
+        assert!(!background_is_due(&vault, now, every));
+
+        // Elapsed >= every -> due.
+        assert!(background_is_due(&vault, now + every, every));
+
+        // Clock rolled back (now < lastRunMs) -> due.
+        assert!(background_is_due(&vault, now - 120_000, every));
+
+        // Commit older than lastRunMs stays idle; commit newer than lastRunMs is due.
+        std::fs::write(
+            state.join("committed.json"),
+            format!(r#"{{"at":{},"changes":{{"a":{{"file":"A.md"}}}}}}"#, now - 120_000),
+        )
+        .unwrap();
+        assert!(!background_is_due(&vault, now, every));
+        std::fs::write(
+            state.join("committed.json"),
+            format!(r#"{{"at":{},"changes":{{"a":{{"file":"A.md"}}}}}}"#, now - 1_000),
+        )
+        .unwrap();
+        assert!(background_is_due(&vault, now, every));
+        std::fs::remove_file(state.join("committed.json")).unwrap();
+
+        // Pending window edits force a commit even when background.json is fresh.
+        std::fs::write(state.join("edited-in-notes.json"), r#"["Notes/A.md"]"#).unwrap();
+        assert!(background_is_due(&vault, now, every));
+    }
 
     /// What `open` hands the window is a note's path in the vault, with its `.md`, and never an option or a
     /// path out of the vault.

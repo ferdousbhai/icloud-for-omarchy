@@ -175,8 +175,12 @@ impl State {
         let b = self.book.lock().unwrap();
         let mut m = State::header(&b);
         m.insert(
+            "contactsOrder".into(),
+            json!(b.cards.keys().cloned().collect::<Vec<_>>()),
+        );
+        m.insert(
             "contacts".into(),
-            json!(b.cards.values().map(|(_, c)| c.clone()).collect::<Vec<_>>()),
+            json!(b.cards.values().take(500).map(|(_, c)| c.clone()).collect::<Vec<_>>()),
         );
         m.insert("groups".into(), json!([]));
         Value::Object(m)

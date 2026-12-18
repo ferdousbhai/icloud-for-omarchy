@@ -455,7 +455,7 @@ pub struct Known {
 }
 
 /// A list's file as this computer last left it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListState {
     pub file: String,
     /// The file's text when it was last written or read in full.
@@ -560,7 +560,7 @@ impl ListState {
 
 /// `folder.json` in the data directory: the folder's files. The folder
 /// itself is always [`default_dir`].
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
     /// By list ID.
     #[serde(default)]

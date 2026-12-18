@@ -680,6 +680,36 @@ fn threads_are_marked_and_moved() {
 }
 
 #[test]
+fn bulk_edit_and_delete_batch_thread_ids_per_folder() {
+    let h = home();
+    let lunch = id_of(&h.json(&["list"]), "Lunch?");
+    let news = id_of(&h.json(&["list"]), "Weekly news");
+
+    let flags_before = h.mail.log("/thread/flag").len();
+    let moves_before = h.mail.log("/thread/move").len();
+    let v = h.json(&["edit", &lunch, &news, "--read", "--mailbox", "archive"]);
+    assert_eq!(v["data"], json!({ "done": [lunch, news], "failed": [] }));
+    let flags = h.mail.log("/thread/flag");
+    let moves = h.mail.log("/thread/move");
+    assert_eq!(flags.len(), flags_before + 1, "one batched thread/flag per folder");
+    assert_eq!(moves.len(), moves_before + 1, "one batched thread/move per folder");
+    assert_eq!(flags.last().unwrap().body["threadIds"], json!(["t-lunch", "t-news"]));
+    assert_eq!(moves.last().unwrap().body["threadIds"], json!(["t-lunch", "t-news"]));
+
+    // Bulk delete from Archive batches into one thread/move to Trash.
+    let archived = h.json(&["list", "--mailbox", "archive"]);
+    let a_lunch = id_of(&archived, "Lunch?");
+    let a_news = id_of(&archived, "Weekly news");
+    let moves_before = h.mail.log("/thread/move").len();
+    let v = h.json(&["delete", &a_lunch, &a_news, "--yes"]);
+    assert_eq!(v["data"], json!({ "done": [a_lunch, a_news], "failed": [] }));
+    let moves = h.mail.log("/thread/move");
+    assert_eq!(moves.len(), moves_before + 1, "one batched delete per folder");
+    assert_eq!(moves.last().unwrap().body["destFolder"], "Deleted Messages");
+    assert_eq!(moves.last().unwrap().body["threadIds"], json!(["t-lunch", "t-news"]));
+}
+
+#[test]
 fn what_is_not_there_and_a_failing_icloud_are_told_apart() {
     let h = home();
     let lunch = id_of(&h.json(&["list"]), "Lunch?");

@@ -120,7 +120,7 @@ fn window(e: &Kept, lead: i64) -> (Timestamp, Timestamp) {
 }
 
 /// What `notify.json` holds.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     /// When the events were last read from iCloud.
     #[serde(default, with = "crate::time::stamp::option")]

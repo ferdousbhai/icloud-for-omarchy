@@ -814,6 +814,37 @@ fn status_counts_what_the_cache_holds() {
     assert_eq!(env.styled(&["status"]), "signed in; 4 contacts on this computer\n");
 }
 
+#[test]
+fn sync_reuses_startup_contacts_under_500_and_falls_back_above() {
+    let env = start();
+    env.ok(&["sync"]);
+    let paths: Vec<String> = env
+        .state
+        .requests()
+        .into_iter()
+        .filter_map(|r| r["path"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(paths, ["/co/startup"], "small books need no /co/contacts");
+
+    // Seed past the 500-card /co/startup page limit so /co/contacts is required.
+    for i in 0..500 {
+        env.state.put(json!({
+            "contactId": format!("BULK-{i:04}"),
+            "firstName": format!("Person{i}"),
+        }));
+    }
+    let before = env.state.request_count();
+    env.ok(&["sync"]);
+    let after: Vec<String> = env
+        .state
+        .requests_since(before)
+        .into_iter()
+        .filter_map(|r| r["path"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(after, ["/co/startup", "/co/contacts"]);
+    assert_eq!(env.ok(&["status", "--count"]), "504\n");
+}
+
 /// Every command the help lists has its own help, and the README names each.
 #[test]
 fn every_command_has_help_and_is_in_the_readme() {

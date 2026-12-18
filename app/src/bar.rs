@@ -66,6 +66,41 @@ pub fn write(name: &str, fields: Map<String, Value>) -> io::Result<()> {
     }
 }
 
+/// Like [`write`], but skips rewriting `<name>.json` when the existing file's
+/// fields (ignoring `at`) already match `fields` and its `at` is younger than
+/// `refresh_after_secs` (or always skips when `None`). Returns `true` if the
+/// file was written.
+pub fn write_if_changed(name: &str, fields: Map<String, Value>, refresh_after_secs: Option<u64>) -> io::Result<bool> {
+    match dir() {
+        Some(dir) => write_in_if_changed(&dir, name, fields, refresh_after_secs),
+        None => Ok(false),
+    }
+}
+
+/// [`write_if_changed`] into `dir`.
+pub fn write_in_if_changed(
+    dir: &Path,
+    name: &str,
+    fields: Map<String, Value>,
+    refresh_after_secs: Option<u64>,
+) -> io::Result<bool> {
+    let now = icloud_session::time::now_secs();
+    if let Ok(bytes) = fs::read(dir.join(format!("{name}.json")))
+        && let Ok(Value::Object(mut existing)) = serde_json::from_slice::<Value>(&bytes)
+    {
+        let existing_at = existing.remove("at").and_then(|v| v.as_u64());
+        if existing == fields {
+            let fresh =
+                refresh_after_secs.is_none_or(|max_age| existing_at.is_some_and(|at| now >= at && now - at < max_age));
+            if fresh {
+                return Ok(false);
+            }
+        }
+    }
+    write_in(dir, name, fields)?;
+    Ok(true)
+}
+
 /// [`write`] into `dir`.
 pub fn write_in(dir: &Path, name: &str, mut fields: Map<String, Value>) -> io::Result<()> {
     fields.insert("at".into(), icloud_session::time::now_secs().into());
@@ -113,5 +148,36 @@ mod tests {
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(&dir), mode(&dir.join("reminders.json"))), (0o700, 0o600));
+    }
+
+    #[test]
+    fn write_if_changed_skips_identical_fresh_and_rewrites_on_change_or_age() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("run/icloud");
+        let path = dir.join("reminders.json");
+        let fields = |n: u64| json!({ "due": n, "titles": ["Milk"] }).as_object().unwrap().clone();
+
+        assert!(write_in_if_changed(&dir, "reminders", fields(1), Some(180)).unwrap());
+        let first_text = fs::read_to_string(&path).unwrap();
+
+        // Identical content within refresh window is skipped without rewriting.
+        assert!(!write_in_if_changed(&dir, "reminders", fields(1), Some(180)).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), first_text);
+
+        // Changed content rewrites immediately.
+        assert!(write_in_if_changed(&dir, "reminders", fields(2), Some(180)).unwrap());
+        let after_change: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(after_change["due"], 2);
+
+        // Stale `at` (older than refresh_after_secs) refreshes heartbeat even with identical content.
+        let stale = json!({
+            "due": 2,
+            "titles": ["Milk"],
+            "at": icloud_session::time::now_secs().saturating_sub(200),
+        });
+        fs::write(&path, stale.to_string()).unwrap();
+        assert!(write_in_if_changed(&dir, "reminders", fields(2), Some(180)).unwrap());
+        let refreshed: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(refreshed["at"].as_u64().unwrap() > stale["at"].as_u64().unwrap());
     }
 }

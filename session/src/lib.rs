@@ -117,6 +117,14 @@ const MAX_BYTES: u64 = 32 << 20;
 /// is disabled so every hop is re-checked for HTTPS and session-host scope
 /// before credentials are attached).
 const MAX_REDIRECTS: usize = 10;
+/// Maximum retries on transient HTTP 429 / 503 backpressure.
+const MAX_TRANSIENT_RETRIES: u32 = 3;
+/// Initial exponential backoff before jitter when a 429 / 503 carries no `Retry-After`.
+const TRANSIENT_BASE_MS: u64 = 200;
+/// Longest `Retry-After` this client will wait before failing with `Error::Http`.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+/// Maximum redirect body bytes drained so keep-alive connections return to the pool.
+const MAX_DRAIN: u64 = 16 * 1024;
 
 const ORIGIN: &str = "https://www.icloud.com";
 const REFERER: &str = "https://www.icloud.com/";
@@ -918,6 +926,19 @@ enum Sent {
     FindMyAuth {
         cookie: String,
     },
+    /// HTTP 429 / 503 backpressure, eligible for bounded jittered retry.
+    Transient {
+        status: u16,
+        body: String,
+        retry_after: Option<Duration>,
+    },
+}
+
+/// Outcome of `send_retrying_transient` once any 429 / 503 retries have settled.
+enum Settled {
+    Ok(Box<HttpResponse>),
+    Unauthorized { status: u16, body: String },
+    FindMyAuth { cookie: String },
 }
 
 /// The request a public method asked for, before cookies and params.
@@ -982,6 +1003,13 @@ impl Session {
         );
         session.snapshot()?;
         Ok(session)
+    }
+
+    /// Drops the in-process session and Find My caches, for daemon integration
+    /// tests exercising a cache miss after an account switch.
+    #[cfg(feature = "testing")]
+    pub fn drop_cache(&self) {
+        self.forget_snapshot();
     }
 
     /// A mock session sending everything to `base_url` (what
@@ -1144,6 +1172,25 @@ impl Session {
 
     fn forget_find_my(&self) {
         *self.inner.find_my.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Updates only the matching in-memory cookie jar (`find_my` or main
+    /// `cached`) after a successful D-Bus `merge()`, avoiding unnecessary D-Bus
+    /// round-trips on the next request and keeping Find My's cached jar intact
+    /// when non-Find-My cookies rotate.
+    fn apply_set_cookies(&self, find_my: bool, set_cookies: &[&str]) {
+        let now = time::now_secs();
+        if find_my {
+            let mut cached = self.inner.find_my.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((cookie, _)) = cached.as_mut() {
+                *cookie = merge_cookie_header(cookie, set_cookies, now);
+            }
+        } else {
+            let mut cached = self.inner.cached.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, snap)) = cached.as_mut() {
+                snap.cookie = merge_cookie_header(&snap.cookie, set_cookies, now);
+            }
+        }
     }
 
     /// The daemon's `FindMySession()`, reused until dropped.
@@ -1342,22 +1389,24 @@ impl Session {
     }
 
     /// Sends one request. Returns the 2xx response after handing its
-    /// `Set-Cookie`s to the daemon; maps every other status. On 421/401 from
-    /// an icloud.com or service host the daemon confirms with Apple: still
-    /// signed in → one retry with the fresh jar; signed out →
+    /// `Set-Cookie`s to the daemon; maps every other status. Transient
+    /// 429/503 responses are retried up to [`MAX_TRANSIENT_RETRIES`] times with
+    /// jittered backoff (honoring `Retry-After` up to [`MAX_RETRY_AFTER`]). On
+    /// 421/401 from an icloud.com or service host the daemon confirms with
+    /// Apple: still signed in → one retry with the fresh jar; signed out →
     /// `SignInRequired`.
     fn send(&self, request: &Request<'_>) -> Result<HttpResponse> {
-        match self.send_once(request)? {
-            Sent::Ok(response) => Ok(*response),
-            Sent::FindMyAuth { cookie } => self.find_my_auth_required(request, &cookie),
-            Sent::Unauthorized { .. } if !self.report_sign_in_required()? => Err(Error::SignInRequired),
-            Sent::Unauthorized { .. } => match self.send_once(request)? {
-                Sent::Ok(response) => Ok(*response),
-                Sent::FindMyAuth { .. } => {
+        match self.send_retrying_transient(request)? {
+            Settled::Ok(response) => Ok(*response),
+            Settled::FindMyAuth { cookie } => self.find_my_auth_required(request, &cookie),
+            Settled::Unauthorized { .. } if !self.report_sign_in_required()? => Err(Error::SignInRequired),
+            Settled::Unauthorized { .. } => match self.send_retrying_transient(request)? {
+                Settled::Ok(response) => Ok(*response),
+                Settled::FindMyAuth { .. } => {
                     self.report_find_my_auth_required()?;
                     Err(Error::FindMyAuthRequired)
                 }
-                Sent::Unauthorized { status, body } => {
+                Settled::Unauthorized { status, body } => {
                     if self.report_sign_in_required()? {
                         Err(Error::Http { status, body })
                     } else {
@@ -1366,6 +1415,28 @@ impl Session {
                 }
             },
         }
+    }
+
+    /// Runs `send_once` with bounded jittered retries on HTTP 429 / 503.
+    fn send_retrying_transient(&self, request: &Request<'_>) -> Result<Settled> {
+        for attempt in 0..=MAX_TRANSIENT_RETRIES {
+            match self.send_once(request)? {
+                Sent::Ok(response) => return Ok(Settled::Ok(response)),
+                Sent::Unauthorized { status, body } => return Ok(Settled::Unauthorized { status, body }),
+                Sent::FindMyAuth { cookie } => return Ok(Settled::FindMyAuth { cookie }),
+                Sent::Transient {
+                    status,
+                    body,
+                    retry_after,
+                } => {
+                    if attempt == MAX_TRANSIENT_RETRIES || retry_after.is_some_and(|d| d > MAX_RETRY_AFTER) {
+                        return Err(Error::Http { status, body });
+                    }
+                    std::thread::sleep(transient_retry_delay(attempt, retry_after));
+                }
+            }
+        }
+        unreachable!("loop returns on attempt == MAX_TRANSIENT_RETRIES")
     }
 
     /// After a 450 sent with the Find My jar `cookie`: retry once if the
@@ -1393,16 +1464,16 @@ impl Session {
         if !changed && !self.report_find_my_auth_required()? {
             return Err(Error::FindMyAuthRequired);
         }
-        match self.send_once(request)? {
-            Sent::Ok(response) => Ok(*response),
-            Sent::Unauthorized { status, body } => Err(Error::Http { status, body }),
-            Sent::FindMyAuth { .. } => {
+        match self.send_retrying_transient(request)? {
+            Settled::Ok(response) => Ok(*response),
+            Settled::Unauthorized { status, body } => Err(Error::Http { status, body }),
+            Settled::FindMyAuth { .. } => {
                 let reauthorized = self.report_find_my_auth_required()?;
                 if changed && reauthorized {
-                    return match self.send_once(request)? {
-                        Sent::Ok(response) => Ok(*response),
-                        Sent::Unauthorized { status, body } => Err(Error::Http { status, body }),
-                        Sent::FindMyAuth { .. } => Err(Error::FindMyAuthRequired),
+                    return match self.send_retrying_transient(request)? {
+                        Settled::Ok(response) => Ok(*response),
+                        Settled::Unauthorized { status, body } => Err(Error::Http { status, body }),
+                        Settled::FindMyAuth { .. } => Err(Error::FindMyAuthRequired),
                     };
                 }
                 Err(Error::FindMyAuthRequired)
@@ -1558,15 +1629,19 @@ impl Session {
                 {
                     let refs: Vec<&str> = set_cookies.iter().map(String::as_str).collect();
                     self.merge(conn, find_my.is_some(), &refs)?;
-                    if find_my.is_some() {
-                        self.forget_find_my();
-                    } else {
-                        self.forget_snapshot();
+                    self.apply_set_cookies(find_my.is_some(), &refs);
+                    if find_my.is_none() {
+                        snap.cookie = merge_cookie_header(&snap.cookie, &refs, time::now_secs());
                     }
                 }
 
                 if matches!(status, 301 | 302 | 303 | 307 | 308) {
-                    let Some(location) = response.headers().get("location").and_then(|v| v.to_str().ok()) else {
+                    let Some(location) = response
+                        .headers()
+                        .get("location")
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string)
+                    else {
                         return Err(Error::Http {
                             status,
                             body: read_body_lossy(response),
@@ -1578,7 +1653,7 @@ impl Session {
                         )));
                     }
                     let next_url = logical_url
-                        .join(location)
+                        .join(&location)
                         .map_err(|e| Error::Network(format!("bad redirect URL: {e}")))?;
                     if status == 303 || (matches!(status, 301 | 302) && method == "POST") {
                         method = "GET";
@@ -1591,11 +1666,11 @@ impl Session {
                             redacted_url(&next_url)
                         )));
                     }
+                    // Drain small redirect bodies so ureq returns the keep-alive
+                    // connection to its pool instead of closing it unread.
+                    drain_small_body(response);
                     logical_url = next_url;
                     client_params = false;
-                    if trusted_session_hop && !set_cookies.is_empty() {
-                        snap = self.snapshot()?;
-                    }
                     continue;
                 }
 
@@ -1613,6 +1688,7 @@ impl Session {
             if matches!(status, 450 | 401 | 421) && find_my.is_some() {
                 // A refused jar is never reused: the daemon decides what next.
                 self.forget_find_my();
+                drain_small_body(response);
                 return Ok(Sent::FindMyAuth { cookie: cookie.clone() });
             }
             // Only the session's own hosts judge the session; a content
@@ -1625,7 +1701,20 @@ impl Session {
             }
             // Mock mode, where Find My shares the (empty) main jar.
             if status == 450 && carry_session && self.inner.conn.is_none() {
+                drain_small_body(response);
                 return Ok(Sent::FindMyAuth { cookie: cookie.clone() });
+            }
+            if matches!(status, 429 | 503) {
+                let retry_after = response
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| parse_retry_after(v, time::now_secs()));
+                return Ok(Sent::Transient {
+                    status,
+                    body: read_body_lossy(response),
+                    retry_after,
+                });
             }
             return Err(Error::Http {
                 status,
@@ -1804,6 +1893,186 @@ fn read_body_lossy(response: HttpResponse) -> String {
         .take(64 * 1024)
         .read_to_end(&mut body);
     String::from_utf8_lossy(&body).into_owned()
+}
+
+/// Drains up to [`MAX_DRAIN`] bytes of a redirect/auth response so ureq can
+/// return the underlying keep-alive socket to its pool.
+fn drain_small_body(response: HttpResponse) {
+    let mut sink = std::io::sink();
+    let _ = std::io::copy(&mut response.into_body().into_reader().take(MAX_DRAIN), &mut sink);
+}
+
+static JITTER_SEED: AtomicU64 = AtomicU64::new(1);
+
+/// Non-cryptographic jitter value in `0..=max` without adding an RNG dependency.
+fn jitter_upto(max: u64) -> u64 {
+    if max == 0 {
+        return 0;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos() as u64);
+    let mut x = JITTER_SEED
+        .fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed)
+        .wrapping_add(nanos);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (x ^ (x >> 31)) % (max + 1)
+}
+
+/// Jittered delay for transient 429 / 503 retries: honors `Retry-After` (with
+/// slight positive jitter) or uses ±25% jittered exponential backoff.
+fn transient_retry_delay(attempt: u32, retry_after: Option<Duration>) -> Duration {
+    if let Some(ra) = retry_after {
+        let extra_cap = if ra.is_zero() {
+            25
+        } else {
+            (ra.as_millis() as u64 / 10).min(250)
+        };
+        return (ra + Duration::from_millis(jitter_upto(extra_cap))).min(MAX_RETRY_AFTER);
+    }
+    let base = TRANSIENT_BASE_MS.saturating_mul(1u64 << attempt.min(6));
+    let min = base * 3 / 4;
+    let span = base / 2;
+    Duration::from_millis(min + jitter_upto(span))
+}
+
+/// Parses an RFC 9110 `Retry-After` value (integer seconds or HTTP-date).
+fn parse_retry_after(value: &str, now_secs: u64) -> Option<Duration> {
+    let trimmed = value.trim();
+    if let Ok(secs) = trimmed.parse::<u64>() {
+        return Some(Duration::from_secs(secs));
+    }
+    parse_http_date(trimmed).map(|target| Duration::from_secs(target.saturating_sub(now_secs)))
+}
+
+/// Lenient RFC 6265 / HTTP-date parser returning Unix seconds (matches
+/// `sessiond/src/cookies.rs::parse_cookie_date`).
+fn parse_http_date(value: &str) -> Option<u64> {
+    let is_delimiter = |c: char| {
+        let c = c as u32;
+        c == 0x09
+            || (0x20..=0x2F).contains(&c)
+            || (0x3B..=0x40).contains(&c)
+            || (0x5B..=0x60).contains(&c)
+            || (0x7B..=0x7E).contains(&c)
+    };
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let leading_digits = |t: &str, min: usize, max: usize| -> Option<u64> {
+        let n = t.chars().take_while(char::is_ascii_digit).count();
+        (min..=max).contains(&n).then(|| t[..n].parse().ok()).flatten()
+    };
+    let (mut time_hms, mut day, mut month, mut year) = (None, None, None, None);
+    for token in value.split(is_delimiter).filter(|t| !t.is_empty()) {
+        if time_hms.is_none() {
+            let mut parts = token.splitn(3, ':');
+            if let (Some(h), Some(m), Some(s)) = (parts.next(), parts.next(), parts.next())
+                && let (Some(h), Some(m), Some(s)) = (
+                    leading_digits(h, 1, 2),
+                    leading_digits(m, 1, 2),
+                    leading_digits(s, 1, 2),
+                )
+            {
+                time_hms = Some((h, m, s));
+                continue;
+            }
+        }
+        if day.is_none()
+            && let Some(d) = leading_digits(token, 1, 2)
+        {
+            day = Some(d);
+            continue;
+        }
+        if month.is_none()
+            && let Some(prefix) = token.get(..3)
+            && let Some(i) = MONTHS.iter().position(|m| m.eq_ignore_ascii_case(prefix))
+        {
+            month = Some(i as u64 + 1);
+            continue;
+        }
+        if year.is_none()
+            && let Some(y) = leading_digits(token, 2, 4)
+        {
+            year = Some(match y {
+                70..=99 => y + 1900,
+                0..=69 => y + 2000,
+                _ => y,
+            });
+        }
+    }
+    let ((h, m, s), day, month, year) = (time_hms?, day?, month?, year?);
+    if !(1..=31).contains(&day) || year < 1601 || h > 23 || m > 59 || s > 59 {
+        return None;
+    }
+    let days = time::days_from_civil(year as i64, month as u32, day as u32);
+    let secs = days * 86_400 + (h * 3600 + m * 60 + s) as i64;
+    Some(u64::try_from(secs).unwrap_or(0))
+}
+
+/// Applies `Set-Cookie` headers to a cached `Cookie` header string in place,
+/// matching `sessiond`'s merge semantics (update existing by name, append new,
+/// drop expired `Max-Age <= 0` / past `Expires`).
+fn merge_cookie_header(existing: &str, set_cookies: &[&str], now: u64) -> String {
+    let mut pairs: Vec<(String, String)> = existing
+        .split(';')
+        .filter_map(|part| {
+            let trimmed = part.trim();
+            let (name, value) = trimmed.split_once('=')?;
+            let name = name.trim();
+            (!name.is_empty()).then(|| (name.to_string(), value.to_string()))
+        })
+        .collect();
+    for header in set_cookies {
+        let mut parts = header.split(';');
+        let Some(first) = parts.next().map(str::trim) else {
+            continue;
+        };
+        let Some((raw_name, raw_value)) = first.split_once('=') else {
+            continue;
+        };
+        let name = raw_name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let mut expires: Option<u64> = None;
+        let mut max_age: Option<u64> = None;
+        for attr in parts {
+            let (key, value) = match attr.find('=') {
+                Some(i) => (attr[..i].trim(), attr[i + 1..].trim()),
+                None => (attr.trim(), ""),
+            };
+            match key.to_ascii_lowercase().as_str() {
+                "expires" => expires = parse_http_date(value),
+                "max-age" => {
+                    if let Ok(secs) = value.parse::<i64>() {
+                        max_age = Some(if secs <= 0 { 0 } else { now.saturating_add(secs as u64) });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if max_age.is_some() {
+            expires = max_age;
+        }
+        let pos = pairs.iter().position(|(k, _)| k == name);
+        if expires.is_some_and(|e| e <= now) {
+            if let Some(i) = pos {
+                pairs.remove(i);
+            }
+            continue;
+        }
+        match pos {
+            Some(i) => pairs[i].1 = raw_value.to_string(),
+            None => pairs.push((name.to_string(), raw_value.to_string())),
+        }
+    }
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[cfg(test)]
@@ -2072,5 +2341,149 @@ mod tests {
             ]
         );
         assert_eq!(sleeps, 2);
+    }
+
+    #[test]
+    fn merge_cookie_header_updates_appends_and_expires_in_place() {
+        let now = 1_800_000_000_u64;
+        let start = "A=1; B=old; C=keep";
+        let updated = super::merge_cookie_header(
+            start,
+            &[
+                "B=new; Path=/; Secure",
+                "A=gone; Max-Age=0; Path=/",
+                "D=added; Max-Age=3600; HttpOnly",
+                "C=expired; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+            ],
+            now,
+        );
+        assert_eq!(updated, "B=new; D=added");
+    }
+
+    #[test]
+    fn apply_set_cookies_updates_main_jar_without_wiping_find_my() {
+        let s = super::Session::mock("http://127.0.0.1:1");
+        *s.inner.cached.lock().unwrap() = Some((
+            std::time::Instant::now(),
+            super::Snapshot::new("TOKEN=old; KEEP=1".into(), Default::default(), Default::default()),
+        ));
+        *s.inner.find_my.lock().unwrap() = Some(("FMIP=secret".into(), Default::default()));
+
+        s.apply_set_cookies(false, &["TOKEN=rotated; Path=/; Max-Age=3600"]);
+        let main = s.inner.cached.lock().unwrap().as_ref().unwrap().1.cookie.clone();
+        let fm = s.inner.find_my.lock().unwrap().as_ref().unwrap().0.clone();
+        assert_eq!(main, "TOKEN=rotated; KEEP=1");
+        assert_eq!(fm, "FMIP=secret", "main Set-Cookie must not wipe cached Find My jar");
+
+        s.apply_set_cookies(true, &["FMIP=rotated2; Path=/"]);
+        let main = s.inner.cached.lock().unwrap().as_ref().unwrap().1.cookie.clone();
+        let fm = s.inner.find_my.lock().unwrap().as_ref().unwrap().0.clone();
+        assert_eq!(
+            main, "TOKEN=rotated; KEEP=1",
+            "Find My Set-Cookie must not wipe main jar"
+        );
+        assert_eq!(fm, "FMIP=rotated2");
+    }
+
+    #[test]
+    fn parse_retry_after_handles_seconds_and_http_date() {
+        let now = 1_792_567_680_u64; // 2026-10-21T07:28:00Z
+        assert_eq!(
+            super::parse_retry_after("5", now),
+            Some(std::time::Duration::from_secs(5))
+        );
+        assert_eq!(
+            super::parse_retry_after("Wed, 21 Oct 2026 07:28:10 GMT", now),
+            Some(std::time::Duration::from_secs(10))
+        );
+        assert_eq!(super::parse_retry_after("not-a-date", now), None);
+    }
+
+    #[test]
+    fn retries_429_and_503_with_retry_after_and_drains_3xx() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let base = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let attempts_429 = Arc::new(AtomicUsize::new(0));
+        let attempts_503 = Arc::new(AtomicUsize::new(0));
+        let attempts_cap = Arc::new(AtomicUsize::new(0));
+        let (a429, a503, acap, srv) = (
+            attempts_429.clone(),
+            attempts_503.clone(),
+            attempts_cap.clone(),
+            server.clone(),
+        );
+        std::thread::spawn(move || {
+            for request in srv.incoming_requests() {
+                let path = request.url().split('?').next().unwrap_or("").to_string();
+                let resp = match path.as_str() {
+                    "/flaky-429" => {
+                        if a429.fetch_add(1, Ordering::SeqCst) < 2 {
+                            tiny_http::Response::from_string("slow down")
+                                .with_status_code(429)
+                                .with_header("Retry-After: 0".parse::<tiny_http::Header>().unwrap())
+                        } else {
+                            tiny_http::Response::from_string(r#"{"ok":"429"}"#).with_status_code(200)
+                        }
+                    }
+                    "/flaky-503" => {
+                        if a503.fetch_add(1, Ordering::SeqCst) < 1 {
+                            tiny_http::Response::from_string("busy")
+                                .with_status_code(503)
+                                .with_header("Retry-After: 0".parse::<tiny_http::Header>().unwrap())
+                        } else {
+                            tiny_http::Response::from_string(r#"{"ok":"503"}"#).with_status_code(200)
+                        }
+                    }
+                    "/huge-retry-after" => {
+                        acap.fetch_add(1, Ordering::SeqCst);
+                        tiny_http::Response::from_string("come back later")
+                            .with_status_code(429)
+                            .with_header("Retry-After: 3600".parse::<tiny_http::Header>().unwrap())
+                    }
+                    "/redir" => tiny_http::Response::from_string("redirect body".repeat(100))
+                        .with_status_code(302)
+                        .with_header("Location: /target".parse::<tiny_http::Header>().unwrap()),
+                    "/target" => tiny_http::Response::from_string(r#"{"ok":"redir"}"#).with_status_code(200),
+                    _ => tiny_http::Response::from_string("not found").with_status_code(404),
+                };
+                let _ = request.respond(resp);
+            }
+        });
+
+        let s = super::Session::mock(&base);
+        assert_eq!(
+            s.get(&format!("{base}/flaky-429"))
+                .unwrap()
+                .json::<serde_json::Value>()
+                .unwrap()["ok"],
+            "429"
+        );
+        assert_eq!(attempts_429.load(Ordering::SeqCst), 3);
+
+        assert_eq!(
+            s.post_json(&format!("{base}/flaky-503"), &serde_json::json!({}))
+                .unwrap()
+                .json::<serde_json::Value>()
+                .unwrap()["ok"],
+            "503"
+        );
+        assert_eq!(attempts_503.load(Ordering::SeqCst), 2);
+
+        // Retry-After above MAX_RETRY_AFTER fails immediately without sleeping or retrying.
+        let err = s.get(&format!("{base}/huge-retry-after")).unwrap_err();
+        assert!(matches!(err, Error::Http { status: 429, .. }), "{err:?}");
+        assert_eq!(attempts_cap.load(Ordering::SeqCst), 1);
+
+        // 3xx body is drained and redirect succeeds.
+        assert_eq!(
+            s.get(&format!("{base}/redir"))
+                .unwrap()
+                .json::<serde_json::Value>()
+                .unwrap()["ok"],
+            "redir"
+        );
     }
 }

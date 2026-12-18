@@ -860,6 +860,9 @@ impl Backend {
         if let Some(info) = child(&answer, "vault_info") {
             self.adopt_vault_info(info);
         }
+        if self.role == crate::backend::Role::Background {
+            return;
+        }
         if !quiet || pulled_changes || self.vault.state_stamp() != self.sync.state_stamp_before {
             self.refresh(); // the pull (or something beside it) changed files
         } else if self.open_note_changed() {
