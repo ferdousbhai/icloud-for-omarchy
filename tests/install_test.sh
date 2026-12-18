@@ -300,13 +300,22 @@ mkdir -p "$work/bin"
 cat >"$work/bin/pacman" <<'STUB'
 #!/bin/sh
 echo "pacman $*" >>"$PACMAN_LOG"
-# An installed package, when a case sets one.
+# An installed package, when a case sets one. Like pacman, a name another installed package provides
+# (PACMAN_PROVIDES, "name=package" pairs) is answered with that package; -Qq says only its name.
 case "$1" in
-  -Q) if [ -n "$PACMAN_INSTALLED" ]; then
-        case " $PACMAN_INSTALLED " in *" $2 "*) echo "$2 0.11.1-1" ;; *) exit 1 ;; esac
+  -Q|-Qq)
+      name=$2
+      for pair in $PACMAN_PROVIDES; do
+        if [ "${pair%%=*}" = "$2" ] && case " $PACMAN_INSTALLED " in *" ${pair#*=} "*) true ;; *) false ;; esac; then
+          name=${pair#*=}
+        fi
+      done
+      if [ -n "$PACMAN_INSTALLED" ]; then
+        case " $PACMAN_INSTALLED " in *" $name "*) version=0.11.1-1 ;; *) exit 1 ;; esac
       else
-        [ -n "$PACMAN_HAVE" ] && echo "$2 $PACMAN_HAVE" || exit 1
-      fi ;;
+        [ -n "$PACMAN_HAVE" ] && version=$PACMAN_HAVE || exit 1
+      fi
+      if [ "$1" = -Qq ]; then echo "$name"; else echo "$name $version"; fi ;;
 esac
 exit 0
 STUB
@@ -416,6 +425,13 @@ check "nothing says the Contacts app is gone" not grep -q 'Contacts app' "$work/
 setup
 PACMAN_INSTALLED='icloud-session icloud-notes' bash install.sh icloud-notes >"$work/out" 2>&1
 check "icloud-session alone is removed alone" grep -qx 'pacman -Rdd --noconfirm icloud-session' "$PACMAN_LOG"
+# A machine of later releases: icloud is installed, and provides icloud-session. pacman -Q icloud-session
+# answers with icloud, but there is no icloud-session to remove, and pacman -R icloud-session would fail.
+setup
+PACMAN_INSTALLED='icloud icloud-notes' PACMAN_PROVIDES='icloud-session=icloud' bash install.sh >"$work/out" 2>&1
+check "icloud providing icloud-session is not taken for it" not grep -q '^pacman -R' "$PACMAN_LOG"
+check "nor said to be replaced" not grep -q 'Removing what icloud replaces' "$work/out"
+check "and the apps install" [ "$(installed)" = "icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-contacts icloud-calendar" ]
 PACMAN_HAVE=0.11.1-1 bash install.sh icloud-notes >"$work/out" 2>&1
 check "named apps alone are brought up to date" [ "$(grep '^pacman -S ' "$PACMAN_LOG" | tail -1)" = "pacman -S --needed --noconfirm icloud-notes" ]
 # A skill of that name icloud did not write is refused by it: said, and nothing stops.
