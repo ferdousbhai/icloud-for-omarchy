@@ -30,8 +30,6 @@ qa = ["ui", "omui/qa", "icloud-app-ui/qa"]
 icloud-session = { workspace = true, features = ["clap"] }
 # What the iCloud tools' command lines share (app/).
 icloud-app.workspace = true
-# IDs are base64url of a mailbox and its ids.
-base64.workspace = true
 clap.workspace = true
 # Times as this computer's zone shows them, and a draft's date.
 jiff.workspace = true
@@ -39,8 +37,6 @@ jiff.workspace = true
 mail-parser = { version = "1", default-features = false, features = ["full_encoding"] }
 serde.workspace = true
 serde_json.workspace = true
-# A file on its way to a draft is posted from a private temporary file.
-tempfile.workspace = true
 thiserror.workspace = true
 url.workspace = true
 # The GTK 4 omui is built on; cargo resolves both to one gtk4.
@@ -55,4 +51,3 @@ ammonia = { version = "4.2.0", optional = true }
 
 [dev-dependencies]
 icloud-app = { workspace = true, features = ["testing"] }
-tiny_http.workspace = true

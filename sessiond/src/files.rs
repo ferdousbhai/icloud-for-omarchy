@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn account_json_holds_no_cookies_and_is_mode_0600() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let path = dir.path().join("state/account.json");
         let account = Account {
             apple_id: "a@example.com".into(),

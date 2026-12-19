@@ -147,7 +147,7 @@ impl Transport for LiveTransport {
             .map_err(|e| CkError::UnexpectedResponse(format!("invalid JSON from the asset upload: {e}")))
     }
 
-    /// The session (one shared ureq agent behind an `Arc`) is safe to use
+    /// The session (one shared HTTP agent behind an `Arc`) is safe to use
     /// from several threads, so attachment downloads overlap their round
     /// trips and fsyncs with each other and with the rest of the pull.
     fn shared_downloader(&self) -> Option<SharedDownloader> {

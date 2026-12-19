@@ -363,7 +363,7 @@ struct Window<'a> {
 /// `opts.unseen` (a 2FA code, say); the window shown starts with the unseen
 /// one's cookies and fills the form again.
 pub fn run(site: &Site, opts: &Options) -> Outcome {
-    let client_id = uuid::Uuid::new_v4().to_string();
+    let client_id = icloud_session::uuid::Uuid::new_v4().to_string();
     let mut jar = opts.jar.clone();
     if opts.credentials.is_some() {
         match phase(site, opts, &client_id, &jar, Display::Hidden, Some(opts.unseen)) {

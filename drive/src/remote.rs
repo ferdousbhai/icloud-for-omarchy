@@ -526,7 +526,7 @@ impl DriveApi {
         // temp file in the cache folder, not held in memory. It is written
         // before the upload URL is asked for, so a large file's copy does
         // not use up the signed URL's lifetime.
-        let boundary = format!("----icloud-drive-{}", uuid::Uuid::new_v4().simple());
+        let boundary = format!("----icloud-drive-{}", icloud_session::uuid::Uuid::new_v4().simple());
         let mut form = new_upload_form()?;
         let safe_name = name.replace(['"', '\r', '\n'], "_");
         write!(
@@ -594,7 +594,7 @@ fn new_upload_form() -> std::io::Result<TempFile> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let dir = upload_dir();
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-    let path = dir.join(format!("upload-{}", uuid::Uuid::new_v4().simple()));
+    let path = dir.join(format!("upload-{}", icloud_session::uuid::Uuid::new_v4().simple()));
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -679,7 +679,7 @@ impl Remote for DriveApi {
     }
 
     fn create_folder(&self, parent_id: &str, name: &str) -> Result<Node> {
-        let client_id = format!("FOLDER::UNKNOWN_ZONE::TempId-{}", uuid::Uuid::new_v4());
+        let client_id = format!("FOLDER::UNKNOWN_ZONE::TempId-{}", icloud_session::uuid::Uuid::new_v4());
         let answer = self.drivews(
             "createFolders",
             &json!({"destinationDrivewsId": parent_id, "folders": [{"clientId": client_id, "name": name}]}),
@@ -697,7 +697,7 @@ impl Remote for DriveApi {
         let mut out = Vec::with_capacity(names.len());
         for chunk in names.chunks(MUTATION_BATCH_SIZE) {
             let client_ids: Vec<String> = (0..chunk.len())
-                .map(|_| format!("FOLDER::UNKNOWN_ZONE::TempId-{}", uuid::Uuid::new_v4()))
+                .map(|_| format!("FOLDER::UNKNOWN_ZONE::TempId-{}", icloud_session::uuid::Uuid::new_v4()))
                 .collect();
             let folders: Vec<Value> = client_ids
                 .iter()

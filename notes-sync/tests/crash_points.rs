@@ -369,7 +369,7 @@ impl Zone {
 struct Fake {
     base: String,
     zone: Arc<Mutex<Zone>>,
-    server: Arc<tiny_http::Server>,
+    server: Arc<icloud_session::test_http::Server>,
 }
 
 /// Stops the server, so its socket and thread go with the test's run: a test
@@ -382,7 +382,7 @@ impl Drop for Fake {
 
 impl Fake {
     fn start(zone: Zone) -> Fake {
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let server = Arc::new(icloud_session::test_http::Server::http("127.0.0.1:0").unwrap());
         let base = format!("http://{}", server.server_addr().to_ip().unwrap());
         let zone = Arc::new(Mutex::new(zone));
         let (shared, url, listener) = (zone.clone(), base.clone(), server.clone());
@@ -452,10 +452,10 @@ impl Fake {
                     std::thread::sleep(std::time::Duration::from_millis(150));
                 }
                 let response = match answer {
-                    Ok(body) => tiny_http::Response::from_data(body),
+                    Ok(body) => icloud_session::test_http::Response::from_data(body),
                     Err(status) => {
                         eprintln!("fake iCloud: nothing at {path}");
-                        tiny_http::Response::from_data(b"{}".to_vec()).with_status_code(status)
+                        icloud_session::test_http::Response::from_data(b"{}".to_vec()).with_status_code(status)
                     }
                 };
                 let _ = request.respond(response);
@@ -555,14 +555,14 @@ fn account(extra: usize) -> Zone {
 
 /// A vault directory and the runtime directory its lock goes in.
 struct Place {
-    _tmp: tempfile::TempDir,
+    _tmp: icloud_session::temp::TempDir,
     vault: PathBuf,
     runtime: PathBuf,
 }
 
 impl Place {
     fn new() -> Place {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = icloud_session::temp::tempdir().unwrap();
         let (vault, runtime) = (tmp.path().join("vault"), tmp.path().join("run"));
         std::fs::create_dir_all(&runtime).unwrap();
         Place {

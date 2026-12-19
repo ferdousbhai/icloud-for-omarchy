@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn the_file_keeps_what_devices_prints_and_never_where() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = icloud_session::temp::tempdir().unwrap();
         let path = path_beside(&tmp.path().join("data/history.db"));
         assert_eq!(load(&path).unwrap(), None);
         save(&path, &[device("a1"), device("b2")], 1_790_762_300).unwrap();

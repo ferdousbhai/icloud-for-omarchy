@@ -252,25 +252,23 @@ impl SignInBanner {
             state: RefCell::new(state),
             banner,
         });
-        let (tx, rx) = async_channel::unbounded();
+        let weak_watch = Rc::downgrade(&core);
+        let tx = crate::ui_channel(move |status| {
+            let Some(following) = weak_watch.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let change = following.state.borrow_mut().update(status);
+            following.render();
+            if change != Change::None {
+                on_signed_in();
+            }
+            glib::ControlFlow::Continue
+        });
         std::thread::Builder::new()
             .name("icloud-session-watch".into())
             // The daemon's status, then every change, until the window is gone.
-            .spawn(move || icloud_session::watch_forever(|status| tx.send_blocking(status).is_ok()))
+            .spawn(move || icloud_session::watch_forever(|status| tx.send(status).is_ok()))
             .expect("spawn the sign-in status thread");
-        let weak_watch = Rc::downgrade(&core);
-        glib::spawn_future_local(async move {
-            while let Ok(status) = rx.recv().await {
-                let Some(following) = weak_watch.upgrade() else {
-                    break;
-                };
-                let change = following.state.borrow_mut().update(status);
-                following.render();
-                if change != Change::None {
-                    on_signed_in();
-                }
-            }
-        });
         // In the language of the moment, after every switch.
         let weak = Rc::downgrade(&core);
         i18n::on_change(&core.banner.widget, move || {

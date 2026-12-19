@@ -165,9 +165,8 @@ fn albums_flatten_folders_and_skip_root_and_deleted() {
 
 #[test]
 fn albums_traverse_deep_folders_and_guard_against_cycles() {
-    use base64::Engine;
     fn b64(s: &str) -> String {
-        base64::engine::general_purpose::STANDARD.encode(s)
+        icloud_session::base64::encode(s.as_bytes())
     }
     fn folder(id: &str, name: &str) -> Value {
         json!({

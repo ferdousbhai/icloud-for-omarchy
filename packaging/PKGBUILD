@@ -11,8 +11,8 @@ pkgrel=1
 arch=('x86_64' 'aarch64')
 url='https://github.com/ferdousbhai/icloud-for-omarchy'
 license=('MIT')
-options=('!debug' '!lto')  # makepkg's C LTO leaves aws-lc's objects (rustls's crypto) unlinkable
-makedepends=('rust' 'cargo' 'git' 'dbus' 'gtk4' 'libshumate' 'webkitgtk-6.0' 'sqlite')
+options=('!debug' '!lto')  # makepkg's C LTO leaves aws-lc's objects (push ECDSA) unlinkable
+makedepends=('rust' 'cargo' 'git' 'dbus' 'gtk4' 'libshumate' 'webkitgtk-6.0' 'sqlite' 'curl')
 
 pkgver() {
   local description
@@ -155,7 +155,7 @@ package_icloud() {
   # provide no name in common, so none is required: requiring chromium would install it again for an owner
   # who took Chrome and removed it. With none, the sign-in says which to install. xdg-utils opens a link off
   # Apple's pages in the default browser.
-  depends=('sqlite' 'gcc-libs' 'glibc' 'org.freedesktop.secrets' 'xdg-utils')
+  depends=('sqlite' 'curl' 'gcc-libs' 'glibc' 'org.freedesktop.secrets' 'xdg-utils')
   optdepends=('chromium: the sign-in window, in any one of these five'
               'google-chrome: the sign-in window'
               'brave-bin: the sign-in window'
@@ -182,33 +182,34 @@ package_icloud() {
   done
   _install_licenses
   # The daemon keeps its cookies in SQLite, and so do Photos' catalog and Find My's history, which `icloud` reads;
-  # the sign-in window is the system's browser, which no binary links.
-  _check_links libsqlite3.so.0
+  # HTTPS delegates to libcurl.so.4 (never directly linking libssl/libcrypto); the sign-in window is the system's
+  # browser, which no binary links.
+  _check_links libsqlite3.so.0 libcurl.so.4
 }
 
 package_icloud-photos() {
   pkgdesc='iCloud Photos on Omarchy: browse, download, upload and delete'
   license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
-  depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme' 'sqlite')
+  depends=('gtk4' 'curl' "icloud>=$pkgver" 'hicolor-icon-theme' 'sqlite')
   optdepends=('wl-clipboard: icloud photos copy (clipboard)'
               'xdg-utils: icloud photos open (default app)')
   _package_gtk_app
-  _check_links libsqlite3.so.0 "${_gtk_links[@]}"
+  _check_links libsqlite3.so.0 libcurl.so.4 "${_gtk_links[@]}"
 }
 
 package_icloud-findmy() {
   pkgdesc='Find My devices on Omarchy: locate, play a sound, Lost Mode, history trail'
   license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
-  depends=('gtk4' 'libshumate' "icloud>=$pkgver" 'hicolor-icon-theme' 'sqlite')
+  depends=('gtk4' 'curl' 'libshumate' "icloud>=$pkgver" 'hicolor-icon-theme' 'sqlite')
   _package_gtk_app
-  _check_links libsqlite3.so.0 "${_gtk_links[@]}" libshumate-1.0.so.1
+  _check_links libsqlite3.so.0 libcurl.so.4 "${_gtk_links[@]}" libshumate-1.0.so.1
 }
 
 package_icloud-notes() {
   pkgdesc='Apple Notes on Omarchy, synced with iCloud'
   license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
   # git: the vault's local history (.icloud-notes/history.git), written with git fast-import.
-  depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme' 'git')
+  depends=('gtk4' 'curl' "icloud>=$pkgver" 'hicolor-icon-theme' 'git')
   provides=('icloud-notes-sync')
   replaces=('icloud-notes-sync')
   conflicts=('icloud-notes-sync')
@@ -221,7 +222,7 @@ package_icloud-notes() {
   # Background sync while the app is closed; it does nothing for a user
   # with no cloned notes.
   _install_background_timer notes/data
-  _check_links "${_gtk_links[@]}"
+  _check_links libcurl.so.4 "${_gtk_links[@]}"
 }
 
 package_icloud-drive() {
@@ -240,37 +241,37 @@ package_icloud-drive() {
 package_icloud-reminders() {
   pkgdesc='iCloud Reminders on Omarchy: lists, due dates and desktop notifications'
   license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
-  depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme')
+  depends=('gtk4' 'curl' "icloud>=$pkgver" 'hicolor-icon-theme')
   _package_gtk_app
   # Sync and due-time notifications every minute, window open or not.
   _install_background_timer reminders/data
-  _check_links "${_gtk_links[@]}"
+  _check_links libcurl.so.4 "${_gtk_links[@]}"
 }
 
 package_icloud-mail() {
   pkgdesc='iCloud Mail on Omarchy: read, search, archive, write and send, in a window'
   license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
   # WebKitGTK draws a message's own markup, scripts off and pictures from the web blocked until asked for.
-  depends=('gtk4' 'webkitgtk-6.0' "icloud>=$pkgver" 'hicolor-icon-theme')
+  depends=('gtk4' 'curl' 'webkitgtk-6.0' "icloud>=$pkgver" 'hicolor-icon-theme')
   _package_gtk_app
-  _check_links "${_gtk_links[@]}" libwebkitgtk-6.0.so.4
+  _check_links libcurl.so.4 "${_gtk_links[@]}" libwebkitgtk-6.0.so.4
 }
 
 package_icloud-contacts() {
   pkgdesc='iCloud Contacts on Omarchy: search, add, edit, delete and export your contacts'
   license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
-  depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme')
+  depends=('gtk4' 'curl' "icloud>=$pkgver" 'hicolor-icon-theme')
   _package_gtk_app
-  _check_links "${_gtk_links[@]}"
+  _check_links libcurl.so.4 "${_gtk_links[@]}"
 }
 
 package_icloud-calendar() {
   pkgdesc='iCloud Calendar on Omarchy: day, week, month and agenda, events added and changed, notifications before they start'
   license=('MIT' 'ISC')  # ISC: the Lucide icons omui compiles into the window (NOTICE)
-  depends=('gtk4' "icloud>=$pkgver" 'hicolor-icon-theme')
+  depends=('gtk4' 'curl' "icloud>=$pkgver" 'hicolor-icon-theme')
   # `icloud calendar` is in the icloud package; this one is the window and the timer that runs its notifier.
   _package_gtk_app
   # Notifications at each of an event's alerts, checked every minute, window open or not.
   _install_background_timer calendar/data
-  _check_links "${_gtk_links[@]}"
+  _check_links libcurl.so.4 "${_gtk_links[@]}"
 }

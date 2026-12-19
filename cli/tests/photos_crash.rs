@@ -50,7 +50,7 @@ use support::temp_dir;
 struct Env {
     server: FakeServer,
     root: PathBuf,
-    _tmp: tempfile::TempDir,
+    _tmp: icloud_session::temp::TempDir,
 }
 
 struct Run {

@@ -25,13 +25,10 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Mutex;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-use futures_core::Stream;
-use zbus::{Connection, OwnedObjectPath, OwnedVariant, Variant};
+use icloud_session::base64;
+use icloud_session::dbus::{self, Connection, DbusError, PROPS_IFACE, Value};
 use zeroize::Zeroizing;
 
 const APPLICATION: &str = "icloud-session";
@@ -154,21 +151,18 @@ const ENCODED: &str = "base64:";
 /// What is stored for `secret`.
 fn encode(secret: &str) -> Zeroizing<Vec<u8>> {
     let mut value = Zeroizing::new(ENCODED.as_bytes().to_vec());
-    value.extend_from_slice(Zeroizing::new(STANDARD.encode(secret)).as_bytes());
+    value.extend_from_slice(Zeroizing::new(base64::encode(secret)).as_bytes());
     value
 }
 
 /// The secret a stored value holds. A marked value that does not decode
 /// is returned as stored, to be found damaged by whoever reads it.
 fn decode(value: Zeroizing<Vec<u8>>) -> Zeroizing<Vec<u8>> {
-    match value.strip_prefix(ENCODED.as_bytes()).map(|b64| STANDARD.decode(b64)) {
+    match value.strip_prefix(ENCODED.as_bytes()).map(base64::decode) {
         Some(Ok(secret)) => Zeroizing::new(secret),
         _ => value,
     }
 }
-
-/// The Secret Service's `(session, parameters, value, content_type)`.
-type Secret = (OwnedObjectPath, Vec<u8>, Vec<u8>, String);
 
 /// The Secret Service (`org.freedesktop.secrets`, GNOME Keyring) on the
 /// session bus, spoken to directly: one bus connection and one "plain"
@@ -183,19 +177,19 @@ struct Keyring {
 #[derive(Clone)]
 struct Open {
     bus: Connection,
-    session: OwnedObjectPath,
+    session: String,
 }
 
-fn failure(msg: &str) -> zbus::Error {
-    zbus::Error::Failure(msg.into())
+fn failure(msg: &str) -> DbusError {
+    DbusError::Failure(msg.into())
 }
 
 /// Whether `err` means a cached Secret Service session or bus connection went
 /// stale (e.g. `gnome-keyring-daemon` restarted) and reopening once may help.
 /// Never true for user-dismissed prompts or access errors.
-fn is_stale_session(err: &zbus::Error) -> bool {
+fn is_stale_session(err: &DbusError) -> bool {
     match err {
-        zbus::Error::MethodError(name, _, _) => matches!(
+        DbusError::MethodError { name, .. } => matches!(
             name.as_str(),
             "org.freedesktop.Secret.Error.NoSession"
                 | "org.freedesktop.DBus.Error.UnknownObject"
@@ -203,7 +197,7 @@ fn is_stale_session(err: &zbus::Error) -> bool {
                 | "org.freedesktop.DBus.Error.NameHasNoOwner"
                 | "org.freedesktop.DBus.Error.ServiceUnknown"
         ),
-        zbus::Error::InputOutput(_) => true,
+        DbusError::Io(_) | DbusError::Disconnected => true,
         _ => false,
     }
 }
@@ -213,8 +207,8 @@ impl Keyring {
     /// need be. Not under the lock: a call waiting on a prompt holds up no
     /// other. If a cached session went stale (the keyring restarted), drops
     /// it, opens a fresh one, and retries once.
-    fn run<T>(&self, f: impl Fn(&Open) -> zbus::Result<T>) -> Result<T, String> {
-        let error = |e: zbus::Error| format!("Secret Service: {e}");
+    fn run<T>(&self, f: impl Fn(&Open) -> dbus::Result<T>) -> Result<T, String> {
+        let error = |e: DbusError| format!("Secret Service: {e}");
         let (open, was_cached) = {
             let mut slot = self.open.lock().unwrap_or_else(|e| e.into_inner());
             match &*slot {
@@ -249,70 +243,80 @@ impl Keyring {
     }
 }
 
+fn attrs_val(attributes: &HashMap<&str, String>) -> Value {
+    Value::Dict {
+        key_sig: "s".into(),
+        val_sig: "s".into(),
+        entries: attributes
+            .iter()
+            .map(|(k, v)| (Value::Str((*k).to_string()), Value::Str(v.clone())))
+            .collect(),
+    }
+}
+
 impl Open {
-    fn new() -> zbus::Result<Open> {
-        let (bus, reply) = zbus::block_on(async {
-            let bus = Connection::session().await?;
-            let reply = bus
-                .call_method(
-                    Some(BUS_NAME),
-                    SERVICE_PATH,
-                    Some(SERVICE),
-                    "OpenSession",
-                    &("plain", Variant::from("")),
-                )
-                .await?;
-            Ok::<_, zbus::Error>((bus, reply))
-        })?;
-        let (_, session): (OwnedVariant, OwnedObjectPath) = reply.body().deserialize()?;
+    fn new() -> dbus::Result<Open> {
+        let bus = Connection::session()?;
+        let reply = bus.call_method(
+            Some(BUS_NAME),
+            SERVICE_PATH,
+            Some(SERVICE),
+            "OpenSession",
+            &[Value::Str("plain".into()), Value::variant(Value::Str(String::new()))],
+        )?;
+        let session = reply
+            .get(1)
+            .and_then(Value::as_str)
+            .ok_or_else(|| failure("OpenSession returned no session path"))?
+            .to_string();
         Ok(Open { bus, session })
     }
 
-    fn call<R>(
-        &self,
-        path: &str,
-        interface: &str,
-        method: &str,
-        body: &(impl serde::Serialize + zbus::DynamicType),
-    ) -> zbus::Result<R>
-    where
-        R: for<'d> serde::Deserialize<'d> + zbus::Type,
-    {
-        zbus::block_on(
-            self.bus
-                .call_method(Some(BUS_NAME), path, Some(interface), method, body),
-        )?
-        .body()
-        .deserialize()
+    fn call(&self, path: &str, interface: &str, method: &str, args: &[Value]) -> dbus::Result<Vec<Value>> {
+        self.bus
+            .call_method(Some(BUS_NAME), path, Some(interface), method, args)
     }
 
-    fn locked(&self, path: &str, interface: &str) -> zbus::Result<bool> {
-        let value: OwnedVariant = self.call(path, "org.freedesktop.DBus.Properties", "Get", &(interface, "Locked"))?;
-        bool::try_from(value)
+    fn locked(&self, path: &str, interface: &str) -> dbus::Result<bool> {
+        let reply = self.call(
+            path,
+            PROPS_IFACE,
+            "Get",
+            &[Value::Str(interface.to_string()), Value::Str("Locked".into())],
+        )?;
+        reply
+            .first()
+            .and_then(Value::as_bool)
+            .ok_or_else(|| failure("Locked property not a bool"))
     }
 
     /// Runs the prompt at `path` ("/": none) and waits for its `Completed`:
     /// its result, or an error if the user dismissed it.
-    fn prompt(&self, path: &OwnedObjectPath) -> zbus::Result<Option<OwnedVariant>> {
-        if path.as_str() == "/" {
+    fn prompt(&self, path: &str) -> dbus::Result<Option<Value>> {
+        if path == "/" {
             return Ok(None);
         }
-        let message = zbus::block_on(async {
-            let prompt = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(&self.bus)
-                .destination(BUS_NAME)
-                .path(path.as_str())
-                .interface(PROMPT)
-                .cache_properties(zbus::proxy::CacheProperties::No)
-                .build()
-                .await?;
-            // Listening before asking: the answer can come at once.
-            let mut completed = prompt.receive_signal("Completed").await?;
-            prompt.call_method("Prompt", &("",)).await?;
-            std::future::poll_fn(|cx| Pin::new(&mut completed).poll_next(cx))
-                .await
-                .ok_or_else(|| failure("the keyring prompt went away"))
+        let target_path = path.to_string();
+        let rule =
+            format!("type='signal',sender='{BUS_NAME}',path='{target_path}',interface='{PROMPT}',member='Completed'");
+        // Listening before asking: the answer can come at once.
+        let sub = self.bus.subscribe(&[rule], move |msg| {
+            msg.path.as_deref() == Some(target_path.as_str())
+                && msg.interface.as_deref() == Some(PROMPT)
+                && msg.member.as_deref() == Some("Completed")
         })?;
-        let (dismissed, result): (bool, OwnedVariant) = message.body().deserialize()?;
+        self.call(path, PROMPT, "Prompt", &[Value::Str(String::new())])?;
+        let message = sub.recv().ok_or_else(|| failure("the keyring prompt went away"))?;
+        let args = message.decode_body()?;
+        let dismissed = args
+            .first()
+            .and_then(Value::as_bool)
+            .ok_or_else(|| failure("Completed signal missing dismissed bool"))?;
+        let result = args
+            .get(1)
+            .ok_or_else(|| failure("Completed signal missing result"))?
+            .unwrap_variant()
+            .clone();
         if dismissed {
             return Err(failure("the keyring prompt was dismissed"));
         }
@@ -320,38 +324,74 @@ impl Open {
     }
 
     /// Unlocks `path` (a collection or an item); the keyring may ask.
-    fn unlock(&self, path: &OwnedObjectPath) -> zbus::Result<()> {
-        let (_, prompt): (Vec<OwnedObjectPath>, OwnedObjectPath) =
-            self.call(SERVICE_PATH, SERVICE, "Unlock", &(vec![path],))?;
-        self.prompt(&prompt)?;
+    fn unlock(&self, path: &str) -> dbus::Result<()> {
+        let reply = self.call(
+            SERVICE_PATH,
+            SERVICE,
+            "Unlock",
+            &[Value::object_path_array(&[path.to_string()])],
+        )?;
+        let prompt = reply
+            .get(1)
+            .and_then(Value::as_str)
+            .ok_or_else(|| failure("Unlock reply missing prompt path"))?;
+        self.prompt(prompt)?;
         Ok(())
     }
 
     /// The collection with the `default` alias, made (labelled `Default`)
     /// if there is none.
-    fn default_collection(&self) -> zbus::Result<OwnedObjectPath> {
-        let path: OwnedObjectPath = self.call(SERVICE_PATH, SERVICE, "ReadAlias", &(DEFAULT_ALIAS,))?;
-        if path.as_str() != "/" {
+    fn default_collection(&self) -> dbus::Result<String> {
+        let reply = self.call(SERVICE_PATH, SERVICE, "ReadAlias", &[Value::Str(DEFAULT_ALIAS.into())])?;
+        let path = reply
+            .first()
+            .and_then(Value::as_str)
+            .ok_or_else(|| failure("ReadAlias reply missing object path"))?
+            .to_string();
+        if path != "/" {
             return Ok(path);
         }
-        let properties = HashMap::from([("org.freedesktop.Secret.Collection.Label", Variant::from(DEFAULT_LABEL))]);
-        let (path, prompt): (OwnedObjectPath, OwnedObjectPath) =
-            self.call(SERVICE_PATH, SERVICE, "CreateCollection", &(properties, DEFAULT_ALIAS))?;
-        match self.prompt(&prompt)? {
-            Some(made) => Ok(OwnedObjectPath::try_from(made)?),
+        let properties = Value::variant_map([(
+            "org.freedesktop.Secret.Collection.Label".to_string(),
+            Value::Str(DEFAULT_LABEL.into()),
+        )]);
+        let reply = self.call(
+            SERVICE_PATH,
+            SERVICE,
+            "CreateCollection",
+            &[properties, Value::Str(DEFAULT_ALIAS.into())],
+        )?;
+        let path = reply
+            .first()
+            .and_then(Value::as_str)
+            .ok_or_else(|| failure("CreateCollection reply missing collection path"))?
+            .to_string();
+        let prompt = reply
+            .get(1)
+            .and_then(Value::as_str)
+            .ok_or_else(|| failure("CreateCollection reply missing prompt path"))?;
+        match self.prompt(prompt)? {
+            Some(made) => made
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| failure("CreateCollection prompt did not return object path")),
             None => Ok(path),
         }
     }
 
-    fn search(&self, collection: &str, attributes: &HashMap<&str, String>) -> zbus::Result<Vec<OwnedObjectPath>> {
-        self.call(collection, COLLECTION, "SearchItems", &(attributes,))
+    fn search(&self, collection: &str, attributes: &HashMap<&str, String>) -> dbus::Result<Vec<String>> {
+        let reply = self.call(collection, COLLECTION, "SearchItems", &[attrs_val(attributes)])?;
+        reply
+            .first()
+            .ok_or_else(|| failure("SearchItems reply missing array"))?
+            .to_string_vec()
     }
 }
 
 impl Open {
     /// The default collection, unlocked: a locked one's items need not be
     /// searchable (KeePassXC finds none), and "none" would read as "deleted".
-    fn unlocked_default(&self) -> zbus::Result<OwnedObjectPath> {
+    fn unlocked_default(&self) -> dbus::Result<String> {
         let collection = self.default_collection()?;
         if self.locked(&collection, COLLECTION)? {
             self.unlock(&collection)?;
@@ -365,14 +405,23 @@ impl Open {
         &self,
         attributes: &HashMap<&str, String>,
         take: impl Fn(&[u8]) -> Option<T>,
-    ) -> zbus::Result<Option<T>> {
+    ) -> dbus::Result<Option<T>> {
         for item in self.search(&self.unlocked_default()?, attributes)? {
             if self.locked(&item, ITEM)? {
                 // Normally unlocked at login; otherwise the keyring asks.
                 self.unlock(&item)?;
             }
-            let (_, _, value, _): Secret = self.call(&item, ITEM, "GetSecret", &(&self.session,))?;
-            let value = decode(Zeroizing::new(value));
+            let reply = self.call(&item, ITEM, "GetSecret", &[Value::ObjectPath(self.session.clone())])?;
+            let secret = reply
+                .first()
+                .and_then(Value::as_struct)
+                .ok_or_else(|| failure("GetSecret reply missing struct"))?;
+            let raw = secret
+                .get(2)
+                .and_then(Value::as_bytes)
+                .ok_or_else(|| failure("GetSecret struct missing value bytes"))?
+                .to_vec();
+            let value = decode(Zeroizing::new(raw));
             if let Some(taken) = take(&value) {
                 return Ok(Some(taken));
             }
@@ -382,17 +431,33 @@ impl Open {
 
     /// Stores `secret` in the default collection, replacing the item with
     /// the same attributes.
-    fn store(&self, label: String, attributes: HashMap<&str, String>, secret: &str) -> zbus::Result<()> {
+    fn store(&self, label: String, attributes: HashMap<&str, String>, secret: &str) -> dbus::Result<()> {
         let collection = self.unlocked_default()?;
-        let properties = HashMap::from([
-            ("org.freedesktop.Secret.Item.Label", Variant::from(label)),
-            ("org.freedesktop.Secret.Item.Attributes", Variant::from(attributes)),
+        let properties = Value::variant_map([
+            ("org.freedesktop.Secret.Item.Label".to_string(), Value::Str(label)),
+            (
+                "org.freedesktop.Secret.Item.Attributes".to_string(),
+                attrs_val(&attributes),
+            ),
         ]);
         let value = encode(secret);
-        let secret = (&self.session, Vec::<u8>::new(), value.as_slice(), CONTENT_TYPE);
-        let (_, prompt): (OwnedObjectPath, OwnedObjectPath) =
-            self.call(&collection, COLLECTION, "CreateItem", &(properties, secret, true))?;
-        self.prompt(&prompt)?;
+        let secret_struct = Value::Struct(vec![
+            Value::ObjectPath(self.session.clone()),
+            Value::Bytes(Vec::new()),
+            Value::Bytes(value.to_vec()),
+            Value::Str(CONTENT_TYPE.into()),
+        ]);
+        let reply = self.call(
+            &collection,
+            COLLECTION,
+            "CreateItem",
+            &[properties, secret_struct, Value::Bool(true)],
+        )?;
+        let prompt = reply
+            .get(1)
+            .and_then(Value::as_str)
+            .ok_or_else(|| failure("CreateItem reply missing prompt path"))?;
+        self.prompt(prompt)?;
         Ok(())
     }
 
@@ -400,16 +465,20 @@ impl Open {
     /// none of `keep`; returns how many. The default collection, where ours
     /// are stored, is unlocked first, so a removal never reports none for
     /// want of seeing them.
-    fn delete(&self, attributes: &HashMap<&str, String>, keep: &[HashMap<&str, String>]) -> zbus::Result<usize> {
+    fn delete(&self, attributes: &HashMap<&str, String>, keep: &[HashMap<&str, String>]) -> dbus::Result<usize> {
         self.unlocked_default()?;
         let mut n = 0;
-        let collections: OwnedVariant = self.call(
+        let reply = self.call(
             SERVICE_PATH,
-            "org.freedesktop.DBus.Properties",
+            PROPS_IFACE,
             "Get",
-            &(SERVICE, "Collections"),
+            &[Value::Str(SERVICE.into()), Value::Str("Collections".into())],
         )?;
-        for collection in Vec::<OwnedObjectPath>::try_from(collections)? {
+        let collections = reply
+            .first()
+            .ok_or_else(|| failure("Collections property missing"))?
+            .to_string_vec()?;
+        for collection in collections {
             let mut kept = Vec::new();
             for keep in keep {
                 kept.extend(self.search(&collection, keep)?);
@@ -418,8 +487,12 @@ impl Open {
                 if kept.contains(&item) {
                     continue;
                 }
-                let prompt: OwnedObjectPath = self.call(&item, ITEM, "Delete", &())?;
-                self.prompt(&prompt)?;
+                let reply = self.call(&item, ITEM, "Delete", &[])?;
+                let prompt = reply
+                    .first()
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| failure("Delete reply missing prompt path"))?;
+                self.prompt(prompt)?;
                 n += 1;
             }
         }

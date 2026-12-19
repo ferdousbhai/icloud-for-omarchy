@@ -579,7 +579,7 @@ fn answer(st: &mut MailState, r: &Request) -> (u16, Vec<u8>) {
 /// iCloud Mail's web services, for an account with `ann@icloud.com` (and a custom-domain address), on a port of
 /// this computer's own. The thread serving it ends with the test's process.
 pub fn icloud_mail(messages: Vec<FMessage>) -> FakeMail {
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let server = icloud_session::test_http::Server::http("127.0.0.1:0").unwrap();
     let url = format!("http://{}", server.server_addr().to_ip().unwrap());
     let state: MailShared = Arc::new(Mutex::new(MailState {
         messages,
@@ -601,7 +601,7 @@ pub fn icloud_mail(messages: Vec<FMessage>) -> FakeMail {
                 request
                     .headers()
                     .iter()
-                    .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+                    .find(|h| h.field.as_str().eq_ignore_ascii_case(name))
                     .map(|h| h.value.as_str().to_string())
                     .unwrap_or_default()
             };
@@ -626,9 +626,9 @@ pub fn icloud_mail(messages: Vec<FMessage>) -> FakeMail {
                     answer(&mut st, &req)
                 }
             };
-            let json = tiny_http::Header::from_bytes("content-type", "application/json").unwrap();
+            let json = icloud_session::test_http::Header::from_bytes("content-type", "application/json").unwrap();
             let _ = request.respond(
-                tiny_http::Response::from_data(body)
+                icloud_session::test_http::Response::from_data(body)
                     .with_status_code(status)
                     .with_header(json),
             );

@@ -65,7 +65,7 @@ impl App {
                 SignInEvent::State(s) => Msg::SignIn(s),
                 SignInEvent::Unavailable => Msg::SignInUnavailable,
             };
-            let _ = tx.send_blocking(msg);
+            let _ = tx.send(msg);
         }));
     }
 
@@ -108,10 +108,10 @@ impl App {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let notify = |s| {
-                let _ = tx.send_blocking(Msg::SignIn(s));
+                let _ = tx.send(Msg::SignIn(s));
             };
             if let Err(e) = session::start_sign_in(&notify) {
-                let _ = tx.send_blocking(Msg::SignInFailed(e));
+                let _ = tx.send(Msg::SignInFailed(e));
             }
         });
     }

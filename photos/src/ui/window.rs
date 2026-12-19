@@ -1,7 +1,7 @@
 //! The main window and the app state every part of the UI shares.
 //!
 //! All network and disk-heavy work runs on threads; results come back as
-//! [`Msg`]s over an async channel drained on the GTK main loop.
+//! [`Msg`]s over `icloud_app_ui::UiSender` drained on the GTK main loop.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -198,7 +198,7 @@ pub struct App {
     pub dirs: Dirs,
     pub settings: RefCell<Settings>,
     pub cat: Catalog,
-    pub tx: async_channel::Sender<Msg>,
+    pub tx: icloud_app_ui::UiSender<Msg>,
     pub transport: RefCell<Option<Arc<dyn Transport>>>,
     pub downloader: RefCell<Option<Downloader>>,
     /// `load_transport` is running: one connection, one download pool.
@@ -401,56 +401,59 @@ pub fn build(application: &gtk::Application) -> Rc<App> {
     let shell = omui::Shell::new(&window, &body);
     i18n::bind(&window, |window| window.set_title(Some(&tr("Photos"))));
 
-    let (tx, rx) = async_channel::unbounded::<Msg>();
-    let app = Rc::new(App {
-        window,
-        shell,
-        banner,
-        banner_view: RefCell::new(banner_view),
-        nav,
-        grid_title,
-        sidebar_title,
-        split,
-        status: status_text,
-        search,
-        search_hint,
-        search_notice,
-        search_query: RefCell::new(String::new()),
-        spinner,
-        grid,
-        albums,
-        viewer,
-        dirs,
-        settings: RefCell::new(settings),
-        cat,
-        tx,
-        transport: RefCell::new(None),
-        downloader: RefCell::new(None),
-        connecting: Cell::new(false),
-        syncing: Cell::new(false),
-        sync_again: Cell::new(false),
-        sync_gen: Cell::new(0),
-        last_sync: Cell::new(None),
-        album: RefCell::new(None),
-        textures: RefCell::new(Textures::default()),
-        want_open: RefCell::new(HashSet::new()),
-        want_toast: RefCell::new(HashSet::new()),
-        reloading: Cell::new(false),
-        reload_gen: Cell::new(0),
-        signing_in: Cell::new(false),
-        sign_in_pending: Cell::new(false),
-        sign_out_reason: RefCell::new(None),
-        account_dsid: RefCell::new(None),
-        signed_out: Cell::new(false),
-        upload: RefCell::new(None),
-        picker: Rc::new(omui::PortalFilePicker::new()),
-        main_menu: menu,
-    });
-
-    let a = app.clone();
-    glib::spawn_future_local(async move {
-        while let Ok(msg) = rx.recv().await {
-            a.handle(msg);
+    let app = Rc::new_cyclic(|weak: &std::rc::Weak<App>| {
+        let weak = weak.clone();
+        let tx = icloud_app_ui::ui_channel(move |msg| {
+            if let Some(a) = weak.upgrade() {
+                a.handle(msg);
+                glib::ControlFlow::Continue
+            } else {
+                glib::ControlFlow::Break
+            }
+        });
+        App {
+            window,
+            shell,
+            banner,
+            banner_view: RefCell::new(banner_view),
+            nav,
+            grid_title,
+            sidebar_title,
+            split,
+            status: status_text,
+            search,
+            search_hint,
+            search_notice,
+            search_query: RefCell::new(String::new()),
+            spinner,
+            grid,
+            albums,
+            viewer,
+            dirs,
+            settings: RefCell::new(settings),
+            cat,
+            tx,
+            transport: RefCell::new(None),
+            downloader: RefCell::new(None),
+            connecting: Cell::new(false),
+            syncing: Cell::new(false),
+            sync_again: Cell::new(false),
+            sync_gen: Cell::new(0),
+            last_sync: Cell::new(None),
+            album: RefCell::new(None),
+            textures: RefCell::new(Textures::default()),
+            want_open: RefCell::new(HashSet::new()),
+            want_toast: RefCell::new(HashSet::new()),
+            reloading: Cell::new(false),
+            reload_gen: Cell::new(0),
+            signing_in: Cell::new(false),
+            sign_in_pending: Cell::new(false),
+            sign_out_reason: RefCell::new(None),
+            account_dsid: RefCell::new(None),
+            signed_out: Cell::new(false),
+            upload: RefCell::new(None),
+            picker: Rc::new(omui::PortalFilePicker::new()),
+            main_menu: menu,
         }
     });
     let a = app.clone();
@@ -635,7 +638,7 @@ impl App {
         let tx = self.tx.clone();
         self.set_busy(true, || tr("Connecting to iCloud…"));
         std::thread::spawn(move || {
-            let _ = tx.send_blocking(Msg::TransportReady(icloud_photos::session::connect()));
+            let _ = tx.send(Msg::TransportReady(icloud_photos::session::connect()));
         });
     }
 
@@ -657,7 +660,7 @@ impl App {
                     targets,
                     thumbs::DOWNLOAD_WORKERS,
                     Box::new(move |e| {
-                        let _ = tx.send_blocking(Msg::Download(e));
+                        let _ = tx.send(Msg::Download(e));
                     }),
                 );
                 *self.transport.borrow_mut() = Some(t);
@@ -817,9 +820,9 @@ impl App {
         std::thread::spawn(move || {
             let ptx = tx.clone();
             let result = sync::run(&*t, &dirs, false, &move |p| {
-                let _ = ptx.send_blocking(Msg::SyncProgress(generation, p));
+                let _ = ptx.send(Msg::SyncProgress(generation, p));
             });
-            let _ = tx.send_blocking(Msg::SyncDone {
+            let _ = tx.send(Msg::SyncDone {
                 generation,
                 account_dsid,
                 result,
@@ -1524,7 +1527,7 @@ mod tests {
     fn plain_search_lists_filename_matches_then_matches_by_meaning() {
         // The plural forms are the catalog's.
         omui::i18n::register("en", crate::ENGLISH);
-        let cached = tempfile::NamedTempFile::new().unwrap();
+        let cached = icloud_session::temp::NamedTempFile::new().unwrap();
         let cat = Catalog::open_in_memory().unwrap();
         let tile = |id: &str, filename: &str| {
             super::super::grid::Tile {
@@ -1611,7 +1614,7 @@ mod tests {
 
     #[test]
     fn filter_snapshot_matches_ascii_unicode_and_ranked_order() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let thumb = dir.path().join("t.jpg");
         std::fs::write(&thumb, b"x").unwrap();
         let make_row = |id: &str, filename: &str| icloud_photos::catalog::GridRow {

@@ -49,7 +49,7 @@ mod tests {
 
     #[test]
     fn texture_refuses_a_file_over_the_cap_before_decoding() {
-        let file = tempfile::Builder::new().suffix(".jpg").tempfile().unwrap();
+        let file = icloud_session::temp::Builder::new().suffix(".jpg").tempfile().unwrap();
         // Compact valid 400x300 neutral-gray baseline JPEG (623-byte header + 475 identical 4-byte MCUs + EOI).
         const HDR: &[u8] = &[
             0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01,

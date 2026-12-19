@@ -1357,9 +1357,10 @@ impl<R: Remote> Engine<'_, R> {
                     continue;
                 }
             }
-            let temp = self
-                .abs(path)
-                .with_file_name(format!(".icloud-drive-{}.part", uuid::Uuid::new_v4().simple()));
+            let temp = self.abs(path).with_file_name(format!(
+                ".icloud-drive-{}.part",
+                icloud_session::uuid::Uuid::new_v4().simple()
+            ));
             tasks.push(Task {
                 keep_both,
                 path,
@@ -2249,9 +2250,10 @@ impl<R: Remote> Engine<'_, R> {
     /// iCloud's file, dated as there, in a temp file beside `path`. `None`
     /// for a package, which is set aside as not synced.
     fn fetch(&self, node: &Node, path: &str) -> Result<Option<PathBuf>> {
-        let temp = self
-            .abs(path)
-            .with_file_name(format!(".icloud-drive-{}.part", uuid::Uuid::new_v4().simple()));
+        let temp = self.abs(path).with_file_name(format!(
+            ".icloud-drive-{}.part",
+            icloud_session::uuid::Uuid::new_v4().simple()
+        ));
         let fetched = self.remote.download(node, &temp).and_then(|()| {
             if node.mtime_ms > 0 {
                 local::set_mtime(&temp, node.mtime_ms)?;

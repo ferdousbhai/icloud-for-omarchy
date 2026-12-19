@@ -53,7 +53,7 @@ fn body(vault: &Path, file: &str) -> String {
 
 /// The note `name` as another computer gets it.
 fn elsewhere(server: &Arc<Server>, name: &str) -> String {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     run_clone_with(&serve(server), &vault, &mut NoProgress, &CloneOptions::default()).unwrap();
     body(&vault, &state(&vault).notes[name].file)
@@ -78,8 +78,8 @@ fn pushed(server: &Arc<Server>, vault: &Path) -> Vec<String> {
         .collect()
 }
 
-fn set_up() -> (tempfile::TempDir, std::path::PathBuf, Arc<Server>) {
-    let dir = tempfile::tempdir().unwrap();
+fn set_up() -> (icloud_session::temp::TempDir, std::path::PathBuf, Arc<Server>) {
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     (dir, vault, Arc::new(Server::with_note()))
 }

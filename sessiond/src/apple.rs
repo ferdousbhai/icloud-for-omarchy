@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::time::Duration;
 
+use icloud_session::http::{Agent, AgentConfig, RequestBody};
 use serde_json::Value;
 
 use crate::files::{CLIENT_BUILD_NUMBER, CLIENT_ID, CLIENT_MASTERING_NUMBER};
@@ -64,21 +65,18 @@ pub enum ValidateError {
     Failed(String),
 }
 
-pub fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+pub fn agent() -> Agent {
+    Agent::new(AgentConfig {
         // Well inside a D-Bus caller's own timeout (QtDBus waits 25 s), so a
         // `Session()` while Apple is unreachable still answers in time.
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(20)))
-        .user_agent(concat!("icloud-sessiond/", env!("CARGO_PKG_VERSION")))
-        .tls_config(icloud_session::tls())
-        // Never follow redirects from /validate with session cookies attached.
-        .max_redirects(0)
-        // An error status is answered below, and no proxy is taken from the environment.
-        .http_status_as_error(false)
-        .proxy(None)
-        .build()
-        .into()
+        timeout_connect: Some(Duration::from_secs(10)),
+        timeout_read: Some(Duration::from_secs(20)),
+        timeout_write: Some(Duration::from_secs(20)),
+        timeout_global: Some(Duration::from_secs(20)),
+        max_idle_connections: 8,
+        max_idle_connections_per_host: 4,
+        user_agent: concat!("icloud-sessiond/", env!("CARGO_PKG_VERSION")).to_string(),
+    })
 }
 
 /// A `/validate` body that still wants a 2FA challenge, at the top or in
@@ -90,7 +88,7 @@ pub fn hsa_challenge_pending(body: &Value) -> bool {
 
 /// `/validate` with `cookie`: the client params (and `dsid`) go in the query.
 pub fn validate(
-    agent: &ureq::Agent,
+    agent: &Agent,
     setup_url: &str,
     cookie: &str,
     params: &BTreeMap<String, String>,
@@ -110,27 +108,28 @@ pub fn validate(
             .append_pair(CLIENT_BUILD_NUMBER, param(CLIENT_BUILD_NUMBER))
             .append_pair(CLIENT_MASTERING_NUMBER, param(CLIENT_MASTERING_NUMBER))
             .append_pair(CLIENT_ID, param(CLIENT_ID))
-            .append_pair("requestId", &uuid::Uuid::new_v4().to_string());
+            .append_pair("requestId", &icloud_session::uuid::Uuid::new_v4().to_string());
         if let Some(dsid) = dsid.filter(|d| !d.is_empty()) {
             query.append_pair("dsid", dsid);
         }
     }
-    let result = agent
-        .post(url.as_str())
-        .header("Cookie", cookie)
-        .header("Origin", "https://www.icloud.com")
-        .header("Referer", "https://www.icloud.com/")
-        .header("Accept", "application/json")
-        .send_empty();
+    let result = agent.send(
+        "POST",
+        url.as_str(),
+        &[
+            ("Cookie", cookie),
+            ("Origin", "https://www.icloud.com"),
+            ("Referer", "https://www.icloud.com/"),
+            ("Accept", "application/json"),
+        ],
+        RequestBody::Empty,
+    );
     let response = match result {
-        Ok(response) if matches!(response.status().as_u16(), 401 | 421) => {
-            return Err(ValidateError::SignedOut(format!("HTTP {}", response.status().as_u16())));
+        Ok(response) if matches!(response.status(), 401 | 421) => {
+            return Err(ValidateError::SignedOut(format!("HTTP {}", response.status())));
         }
-        Ok(response) if !(200..300).contains(&response.status().as_u16()) => {
-            return Err(failed(format!(
-                "/validate answered HTTP {}",
-                response.status().as_u16()
-            )));
+        Ok(response) if !(200..300).contains(&response.status()) => {
+            return Err(failed(format!("/validate answered HTTP {}", response.status())));
         }
         Ok(response) => response,
         // The name did not resolve or nothing answered the connect: no
@@ -143,15 +142,12 @@ pub fn validate(
         Err(e) => return Err(failed(format!("/validate: {e}"))),
     };
     let set_cookies: Vec<String> = response
-        .headers()
-        .get_all("set-cookie")
-        .iter()
-        .filter_map(|v| v.to_str().ok())
+        .headers_all("set-cookie")
+        .into_iter()
         .map(str::to_string)
         .collect();
     let mut body = Vec::new();
     response
-        .into_body()
         .into_reader()
         .take(8 << 20)
         .read_to_end(&mut body)

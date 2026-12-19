@@ -107,7 +107,10 @@ pub fn write_in(dir: &Path, name: &str, mut fields: Map<String, Value>) -> io::R
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     // A folder that was there already is made the owner's alone as well.
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-    let tmp = dir.join(format!(".{name}-{}.part", uuid::Uuid::new_v4().simple()));
+    let tmp = dir.join(format!(
+        ".{name}-{}.part",
+        icloud_session::uuid::Uuid::new_v4().simple()
+    ));
     let written = (|| {
         let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         f.write_all(Value::Object(fields).to_string().as_bytes())?;
@@ -136,7 +139,7 @@ mod tests {
 
     #[test]
     fn the_file_is_replaced_whole_and_is_the_owners_alone() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = icloud_session::temp::tempdir().unwrap();
         let dir = tmp.path().join("run/icloud");
         let fields = |n: u64| json!({ "due": n }).as_object().unwrap().clone();
         write_in(&dir, "reminders", fields(1)).unwrap();
@@ -152,7 +155,7 @@ mod tests {
 
     #[test]
     fn write_if_changed_skips_identical_fresh_and_rewrites_on_change_or_age() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = icloud_session::temp::tempdir().unwrap();
         let dir = tmp.path().join("run/icloud");
         let path = dir.join("reminders.json");
         let fields = |n: u64| json!({ "due": n, "titles": ["Milk"] }).as_object().unwrap().clone();

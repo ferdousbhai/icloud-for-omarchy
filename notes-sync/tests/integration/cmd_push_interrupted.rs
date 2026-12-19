@@ -112,7 +112,7 @@ fn serve(server: Arc<Server>) -> impl Connector {
 /// push creates only the second.
 #[test]
 fn a_note_created_before_the_push_failed_is_tracked_and_not_created_again() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     run_clone_with(
         &replay(cassette("tiny-clone.json"), dir.path().join("clone.json")),

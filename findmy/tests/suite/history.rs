@@ -103,7 +103,7 @@ fn now() -> i64 {
 
 #[test]
 fn persists_on_disk() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let path = dir.path().join("sub").join("history.db");
     let t = now() - 60;
     {
@@ -126,7 +126,7 @@ fn side(path: &Path, suffix: &str) -> std::path::PathBuf {
 
 #[test]
 fn new_database_is_private() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let data = dir.path().join("icloud-findmy");
     let path = data.join("history.db");
     let h = History::open(&path).unwrap();
@@ -142,7 +142,7 @@ fn new_database_is_private() {
 #[test]
 fn existing_permissions_are_fixed_on_open() {
     use std::fs::Permissions;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let data = dir.path().join("icloud-findmy");
     let path = data.join("history.db");
     {
@@ -178,7 +178,7 @@ fn prune_drops_rows_past_retention() {
 
 #[test]
 fn open_and_record_devices_prune() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let path = dir.path().join("history.db");
     let now = now();
     let stale = now - RETENTION_SECS - 3600;

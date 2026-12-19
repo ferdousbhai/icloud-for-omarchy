@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::{Map, Value};
 
 use crate::attachments::{self, Attachment, attachments_for};
@@ -242,12 +241,7 @@ fn io_refusal(what: &str, e: &io::Error) -> Refusal {
 
 /// Renames a file, never over another one.
 fn rename_file(from: &Path, to: &Path) -> bool {
-    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        Ok(()) => true,
-        // a filesystem without RENAME_NOREPLACE
-        Err(rustix::io::Errno::INVAL) => !to.exists() && fs::rename(from, to).is_ok(),
-        Err(_) => false,
-    }
+    icloud_app::store::rename_no_replace(from, to).unwrap_or(false)
 }
 
 /// Copies a file with its permissions, never over another one: a file at
@@ -1850,7 +1844,7 @@ mod tests {
 
     #[test]
     fn a_copy_never_replaces_or_removes_a_file_that_is_there() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let (from, to) = (dir.path().join("from"), dir.path().join("to"));
         fs::write(&from, "new").unwrap();
         fs::write(&to, "someone else's").unwrap();

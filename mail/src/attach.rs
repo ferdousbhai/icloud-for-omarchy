@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn files_are_read_with_clear_errors() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = icloud_session::temp::tempdir().unwrap();
         let dir = tmp.path().to_path_buf();
         let file = dir.join("notes.md");
         std::fs::write(&file, b"# hi").unwrap();

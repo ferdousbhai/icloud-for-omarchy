@@ -9,7 +9,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use base64::Engine;
 use serde_json::{Value, json};
 
 use crate::bplist::{self, Plist};
@@ -120,7 +119,7 @@ impl Record {
     /// `ENCRYPTED_BYTES` fields such as `filenameEnc` carry base64 UTF-8.
     fn decoded(&self, key: &str) -> Option<String> {
         let raw = self.str(key)?;
-        match base64::engine::general_purpose::STANDARD.decode(raw) {
+        match icloud_session::base64::decode(raw) {
             Ok(bytes) => String::from_utf8(bytes).ok(),
             Err(_) => Some(raw.to_owned()),
         }
@@ -133,7 +132,7 @@ impl Record {
         if text.len() > bplist::INPUT_MAX.div_ceil(3) * 4 {
             return None;
         }
-        let bytes = base64::engine::general_purpose::STANDARD.decode(text).ok()?;
+        let bytes = icloud_session::base64::decode(text).ok()?;
         bplist::parse(&bytes)
     }
 

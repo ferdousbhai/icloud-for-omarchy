@@ -27,7 +27,7 @@ fn recorded_log(dir: &str) -> String {
 
 #[test]
 fn tiny_clone_requests_match_the_recorded_clone() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let log_path = tmp.path().join("out/requests.json");
     let transport = ReplayTransport::open(
         &Path::new(DIFF).join("cassettes/tiny-clone.json"),
@@ -54,7 +54,7 @@ fn tiny_clone_requests_match_the_recorded_clone() {
 
 #[test]
 fn tiny_lookup_requests_match_the_recorded_dry_run() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let log_path = tmp.path().join("requests.json");
     let transport = ReplayTransport::open(
         &Path::new(DIFF).join("cassettes/tiny-lookup.json"),
@@ -354,7 +354,7 @@ fn non_2xx_answers_become_request_failed_with_icloud_md_wording() {
 
 #[test]
 fn an_unmatched_request_gets_599_and_is_logged_unmatched() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let log_path = tmp.path().join("requests.json");
     let transport = ReplayTransport::from_cassette(cassette(vec![]), Some(log_path.clone())).unwrap();
     let database = Database::new(transport);
@@ -412,7 +412,7 @@ fn body_pinned_interactions_match_on_json_equality() {
 
 #[test]
 fn asset_downloads_are_served_from_the_cassette() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let transport = ReplayTransport::from_cassette(
         cassette(vec![
             get("https://cvws.icloud-content.com/B/abc", 200, "aGVsbG8="),

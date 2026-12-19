@@ -2,15 +2,13 @@
 //! file or folder changes, while ignoring hidden/temp files and coalescing burst edits.
 
 use std::collections::HashMap;
+use std::ffi::{CStr, CString};
 use std::fs;
-use std::mem::MaybeUninit;
-use std::os::fd::OwnedFd;
+use std::io;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
-use rustix::io::Errno;
 
 /// Result of waiting for local changes up to a timeout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,14 +19,14 @@ pub enum WatchEvent {
     Timeout,
 }
 
-const WATCH_MASK: WatchFlags = WatchFlags::CLOSE_WRITE
-    .union(WatchFlags::MOVED_FROM)
-    .union(WatchFlags::MOVED_TO)
-    .union(WatchFlags::CREATE)
-    .union(WatchFlags::DELETE)
-    .union(WatchFlags::DELETE_SELF)
-    .union(WatchFlags::MOVE_SELF)
-    .union(WatchFlags::EXCL_UNLINK);
+const WATCH_MASK: u32 = libc::IN_CLOSE_WRITE
+    | libc::IN_MOVED_FROM
+    | libc::IN_MOVED_TO
+    | libc::IN_CREATE
+    | libc::IN_DELETE
+    | libc::IN_DELETE_SELF
+    | libc::IN_MOVE_SELF
+    | libc::IN_EXCL_UNLINK;
 
 /// Recursive non-hidden directory watcher backed by a single `inotify` instance.
 pub struct LocalWatch {
@@ -45,7 +43,13 @@ impl LocalWatch {
     /// subdirectories. Returns `None` if `inotify` cannot be initialized (the caller falls back
     /// to periodic sleeping).
     pub fn new(root: PathBuf) -> Option<Self> {
-        let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).ok()?;
+        // SAFETY: `inotify_init1` returns a fresh file descriptor or -1.
+        let raw = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        if raw < 0 {
+            return None;
+        }
+        // SAFETY: `raw` is a newly opened owned file descriptor.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw as RawFd) };
         let mut watch = Self {
             fd,
             root,
@@ -60,7 +64,8 @@ impl LocalWatch {
     pub fn sync_watches(&mut self) {
         if !self.root.is_dir() {
             for wd in self.wd_to_path.keys().copied() {
-                let _ = inotify::remove_watch(&self.fd, wd);
+                // SAFETY: `self.fd` is a live inotify fd and `wd` is a registered watch descriptor.
+                unsafe { libc::inotify_rm_watch(self.fd.as_raw_fd(), wd) };
             }
             self.wd_to_path.clear();
             self.path_to_wd.clear();
@@ -81,14 +86,20 @@ impl LocalWatch {
             .map(|(p, &wd)| (p.clone(), wd))
             .collect();
         for (path, wd) in stale {
-            let _ = inotify::remove_watch(&self.fd, wd);
+            // SAFETY: `self.fd` is a live inotify fd.
+            unsafe { libc::inotify_rm_watch(self.fd.as_raw_fd(), wd) };
             self.path_to_wd.remove(&path);
             self.wd_to_path.remove(&wd);
         }
     }
 
     fn add_dir(&mut self, dir: &Path) {
-        if let Ok(wd) = inotify::add_watch(&self.fd, dir, WATCH_MASK) {
+        let Ok(c_dir) = CString::new(dir.as_os_str().as_bytes()) else {
+            return;
+        };
+        // SAFETY: `self.fd` is a live inotify fd and `c_dir` is a valid NUL-terminated path.
+        let wd = unsafe { libc::inotify_add_watch(self.fd.as_raw_fd(), c_dir.as_ptr(), WATCH_MASK) };
+        if wd >= 0 {
             if let Some(old) = self.wd_to_path.insert(wd, dir.to_path_buf())
                 && old != dir
             {
@@ -101,18 +112,11 @@ impl LocalWatch {
     /// Discards any queued `inotify` events (called right after a sync pass so downloads/writes
     /// performed by the engine itself do not immediately trigger another pass).
     pub fn drain(&mut self) {
-        let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
+        let mut buf = [0u8; 4096];
         loop {
-            let mut reader = inotify::Reader::new(&self.fd, &mut buf);
-            let mut any = false;
-            loop {
-                match reader.next() {
-                    Ok(_) => any = true,
-                    Err(Errno::AGAIN | Errno::INTR) => break,
-                    Err(_) => return,
-                }
-            }
-            if !any {
+            // SAFETY: `self.fd` is a non-blocking inotify fd and `buf` is valid writable memory.
+            let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
                 break;
             }
         }
@@ -149,40 +153,41 @@ impl LocalWatch {
                 };
             };
 
-            let ts = Timespec {
-                tv_sec: remaining.as_secs().min(i64::MAX as u64) as i64,
-                tv_nsec: remaining.subsec_nanos() as i64,
+            let ms = libc::c_int::try_from(remaining.as_millis().max(1)).unwrap_or(libc::c_int::MAX);
+            let mut pfd = libc::pollfd {
+                fd: self.fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
             };
-            let mut fds = [PollFd::new(&self.fd, PollFlags::IN)];
-            match poll(&mut fds, Some(&ts)) {
-                Ok(0) => {
-                    return if saw_change {
-                        WatchEvent::LocalChange
-                    } else {
-                        WatchEvent::Timeout
-                    };
+            // SAFETY: `pfd` points to one valid `pollfd` with a live inotify fd.
+            let ready = unsafe { libc::poll(&raw mut pfd, 1, ms) };
+            if ready == 0 {
+                return if saw_change {
+                    WatchEvent::LocalChange
+                } else {
+                    WatchEvent::Timeout
+                };
+            }
+            if ready < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
                 }
-                Ok(_) => {
-                    let (changed, wrote) = self.read_events();
-                    if changed {
-                        saw_change = true;
-                        saw_write |= wrote;
-                        let wait = if saw_write { settle.max(debounce) } else { debounce };
-                        quiet_deadline = Some(Instant::now() + wait);
-                    }
+                let left = deadline.saturating_duration_since(Instant::now());
+                if !left.is_zero() {
+                    std::thread::sleep(left);
                 }
-                Err(Errno::INTR) => continue,
-                Err(_) => {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    if !left.is_zero() {
-                        std::thread::sleep(left);
-                    }
-                    return if saw_change {
-                        WatchEvent::LocalChange
-                    } else {
-                        WatchEvent::Timeout
-                    };
-                }
+                return if saw_change {
+                    WatchEvent::LocalChange
+                } else {
+                    WatchEvent::Timeout
+                };
+            }
+            let (changed, wrote) = self.read_events();
+            if changed {
+                saw_change = true;
+                saw_write |= wrote;
+                let wait = if saw_write { settle.max(debounce) } else { debounce };
+                quiet_deadline = Some(Instant::now() + wait);
             }
         }
     }
@@ -196,47 +201,67 @@ impl LocalWatch {
         let mut removed_wds: Vec<i32> = Vec::new();
         let mut overflow = false;
 
-        let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
-        let mut reader = inotify::Reader::new(&self.fd, &mut buf);
+        let mut buf = [0u8; 4096];
+        let hdr_size = size_of::<libc::inotify_event>();
         loop {
-            let ev = match reader.next() {
-                Ok(ev) => ev,
-                Err(Errno::AGAIN | Errno::INTR) => break,
-                Err(_) => break,
-            };
-            let flags = ev.events();
-            if flags.contains(ReadFlags::QUEUE_OVERFLOW) {
-                overflow = true;
+            // SAFETY: `self.fd` is a non-blocking inotify fd and `buf` is valid writable memory.
+            let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            let total = n as usize;
+            let mut offset = 0usize;
+            while offset + hdr_size <= total {
+                // SAFETY: `offset + hdr_size <= total`; `read_unaligned` handles arbitrary alignment.
+                let ev: libc::inotify_event =
+                    unsafe { std::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<libc::inotify_event>()) };
+                let name_len = ev.len as usize;
+                let next = offset.saturating_add(hdr_size).saturating_add(name_len);
+                if next > total {
+                    break;
+                }
+                let name = if name_len > 0 {
+                    let raw_name = &buf[offset + hdr_size..next];
+                    CStr::from_bytes_until_nul(raw_name)
+                        .ok()
+                        .and_then(|c| c.to_str().ok())
+                        .unwrap_or_default()
+                } else {
+                    ""
+                };
+                offset = next;
+
+                let mask = ev.mask;
+                if mask & libc::IN_Q_OVERFLOW != 0 {
+                    overflow = true;
+                    changed = true;
+                    wrote = true;
+                    continue;
+                }
+                if mask & libc::IN_IGNORED != 0 {
+                    removed_wds.push(ev.wd);
+                    continue;
+                }
+                if mask & (libc::IN_DELETE_SELF | libc::IN_MOVE_SELF) != 0 {
+                    removed_wds.push(ev.wd);
+                    changed = true;
+                    continue;
+                }
+                // Hidden files (including `.icloud-drive-*.part` temp files) are never synced.
+                if name.starts_with('.') {
+                    continue;
+                }
                 changed = true;
-                wrote = true;
-                continue;
-            }
-            if flags.contains(ReadFlags::IGNORED) {
-                removed_wds.push(ev.wd());
-                continue;
-            }
-            if flags.contains(ReadFlags::DELETE_SELF) || flags.contains(ReadFlags::MOVE_SELF) {
-                removed_wds.push(ev.wd());
-                changed = true;
-                continue;
-            }
-            let name = ev.file_name().and_then(|c| c.to_str().ok()).unwrap_or_default();
-            // Hidden files (including `.icloud-drive-*.part` temp files) are never synced.
-            if name.starts_with('.') {
-                continue;
-            }
-            changed = true;
-            if flags.contains(ReadFlags::CLOSE_WRITE)
-                || (flags.contains(ReadFlags::CREATE) && !flags.contains(ReadFlags::ISDIR))
-            {
-                wrote = true;
-            }
-            if flags.contains(ReadFlags::ISDIR)
-                && (flags.contains(ReadFlags::CREATE) || flags.contains(ReadFlags::MOVED_TO))
-                && !name.is_empty()
-                && let Some(parent) = self.wd_to_path.get(&ev.wd())
-            {
-                new_dirs.push(parent.join(name));
+                if (mask & libc::IN_CLOSE_WRITE != 0) || (mask & libc::IN_CREATE != 0 && mask & libc::IN_ISDIR == 0) {
+                    wrote = true;
+                }
+                if mask & libc::IN_ISDIR != 0
+                    && mask & (libc::IN_CREATE | libc::IN_MOVED_TO) != 0
+                    && !name.is_empty()
+                    && let Some(parent) = self.wd_to_path.get(&ev.wd)
+                {
+                    new_dirs.push(parent.join(name));
+                }
             }
         }
 
@@ -288,7 +313,7 @@ mod tests {
 
     #[test]
     fn inotify_wakes_on_visible_edit_and_ignores_hidden_files() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let mut watch = LocalWatch::new(dir.path().to_path_buf()).unwrap();
 
         // Hidden temp files must not wake the watcher.

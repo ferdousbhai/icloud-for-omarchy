@@ -66,7 +66,7 @@ fn alpha_beta_layout() -> icloud_notes_sync::vault::layout::VaultLayout {
 
 #[test]
 fn remote_folder_rename_moves_note_and_empties_old_dir() {
-    let root = tempfile::tempdir().unwrap();
+    let root = icloud_session::temp::tempdir().unwrap();
     let root = root.path();
     let folders: IndexMap<String, FolderEntry> = [
         ("DefaultFolder-CloudKit".to_owned(), FolderEntry::new("Notes", "Notes")),
@@ -112,7 +112,7 @@ fn remote_folder_rename_moves_note_and_empties_old_dir() {
 
 #[test]
 fn remote_note_move_relocates_file_and_attachment() {
-    let root = tempfile::tempdir().unwrap();
+    let root = icloud_session::temp::tempdir().unwrap();
     let root = root.path();
     let layout = alpha_beta_layout();
     let mut notes: IndexMap<String, NoteEntry> = IndexMap::new();
@@ -138,7 +138,7 @@ fn remote_note_move_relocates_file_and_attachment() {
 
 #[test]
 fn basename_collision_in_target_uniquifies() {
-    let root = tempfile::tempdir().unwrap();
+    let root = icloud_session::temp::tempdir().unwrap();
     let root = root.path();
     let layout = alpha_beta_layout();
     let mut notes: IndexMap<String, NoteEntry> = IndexMap::new();
@@ -155,7 +155,7 @@ fn basename_collision_in_target_uniquifies() {
 
 #[test]
 fn attachment_collision_rewrites_body_and_base_copy_identically() {
-    let root = tempfile::tempdir().unwrap();
+    let root = icloud_session::temp::tempdir().unwrap();
     let root = root.path();
     let layout = alpha_beta_layout();
     let body = "![photo.jpeg](attachments/photo.jpeg)";
@@ -192,7 +192,7 @@ fn attachment_collision_rewrites_body_and_base_copy_identically() {
 
 #[test]
 fn a_moved_attachment_never_replaces_a_file_already_in_the_target() {
-    let root = tempfile::tempdir().unwrap();
+    let root = icloud_session::temp::tempdir().unwrap();
     let root = root.path();
     let layout = alpha_beta_layout();
     let body = "![photo.jpeg](attachments/photo.jpeg)";
@@ -221,7 +221,7 @@ fn a_moved_attachment_never_replaces_a_file_already_in_the_target() {
 
 #[test]
 fn notes_swapping_folders_keep_their_own_attachments() {
-    let root = tempfile::tempdir().unwrap();
+    let root = icloud_session::temp::tempdir().unwrap();
     let root = root.path();
     let layout = alpha_beta_layout();
     let body = "![photo.jpeg](attachments/photo.jpeg)";
@@ -252,7 +252,7 @@ fn notes_swapping_folders_keep_their_own_attachments() {
 
 #[test]
 fn locally_missing_file_left_tracked_at_old_path() {
-    let root = tempfile::tempdir().unwrap();
+    let root = icloud_session::temp::tempdir().unwrap();
     let root = root.path();
     let layout = alpha_beta_layout();
     let mut notes: IndexMap<String, NoteEntry> = IndexMap::new();
@@ -266,7 +266,7 @@ fn locally_missing_file_left_tracked_at_old_path() {
 
 #[test]
 fn remove_stale_dirs_leaves_dir_with_untracked_files() {
-    let root = tempfile::tempdir().unwrap();
+    let root = icloud_session::temp::tempdir().unwrap();
     let root = root.path();
     write_vault_file(root, "Old/Keep me.md", "untracked");
     let current: HashSet<String> = ["New".to_owned()].into_iter().collect();
@@ -279,7 +279,7 @@ fn remove_stale_dirs_leaves_dir_with_untracked_files() {
 /// a process still running, and any other file, does.
 #[test]
 fn remove_stale_dirs_takes_a_dead_runs_temporaries_along() {
-    let root = tempfile::tempdir().unwrap();
+    let root = icloud_session::temp::tempdir().unwrap();
     let root = root.path();
     // No process has this id: one past the largest pid Linux hands out.
     let dead = 4_194_304u32;
@@ -479,7 +479,7 @@ fn ignores_vault_root() {
 /// in the new folder's `attachments/` gets a " 2" name and the links follow.
 #[test]
 fn relocating_a_moved_notes_attachments() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_vault_file(dir, "Notes/attachments/pic.jpg", "mine");
     write_vault_file(dir, "Recipes/attachments/pic.jpg", "someone else's");
@@ -511,7 +511,7 @@ fn relocating_a_moved_notes_attachments() {
 /// that file's links change: `x.png` renamed leaves `x.png.pdf` alone.
 #[test]
 fn a_renamed_attachments_link_is_rewritten_whole_and_no_other() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_vault_file(dir, "Notes/attachments/x.png", "mine");
     write_vault_file(dir, "Notes/attachments/x.png.pdf", "mine too");
@@ -545,7 +545,7 @@ fn a_renamed_attachments_link_is_rewritten_whole_and_no_other() {
 /// attachment tracks that file: another note's is not this one's.
 #[test]
 fn a_missing_attachment_does_not_adopt_another_notes_file_of_the_same_name() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_vault_file(dir, "Recipes/attachments/pic.jpg", "the other note's");
     write_vault_file(dir, "Recipes/Tracked.md", "Text ![pic.jpg](attachments/pic.jpg)");

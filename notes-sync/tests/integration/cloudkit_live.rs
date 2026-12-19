@@ -15,7 +15,7 @@ struct Seen {
 
 /// Serves `answers` (status, body) in order, then stops; reports each request.
 fn serve(answers: Vec<(u16, Vec<u8>)>) -> (String, mpsc::Receiver<Seen>) {
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let server = icloud_session::test_http::Server::http("127.0.0.1:0").unwrap();
     let base = format!("http://{}", server.server_addr().to_ip().unwrap());
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -30,7 +30,7 @@ fn serve(answers: Vec<(u16, Vec<u8>)>) -> (String, mpsc::Receiver<Seen>) {
             })
             .unwrap();
             request
-                .respond(tiny_http::Response::from_data(body).with_status_code(status))
+                .respond(icloud_session::test_http::Response::from_data(body).with_status_code(status))
                 .unwrap();
         }
     });
@@ -90,7 +90,7 @@ fn http_errors_and_sign_in_are_mapped() {
 fn asset_downloads_stream_to_disk() {
     let (base, rx) = serve(vec![(200, b"bytes!".to_vec()), (403, Vec::new())]);
     let database = Database::new(transport(&base));
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dest = tmp.path().join("a/b.bin");
     let n = database.fetch_asset(&format!("{base}/B/abc?e=1"), &dest).unwrap();
     assert_eq!(n, 6);

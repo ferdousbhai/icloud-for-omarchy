@@ -20,7 +20,3 @@ qa = ["omui/qa"]
 icloud-session.workspace = true
 gtk.workspace = true
 omui.workspace = true
-async-channel.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true

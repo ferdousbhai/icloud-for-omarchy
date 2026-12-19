@@ -608,7 +608,7 @@ pub fn reminder(uuid: &str, list_id: &str, title: &str, notes: &str, due_wall: O
     })
 }
 
-fn handle(mut request: tiny_http::Request, state: &State) -> std::io::Result<()> {
+fn handle(mut request: icloud_session::test_http::Request, state: &State) -> std::io::Result<()> {
     let mut body = Vec::new();
     request.as_reader().read_to_end(&mut body)?;
     let sent: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -618,14 +618,14 @@ fn handle(mut request: tiny_http::Request, state: &State) -> std::io::Result<()>
         request.method(),
         request.url().split('?').next().unwrap_or("")
     );
-    let header = tiny_http::Header::from_bytes("Content-Type", "application/json").expect("header");
+    let header = icloud_session::test_http::Header::from_bytes("Content-Type", "application/json").expect("header");
     let data = if reply.is_null() {
         Vec::new()
     } else {
         serde_json::to_vec(&reply)?
     };
     request.respond(
-        tiny_http::Response::from_data(data)
+        icloud_session::test_http::Response::from_data(data)
             .with_status_code(status)
             .with_header(header),
     )
@@ -633,7 +633,7 @@ fn handle(mut request: tiny_http::Request, state: &State) -> std::io::Result<()>
 
 /// Serves requests on `listener` forever, one thread per request.
 pub fn serve_with(listener: TcpListener, state: Arc<State>) -> std::io::Result<()> {
-    let server = tiny_http::Server::from_listener(listener, None).map_err(std::io::Error::other)?;
+    let server = icloud_session::test_http::Server::from_listener(listener, None).map_err(std::io::Error::other)?;
     for request in server.incoming_requests() {
         let state = state.clone();
         std::thread::spawn(move || {

@@ -14,25 +14,15 @@ name = "icloud_app"
 # windows share is icloud-app-ui (ui/). `testing` is what their CLI tests
 # share (a dev-dependency only).
 [features]
-testing = []
+testing = ["icloud-session/testing"]
 
 [dependencies]
 # The workspace's session/ crate.
 icloud-session.workspace = true
 # `page::Paging`, the paging flags every `list` and `search` of `icloud` flattens in.
 clap.workspace = true
-# flock(2) on an app's data directory; the user's id (`sources`, a file of theirs alone).
-rustix = { workspace = true, features = ["fs", "process"] }
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-uuid.workspace = true
-# iCloud's push channel (`push`): a WebSocket over the TLS icloud-session's requests take (rustls on aws-lc-rs) with
-# Mozilla's roots, the connection's P-256 key on aws-lc-rs, the registry's request over icloud-session.
+# iCloud's push channel (`push`): audited ECDSA P-256 signing for the ephemeral connection key.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
-base64.workspace = true
-rustls.workspace = true
-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
-webpki-roots = "1"
-
-[dev-dependencies]
-tempfile.workspace = true

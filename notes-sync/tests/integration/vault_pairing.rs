@@ -139,8 +139,8 @@ fn no_untracked_files_resolves_to_nothing() {
 const NOTE_ID: &str = "11111111-2222-3333-4444-555555555555";
 const OTHER_ID: &str = "99999999-8888-7777-6666-555555555555";
 
-fn vault() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn vault() -> icloud_session::temp::TempDir {
+    let dir = icloud_session::temp::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("Notes")).unwrap();
     dir
 }

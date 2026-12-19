@@ -349,11 +349,11 @@ fn main() {
     {
         match name {
             "icloud-sessiond" => {
-                let _ = rustix::thread::set_name(c"icloud-sessiond");
+                unsafe { libc::prctl(libc::PR_SET_NAME, c"icloud-sessiond".as_ptr(), 0, 0, 0) };
                 std::process::exit(sessiond_bin::main().into());
             }
             "icloud-session-signin" => {
-                let _ = rustix::thread::set_name(c"icloud-session-");
+                unsafe { libc::prctl(libc::PR_SET_NAME, c"icloud-session-".as_ptr(), 0, 0, 0) };
                 std::process::exit(signin_bin::main().into());
             }
             _ => {}

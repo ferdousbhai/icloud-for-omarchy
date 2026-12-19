@@ -254,7 +254,7 @@ mod tests {
 
     #[test]
     fn notifies_once_on_failure_and_once_on_recovery() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let state = dir.path().join("notified.json");
         let vault = dir.path().join("vault");
         let mut sent = Vec::new();
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn suppressed_window_failure_does_not_block_later_background_notification() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let state = dir.path().join("notified.json");
         let vault = dir.path().join("vault");
         let mut sent = Vec::new();
@@ -353,7 +353,7 @@ mod tests {
 
     #[test]
     fn failed_delivery_does_not_swallow_future_notifications() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let state = dir.path().join("notified.json");
         let vault = dir.path().join("vault");
         let broken = Outcome::Failed {

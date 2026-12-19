@@ -119,7 +119,8 @@ fn reached(name: &'static str) {
     if *count == nth {
         eprintln!("icloud-notes-sync: crash point {name}:{nth}");
         // No core dump for a crash asked for.
-        let _ = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable);
+        // SAFETY: `PR_SET_DUMPABLE` with `0` disables core dumps for this process.
+        unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
         std::process::abort();
     }
 }

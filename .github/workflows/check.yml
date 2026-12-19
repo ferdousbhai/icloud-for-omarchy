@@ -57,7 +57,7 @@ jobs:
         run: |
           sed -i 's/^#ParallelDownloads.*/ParallelDownloads = 10/' /etc/pacman.conf
           pacman -Syu --noconfirm --needed rust git dbus gtk4 libshumate webkitgtk-6.0 \
-            sqlite python nodejs util-linux procps-ng ttf-dejavu
+            sqlite curl python nodejs util-linux procps-ng ttf-dejavu
       # With its history, so that the commit main was at before a push is there to compare with. Without the token,
       # which nothing here pushes or fetches with: checkout keeps it in a file only root can read, that the clone's
       # config includes, and git run as builder would stop at it.
@@ -71,7 +71,7 @@ jobs:
         id: deps-key
         shell: bash
         run: |
-          versions=$(pacman -Q rust gtk4 libshumate webkitgtk-6.0 sqlite | sha256sum | cut -c1-16)
+          versions=$(pacman -Q rust gtk4 libshumate webkitgtk-6.0 sqlite curl | sha256sum | cut -c1-16)
           deps=$(python3 -c 'import hashlib, tomllib; pkgs = sorted((p["name"], p["version"], p["source"]) for p in tomllib.load(open("Cargo.lock", "rb")).get("package", []) if "source" in p); print(hashlib.sha256(repr(pkgs).encode()).hexdigest()[:16])')
           echo "versions=$versions" >> "$GITHUB_OUTPUT"
           echo "deps=$deps" >> "$GITHUB_OUTPUT"

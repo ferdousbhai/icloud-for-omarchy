@@ -7,10 +7,9 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, IsTerminal, Write};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-use rustix::fs::{CWD, RenameFlags, renameat_with};
 
 use crate::files::{absolute_clean, canonical_or_clean, file_stamp};
 use crate::lock::{Taken, VaultLock, lock_path_for};
@@ -70,7 +69,14 @@ fn notice(text: &str) {
     let journal = || {
         let stream = std::env::var("JOURNAL_STREAM").ok()?;
         let (device, inode) = stream.split_once(':')?;
-        let stat = rustix::fs::fstat(&stderr).ok()?;
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `stderr` is an open fd and `stat` is valid writable storage.
+        let stat = if unsafe { libc::fstat(stderr.as_raw_fd(), stat.as_mut_ptr()) } == 0 {
+            // SAFETY: `fstat` succeeded and initialized `stat`.
+            unsafe { stat.assume_init() }
+        } else {
+            return None;
+        };
         Some(device.parse() == Ok(stat.st_dev) && inode.parse() == Ok(stat.st_ino))
     };
     if stderr.is_terminal() || journal() == Some(true) {
@@ -172,13 +178,11 @@ fn move_old_vault(documents: &Path, busy_wait: Duration) -> (PathBuf, Option<Str
         return vault;
     }
     let _ = fs::remove_dir(&new); // an empty Notes; one that filled meanwhile stays, and stops the rename
-    let moved = renameat_with(CWD, &old, CWD, &new, RenameFlags::NOREPLACE)
-        .map_err(io::Error::from)
-        .or_else(|e| match e.kind() {
-            // a filesystem without RENAME_NOREPLACE
-            io::ErrorKind::InvalidInput => fs::rename(&old, &new),
-            _ => Err(e),
-        });
+    let moved = match icloud_app::store::rename_no_replace(&old, &new) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+        Err(e) => Err(e),
+    };
     if let Err(e) = moved {
         if matches!(
             e.kind(),
@@ -327,7 +331,7 @@ mod tests {
 
     #[test]
     fn the_old_vault_moves_once_and_only_when_nothing_is_in_the_way() {
-        let documents = tempfile::tempdir().unwrap();
+        let documents = icloud_session::temp::tempdir().unwrap();
         let (old, new) = (documents.path().join("icloud-notes"), documents.path().join("Notes"));
         assert_eq!(move_old_vault(documents.path(), NO_WAIT), (new.clone(), None));
         assert!(!new.exists(), "looking makes no folder");
@@ -357,7 +361,7 @@ mod tests {
 
     #[test]
     fn the_state_directory_is_the_one_holding_a_state_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let v = Vault::at(dir.path().to_string_lossy());
         assert!(!v.cloned());
         assert_eq!(v.state_stamp(), "-");

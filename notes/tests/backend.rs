@@ -15,7 +15,7 @@ use icloud_notes::vault::Vault;
 const ID: &str = "---\napple-note-id: id-q\n---\n";
 
 struct World {
-    dir: tempfile::TempDir,
+    dir: icloud_session::temp::TempDir,
     backend: Backend,
 }
 
@@ -28,7 +28,7 @@ impl World {
 
     /// [`World::new`] in a vault whose titles are `title_mode`'s.
     fn titled(title_mode: &str, body: &str) -> World {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let vault = dir.path().join("vault");
         fs::create_dir_all(vault.join(".icloud-notes")).unwrap();
         fs::write(vault.join(".icloud-notes/state.json"), "{}").unwrap();
@@ -483,7 +483,7 @@ fn notes_is_the_default_folder_beside_all_notes() {
 
 #[test]
 fn the_windows_search_reads_the_first_notes_and_hands_them_to_recall() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     fs::create_dir_all(&vault).unwrap();
     let most = icloud_notes::backend::WINDOW_SEARCH_NOTES;
@@ -515,7 +515,7 @@ fn the_windows_search_reads_the_first_notes_and_hands_them_to_recall() {
 
 #[test]
 fn search_finds_matches_past_one_megabyte_in_large_notes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     fs::create_dir_all(&vault).unwrap();
     let mut big = String::from("# Big\n");

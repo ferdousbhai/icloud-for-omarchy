@@ -253,8 +253,7 @@ mod tests {
     }
 
     fn decoded(base64_text: &str) -> Vec<u8> {
-        use base64::Engine;
-        base64::engine::general_purpose::STANDARD.decode(base64_text).unwrap()
+        icloud_session::base64::decode(base64_text).unwrap()
     }
 
     /// Lists another program wrote (Python's plistlib): a place as iCloud

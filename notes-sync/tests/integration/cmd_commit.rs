@@ -17,14 +17,14 @@ use icloud_notes_sync::vault::gitlog;
 use crate::cmd_push_guards::{NOTE, NOTE_FILE, Server, append, cloned_vault, read, serve, state};
 
 struct Vault {
-    _dir: tempfile::TempDir,
+    _dir: icloud_session::temp::TempDir,
     path: PathBuf,
     server: Arc<Server>,
 }
 
 impl Vault {
     fn new(server: &Arc<Server>) -> Vault {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         Vault {
             path: cloned_vault(dir.path()),
             _dir: dir,

@@ -154,8 +154,13 @@ pub fn write_text(path: &Path, text: &str) -> bool {
         return false;
     };
     let existing = fs::metadata(&target).ok();
-    if existing.is_some() && rustix::fs::access(&target, rustix::fs::Access::WRITE_OK).is_err() {
-        return false;
+    if existing.is_some() {
+        let writable = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(target.as_os_str()))
+            // SAFETY: `c` is a valid NUL-terminated path.
+            .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) } == 0);
+        if !writable {
+            return false;
+        }
     }
     // A short name of its own, not the note's and more: a note whose name
     // is as long as a name may be is saved too. Hidden, so one a killed run
@@ -327,7 +332,7 @@ mod tests {
 
     #[test]
     fn a_write_replaces_the_file_whole_and_keeps_its_permissions() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let note = dir.path().join("a.md");
         assert!(write_text(&note, "one\n"));
         fs::set_permissions(&note, fs::Permissions::from_mode(0o600)).unwrap();
@@ -356,7 +361,7 @@ mod tests {
 
     #[test]
     fn notes_and_folders_leave_out_hidden_and_attachment_directories() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         for file in [
             "a.md",
             "B.MD",

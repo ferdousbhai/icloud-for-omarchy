@@ -722,7 +722,7 @@ impl Remote for Fake {
 }
 
 pub struct Bed {
-    pub dir: tempfile::TempDir,
+    pub dir: icloud_session::temp::TempDir,
     pub cloud: Fake,
     pub clock: RefCell<i64>,
     /// Each operation a sync started, in order.
@@ -732,7 +732,7 @@ pub struct Bed {
 impl Bed {
     pub fn new() -> Bed {
         Bed {
-            dir: tempfile::tempdir().unwrap(),
+            dir: icloud_session::temp::tempdir().unwrap(),
             cloud: Fake::default(),
             clock: RefCell::new(1_600_000_000_000),
             started: RefCell::default(),

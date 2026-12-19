@@ -23,7 +23,7 @@ const MINUTE: i64 = 60_000;
 struct Env {
     base: String,
     state: Arc<fake::State>,
-    dir: tempfile::TempDir,
+    dir: icloud_session::temp::TempDir,
 }
 
 /// A seeded fake server of its own per test; the binary runs with TZ=UTC.
@@ -33,7 +33,7 @@ fn start() -> Env {
     let state = Arc::new(fake::State::seeded(now_ms(), 0));
     let s = state.clone();
     std::thread::spawn(move || fake::serve_with(listener, s));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     // The stand-in for Omarchy's notifier: one argument per line, then ---.
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();

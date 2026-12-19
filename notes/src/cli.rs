@@ -2614,7 +2614,7 @@ mod tests {
 
     #[test]
     fn background_is_due_matches_cadence_commits_and_pending_edits() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let state = dir.path().join(".icloud-notes");
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(state.join("state.json"), "{}").unwrap();

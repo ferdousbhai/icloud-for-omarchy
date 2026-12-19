@@ -7,7 +7,7 @@ use std::process::{Command, Output};
 use serde_json::Value;
 
 fn run(args: &[&str], cwd: &Path) -> Output {
-    let runtime = tempfile::tempdir().unwrap(); // vault locks land here, not in the real runtime dir
+    let runtime = icloud_session::temp::tempdir().unwrap(); // vault locks land here, not in the real runtime dir
     Command::new(env!("CARGO_BIN_EXE_icloud-notes-sync"))
         .args(args)
         .current_dir(cwd)
@@ -109,7 +109,7 @@ fn no_command_is_a_usage_error() {
 
 #[test]
 fn status_outside_a_vault_is_a_known_error() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let o = run(&["--json", "status"], tmp.path());
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(machine_error(&o)["code"], "not_cloned_directory");
@@ -129,12 +129,12 @@ fn status_outside_a_vault_is_a_known_error() {
 /// unavailable), not an internal error.
 #[test]
 fn an_unreachable_session_daemon_is_session_service() {
-    let vault = tempfile::tempdir().unwrap();
+    let vault = icloud_session::temp::tempdir().unwrap();
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differential/expected/tiny-clone/vault"),
         vault.path(),
     );
-    let runtime = tempfile::tempdir().unwrap();
+    let runtime = icloud_session::temp::tempdir().unwrap();
     let o = Command::new(env!("CARGO_BIN_EXE_icloud-notes-sync"))
         .args(["--json", "pull"])
         .arg(vault.path())
@@ -167,7 +167,7 @@ fn copy_dir(from: &Path, to: &Path) {
 
 #[test]
 fn diff_with_an_invalid_ref_is_a_usage_error() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let o = run(&["--json", "diff", "Note.md", "a..b..c"], tmp.path());
     assert_eq!(o.status.code(), Some(1));
     let error = machine_error(&o);
@@ -177,8 +177,8 @@ fn diff_with_an_invalid_ref_is_a_usage_error() {
 
 /// The `tiny-pull-update` recording's vault, which has one epoch of
 /// history for `Notes/Test Note.md`; history reads only the vault.
-fn history_vault() -> tempfile::TempDir {
-    let vault = tempfile::tempdir().unwrap();
+fn history_vault() -> icloud_session::temp::TempDir {
+    let vault = icloud_session::temp::tempdir().unwrap();
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/differential/expected/tiny-pull-update/vault"),
         vault.path(),
@@ -268,7 +268,7 @@ fn vault_info_counts_its_notes() {
 /// saying so in its code, with its own exit code, 1.
 #[test]
 fn a_failed_sync_half_is_in_the_data_only() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let o = run(&["--quiet", "sync", "."], tmp.path());
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     assert!(!stderr(&o).contains("\"ok\""), "{}", stderr(&o));

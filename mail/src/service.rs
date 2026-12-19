@@ -75,8 +75,6 @@
 //! and its threadId), a message `t…/m…` (its mailbox and uid), an attachment `a…`; a draft is
 //! `draft:<uid>`.
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use icloud_session::Session;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -157,12 +155,12 @@ struct PartRef {
 fn encode(tag: char, v: &impl Serialize) -> String {
     format!(
         "{tag}{}",
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(v).unwrap_or_default())
+        icloud_session::base64::encode_url_safe_no_pad(serde_json::to_vec(v).unwrap_or_default())
     )
 }
 
 fn decode<T: for<'d> Deserialize<'d>>(tag: char, s: &str) -> Option<T> {
-    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(s.strip_prefix(tag)?).ok()?).ok()
+    serde_json::from_slice(&icloud_session::base64::decode_url_safe_no_pad(s.strip_prefix(tag)?).ok()?).ok()
 }
 
 /// `toUTCString()` with GMT spelled `-0000`, as the app dates a draft.
@@ -1003,7 +1001,7 @@ impl Mail {
             .append_pair("X-name", &a.filename);
         // The session posts a body with its client parameters from a file: one of this process's
         // own (mode 600), gone when the request is.
-        let mut file = tempfile::NamedTempFile::new().map_err(icloud_session::Error::Io)?;
+        let mut file = icloud_session::temp::NamedTempFile::new().map_err(icloud_session::Error::Io)?;
         file.write_all(&a.content)
             .and_then(|()| file.flush())
             .map_err(icloud_session::Error::Io)?;

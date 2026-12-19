@@ -154,14 +154,13 @@ impl Record {
     /// A short text field: Apple sends some as STRING and some as the
     /// text's bytes in base64 (a hashtag's `Name`).
     pub fn text(&self, key: &str) -> Option<String> {
-        use base64::Engine as _;
         let raw = self.str(key)?;
         let kind = self.fields.get(key).and_then(|f| f.get("type")).and_then(Value::as_str);
         let plain = kind.is_some_and(|k| k.ends_with("STRING"));
         if plain {
             return Some(raw.to_owned());
         }
-        let bytes = base64::engine::general_purpose::STANDARD.decode(raw).ok()?;
+        let bytes = icloud_session::base64::decode(raw).ok()?;
         String::from_utf8(bytes).ok()
     }
 

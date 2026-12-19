@@ -21,7 +21,7 @@ const MAC: &str = "TWFjQm9va0Fpci1maXh0dXJlLWRldmljZS1pZA==";
 struct Env {
     base: String,
     state: Arc<fake::State>,
-    dir: tempfile::TempDir,
+    dir: icloud_session::temp::TempDir,
 }
 
 /// A fake server of its own (its walk and recorded actions) per test.
@@ -34,7 +34,7 @@ fn start() -> Env {
     Env {
         base,
         state,
-        dir: tempfile::tempdir().unwrap(),
+        dir: icloud_session::temp::tempdir().unwrap(),
     }
 }
 
@@ -383,10 +383,10 @@ fn usage_errors_are_code_usage_and_exit_1() {
 fn answering(status: u16) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tiny_http::Server::from_listener(listener, None).unwrap();
+    let server = icloud_session::test_http::Server::from_listener(listener, None).unwrap();
     std::thread::spawn(move || {
         for request in server.incoming_requests() {
-            let _ = request.respond(tiny_http::Response::empty(status));
+            let _ = request.respond(icloud_session::test_http::Response::empty(status));
         }
     });
     base
@@ -394,7 +394,7 @@ fn answering(status: u16) -> String {
 
 #[test]
 fn find_my_password_needed_is_find_my_auth_required() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = styled_at(&answering(450), tmp.path(), &["list"]);
     assert_eq!(code(&out), 1, "{}", stderr(&out));
     assert!(stderr(&out).contains("sign-in --find-my"), "{}", stderr(&out));
@@ -416,7 +416,7 @@ fn find_my_password_needed_is_find_my_auth_required() {
 
 #[test]
 fn server_errors_are_http_with_a_hint_and_other_http_errors_without() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = run_at(&answering(503), tmp.path(), &["list"]);
     let err = failure(&out);
     assert_eq!(err["error"]["code"], "http");
@@ -429,7 +429,7 @@ fn server_errors_are_http_with_a_hint_and_other_http_errors_without() {
 
 #[test]
 fn offline_is_code_offline_with_a_hint() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     for args in [&["list"][..], &["list", "--json"], &["locate", "x", "--quiet"]] {
         let out = run_at("http://127.0.0.1:9", tmp.path(), args);
         let err = failure(&out);
@@ -447,13 +447,15 @@ fn offline_is_code_offline_with_a_hint() {
 fn a_bad_answer_is_bad_response() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tiny_http::Server::from_listener(listener, None).unwrap();
+    let server = icloud_session::test_http::Server::from_listener(listener, None).unwrap();
     std::thread::spawn(move || {
         for request in server.incoming_requests() {
-            let _ = request.respond(tiny_http::Response::from_string("<html>maintenance</html>"));
+            let _ = request.respond(icloud_session::test_http::Response::from_string(
+                "<html>maintenance</html>",
+            ));
         }
     });
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = run_at(&base, tmp.path(), &["list"]);
     let err = failure(&out);
     assert_eq!(err["error"]["code"], "bad_response");
@@ -463,7 +465,7 @@ fn a_bad_answer_is_bad_response() {
 #[test]
 fn signed_out_is_sign_in_required() {
     // Mock mode has no daemon to confirm a 421 with: it means signed out.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = styled_at(&answering(421), tmp.path(), &["list"]);
     assert_eq!(code(&out), 1, "{}", stderr(&out));
     let err = stderr(&out);
@@ -708,7 +710,7 @@ fn open_with_an_id_runs_the_app_at_that_device() {
 /// display.
 #[test]
 fn open_runs_the_window_and_help_needs_no_display() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let app = tmp.path().join("icloud-findmy-app");
     let marker = tmp.path().join("ran");
     icloud_app::testing::write_script(

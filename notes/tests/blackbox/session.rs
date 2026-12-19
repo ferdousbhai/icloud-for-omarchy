@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use zbus::Connection;
+use icloud_session::dbus::{Connection, PROPS_IFACE, REQUEST_NAME_DO_NOT_QUEUE, ReplyHandle, Value, WireMessage};
 
 use crate::world::{APPLE_ID, DSID};
 
@@ -25,44 +25,50 @@ struct State {
     sign_ins: AtomicUsize,
 }
 
-struct Service(Arc<State>);
+fn props_of(st: &State) -> Vec<(String, Value)> {
+    vec![
+        ("SignedIn".into(), Value::Bool(st.signed_in.load(Ordering::SeqCst))),
+        ("AppleId".into(), Value::Str(APPLE_ID.to_string())),
+        ("Dsid".into(), Value::Str(st.dsid.lock().unwrap().clone())),
+        ("ExpiresAt".into(), Value::U64(st.expires_at.load(Ordering::SeqCst))),
+        ("SigningIn".into(), Value::Bool(false)),
+    ]
+}
 
-#[zbus::interface(name = "io.github.ferdousbhai.ICloudSession")]
-impl Service {
-    #[zbus(property, name = "SignedIn")]
-    fn signed_in(&self) -> bool {
-        self.0.signed_in.load(Ordering::SeqCst)
+fn dispatch(st: &State, reply: ReplyHandle, msg: WireMessage) {
+    if msg.path.as_deref() != Some(OBJECT_PATH) {
+        reply.send_error(&msg, "org.freedesktop.DBus.Error.UnknownObject", "unknown path");
+        return;
     }
-
-    #[zbus(property, name = "AppleId")]
-    fn apple_id(&self) -> String {
-        APPLE_ID.to_string()
+    let iface = msg.interface.as_deref().unwrap_or_default();
+    let member = msg.member.as_deref().unwrap_or_default();
+    let args = msg.decode_body().unwrap_or_default();
+    if iface == PROPS_IFACE {
+        match member {
+            "GetAll" => reply.send_reply(&msg, &[Value::variant_map(props_of(st))]),
+            "Get" => {
+                let prop = args.get(1).and_then(Value::as_str).unwrap_or_default();
+                if let Some((_, val)) = props_of(st).into_iter().find(|(k, _)| k == prop) {
+                    reply.send_reply(&msg, &[Value::variant(val)]);
+                } else {
+                    reply.send_error(&msg, "org.freedesktop.DBus.Error.UnknownProperty", prop);
+                }
+            }
+            _ => reply.send_error(&msg, "org.freedesktop.DBus.Error.UnknownMethod", member),
+        }
+        return;
     }
-
-    #[zbus(property, name = "Dsid")]
-    fn dsid(&self) -> String {
-        self.0.dsid.lock().unwrap().clone()
-    }
-
-    #[zbus(property, name = "ExpiresAt")]
-    fn expires_at(&self) -> u64 {
-        self.0.expires_at.load(Ordering::SeqCst)
-    }
-
-    #[zbus(property, name = "SigningIn")]
-    fn signing_in(&self) -> bool {
-        false
-    }
-
-    #[zbus(name = "SignIn")]
-    fn sign_in(&self) {
-        self.0.sign_ins.fetch_add(1, Ordering::SeqCst);
-    }
-
-    #[zbus(name = "ReportSignInRequired")]
-    fn report_sign_in_required(&self) -> bool {
-        self.0.reports.fetch_add(1, Ordering::SeqCst);
-        self.0.still_signed_in.load(Ordering::SeqCst)
+    match member {
+        "SignIn" => {
+            st.sign_ins.fetch_add(1, Ordering::SeqCst);
+            reply.send_reply(&msg, &[]);
+        }
+        "ReportSignInRequired" => {
+            st.reports.fetch_add(1, Ordering::SeqCst);
+            let ok = st.still_signed_in.load(Ordering::SeqCst);
+            reply.send_reply(&msg, &[Value::Bool(ok)]);
+        }
+        _ => reply.send_error(&msg, "org.freedesktop.DBus.Error.UnknownMethod", member),
     }
 }
 
@@ -78,13 +84,12 @@ impl FakeSession {
         let state = Arc::new(State::default());
         state.signed_in.store(true, Ordering::SeqCst);
         *state.dsid.lock().unwrap() = DSID.to_string();
-        let connection = zbus::block_on(
-            zbus::connection::Builder::address(address)
-                .name(BUS_NAME)
-                .serve_at(OBJECT_PATH, Service(state.clone()))
-                .build(),
-        )
-        .expect("the fake icloud-session owns its name on the private bus");
+        let connection = Connection::connect_address(address).expect("connect to private bus");
+        let st = state.clone();
+        connection.set_handler(move |reply, msg| dispatch(&st, reply, msg));
+        connection
+            .request_name(BUS_NAME, REQUEST_NAME_DO_NOT_QUEUE)
+            .expect("the fake icloud-session owns its name on the private bus");
         FakeSession {
             state,
             connection: Some(connection),
@@ -93,7 +98,9 @@ impl FakeSession {
 
     /// Leaves the bus: the sign-in is unknown from here on.
     pub fn stop(&mut self) {
-        self.connection = None;
+        if let Some(conn) = self.connection.take() {
+            conn.close();
+        }
     }
 
     pub fn set_signed_in(&self, signed_in: bool) {

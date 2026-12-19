@@ -12,7 +12,7 @@ use icloud_drive::state::State;
 use serde_json::{Value, json};
 
 struct Home {
-    dir: tempfile::TempDir,
+    dir: icloud_session::temp::TempDir,
 }
 
 fn node(id: &str, parent: &str, name: &str, kind: Kind) -> Node {
@@ -34,7 +34,7 @@ impl Home {
     /// iCloud names one more that is not here yet and a package the sync
     /// leaves there.
     fn new() -> Home {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let home = Home { dir };
         fs::create_dir_all(home.folder().join("Docs")).unwrap();
         fs::write(home.folder().join("Docs/Plan.pdf"), "plan").unwrap();

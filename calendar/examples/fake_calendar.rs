@@ -339,7 +339,7 @@ impl Fake {
 
 fn main() -> std::io::Result<()> {
     let addr = std::env::args().nth(1).unwrap_or_else(|| "127.0.0.1:8766".into());
-    let server = tiny_http::Server::http(&addr).map_err(std::io::Error::other)?;
+    let server = icloud_session::test_http::Server::http(&addr).map_err(std::io::Error::other)?;
     let url = format!(
         "http://{}",
         server
@@ -360,9 +360,10 @@ fn main() -> std::io::Result<()> {
         let _ = std::io::Read::read_to_end(request.as_reader(), &mut body);
         let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
         let (status, reply) = fake.handle(request.method().as_str(), request.url(), &body);
-        let header = tiny_http::Header::from_bytes("Content-Type", "application/json").expect("a header");
+        let header =
+            icloud_session::test_http::Header::from_bytes("Content-Type", "application/json").expect("a header");
         let _ = request.respond(
-            tiny_http::Response::from_string(reply.to_string())
+            icloud_session::test_http::Response::from_string(reply.to_string())
                 .with_status_code(status)
                 .with_header(header),
         );

@@ -124,7 +124,7 @@ mod tests {
     fn the_originals_folder_is_asked_of_the_file_chooser() {
         let _language = omui::i18n::lock_language();
         let picker = FakeFilePicker::new();
-        let current = tempfile::tempdir().unwrap();
+        let current = icloud_session::temp::tempdir().unwrap();
         let got: Rc<RefCell<Vec<String>>> = Rc::default();
         let ask = |picker: &FakeFilePicker| {
             let (chosen, failed) = (got.clone(), got.clone());

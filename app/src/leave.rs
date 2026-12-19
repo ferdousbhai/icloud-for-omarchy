@@ -295,7 +295,7 @@ mod tests {
 
     fn ready_with(status: &str, folder: &str) -> Result<(), CliError> {
         let _g = ENV.lock().unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         // SAFETY: tests holding ENV are the only ones touching it
         unsafe { std::env::set_var("ICLOUD_OMACLOUD_BIN", fake(dir.path(), status)) };
         let r = omacloud_ready(Path::new(folder));
@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn marker_held_and_released() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         hold(dir.path()).unwrap();
         assert!(dir.path().join(MARKER).is_file());
         hold(dir.path()).unwrap();

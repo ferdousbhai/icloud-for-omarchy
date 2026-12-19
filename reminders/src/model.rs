@@ -363,8 +363,7 @@ pub fn sorted_tags(names: impl IntoIterator<Item = String>) -> Vec<String> {
 /// `name` of the reminder `reminder` (pyicloud's `create_hashtag`). The
 /// reminder's `HashtagIDs` must name it in the same request.
 pub fn tag_create_op(uuid: &str, reminder: &str, name: &str, now_ms: i64) -> Value {
-    use base64::Engine as _;
-    let name = base64::engine::general_purpose::STANDARD.encode(name);
+    let name = icloud_session::base64::encode(name);
     json!({
         "operationType": "create",
         "record": {

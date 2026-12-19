@@ -107,8 +107,8 @@ fn listing_in(mut c: Cassette, private: Vec<Value>, shared: Option<Vec<Value>>) 
 
 /// A vault at `<tmp>/a/vault`, cloned from `cassette`: a record name
 /// climbing out of `.icloud-notes/history/` lands in `<tmp>`.
-fn clone_from(cassette: Cassette) -> (tempfile::TempDir, PathBuf, CloneSummary) {
-    let tmp = tempfile::tempdir().unwrap();
+fn clone_from(cassette: Cassette) -> (icloud_session::temp::TempDir, PathBuf, CloneSummary) {
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let vault = tmp.path().join("a/vault");
     let summary = run_clone_with(&replay(cassette), &vault, &mut NoProgress, &CloneOptions::default()).unwrap();
     (tmp, vault, summary)
@@ -333,8 +333,8 @@ fn pull_drops_a_folder_whose_tombstone_has_no_type() {
 /// A filename-as-title vault whose one note, titled `title`, is in
 /// `Notes/<title>.md` with no `apple-note-title`: what 0.9.4, which let
 /// control characters other than NUL into file names, left behind.
-fn filename_vault_named(title: &str) -> (tempfile::TempDir, PathBuf) {
-    let tmp = tempfile::tempdir().unwrap();
+fn filename_vault_named(title: &str) -> (icloud_session::temp::TempDir, PathBuf) {
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let vault = tmp.path().join("a/vault");
     let options = CloneOptions {
         filename_as_title: true,

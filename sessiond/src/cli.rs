@@ -310,7 +310,7 @@ pub fn run(cli: Cli, mode: Mode) -> Outcome {
                 yes,
                 "Remove the stored Apple ID password from the keyring? Session renewal and Find My will ask for it again.",
             )?;
-            call_daemon("ForgetPassword", &())
+            call_daemon("ForgetPassword", &[])
                 .and_then(|()| icloud_session::status())
                 .map(|s| status_response(&s, Some("Removed the stored password from the keyring.")))
                 .map_err(failure)
@@ -605,7 +605,10 @@ fn set_password() -> Outcome {
     }
     eprintln!("icloud auth: checking the password with a Find My sign-in…");
     // The password travels to the daemon in the D-Bus message only.
-    let result = call_daemon("SetPassword", &(password.as_str(),));
+    let result = call_daemon(
+        "SetPassword",
+        &[icloud_session::dbus::Value::Str(password.as_str().to_string())],
+    );
     drop(password);
     result.map_err(failure)?;
     let s = icloud_session::status().map_err(failure)?;
@@ -634,22 +637,36 @@ fn read_password(apple_id: &str) -> Result<Secret, String> {
 }
 
 fn prompt_password(prompt: &str) -> std::io::Result<Secret> {
-    use rustix::termios::{self, LocalModes, OptionalActions};
+    use std::os::fd::AsRawFd;
     struct EchoGuard {
-        orig: termios::Termios,
+        fd: libc::c_int,
+        orig: libc::termios,
     }
     impl Drop for EchoGuard {
         fn drop(&mut self) {
-            let _ = termios::tcsetattr(std::io::stdin(), OptionalActions::Now, &self.orig);
+            // SAFETY: `self.fd` is stdin and `self.orig` was returned by `tcgetattr`.
+            unsafe {
+                libc::tcsetattr(self.fd, libc::TCSANOW, &self.orig);
+            }
         }
     }
     let stdin = std::io::stdin();
-    let orig = termios::tcgetattr(&stdin)?;
-    let mut no_echo = orig.clone();
-    no_echo.local_modes.remove(LocalModes::ECHO);
-    no_echo.local_modes.insert(LocalModes::ECHONL);
-    termios::tcsetattr(&stdin, OptionalActions::Now, &no_echo)?;
-    let _guard = EchoGuard { orig };
+    let fd = stdin.as_raw_fd();
+    let mut orig = std::mem::MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: `fd` is a valid open descriptor and `orig` points to valid `termios` storage.
+    if unsafe { libc::tcgetattr(fd, orig.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `tcgetattr` succeeded and initialized `orig`.
+    let orig = unsafe { orig.assume_init() };
+    let mut no_echo = orig;
+    no_echo.c_lflag &= !libc::ECHO;
+    no_echo.c_lflag |= libc::ECHONL;
+    // SAFETY: `no_echo` is a valid `termios` modified from `orig`.
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &no_echo) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let _guard = EchoGuard { fd, orig };
     let mut stderr = std::io::stderr();
     stderr.write_all(prompt.as_bytes())?;
     stderr.flush()?;
@@ -671,15 +688,9 @@ fn strip_newline(mut s: Secret) -> Secret {
 /// Calls a daemon method that answers nothing. A D-Bus error the client
 /// library has no variant for (e.g. `PasswordRejected`) arrives as
 /// [`Error::Daemon`].
-fn call_daemon<B>(method: &str, body: &B) -> Result<(), Error>
-where
-    B: serde::Serialize + zbus::DynamicType,
-{
-    zbus::block_on(async {
-        let conn = zbus::Connection::session().await?;
-        conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), method, body)
-            .await
-    })?;
+fn call_daemon(method: &str, args: &[icloud_session::dbus::Value]) -> Result<(), Error> {
+    let conn = icloud_session::dbus::Connection::session()?;
+    conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), method, args)?;
     Ok(())
 }
 

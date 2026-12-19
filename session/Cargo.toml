@@ -15,22 +15,17 @@ name = "icloud_session"
 [features]
 # `output::parse`, for the tools' clap command lines.
 clap = ["dep:clap"]
-# Plaintext loopback HTTP for daemon integration tests (dev-dependency only).
+# Plaintext loopback HTTP and `test_http` for integration tests (dev-dependency only).
 testing = []
 
 [dependencies]
 clap = { workspace = true, optional = true }
-futures-core.workspace = true
+flate2.workspace = true
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-# The provider of ureq's TLS, handed to the daemon and the push channel too.
-rustls.workspace = true
-ureq.workspace = true
 url.workspace = true
-zbus.workspace = true
 
 [dev-dependencies]
-flate2.workspace = true
-tempfile.workspace = true
-tiny_http.workspace = true
+icloud-session = { path = ".", features = ["testing"] }

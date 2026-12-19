@@ -44,7 +44,8 @@ fn trash_for(parent: &Path, device: u64, data_home: Option<&Path>) -> (PathBuf, 
     // Another filesystem: its own trash, which a file is moved to without
     // being copied. The shared one an administrator made, else this user's.
     let top = top_directory(parent, device);
-    let user = rustix::process::getuid().as_raw();
+    // SAFETY: `getuid` has no preconditions and never fails.
+    let user = unsafe { libc::getuid() };
     let shared = top.join(".Trash");
     let usable = fs::symlink_metadata(&shared).is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o1000 != 0);
     let trash = if usable {
@@ -140,7 +141,7 @@ mod tests {
 
     #[test]
     fn a_trashed_file_keeps_its_name_or_gains_a_number_and_has_a_record() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let data = dir.path().join("data");
         // The data directory itself is not there yet: the home trash is still the one.
         fs::create_dir_all(dir.path().join("vault/Sp ace")).unwrap();

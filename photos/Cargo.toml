@@ -23,7 +23,7 @@ required-features = ["ui"]
 
 [features]
 default = ["ui"]
-ui = ["dep:icloud-app-ui", "dep:gtk", "dep:omui", "dep:async-channel"]
+ui = ["dep:icloud-app-ui", "dep:gtk", "dep:omui"]
 # The window driven by a script (bin/qa): omui's scripted QA, which a release build leaves out.
 qa = ["ui", "omui/qa", "icloud-app-ui/qa"]
 
@@ -36,20 +36,14 @@ icloud-app.workspace = true
 icloud-app-ui = { workspace = true, optional = true }
 gtk = { workspace = true, optional = true }
 omui = { workspace = true, optional = true }
-async-channel = { workspace = true, optional = true }
 clap.workspace = true
-base64.workspace = true
+libc.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-uuid.workspace = true
-# renameat2(RENAME_NOREPLACE), getuid(2), and prctl(2) for test crash injection.
-# (Already in the tree, through tempfile.)
-rustix = { workspace = true, features = ["fs", "process"] }
 # The local zone's name and offset an upload reports, without GLib.
 jiff.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
-tiny_http.workspace = true
+icloud-session = { workspace = true, features = ["testing"] }

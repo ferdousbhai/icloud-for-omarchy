@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn refuses_an_already_cloned_folder_without_authenticating() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let state = CloneState {
         account: Some(Account {
             apple_id: "me@example.com".into(),
@@ -79,7 +79,7 @@ fn lookups(requests: &[Value], scope: &str) -> Vec<Value> {
 
 #[test]
 fn clone_looks_up_a_note_listed_without_its_text() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     let log = dir.path().join("requests.json");
     let summary = clone_from(cassette("bodyless-clone.json"), &vault, log.clone());
@@ -96,7 +96,7 @@ fn clone_looks_up_a_note_listed_without_its_text() {
 
 #[test]
 fn clone_saves_no_private_sync_token_past_a_note_still_without_text() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     let summary = clone_from(
         cassette("bodyless-clone-unfilled.json"),
@@ -162,7 +162,7 @@ fn clone_skips_a_shared_zone_still_without_text_and_saves_no_token_for_it() {
     c.interactions.push(walk);
     c.interactions.push(lookup);
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     let log = dir.path().join("requests.json");
     let summary = clone_from(c, &vault, log.clone());
@@ -205,7 +205,7 @@ fn tiny_with_text(name: &str, text: &str) -> Cassette {
 /// file reads back as or a fresh clone has a change to push.
 #[test]
 fn a_fresh_clone_of_a_note_opening_with_blank_lines_has_nothing_to_push() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     let summary = clone_from(
         tiny_with_text("tiny-clone.json", "\n\nTest Note\nSome text"),
@@ -219,7 +219,7 @@ fn a_fresh_clone_of_a_note_opening_with_blank_lines_has_nothing_to_push() {
 /// The same for a pull that updates a clean note to such a text.
 #[test]
 fn a_pull_to_a_note_opening_with_blank_lines_leaves_nothing_to_push() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     clone_from(cassette("tiny-clone.json"), &vault, dir.path().join("clone.json"));
     let pulled = run_pull_with(
@@ -250,7 +250,7 @@ fn assert_nothing_to_push(vault: &Path) {
 /// over it.
 #[test]
 fn a_clone_never_writes_over_a_file_already_in_the_directory() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let text = "Groceries\nMilk";
     let probe = dir.path().join("probe");
     clone_from(
@@ -311,7 +311,7 @@ fn tracked_files(vault: &Path) -> Vec<String> {
 /// are: no `X 2.md` twin beside each, and so nothing for push to create.
 #[test]
 fn a_second_clone_over_an_unfinished_one_adopts_the_files_it_left() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     clone_from(cassette("attach-clone.json"), &vault, dir.path().join("first.json"));
     let written = notes_under(&vault);
@@ -331,7 +331,7 @@ fn a_second_clone_over_an_unfinished_one_adopts_the_files_it_left() {
 /// beside it.
 #[test]
 fn a_second_clone_leaves_a_left_file_that_was_edited_alone() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     clone_from(cassette("tiny-clone.json"), &vault, dir.path().join("first.json"));
     let written = notes_under(&vault);
@@ -351,7 +351,7 @@ fn a_second_clone_leaves_a_left_file_that_was_edited_alone() {
 /// reads as the note is the one taken, whichever of them is found first.
 #[test]
 fn a_second_clone_adopts_the_left_file_among_copies_that_carry_its_id() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     clone_from(cassette("tiny-clone.json"), &vault, dir.path().join("first.json"));
     let written = notes_under(&vault);
@@ -376,7 +376,7 @@ fn a_second_clone_adopts_the_left_file_among_copies_that_carry_its_id() {
 #[test]
 fn a_clone_that_fails_part_way_tracks_what_it_wrote() {
     const IMAGE_ASSET: &str = "https://cvws.icloud-content.com/B/image-asset";
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     let mut failing = cassette("attach-clone.json");
     failing

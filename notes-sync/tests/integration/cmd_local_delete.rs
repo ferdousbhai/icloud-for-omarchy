@@ -90,7 +90,7 @@ fn push_delete_cassette(out: &Path, tag: &str) -> PathBuf {
 
 #[test]
 fn push_trashes_a_deleted_note_that_changed_remotely() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = vault_with_note_deleted(&out);
     let cassette = push_delete_cassette(&out, "26a");
@@ -128,7 +128,7 @@ fn push_delete_lookup_error_cassette(out: &Path, code: &str) -> PathBuf {
 /// delete is refused and the note stays tracked, for the next push.
 #[test]
 fn push_refuses_a_delete_whose_lookup_answered_an_error() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = vault_with_note_deleted(&out);
     let cassette = push_delete_lookup_error_cassette(&out, "TRY_AGAIN_LATER");
@@ -151,7 +151,7 @@ fn push_refuses_a_delete_whose_lookup_answered_an_error() {
 /// "Not found" is the one answer that does say it is gone.
 #[test]
 fn push_untracks_a_deleted_note_the_lookup_did_not_find() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = vault_with_note_deleted(&out);
     let cassette = push_delete_lookup_error_cassette(&out, "NOT_FOUND");
@@ -166,7 +166,7 @@ fn push_untracks_a_deleted_note_the_lookup_did_not_find() {
 
 #[test]
 fn pull_leaves_a_deleted_note_deleted_and_the_next_push_trashes_it() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = vault_with_note_deleted(&out);
 
@@ -202,7 +202,7 @@ fn pull_leaves_a_deleted_note_deleted_and_the_next_push_trashes_it() {
 
 #[test]
 fn pull_merges_a_remote_edit_into_a_renamed_file_and_the_move_still_pairs() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
@@ -252,7 +252,7 @@ fn pull_merges_a_remote_edit_into_a_renamed_file_and_the_move_still_pairs() {
 
 #[test]
 fn pull_does_not_take_a_syncthing_conflict_copy_for_a_moved_note() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
@@ -279,7 +279,7 @@ fn pull_does_not_take_a_syncthing_conflict_copy_for_a_moved_note() {
 
 #[test]
 fn pull_never_overwrites_an_untracked_file_with_the_same_name() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
@@ -305,7 +305,7 @@ fn pull_never_overwrites_an_untracked_file_with_the_same_name() {
 
 #[test]
 fn a_note_at_the_top_level_is_created_in_the_default_folder() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
@@ -343,7 +343,7 @@ fn a_note_at_the_top_level_is_created_in_the_default_folder() {
 
 #[test]
 fn emptying_a_note_moves_it_to_recently_deleted() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
@@ -374,7 +374,7 @@ fn push_over_remote_edit_cassette(out: &Path) -> PathBuf {
 
 #[test]
 fn a_local_edit_over_a_remote_edit_goes_up_merged_in_one_push() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
@@ -425,7 +425,7 @@ fn a_local_edit_over_a_remote_edit_goes_up_merged_in_one_push() {
 
 #[test]
 fn a_rename_with_an_edit_goes_up_in_one_push() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
@@ -458,7 +458,7 @@ fn a_rename_with_an_edit_goes_up_in_one_push() {
 
 #[test]
 fn several_deletes_go_up_in_one_request() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
@@ -523,7 +523,7 @@ fn several_deletes_go_up_in_one_request() {
 /// The push report (text mode) names folder changes apart from notes.
 #[test]
 fn the_push_summary_counts_folder_changes_apart_from_notes() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
@@ -586,7 +586,7 @@ fn pull_deleted_cassette(out: &Path) -> PathBuf {
 /// the deleted note back to iCloud as a new one.
 #[test]
 fn a_note_deleted_remotely_and_only_renamed_here_is_removed() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
@@ -616,7 +616,7 @@ fn a_note_deleted_remotely_and_only_renamed_here_is_removed() {
 /// new note, as an edited file under its old name is.
 #[test]
 fn a_note_deleted_remotely_and_renamed_and_edited_here_is_kept_as_a_new_note() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);
@@ -661,7 +661,7 @@ const SHARED_FILE: &str = "_0123456789abcdef0123456789abcdef/Shared Big Note.md"
 /// account's own notes.
 #[test]
 fn a_note_no_longer_shared_is_removed_and_nothing_is_uploaded() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let (vault, stdout) = pull_revoked(&out, |_| {});
     assert_eq!(stdout["unsharedUntracked"], 1, "{stdout}");
@@ -681,7 +681,7 @@ fn a_note_no_longer_shared_is_removed_and_nothing_is_uploaded() {
 /// Without the id line it is a note of the user's own.
 #[test]
 fn an_edited_copy_of_a_note_no_longer_shared_is_kept_and_not_uploaded() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let (vault, stdout) = pull_revoked(&out, |vault| {
         let path = vault.join(SHARED_FILE);
@@ -743,7 +743,7 @@ fn a_pull_forgets_base_copies_and_kept_copies_no_file_carries() {
     const LEFT: &str = "A0000000-0000-4000-8000-000000000002";
     const KEPT: &str = "A0000000-0000-4000-8000-000000000003";
     const DELETED: &str = "A0000000-0000-4000-8000-000000000004";
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     copy_dir(&differential().join("expected/tiny-clone/vault"), &vault);

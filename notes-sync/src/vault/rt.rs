@@ -35,14 +35,7 @@ fn deterministic() -> bool {
 }
 
 fn fill_random(buf: &mut [u8]) {
-    let mut filled = 0;
-    while filled < buf.len() {
-        match rustix::rand::getrandom(&mut buf[filled..], rustix::rand::GetRandomFlags::empty()) {
-            Ok(n) => filled += n,
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(e) => panic!("getrandom failed: {e}"),
-        }
-    }
+    icloud_session::uuid::random_bytes(buf);
 }
 
 /// `crypto.randomUUID()`: lowercase, hyphenated, version 4.

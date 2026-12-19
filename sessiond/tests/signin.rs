@@ -17,11 +17,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use icloud_session::temp;
+use icloud_session::test_http::{Header, Method, Response, Server};
 use icloud_sessiond::cookies::{Cookie, FIND_MY, HSA_TRUST, TOKEN};
 use icloud_sessiond::signin::browser::{self, Display};
 use icloud_sessiond::signin::{Options, Outcome, Site, run};
 use serde_json::{Value, json};
-use tiny_http::{Header, Method, Response, Server};
 
 const PASSWORD: &str = "correct horse battery";
 const TRUST: &str = "trust-token-0451";
@@ -223,7 +224,7 @@ fn stand_in(script: Script, runtime: &Path, extra_port: Option<u16>) -> StandIn 
                 request
                     .headers()
                     .iter()
-                    .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+                    .find(|h| h.field.as_str().eq_ignore_ascii_case(name))
                     .map(|h| h.value.as_str().to_owned())
                     .unwrap_or_default()
             };
@@ -384,9 +385,9 @@ exec '{browser}' {before} "$@" {after}
 
 struct Bench {
     /// Holds the launcher and what it recorded.
-    dir: tempfile::TempDir,
+    dir: temp::TempDir,
     /// Stands in for `$XDG_RUNTIME_DIR`.
-    runtime: tempfile::TempDir,
+    runtime: temp::TempDir,
     browser: PathBuf,
 }
 
@@ -394,8 +395,8 @@ impl Bench {
     fn new() -> Option<Bench> {
         let browser = family_browser()?;
         Some(Bench {
-            dir: tempfile::tempdir().unwrap(),
-            runtime: tempfile::tempdir().unwrap(),
+            dir: temp::tempdir().unwrap(),
+            runtime: temp::tempdir().unwrap(),
             browser,
         })
     }

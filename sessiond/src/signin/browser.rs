@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn the_first_of_the_family_installed_is_the_browser() {
-        let bin = tempfile::tempdir().unwrap();
+        let bin = icloud_session::temp::tempdir().unwrap();
         let install = |name: &str| {
             let p = bin.path().join(name);
             std::fs::write(&p, "").unwrap();
@@ -486,7 +486,7 @@ mod tests {
 
     #[test]
     fn the_private_directory_is_this_user_s_alone_and_allows_the_frames_cookies() {
-        let runtime = tempfile::tempdir().unwrap();
+        let runtime = icloud_session::temp::tempdir().unwrap();
         let dir = private_dir(runtime.path(), &["icloud.com".into(), "apple.com".into()]).unwrap();
         assert_eq!(dir.parent(), Some(runtime.path()));
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -509,7 +509,7 @@ mod tests {
 
     #[test]
     fn a_dead_window_s_directory_is_swept_and_a_living_one_s_kept() {
-        let runtime = tempfile::tempdir().unwrap();
+        let runtime = icloud_session::temp::tempdir().unwrap();
         // No process has this id: above the kernel's largest.
         let dead = runtime.path().join(format!("{DIR_PREFIX}4194999-0"));
         let living = runtime.path().join(format!("{DIR_PREFIX}1-0"));
@@ -541,7 +541,7 @@ mod tests {
 
     #[test]
     fn a_missing_browser_is_said_so() {
-        let runtime = tempfile::tempdir().unwrap();
+        let runtime = icloud_session::temp::tempdir().unwrap();
         let launch = Launch {
             program: Some(Path::new("/nonexistent/chromium")),
             runtime: runtime.path(),

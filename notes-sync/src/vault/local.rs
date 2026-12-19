@@ -171,16 +171,8 @@ pub fn remove_stale_temporaries_in_vault(target_dir: &Path, dirs: &[String]) {
 /// caller found the name free (one a file-sync tool delivers, say) is never
 /// lost. On a filesystem without it, a check and then a plain rename.
 pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    use rustix::io::Errno;
-    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        Err(Errno::INVAL | Errno::NOSYS) => {
-            if std::fs::symlink_metadata(to).is_ok() {
-                return Err(std::io::ErrorKind::AlreadyExists.into());
-            }
-            std::fs::rename(from, to)?;
-        }
-        result => result?,
+    if !icloud_app::store::rename_no_replace(from, to)? {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
     }
     crate::crash::point(crate::crash::RENAME);
     Ok(())

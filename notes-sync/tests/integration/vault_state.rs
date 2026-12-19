@@ -25,7 +25,7 @@ fn base(sync_token: &str, entries: Vec<(&str, NoteEntry)>) -> CloneState {
 }
 
 fn round_trip(state: &CloneState) -> CloneState {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), state).unwrap();
     read_clone_state(dir.path()).unwrap().unwrap()
 }
@@ -146,7 +146,7 @@ fn a_missing_or_malformed_shared_database_cursor_reads_as_none() {
         r#"{"syncToken": 1, "zones": [], "listedAt": 0}"#,
         r#"{"syncToken": "x"}"#,
     ] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         write_raw(
             dir.path(),
             &format!(r#"{{"layoutVersion": 3, "syncToken": "t", "notes": {{}}, "sharedDatabase": {bad}}}"#),
@@ -174,7 +174,7 @@ fn reads_a_pre_account_binding_state_file() {
 
 #[test]
 fn refuses_a_pre_folder_layout_vault() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_raw(
         dir.path(),
         r#"{"syncToken":"old","notes":{"REC-1":{"file":"Note.md","recordChangeTag":"t","modificationDate":1}}}"#,
@@ -190,7 +190,7 @@ fn refuses_a_pre_folder_layout_vault() {
 #[test]
 fn corrupt_for_a_state_file_that_is_not_json() {
     for text in ["", "{", r#"{"notes":{},}"#] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         write_raw(dir.path(), text);
         assert!(
             matches!(read_clone_state(dir.path()), Err(Error::CorruptStateFile(_))),
@@ -205,7 +205,7 @@ fn corrupt_for_a_state_file_that_is_not_json() {
 
 #[test]
 fn corrupt_for_a_malformed_account_field() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_raw(
         dir.path(),
         &format!(
@@ -241,7 +241,7 @@ fn reads_a_pre_table_history_state_file() {
 
 #[test]
 fn drops_an_attachment_entry_whose_file_leaves_the_vault() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let entry = |file: &str| {
         format!(r#"{{"file":"{file}","mediaRecordName":"M","mediaFileChecksum":"C","noteRecordName":"N"}}"#)
     };
@@ -267,7 +267,7 @@ fn drops_an_attachment_entry_whose_file_leaves_the_vault() {
 /// (a note then syncs again), a bad pending rename forgotten.
 #[test]
 fn drops_entries_whose_paths_leave_the_vault() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let note = |file: &str| format!(r#"{{"file":"{file}","recordChangeTag":"t","modificationDate":1}}"#);
     let pending = |to: &str| {
         format!(r#"{{"file":"Notes/P.md","recordChangeTag":"t","modificationDate":1,"pendingRename":"{to}"}}"#)
@@ -323,7 +323,7 @@ fn drops_entries_whose_paths_leave_the_vault() {
 
 #[test]
 fn corrupt_for_a_malformed_table_attachment_entry() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_raw(
         dir.path(),
         &format!(r#"{{"layoutVersion":{CURRENT_LAYOUT_VERSION},"notes":{{}},"tableAttachments":{{"ATT-1":{{}}}}}}"#),
@@ -377,7 +377,7 @@ fn reads_a_pre_folder_support_state_file() {
 
 #[test]
 fn corrupt_for_a_malformed_folder_entry() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_raw(
         dir.path(),
         &format!(
@@ -411,7 +411,7 @@ fn reads_a_pre_trash_registry_state_file() {
 
 #[test]
 fn corrupt_for_a_malformed_trashed_entry() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_raw(
         dir.path(),
         &format!(
@@ -455,7 +455,7 @@ fn tiny_clone_state() -> CloneState {
 
 #[test]
 fn clone_write_matches_the_recorded_clone_byte_for_byte() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &tiny_clone_state()).unwrap();
     let expected = std::fs::read_to_string("tests/differential/expected/tiny-clone/vault/.icloud-notes/state.json")
         .unwrap()
@@ -465,7 +465,7 @@ fn clone_write_matches_the_recorded_clone_byte_for_byte() {
 
 #[test]
 fn writes_keys_in_field_order() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let mut state = tiny_clone_state();
     state.replica_id = Some("AQIDBAUGBwgJCgsMDQ4PEA==".into());
     // Set in another order than the fields'.
@@ -520,7 +520,7 @@ fn writes_keys_in_field_order() {
 
 #[test]
 fn reads_keys_in_any_order_and_keeps_unknown_top_level_keys() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_raw(
         dir.path(),
         &format!(
@@ -577,7 +577,7 @@ fn entries_serialize_in_field_order() {
 
 #[test]
 fn nested_maps_serialize_in_field_order() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let mut state = base("t", vec![]);
     state.sharer_homes = Some(
         [(
@@ -613,7 +613,7 @@ fn nested_maps_serialize_in_field_order() {
 
 #[test]
 fn only_the_default_folder_may_have_no_directory_name() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_raw(
         dir.path(),
         &format!(

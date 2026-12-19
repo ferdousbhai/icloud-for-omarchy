@@ -220,7 +220,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         Some(_) => Path::new("."),
         None => return Err(io::Error::new(io::ErrorKind::InvalidInput, "path has no parent")),
     };
-    let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4().simple()));
+    let tmp = dir.join(format!(".tmp-{}", icloud_session::uuid::Uuid::new_v4().simple()));
     let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
     let res = (|| {
         f.write_all(bytes)?;
@@ -237,12 +237,31 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// (and nothing was moved). Uses `renameat2(RENAME_NOREPLACE)`, falling back cleanly where
 /// the filesystem does not support it.
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<bool> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    use rustix::io::Errno;
-    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        Ok(()) => Ok(true),
-        Err(Errno::EXIST) => Ok(false),
-        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c_from = CString::new(from.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    let c_to = CString::new(to.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    // SAFETY: `c_from` and `c_to` are valid NUL-terminated path strings; `SYS_renameat2` avoids
+    // raising the glibc symbol ceiling on older rings.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            c_from.as_ptr(),
+            libc::AT_FDCWD,
+            c_to.as_ptr(),
+            libc::RENAME_NOREPLACE as libc::c_uint,
+        )
+    };
+    if rc == 0 {
+        return Ok(true);
+    }
+    let err = io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EEXIST) => Ok(false),
+        Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => {
             if fs::symlink_metadata(to).is_ok() {
                 return Ok(false);
             }
@@ -259,7 +278,7 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<bool> {
             fs::rename(from, to)?;
             Ok(true)
         }
-        Err(e) => Err(e.into()),
+        _ => Err(err),
     }
 }
 
@@ -287,7 +306,7 @@ mod tests {
 
     #[test]
     fn json_files_round_trip_and_a_damaged_one_is_named() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let path = dir.path().join("sub").join("cache.json");
         assert_eq!(read_json::<Vec<u32>>(&path).unwrap(), None);
         write_json(&path, &serde_json::json!({ "version": 2, "n": [1, 2] })).unwrap();
@@ -307,7 +326,7 @@ mod tests {
 
     #[test]
     fn the_lock_makes_its_directory() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let data = dir.path().join("data");
         let _lock = lock(&data, "lock").unwrap();
         assert!(data.join("lock").is_file());
@@ -320,7 +339,7 @@ mod tests {
             version: u32,
             items: Vec<u32>,
         }
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let path = dir.path().join("v.json");
         // Leading-version fast path + trailing corruption must still report damaged.
         fs::write(&path, br#"{"version":2,"items":[1,2"#).unwrap();

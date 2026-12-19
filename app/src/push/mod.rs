@@ -40,15 +40,16 @@
 //! the WebSocket and the registry both there, the registry without cookies), and none without it.
 
 pub mod wire;
+pub(crate) mod ws;
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use tungstenite::Message;
+use self::ws::{Message, WebSocket, WsError};
 
 /// The most events that wait for a watch to take them.
 const QUEUE: usize = 64;
@@ -245,11 +246,11 @@ fn connection(
     let mut pinged = false;
     loop {
         if stop.load(Ordering::Relaxed) {
-            let _ = ws.close(None);
+            let _ = ws.close();
             return Ok(Ended::Gone);
         }
         if Instant::now() >= renew_at {
-            let _ = ws.close(None);
+            let _ = ws.close();
             return Ok(Ended::Renew);
         }
         let tick = TICK.min(renew_at.saturating_duration_since(Instant::now()));
@@ -268,17 +269,15 @@ fn connection(
                     }
                 }
             }
-            Ok(Message::Close(_)) => return Err("the push service closed the connection".into()),
+            Ok(Message::Close) => return Err("the push service closed the connection".into()),
             Ok(_) => (heard, pinged) = (Instant::now(), false),
-            Err(tungstenite::Error::Io(e))
-                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
-            {
+            Err(e) if e.is_timeout() => {
                 let quiet = heard.elapsed();
                 if quiet >= DEAD_AFTER {
                     return Err("the push service stopped answering".into());
                 }
                 if quiet >= PING_AFTER && !pinged {
-                    ws.send(Message::Ping(Vec::new().into())).map_err(lost)?;
+                    ws.send(Message::Ping(Vec::new())).map_err(lost)?;
                     pinged = true;
                 }
             }
@@ -309,14 +308,14 @@ fn renew_after(ttl: Option<u64>) -> Duration {
     Duration::from_secs(ttl.saturating_sub(3600).max(60))
 }
 
-fn lost(e: tungstenite::Error) -> String {
+fn lost(e: WsError) -> String {
     format!("the push connection failed: {e}")
 }
 
-type Socket = tungstenite::WebSocket<Stream>;
+type Socket = WebSocket<Stream>;
 
 fn send(ws: &mut Socket, bytes: Vec<u8>) -> Result<(), String> {
-    ws.send(Message::Binary(bytes.into())).map_err(lost)
+    ws.send(Message::Binary(bytes)).map_err(lost)
 }
 
 /// The next message of the server while connecting, waiting no longer than [`ANSWER`].
@@ -335,10 +334,9 @@ fn read_answer_until(ws: &mut Socket, until: Instant) -> Result<wire::Incoming, 
             Ok(Message::Binary(frame)) => {
                 return wire::incoming(&frame).ok_or_else(|| "the push service sent what is not a message".into());
             }
-            Ok(Message::Close(_)) => return Err("the push service closed the connection".into()),
+            Ok(Message::Close) => return Err("the push service closed the connection".into()),
             Ok(_) => {}
-            Err(tungstenite::Error::Io(e))
-                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(e) if e.is_timeout() => {}
             Err(e) => return Err(lost(e)),
         }
         if Instant::now() >= until {
@@ -360,9 +358,7 @@ fn open(endpoint: &Endpoint, key: &wire::Key) -> Result<(Socket, Vec<u8>), Strin
                 status: 0,
                 ..
             } => {
-                use base64::Engine;
-                let token = base64::engine::general_purpose::STANDARD
-                    .decode(token.trim())
+                let token = icloud_session::base64::decode(token.trim())
                     .map_err(|_| "the push service sent a token that is not base64".to_string())?;
                 return Ok((ws, token));
             }
@@ -371,7 +367,7 @@ fn open(endpoint: &Endpoint, key: &wire::Key) -> Result<(Socket, Vec<u8>), Strin
                 server_seconds: Some(s),
                 ..
             } => {
-                let _ = ws.close(None);
+                let _ = ws.close();
                 ms = s.saturating_mul(1000);
             }
             wire::Incoming::Connected { status, .. } => {
@@ -385,29 +381,26 @@ fn open(endpoint: &Endpoint, key: &wire::Key) -> Result<(Socket, Vec<u8>), Strin
 
 /// The WebSocket at `path`.
 fn socket(endpoint: &Endpoint, path: &str) -> Result<Socket, String> {
-    let (url, stream) = match endpoint {
+    let (host, stream) = match endpoint {
         Endpoint::Apple => {
-            let tcp = tcp(&format!("{HOST}:443"))?;
-            let tls = tls(tcp)?;
-            (format!("wss://{HOST}/v2/{path}"), Stream::Tls(Box::new(tls)))
+            let timeouts = icloud_session::curl::Timeouts {
+                connect: Some(Duration::from_secs(10)),
+                read: Some(TICK),
+                write: Some(ANSWER),
+                deadline: None,
+            };
+            let tls = icloud_session::curl::connect(HOST, 443, timeouts)
+                .map_err(|e| format!("cannot reach the push service: {e}"))?;
+            (HOST.to_string(), Stream::Tls(Box::new(tls)))
         }
         Endpoint::Mock(base) => {
             let host = base
                 .strip_prefix("http://")
                 .ok_or_else(|| format!("{MOCK_ENV} must be http://host:port"))?;
-            (format!("ws://{host}/v2/{path}"), Stream::Plain(tcp(host)?))
+            (host.to_string(), Stream::Plain(tcp(host)?))
         }
     };
-    let mut request = tungstenite::client::IntoClientRequest::into_client_request(url.as_str()).map_err(lost)?;
-    request.headers_mut().insert(
-        "Origin",
-        tungstenite::http::HeaderValue::from_static("https://www.icloud.com"),
-    );
-    let (ws, _) = tungstenite::client::client(request, stream).map_err(|e| match e {
-        tungstenite::HandshakeError::Failure(e) => lost(e),
-        tungstenite::HandshakeError::Interrupted(_) => "the push service did not answer".to_string(),
-    })?;
-    Ok(ws)
+    WebSocket::connect(stream, &host, &format!("/v2/{path}"), "https://www.icloud.com").map_err(lost)
 }
 
 fn tcp(address: &str) -> Result<TcpStream, String> {
@@ -427,41 +420,20 @@ fn tcp(address: &str) -> Result<TcpStream, String> {
     Err(offline(last.unwrap_or_else(|| std::io::Error::other("no address"))))
 }
 
-fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
-    static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
-    CONFIG
-        .get_or_init(|| {
-            let mut roots = rustls::RootCertStore::empty();
-            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            let config = rustls::ClientConfig::builder_with_provider(icloud_session::tls_provider())
-                .with_safe_default_protocol_versions()
-                .map_err(|e| e.to_string())?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-            Ok(Arc::new(config))
-        })
-        .clone()
-}
-
-fn tls(tcp: TcpStream) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>, String> {
-    let name = rustls::pki_types::ServerName::try_from(HOST).map_err(|e| e.to_string())?;
-    let conn = rustls::ClientConnection::new(tls_config()?, name).map_err(|e| e.to_string())?;
-    Ok(rustls::StreamOwned::new(conn, tcp))
-}
-
 enum Stream {
     Plain(TcpStream),
-    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    Tls(Box<icloud_session::curl::Stream>),
 }
 
 impl Stream {
     /// A read returns after `d` with nothing.
     fn wait_at_most(&self, d: Duration) {
-        let tcp = match self {
-            Stream::Plain(s) => s,
-            Stream::Tls(s) => s.get_ref(),
-        };
-        let _ = tcp.set_read_timeout(Some(d));
+        match self {
+            Stream::Plain(s) => {
+                let _ = s.set_read_timeout(Some(d));
+            }
+            Stream::Tls(s) => s.set_read_timeout(Some(d)),
+        }
     }
 }
 

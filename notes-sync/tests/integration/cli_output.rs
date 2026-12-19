@@ -111,7 +111,7 @@ fn sign_in_required_exits_1_and_its_hint_names_the_command() {
 /// same error in text mode as `error:` / `hint:` lines on stderr.
 #[test]
 fn the_error_object_is_the_shared_one() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path().display();
     let expected = format!(
         "{{\"ok\":false,\"error\":{{\"code\":\"not_cloned_directory\",\"message\":\"{dir} doesn't look like a cloned \

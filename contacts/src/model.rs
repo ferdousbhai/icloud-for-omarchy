@@ -331,7 +331,7 @@ impl Contact {
         let mut m = Map::new();
         m.insert(
             "contactId".into(),
-            json!(uuid::Uuid::new_v4().to_string().to_uppercase()),
+            json!(icloud_session::uuid::Uuid::new_v4().to_string().to_uppercase()),
         );
         m.insert("isCompany".into(), json!(is_company));
         Contact(m)

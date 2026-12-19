@@ -422,7 +422,7 @@ fn edit(template: &str) -> Result<String, CliError> {
         .unwrap_or_else(|_| "vi".into());
     // The draft quotes private mail: a file of this process's own (mode 600), removed when it is read back.
     let io = |e: std::io::Error| other(format!("could not open the editor's file: {e}"));
-    let mut file = tempfile::Builder::new()
+    let mut file = icloud_session::temp::Builder::new()
         .prefix("icloud-mail-")
         .suffix(".txt")
         .tempfile()
@@ -1134,7 +1134,7 @@ mod tests {
         assert_eq!(safe_attachment_name(Some(".."), "a1"), "a1.bin");
         assert_eq!(safe_attachment_name(None, "a1"), "a1.bin");
         assert_eq!(safe_attachment_name(Some("x\x1b]0;T\x07.pdf"), "a1"), "x_]0;T_.pdf");
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = icloud_session::temp::tempdir().unwrap();
         let dir = tmp.path();
         std::fs::write(dir.join("invoice.pdf"), "old").unwrap();
         assert_eq!(unused_path(dir.join("invoice.pdf")), dir.join("invoice (1).pdf"));

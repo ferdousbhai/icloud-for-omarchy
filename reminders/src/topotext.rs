@@ -14,8 +14,7 @@
 
 use std::io::{Read, Write};
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
+use icloud_session::base64;
 
 const GZIP_MAGIC: &[u8] = &[0x1f, 0x8b];
 
@@ -31,7 +30,7 @@ const MAX_DECOMPRESSED: u64 = 4 * 1024 * 1024;
 /// (its magic number first) or else zlib-compressed. Anything else is an
 /// error.
 pub fn decode(b64: &str) -> Result<String, DecodeError> {
-    let raw = STANDARD.decode(b64).map_err(|_| DecodeError("not base64"))?;
+    let raw = base64::decode(b64).map_err(|_| DecodeError("not base64"))?;
     let mut data = Vec::new();
     let read = if raw.starts_with(GZIP_MAGIC) {
         flate2::read::GzDecoder::new(raw.as_slice())
@@ -113,7 +112,7 @@ pub fn encode(text: &str) -> String {
 
     let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     z.write_all(&document).expect("writing to memory");
-    STANDARD.encode(z.finish().expect("writing to memory"))
+    base64::encode(z.finish().expect("writing to memory"))
 }
 
 /// `topotext.String.string` (field 2) of a serialized String.
@@ -203,9 +202,7 @@ mod tests {
     #[test]
     fn decodes_gzipped_documents() {
         // Apple's apps gzip the same Document pyicloud zlib-compresses.
-        let zlib = STANDARD
-            .decode("eJzjYBCS4GAQYJASEhJwy6woKS1KVQhKzc3MS0ktAgBBdwbW")
-            .unwrap();
+        let zlib = base64::decode("eJzjYBCS4GAQYJASEhJwy6woKS1KVQhKzc3MS0ktAgBBdwbW").unwrap();
         let mut doc = Vec::new();
         flate2::read::ZlibDecoder::new(zlib.as_slice())
             .read_to_end(&mut doc)
@@ -213,7 +210,7 @@ mod tests {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         gz.write_all(&doc).unwrap();
         assert_eq!(
-            decode(&STANDARD.encode(gz.finish().unwrap())).unwrap(),
+            decode(&base64::encode(gz.finish().unwrap())).unwrap(),
             "Fixture Reminder"
         );
     }
@@ -230,7 +227,7 @@ mod tests {
         // The message pyicloud's _encode_crdt_document("Milk") builds,
         // serialized by protoc (`--encode=topotext.String` on its
         // reminders.proto) and wrapped in Version and Document.
-        let encoded = STANDARD.decode(encode("Milk")).unwrap();
+        let encoded = base64::decode(encode("Milk")).unwrap();
         assert!(encoded.starts_with(GZIP_MAGIC));
         let mut doc = Vec::new();
         flate2::read::GzDecoder::new(encoded.as_slice())
@@ -254,8 +251,8 @@ mod tests {
     #[test]
     fn garbage_is_an_error_not_a_panic() {
         assert!(decode("!!!").is_err());
-        assert!(decode(&STANDARD.encode([0xff, 0xff, 0xff])).is_err());
-        assert!(decode(&STANDARD.encode([0x12, 0x7f, 0x01])).is_err());
+        assert!(decode(&base64::encode([0xff, 0xff, 0xff])).is_err());
+        assert!(decode(&base64::encode([0x12, 0x7f, 0x01])).is_err());
     }
 
     #[test]
@@ -265,7 +262,7 @@ mod tests {
         for _ in 0..80 {
             gz.write_all(&zeros).unwrap();
         }
-        let b64 = STANDARD.encode(gz.finish().unwrap());
+        let b64 = base64::encode(gz.finish().unwrap());
         assert_eq!(decode(&b64), Err(DecodeError("document exceeds maximum size")));
     }
 }

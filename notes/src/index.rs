@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn incremental_index_reuses_unchanged_files_and_picks_up_edits_and_deletes() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let root = dir.path();
         fs::write(root.join("Alpha.md"), "# Alpha\nbuy eggs and milk\n").unwrap();
         fs::write(root.join("Beta.md"), "# Beta\nquarterly plan\n").unwrap();

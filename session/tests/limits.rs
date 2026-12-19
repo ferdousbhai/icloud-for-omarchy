@@ -8,14 +8,14 @@ use std::thread;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use icloud_session::{Error, Result, Session};
+use icloud_session::{Error, Result, Session, temp, test_http};
 
 const MIB: u64 = 1 << 20;
 
 /// Serves `/plain/<MiB>` as that many spaces (chunked, no length) and
 /// `/gzip/<MiB>` as that many zeros gzipped to a few KiB.
 fn server() -> String {
-    let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+    let server = Arc::new(test_http::Server::http("127.0.0.1:0").unwrap());
     let base = format!("http://{}", server.server_addr().to_ip().unwrap());
     thread::spawn(move || {
         for request in server.incoming_requests() {
@@ -28,11 +28,11 @@ fn server() -> String {
                 let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
                 io::copy(&mut io::repeat(0).take(mib * MIB), &mut gz).unwrap();
                 let body = gz.finish().unwrap();
-                let header = "Content-Encoding: gzip".parse::<tiny_http::Header>().unwrap();
-                let _ = request.respond(tiny_http::Response::from_data(body).with_header(header));
+                let header = "Content-Encoding: gzip".parse::<test_http::Header>().unwrap();
+                let _ = request.respond(test_http::Response::from_data(body).with_header(header));
             } else {
                 let body = io::repeat(b' ').take(mib * MIB);
-                let _ = request.respond(tiny_http::Response::new(200.into(), vec![], body, None, None));
+                let _ = request.respond(test_http::Response::new(200.into(), vec![], body, None, None));
             }
         }
     });
@@ -75,7 +75,7 @@ fn get_bytes_stops_at_32_mib_and_download_streams_on() {
     assert_eq!(get("/plain/33"), Err(TOO_LARGE_32.into()));
     assert_eq!(get("/gzip/100"), Err(TOO_LARGE_32.into()), "counted decoded");
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = temp::tempdir().unwrap();
     let dest = dir.path().join("big");
     assert_eq!(s.download(&format!("{base}/plain/40"), &dest).unwrap(), 40 * MIB);
 }

@@ -4,8 +4,10 @@
 //! ([`SyncEngine::External`]).
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::CString;
 use std::io::{self, Read};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -13,8 +15,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use rustix::fs::{Access, access};
-use rustix::io::{FdFlags, fcntl_setfd};
 use serde_json::{Map, Value};
 
 use crate::files::{absolute_clean, os_error_text};
@@ -53,7 +53,11 @@ impl SyncEngine {
 }
 
 fn executable(path: &Path) -> Option<PathBuf> {
-    (path.is_file() && access(path, Access::EXEC_OK).is_ok()).then(|| absolute_clean(path))
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return None;
+    };
+    // SAFETY: `c_path` is a valid NUL-terminated path.
+    (path.is_file() && unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0).then(|| absolute_clean(path))
 }
 
 /// The engine to run: `$ICLOUD_NOTES_SYNC_BIN` when set (tests, QA; nothing
@@ -391,16 +395,24 @@ pub fn start(engine: &SyncEngine, args: &[String], vault: &Path, lock_fd: RawFd)
             // holds the lock; nothing is allocated or locked.
             unsafe {
                 command.pre_exec(move || {
-                    fcntl_setfd(BorrowedFd::borrow_raw(lock_fd), FdFlags::empty())?;
+                    if libc::fcntl(lock_fd, libc::F_SETFD, 0) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
                     Ok(())
                 });
             }
             let mut child = spawn_command(&mut command)?;
-            let pid = rustix::process::Pid::from_child(&child);
+            let pid = child.id() as libc::pid_t;
+            // SAFETY: `SYS_pidfd_open` opens a pidfd for the live child process.
+            let raw_pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0 as libc::c_uint) };
+            let pidfd = if raw_pidfd >= 0 {
+                // SAFETY: `raw_pidfd` is a newly opened owned file descriptor.
+                Some(Arc::new(unsafe { OwnedFd::from_raw_fd(raw_pidfd as RawFd) }))
+            } else {
+                None
+            };
             Ok(Running::External {
-                pidfd: rustix::process::pidfd_open(pid, rustix::process::PidfdFlags::empty())
-                    .ok()
-                    .map(Arc::new),
+                pidfd,
                 stdout: drain(child.stdout.take()),
                 stderr: drain(child.stderr.take()),
                 child,
@@ -490,9 +502,28 @@ impl Stopper {
             }
             Stopper::External(pidfd) => {
                 let Some(pidfd) = pidfd else { return };
-                if rustix::process::pidfd_send_signal(pidfd.as_fd(), rustix::process::Signal::KILL).is_ok() {
-                    let ended = rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT;
-                    let _ = rustix::process::waitid(rustix::process::WaitId::PidFd(pidfd.as_fd()), ended);
+                let fd = pidfd.as_raw_fd();
+                // SAFETY: `fd` is a valid pidfd owned by `pidfd`.
+                let sent = unsafe {
+                    libc::syscall(
+                        libc::SYS_pidfd_send_signal,
+                        fd,
+                        libc::SIGKILL,
+                        std::ptr::null::<libc::siginfo_t>(),
+                        0 as libc::c_uint,
+                    )
+                };
+                if sent == 0 {
+                    let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
+                    // SAFETY: `fd` is a valid pidfd and `info` is valid writable storage.
+                    unsafe {
+                        libc::waitid(
+                            libc::P_PIDFD,
+                            fd as libc::id_t,
+                            info.as_mut_ptr(),
+                            libc::WEXITED | libc::WNOWAIT,
+                        );
+                    }
                 }
             }
         }

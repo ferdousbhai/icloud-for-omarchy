@@ -30,8 +30,8 @@ fn copy_dir(from: &Path, to: &Path) {
 
 /// The tiny clone, with its note edited locally (so the push has to reach
 /// iCloud).
-fn edited_vault() -> tempfile::TempDir {
-    let tmp = tempfile::tempdir().unwrap();
+fn edited_vault() -> icloud_session::temp::TempDir {
+    let tmp = icloud_session::temp::tempdir().unwrap();
     copy_dir(&differential().join("expected/tiny-clone/vault"), tmp.path());
     let note = tmp.path().join("Test Note.md");
     let mut text = std::fs::read_to_string(&note).unwrap();

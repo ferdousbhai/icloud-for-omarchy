@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::Engine;
+use icloud_session::test_http;
 use serde_json::{Value, json};
 
 const DB: &str = "/database/1/com.apple.photos.cloud/production/private/";
@@ -118,7 +118,7 @@ fn bplist(list: Plist) -> Value {
     out.extend((objects.len() as u64).to_be_bytes());
     out.extend(0u64.to_be_bytes());
     out.extend(table.to_be_bytes());
-    json!({ "value": base64::engine::general_purpose::STANDARD.encode(out), "type": "ENCRYPTED_BYTES" })
+    json!({ "value": icloud_session::base64::encode(&out), "type": "ENCRYPTED_BYTES" })
 }
 
 /// The records with only the fields the request's `desiredKeys` name, as
@@ -133,7 +133,7 @@ fn wanted(mut records: Vec<Value>, keys: Option<&Value>) -> Vec<Value> {
 }
 
 fn text(s: &str) -> Value {
-    json!({ "value": base64::engine::general_purpose::STANDARD.encode(s.as_bytes()), "type": "ENCRYPTED_BYTES" })
+    json!({ "value": icloud_session::base64::encode(s.as_bytes()), "type": "ENCRYPTED_BYTES" })
 }
 
 struct State {
@@ -174,7 +174,7 @@ pub enum AssetLookups {
 
 pub struct FakeServer {
     pub url: String,
-    server: Arc<tiny_http::Server>,
+    server: Arc<test_http::Server>,
     state: Arc<Mutex<State>>,
     /// Seconds each uploaded file's bytes take to arrive.
     upload_hold: Arc<AtomicU64>,
@@ -194,7 +194,7 @@ impl Drop for FakeServer {
 impl FakeServer {
     /// `port` 0 picks a free one. `count` assets, newest on 2026-09-20.
     pub fn start(port: u16, count: usize) -> FakeServer {
-        let server = Arc::new(tiny_http::Server::http(("127.0.0.1", port)).expect("bind fake server"));
+        let server = Arc::new(test_http::Server::http(("127.0.0.1", port)).expect("bind fake server"));
         let addr = server.server_addr().to_ip().expect("ip address");
         let url = format!("http://{addr}");
         let state = Arc::new(Mutex::new(State::new(&url, count)));
@@ -221,9 +221,9 @@ impl FakeServer {
                         std::thread::sleep(Duration::from_millis(delete_hold.load(Ordering::Relaxed)));
                     }
                     let (status, ctype, bytes) = handle(&state, req.method().as_str(), req.url(), &body);
-                    let header = tiny_http::Header::from_bytes("Content-Type", ctype).expect("header");
+                    let header = test_http::Header::from_bytes("Content-Type", ctype).expect("header");
                     let _ = req.respond(
-                        tiny_http::Response::from_data(bytes)
+                        test_http::Response::from_data(bytes)
                             .with_status_code(status)
                             .with_header(header),
                     );
@@ -497,7 +497,7 @@ impl State {
 
     fn master_record(&self, i: usize) -> Value {
         let a = &self.assets[i];
-        let b64 = base64::engine::general_purpose::STANDARD.encode(a.filename.as_bytes());
+        let b64 = icloud_session::base64::encode(a.filename.as_bytes());
         let mut fields = json!({
             "filenameEnc": { "value": b64, "type": "ENCRYPTED_BYTES" },
             "itemType": { "value": a.uti, "type": "STRING" },
@@ -528,7 +528,7 @@ impl State {
     }
 
     fn album_record(&self, id: &str, name: &str, pos: usize) -> Value {
-        let b64 = base64::engine::general_purpose::STANDARD.encode(name.as_bytes());
+        let b64 = icloud_session::base64::encode(name.as_bytes());
         json!({ "recordName": id, "recordType": "CPLAlbum", "recordChangeTag": "a1",
                 "fields": { "albumNameEnc": { "value": b64, "type": "ENCRYPTED_BYTES" }, "albumType": { "value": 0, "type": "INT64" },
                             "position": { "value": pos, "type": "INT64" }, "isDeleted": { "value": 0, "type": "INT64" } },

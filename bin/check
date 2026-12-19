@@ -76,6 +76,17 @@ python3 tests/check_changed_test.py
 step "rustfmt (fix with: cargo fmt --all)"
 cargo fmt --all -- --check
 
+step "external crate budget (Cargo.lock <= 189)"
+python3 - <<'PY'
+import sys, tomllib
+budget = 189
+lock = tomllib.load(open("Cargo.lock", "rb"))
+ext = [p for p in lock.get("package", []) if "source" in p]
+print(f"{len(ext)}/{budget} external crates in Cargo.lock")
+if len(ext) > budget:
+    sys.exit(f"Cargo.lock has {len(ext)} external crates, exceeding the budget of {budget}")
+PY
+
 # Rust: every crate in a full run, as ever. Under --changed, the crates the table names for what changed: a crate's
 # own group, and with it those of the crates that depend on it (tests/check_changed_test.py holds the table to
 # `cargo metadata`). icloud-session and icloud-app have no group: every crate links them, so a change to either is

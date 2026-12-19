@@ -829,7 +829,7 @@ pub const UUID_ORDER: &str = "ICLOUD_REMINDERS_UUID_ORDER";
 
 /// A new reminder's UUID, as Apple's are written.
 pub fn new_uuid() -> String {
-    let id = uuid::Uuid::new_v4();
+    let id = icloud_session::uuid::Uuid::new_v4();
     #[cfg(debug_assertions)]
     if let Some(order) = std::env::var_os(UUID_ORDER) {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -845,7 +845,9 @@ pub fn new_uuid() -> String {
         );
         let key = if order == "down" { u64::MAX - at } else { at };
         let rest = id.as_u128() as u64;
-        return uuid::Uuid::from_u64_pair(key, rest).to_string().to_uppercase();
+        return icloud_session::uuid::Uuid::from_u64_pair(key, rest)
+            .to_string()
+            .to_uppercase();
     }
     id.to_string().to_uppercase()
 }
@@ -992,7 +994,7 @@ mod tests {
     /// here is never connected). Nor is it the list an unnamed add goes to.
     #[test]
     fn a_list_someone_shared_is_not_renamed_or_deleted() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let store = Store::new(dir.path().to_path_buf());
         let theirs = List {
             id: "List/FAMILY".into(),

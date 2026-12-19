@@ -101,7 +101,7 @@ fn requests(out: &Path) -> usize {
 
 #[test]
 fn leave_refuses_without_omacloud_and_changes_nothing() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path();
     let vault = vault(out);
     let v = vault.to_str().unwrap();
@@ -139,7 +139,7 @@ fn leave_refuses_without_omacloud_and_changes_nothing() {
 /// While iCloud keeps the vault, a sync marks it so Omacloud leaves it alone.
 #[test]
 fn a_sync_marks_the_vault_as_icloud_s() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path();
     let vault = vault(out);
     assert!(!vault.join(".nosync").exists());
@@ -151,7 +151,7 @@ fn a_sync_marks_the_vault_as_icloud_s() {
 
 #[test]
 fn leave_needs_yes_where_nobody_can_be_asked() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path();
     let vault = vault(out);
     let bin = fake_omacloud(out, &ready_status(out));
@@ -162,7 +162,7 @@ fn leave_needs_yes_where_nobody_can_be_asked() {
 
 #[test]
 fn leave_syncs_once_more_then_hands_the_folder_over() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path();
     let vault = vault(out);
     let v = vault.to_str().unwrap();

@@ -95,7 +95,7 @@ pub fn seed_events() -> HashMap<String, Value> {
 
 /// Starts the fake on a port of its own; its thread ends with the test's process.
 pub fn start() -> Fake {
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let server = icloud_session::test_http::Server::http("127.0.0.1:0").unwrap();
     let url = format!("http://{}", server.server_addr().to_ip().unwrap());
     let fake = Fake {
         url,
@@ -132,9 +132,9 @@ pub fn start() -> Fake {
             } else {
                 handle(&req, &events, stale.load(Ordering::SeqCst))
             };
-            let header = tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap();
+            let header = icloud_session::test_http::Header::from_bytes("Content-Type", "application/json").unwrap();
             let _ = request.respond(
-                tiny_http::Response::from_string(reply.to_string())
+                icloud_session::test_http::Response::from_string(reply.to_string())
                     .with_status_code(status)
                     .with_header(header),
             );

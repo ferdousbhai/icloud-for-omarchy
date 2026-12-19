@@ -1,9 +1,6 @@
 //! Addresses as a header writes them. From cloudmail v0.9.0 `crates/cloudmail-api/src/gmail.rs`
 //! (the address helpers its iCloud code used).
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
-
 use crate::text::split_addresses;
 use crate::types::Address;
 
@@ -44,13 +41,19 @@ fn encode_words(s: &str) -> String {
     let mut chunk = String::new();
     for c in s.chars() {
         if chunk.len() + c.len_utf8() > 45 {
-            words.push(format!("=?UTF-8?B?{}?=", STANDARD.encode(chunk.as_bytes())));
+            words.push(format!(
+                "=?UTF-8?B?{}?=",
+                icloud_session::base64::encode(chunk.as_bytes())
+            ));
             chunk.clear();
         }
         chunk.push(c);
     }
     if !chunk.is_empty() {
-        words.push(format!("=?UTF-8?B?{}?=", STANDARD.encode(chunk.as_bytes())));
+        words.push(format!(
+            "=?UTF-8?B?{}?=",
+            icloud_session::base64::encode(chunk.as_bytes())
+        ));
     }
     words.join("\r\n ")
 }

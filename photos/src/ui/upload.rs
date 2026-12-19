@@ -150,7 +150,7 @@ pub fn start(app: &Rc<App>, paths: Vec<PathBuf>) {
     let tx = app.tx.clone();
     std::thread::spawn(move || {
         let send = |m: UploadMsg| {
-            let _ = tx.send_blocking(Msg::Upload(m));
+            let _ = tx.send(Msg::Upload(m));
         };
         let summary = upload_batch(
             &*t,

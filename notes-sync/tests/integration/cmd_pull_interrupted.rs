@@ -73,7 +73,7 @@ fn notes_under(dir: &Path) -> Vec<String> {
 /// a second copy of either note.
 #[test]
 fn a_note_written_before_the_pull_failed_stays_tracked() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     run_clone_with(
         &replay(cassette("tiny-clone.json"), dir.path().join("clone.json")),
@@ -182,7 +182,7 @@ fn clone_of(name: &str, vault: &Path, log: PathBuf) {
 /// stays put so the next pull lists the note again.
 #[test]
 fn an_attachment_lookup_error_leaves_the_note_and_its_file_for_the_next_pull() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     clone_of("attach-clone.json", &vault, dir.path().join("clone.json"));
     let before = read_clone_state(&vault).unwrap().unwrap();
@@ -220,7 +220,7 @@ fn an_attachment_lookup_error_leaves_the_note_and_its_file_for_the_next_pull() {
 /// adds it.
 #[test]
 fn an_attachment_lookup_error_holds_a_new_note_back_without_stopping_the_pull() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     clone_of("tiny-clone.json", &vault, dir.path().join("clone.json"));
     let token = read_clone_state(&vault).unwrap().unwrap().sync_token;
@@ -243,7 +243,7 @@ fn an_attachment_lookup_error_holds_a_new_note_back_without_stopping_the_pull() 
 /// the first pull adds it.
 #[test]
 fn an_attachment_lookup_error_in_a_clone_leaves_the_note_to_the_first_pull() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     let failing = replay(image_note_listed("30b", true), dir.path().join("clone.json"));
     let summary = run_clone_with(&failing, &vault, &mut NoProgress, &CloneOptions::default()).unwrap();
@@ -298,7 +298,7 @@ impl icloud_notes_sync::cmd::SyncProgress for KilledAfter {
 /// iCloud a second time, and the next pull adds only the rest.
 #[test]
 fn notes_written_before_the_pull_was_killed_are_not_pushed_as_new() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     run_clone_with(
         &replay(cassette("tiny-clone.json"), dir.path().join("clone.json")),
@@ -367,7 +367,7 @@ fn undecodable_update() -> Cassette {
 /// the next push, a second copy of a note that is still there.
 #[test]
 fn a_tracked_note_that_became_undecodable_stays_tracked_and_is_not_pushed_as_new() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     run_clone_with(
         &replay(cassette("tiny-clone.json"), dir.path().join("clone.json")),
@@ -404,7 +404,7 @@ fn a_tracked_note_that_became_undecodable_stays_tracked_and_is_not_pushed_as_new
 /// instead of writing `X 2.md` beside it for push to create as a new note.
 #[test]
 fn a_pull_adopts_the_files_an_earlier_pull_left_untracked() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     run_clone_with(
         &replay(cassette("tiny-clone.json"), dir.path().join("clone.json")),
@@ -449,7 +449,7 @@ fn attachment_files(vault: &Path) -> Vec<String> {
 /// happens to have its name: the download takes a free one.
 #[test]
 fn a_download_never_replaces_an_untracked_file_in_attachments() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     run_clone_with(
         &replay(cassette("tiny-clone.json"), dir.path().join("clone.json")),
@@ -480,7 +480,7 @@ fn a_download_never_replaces_an_untracked_file_in_attachments() {
 /// attachments are fetched under the same names, the notes adopted.
 #[test]
 fn a_pull_after_a_killed_one_reuses_the_attachment_names_it_left() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     run_clone_with(
         &replay(cassette("tiny-clone.json"), dir.path().join("clone.json")),

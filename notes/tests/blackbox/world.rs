@@ -90,7 +90,7 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 pub type Tracked<'a> = &'a [&'a [&'a str]];
 
 pub struct World {
-    dir: tempfile::TempDir,
+    dir: icloud_session::temp::TempDir,
     bin: PathBuf,
     bus: Child,
     address: String,
@@ -153,7 +153,7 @@ impl World {
         };
         let bin = PathBuf::from(bin);
         assert!(bin.is_file(), "ICLOUD_BIN={} is not a file", bin.display());
-        let dir = tempfile::Builder::new()
+        let dir = icloud_session::temp::Builder::new()
             .prefix("icloud-notes-blackbox-")
             .tempdir()
             .unwrap();

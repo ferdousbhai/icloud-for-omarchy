@@ -39,13 +39,13 @@ fn notes_folder_state() -> CloneState {
 
 #[test]
 fn refuses_when_theres_no_cloned_state() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     assert!(matches!(status(dir.path()), Err(Error::NotClonedDirectory { .. })));
 }
 
 #[test]
 fn no_entries_for_a_clean_untracked_file_free_directory() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let state = CloneState {
         sync_token: Some("token".into()),
         ..Default::default()
@@ -58,7 +58,7 @@ fn no_entries_for_a_clean_untracked_file_free_directory() {
 
 #[test]
 fn reports_an_untracked_files_local_refusal_without_a_bound_account() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &notes_folder_state()).unwrap();
     std::fs::create_dir_all(dir.path().join("Notes")).unwrap();
     std::fs::write(dir.path().join("Notes/Empty Note.md"), "").unwrap();
@@ -78,7 +78,7 @@ fn reports_an_untracked_files_local_refusal_without_a_bound_account() {
 
 #[test]
 fn creatable_untracked_file_needs_the_live_check() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &notes_folder_state()).unwrap();
     std::fs::create_dir_all(dir.path().join("Notes")).unwrap();
     std::fs::write(dir.path().join("Notes/New Note.md"), "Hello").unwrap();
@@ -87,7 +87,7 @@ fn creatable_untracked_file_needs_the_live_check() {
 
 #[test]
 fn missing_tracked_file_needs_the_live_check() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let state = CloneState {
         sync_token: Some("token".into()),
         notes: [("REC1".to_owned(), NoteEntry::new("Tracked.md", "1a", 100))]

@@ -54,13 +54,13 @@ fn migration<'a>(
 
 #[test]
 fn open_vault_returns_none_for_a_non_clone() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     assert!(open(dir.path()).unwrap().is_none());
 }
 
 #[test]
 fn open_vault_reads_a_current_version_vault_unchanged() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(
         dir.path(),
         &CloneState {
@@ -76,7 +76,7 @@ fn open_vault_reads_a_current_version_vault_unchanged() {
 
 #[test]
 fn open_vault_refuses_a_layout_version_1_vault() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_state_at_version(dir.path(), json!({"syncToken": "token", "notes": {}}));
     let err = open(dir.path()).unwrap_err();
     assert!(err.to_string().contains("old flat layout"), "{err}");
@@ -84,7 +84,7 @@ fn open_vault_refuses_a_layout_version_1_vault() {
 
 #[test]
 fn open_vault_refuses_a_vault_from_a_newer_tool_without_touching_it() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let future = json!({"layoutVersion": CURRENT_LAYOUT_VERSION + 1, "syncToken": "token", "notes": {}});
     write_state_at_version(dir.path(), future.clone());
     let err = open(dir.path()).unwrap_err();
@@ -94,7 +94,7 @@ fn open_vault_refuses_a_vault_from_a_newer_tool_without_touching_it() {
 
 #[test]
 fn write_clone_state_stamps_the_generator() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &CloneState::default()).unwrap();
     let state = open(dir.path()).unwrap().unwrap();
     assert_eq!(state.generator.as_deref(), Some(GENERATOR));
@@ -103,7 +103,7 @@ fn write_clone_state_stamps_the_generator() {
 
 #[test]
 fn runs_each_migration_in_order_and_commits_after_each() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_state_at_version(
         dir.path(),
         json!({"layoutVersion": 2, "syncToken": "token", "notes": {}}),
@@ -133,7 +133,7 @@ fn runs_each_migration_in_order_and_commits_after_each() {
 
 #[test]
 fn reports_each_migration_it_runs() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_state_at_version(
         dir.path(),
         json!({"layoutVersion": 2, "syncToken": "token", "notes": {}}),
@@ -146,7 +146,7 @@ fn reports_each_migration_it_runs() {
 
 #[test]
 fn a_crash_mid_chain_leaves_the_last_committed_version_and_replays_from_there() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_state_at_version(
         dir.path(),
         json!({"layoutVersion": 2, "syncToken": "token", "notes": {}}),
@@ -182,7 +182,7 @@ fn a_crash_mid_chain_leaves_the_last_committed_version_and_replays_from_there() 
 
 #[test]
 fn a_gap_in_the_chain_fails_loudly_instead_of_half_migrating() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_state_at_version(
         dir.path(),
         json!({"layoutVersion": 2, "syncToken": "token", "notes": {}}),
@@ -197,7 +197,7 @@ fn a_gap_in_the_chain_fails_loudly_instead_of_half_migrating() {
 
 #[test]
 fn a_version_2_vault_migrates_forward_on_first_contact_in_place() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_state_at_version(
         dir.path(),
         json!({"layoutVersion": 2, "syncToken": "token",
@@ -225,7 +225,7 @@ fn a_version_2_vault_migrates_forward_on_first_contact_in_place() {
 
 #[test]
 fn migrating_twice_is_a_no_op_the_second_time() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_state_at_version(
         dir.path(),
         json!({"layoutVersion": 2, "syncToken": "token", "notes": {}}),
@@ -238,7 +238,7 @@ fn migrating_twice_is_a_no_op_the_second_time() {
 
 #[test]
 fn a_filename_as_title_vault_keeps_its_mode_through_migration() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_state_at_version(
         dir.path(),
         json!({"layoutVersion": 2, "syncToken": "token", "notes": {}, "titleMode": "filename"}),
@@ -248,7 +248,7 @@ fn a_filename_as_title_vault_keeps_its_mode_through_migration() {
 
 #[test]
 fn the_version_2_migration_stamps_every_tracked_note_file_with_its_id() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let id_a = "089D915D-C76E-4F44-AB80-2190073281A3";
     let id_b = "001b9e8a-c474-4311-af32-abe70026b346";
     std::fs::create_dir_all(dir.path().join("Notes")).unwrap();
@@ -271,7 +271,7 @@ fn the_version_2_migration_stamps_every_tracked_note_file_with_its_id() {
 
 #[test]
 fn stamping_ids_does_not_make_a_clean_file_read_as_modified() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let id = "089D915D-C76E-4F44-AB80-2190073281A3";
     std::fs::create_dir_all(dir.path().join("Notes")).unwrap();
     std::fs::write(dir.path().join("Notes/A.md"), "# A\n\nBody A").unwrap();
@@ -290,7 +290,7 @@ fn stamping_ids_does_not_make_a_clean_file_read_as_modified() {
 
 #[test]
 fn the_migration_skips_a_tracked_file_that_is_not_on_disk() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let id = "089D915D-C76E-4F44-AB80-2190073281A3";
     write_state_at_version(
         dir.path(),
@@ -304,7 +304,7 @@ fn the_migration_skips_a_tracked_file_that_is_not_on_disk() {
 
 #[test]
 fn re_running_the_migration_rewrites_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let id = "089D915D-C76E-4F44-AB80-2190073281A3";
     std::fs::create_dir_all(dir.path().join("Notes")).unwrap();
     std::fs::write(dir.path().join("Notes/A.md"), "# A").unwrap();
@@ -422,7 +422,7 @@ fn assert_migrated(dir: &Path, legacy_before: &BTreeMap<String, Vec<u8>>) {
 
 #[test]
 fn a_layout_3_vault_moves_to_icloud_notes_under_open_vault() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     v3_vault(dir.path());
     let legacy_before = tree(&dir.path().join(".icloud-md"));
     let mut described = Vec::new();
@@ -448,7 +448,7 @@ fn a_layout_3_vault_moves_to_icloud_notes_under_open_vault() {
 
 #[test]
 fn read_only_commands_read_a_layout_3_vault_in_place() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     v3_vault(dir.path());
     let before = tree(dir.path());
 
@@ -471,7 +471,7 @@ fn read_only_commands_read_a_layout_3_vault_in_place() {
 
 #[test]
 fn an_interrupted_move_finishes_where_it_stopped() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     v3_vault(dir.path());
     let legacy_before = tree(&dir.path().join(".icloud-md"));
     // Stopped after the backup, the new directory and the first rename.
@@ -499,7 +499,7 @@ fn an_interrupted_move_finishes_where_it_stopped() {
 
 #[test]
 fn an_unfinished_backup_is_redone() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     v3_vault(dir.path());
     let legacy_before = tree(&dir.path().join(".icloud-md"));
     let partial = dir.path().join(".icloud-md.bak-20260101T000000Z.partial");
@@ -514,7 +514,7 @@ fn an_unfinished_backup_is_redone() {
 
 #[test]
 fn a_run_stopped_after_the_commit_leaves_the_tombstone_to_the_next_one() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let state = v3_vault(dir.path());
     let legacy_before = tree(&dir.path().join(".icloud-md"));
     open(dir.path()).unwrap().unwrap();
@@ -527,7 +527,7 @@ fn a_run_stopped_after_the_commit_leaves_the_tombstone_to_the_next_one() {
 
 #[test]
 fn conflict_backups_already_in_icloud_notes_are_merged_not_clobbered() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     v3_vault(dir.path());
     let theirs = dir.path().join(".icloud-notes/conflict-backups/Notes/B.md");
     std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
@@ -544,7 +544,7 @@ fn conflict_backups_already_in_icloud_notes_are_merged_not_clobbered() {
 
 #[test]
 fn an_older_build_refuses_the_moved_vault_as_newer() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     v3_vault(dir.path());
     open(dir.path()).unwrap().unwrap();
     // What a layout 3 build sees: only .icloud-md/state.json.
@@ -561,7 +561,7 @@ fn an_older_build_refuses_the_moved_vault_as_newer() {
 
 #[test]
 fn a_fresh_clone_writes_layout_4_into_icloud_notes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &CloneState::default()).unwrap();
     assert!(dir.path().join(".icloud-notes/state.json").exists());
     assert!(!dir.path().join(".icloud-md").exists());

@@ -23,7 +23,7 @@ Requires an Apple ID with Advanced Data Protection off and Access iCloud Data on
 
 ## Client library (`icloud-session`)
 
-Blocking API (`ureq` + `rustls`/`aws-lc-rs`, `zbus::block_on`, no tokio; cheap to clone and `Send + Sync`).
+Blocking API (pure-Rust D-Bus + HTTP/1.1 over system `libcurl.so.4`, no tokio; cheap to clone and `Send + Sync`).
 
 - `Session::connect()` -> connects over D-Bus, caches `Session()` in-process for <=5 min (updated in place on `Set-Cookie` rotation via `MergeCookiesFor(dsid, ...)`, without dropping cached Find My cookies). If another account signs in, existing handles return `SignInRequired`.
 - `s.webservices()` -> map of Apple's service keys (`ckdatabasews`, `findme`, ...) to URLs from `/validate`.

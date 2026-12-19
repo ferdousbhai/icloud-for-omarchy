@@ -31,7 +31,7 @@ fn names(v: &[&str]) -> Vec<String> {
 
 #[test]
 fn record_version_and_list_versions_round_trip_a_single_snapshot() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     let versions = list_versions(dir.path(), "REC-1").unwrap();
     assert_eq!(versions.len(), 1);
@@ -43,13 +43,13 @@ fn record_version_and_list_versions_round_trip_a_single_snapshot() {
 
 #[test]
 fn list_versions_is_empty_when_nothing_recorded() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     assert!(list_versions(dir.path(), "REC-NONE").unwrap().is_empty());
 }
 
 #[test]
 fn record_version_appends_when_content_changed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-2", "BBBB")).unwrap();
     let values: Vec<String> = list_versions(dir.path(), "REC-1")
@@ -62,7 +62,7 @@ fn record_version_appends_when_content_changed() {
 
 #[test]
 fn record_version_is_a_no_op_for_identical_content() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-unchanged-content", "AAAA")).unwrap();
     assert_eq!(list_versions(dir.path(), "REC-1").unwrap().len(), 1);
@@ -70,7 +70,7 @@ fn record_version_is_a_no_op_for_identical_content() {
 
 #[test]
 fn record_version_records_both_edges_of_a_revert_and_forward() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     for v in ["AAAA", "BBBB", "AAAA"] {
         record_version(dir.path(), &note_input("REC-1", "tag-1", v)).unwrap();
     }
@@ -84,7 +84,7 @@ fn record_version_records_both_edges_of_a_revert_and_forward() {
 
 #[test]
 fn record_version_keeps_records_separate() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     record_version(dir.path(), &note_input("REC-2", "tag-1", "BBBB")).unwrap();
     assert_eq!(list_versions(dir.path(), "REC-1").unwrap().len(), 1);
@@ -93,7 +93,7 @@ fn record_version_keeps_records_separate() {
 
 #[test]
 fn record_version_reports_whether_it_wrote() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     assert!(record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap());
     assert!(!record_version(dir.path(), &note_input("REC-1", "tag-unchanged", "AAAA")).unwrap());
     assert!(record_version(dir.path(), &note_input("REC-1", "tag-1", "BBBB")).unwrap());
@@ -101,7 +101,7 @@ fn record_version_reports_whether_it_wrote() {
 
 #[test]
 fn record_version_tracks_a_table_attachment_with_its_note() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &att_input("CCCC")).unwrap();
     let versions = list_versions(dir.path(), "ATT-1").unwrap();
     assert_eq!(versions[0].note_record_name.as_deref(), Some("REC-1"));
@@ -112,7 +112,7 @@ fn record_version_tracks_a_table_attachment_with_its_note() {
 fn snapshot_file_is_written_in_icloud_md_key_order() {
     // `{...input, id, timestamp}`, 2-space JSON with a trailing newline, in
     // `<ms>-<seq>-<shortId>.json`.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &att_input("CCCC")).unwrap();
     let history = dir.path().join(".icloud-notes/history/ATT-1");
     let files: Vec<_> = std::fs::read_dir(&history)
@@ -138,13 +138,13 @@ fn snapshot_file_is_written_in_icloud_md_key_order() {
 
 #[test]
 fn list_epochs_is_empty_when_nothing_recorded() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     assert!(list_epochs(dir.path(), "REC-1").unwrap().is_empty());
 }
 
 #[test]
 fn record_epoch_indexes_the_current_snapshot_for_every_record() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     record_version(dir.path(), &att_input("BBBB")).unwrap();
     let note = list_versions(dir.path(), "REC-1").unwrap().remove(0);
@@ -161,7 +161,7 @@ fn record_epoch_indexes_the_current_snapshot_for_every_record() {
 
 #[test]
 fn record_epoch_records_null_for_an_uncaptured_record() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     record_epoch(dir.path(), "REC-1", &names(&["REC-1", "ATT-NEVER-CAPTURED"])).unwrap();
     let epoch = list_epochs(dir.path(), "REC-1").unwrap().remove(0);
@@ -176,7 +176,7 @@ fn record_epoch_records_null_for_an_uncaptured_record() {
 
 #[test]
 fn record_epoch_appends_rather_than_overwriting() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     record_epoch(dir.path(), "REC-1", &names(&["REC-1"])).unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "BBBB")).unwrap();
@@ -188,7 +188,7 @@ fn record_epoch_appends_rather_than_overwriting() {
 
 #[test]
 fn find_epoch_by_id_locates_a_recorded_epoch() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     record_epoch(dir.path(), "REC-1", &names(&["REC-1"])).unwrap();
     let expected = list_epochs(dir.path(), "REC-1").unwrap().remove(0);
@@ -198,13 +198,13 @@ fn find_epoch_by_id_locates_a_recorded_epoch() {
 
 #[test]
 fn find_epoch_by_id_returns_none_when_nothing_matches() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     assert!(find_epoch_by_id(dir.path(), "REC-1", "missing-id").unwrap().is_none());
 }
 
 #[test]
 fn record_epoch_keeps_notes_separate() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     record_version(dir.path(), &note_input("REC-2", "tag-1", "AAAA")).unwrap();
     record_epoch(dir.path(), "REC-1", &names(&["REC-1"])).unwrap();
@@ -335,7 +335,7 @@ fn history_record_names_is_just_the_note_without_tables() {
 
 #[test]
 fn find_snapshot_by_id_searches_across_record_names() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &VersionSnapshotInput::table("ATT-1", "tag", "AAAA", "REC1")).unwrap();
     let expected = list_versions(dir.path(), "ATT-1").unwrap().remove(0);
     let found = find_snapshot_by_id(dir.path(), &names(&["REC1", "ATT-1"]), &expected.id, "Test Note.md").unwrap();
@@ -345,7 +345,7 @@ fn find_snapshot_by_id_searches_across_record_names() {
 
 #[test]
 fn find_snapshot_by_id_errors_when_nothing_matches() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let err = find_snapshot_by_id(dir.path(), &names(&["REC1", "ATT-1"]), "missing-id", "Test Note.md").unwrap_err();
     assert!(matches!(err, Error::UnknownVersionSnapshot { .. }));
 }
@@ -420,7 +420,7 @@ fn file_names(dir: &Path) -> Vec<String> {
 /// that reads, instead of failing the push after it was sent.
 #[test]
 fn record_epoch_passes_over_an_unreadable_latest_snapshot() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     record_version(
         dir.path(),
@@ -442,7 +442,7 @@ fn record_epoch_passes_over_an_unreadable_latest_snapshot() {
 
 #[test]
 fn record_version_and_record_epoch_parse_only_the_latest_snapshot() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-2", "BBBB")).unwrap();
     let record_dir = dir.path().join(".icloud-notes/history/REC-1");
@@ -466,7 +466,7 @@ fn record_version_and_record_epoch_parse_only_the_latest_snapshot() {
 
 #[test]
 fn sequence_numbers_continue_past_pruned_snapshots() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_snapshot(dir.path(), "REC-1", now_ms(), 1, 41);
     record_version(dir.path(), &note_input("REC-1", "tag-2", "BBBB")).unwrap();
     let names = file_names(&dir.path().join(".icloud-notes/history/REC-1"));
@@ -525,7 +525,7 @@ fn retention_keeps_files_that_are_not_capture_names() {
 
 #[test]
 fn record_version_prunes_the_record_but_keeps_what_kept_epochs_point_at() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let now = now_ms();
     // One snapshot a day, 60 days back to yesterday.
     let ids: Vec<String> = (0..60)
@@ -568,7 +568,7 @@ fn record_version_prunes_the_record_but_keeps_what_kept_epochs_point_at() {
 
 #[test]
 fn record_epoch_prunes_epochs_and_every_kept_epoch_still_resolves() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let now = now_ms();
     for seq in 0..40 {
         let days_ago = 45 - seq as i64;
@@ -599,7 +599,7 @@ fn record_epoch_prunes_epochs_and_every_kept_epoch_still_resolves() {
 
 #[test]
 fn without_recording_writes_no_history_and_then_records_again() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let wrote = without_recording(|| {
         let wrote = record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
         record_epoch(dir.path(), "REC-1", &names(&["REC-1"])).unwrap();
@@ -631,7 +631,7 @@ fn a_record_name_that_is_not_one_plain_file_name_writes_nothing() {
         too_long.as_str(),
     ];
     for name in unsafe_names {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = icloud_session::temp::tempdir().unwrap();
         let vault = tmp.path().join("vault");
         std::fs::create_dir_all(&vault).unwrap();
         assert!(
@@ -648,7 +648,7 @@ fn a_record_name_that_is_not_one_plain_file_name_writes_nothing() {
         assert!(!tmp.path().join("outside.md").exists(), "{name:?}");
     }
     // What real record names look like.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let longest = "x".repeat(252);
     for name in [
         "03667d1d-eee8-4e98-82fb-8c5cd02fd9d1",
@@ -666,7 +666,7 @@ fn a_record_name_that_is_not_one_plain_file_name_writes_nothing() {
 
 #[test]
 fn an_unreadable_latest_snapshot_does_not_block_recording() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     // What a crash left of a later snapshot written in place.
     let history = dir.path().join(".icloud-notes/history/REC-1");
@@ -681,7 +681,7 @@ fn an_unreadable_latest_snapshot_does_not_block_recording() {
 
 #[test]
 fn snapshots_epochs_and_base_copies_leave_no_temp_file_behind() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     record_epoch(dir.path(), "REC-1", &names(&["REC-1"])).unwrap();
     write_base_copy(dir.path(), "REC-1", "body").unwrap();
@@ -706,7 +706,7 @@ fn snapshots_epochs_and_base_copies_leave_no_temp_file_behind() {
 /// on it: the snapshot asked for is still found.
 #[test]
 fn a_lookup_by_id_passes_over_a_file_that_cannot_be_read() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     record_version(dir.path(), &note_input("REC-1", "tag-1", "AAAA")).unwrap();
     let wanted = latest_version(dir.path(), "REC-1").unwrap().unwrap();
     let record_dir = dir.path().join(".icloud-notes/history/REC-1");

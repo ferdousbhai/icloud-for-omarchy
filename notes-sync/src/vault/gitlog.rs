@@ -512,7 +512,7 @@ mod tests {
 
     #[test]
     fn needs_gc_only_triggers_at_git_auto_thresholds() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = icloud_session::temp::tempdir().unwrap();
         let dir = tmp.path();
         assert!(!needs_gc(dir));
 

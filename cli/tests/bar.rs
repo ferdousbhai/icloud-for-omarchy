@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_icloud");
 
-fn run_bar(home: &tempfile::TempDir, args: &[&str]) -> std::process::Output {
+fn run_bar(home: &icloud_session::temp::TempDir, args: &[&str]) -> std::process::Output {
     let root = home.path();
     Command::new(BIN)
         .args(args)
@@ -27,7 +27,7 @@ fn run_bar(home: &tempfile::TempDir, args: &[&str]) -> std::process::Output {
 
 #[test]
 fn bar_returns_local_snapshot_for_empty_and_populated_apps_under_cap() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let root = tmp.path();
     for d in ["home", "data", "state", "cache", "config", "run"] {
         fs::create_dir_all(root.join(d)).unwrap();

@@ -185,7 +185,7 @@ mod tests {
     /// beside the command; with neither the command on PATH is run.
     #[test]
     fn the_app_binary_is_found_where_a_package_or_a_build_puts_it() {
-        let root = tempfile::tempdir().unwrap();
+        let root = icloud_session::temp::tempdir().unwrap();
         let bin = root.path().join("bin");
         let lib = root.path().join("lib/icloud-x");
         std::fs::create_dir_all(&bin).unwrap();

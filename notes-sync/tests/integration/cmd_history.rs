@@ -34,7 +34,7 @@ fn table(tag: &str, value: &str) -> VersionSnapshotInput {
 
 #[test]
 fn reports_no_history_when_nothing_recorded() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     let result = run_history(dir.path(), "Test Note.md", &HistoryOptions::default()).unwrap();
     assert_eq!(
@@ -52,7 +52,7 @@ fn reports_no_history_when_nothing_recorded() {
 
 #[test]
 fn records_lists_note_and_table_snapshots_newest_first() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     record_version(dir.path(), &note("tag-1", "AAAA")).unwrap();
     record_version(dir.path(), &note("tag-2", "BBBB")).unwrap();
@@ -82,7 +82,7 @@ fn records_lists_note_and_table_snapshots_newest_first() {
 
 #[test]
 fn defaults_to_epoch_timeline_newest_first() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     let names = ["REC1".to_owned(), "ATT-1".to_owned()];
     record_version(dir.path(), &note("tag-1", "AAAA")).unwrap();
@@ -106,7 +106,7 @@ fn defaults_to_epoch_timeline_newest_first() {
 
 #[test]
 fn refuses_a_file_that_isnt_tracked() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     let err = run_history(dir.path(), "Nonexistent.md", &HistoryOptions::default()).unwrap_err();
     assert!(err.to_string().contains("isn't a tracked note"));
@@ -114,7 +114,7 @@ fn refuses_a_file_that_isnt_tracked() {
 
 #[test]
 fn refuses_when_theres_no_cloned_state() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let err = run_history(dir.path(), "Test Note.md", &HistoryOptions::default()).unwrap_err();
     assert!(err.to_string().contains("doesn't look like a cloned notes directory"));
 }
@@ -124,7 +124,7 @@ fn refuses_when_theres_no_cloned_state() {
 /// the rest is listed, and a notice names the file left out.
 #[test]
 fn a_history_file_that_cannot_be_read_is_left_out_and_named() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     let names = ["REC1".to_owned(), "ATT-1".to_owned()];
     record_version(dir.path(), &note("tag-1", "AAAA")).unwrap();
@@ -172,7 +172,7 @@ fn a_history_file_that_cannot_be_read_is_left_out_and_named() {
 /// With nothing left out, the result has no `notices` key at all.
 #[test]
 fn a_readable_history_carries_no_notices_key() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     let result = run_history(dir.path(), "Test Note.md", &HistoryOptions::default()).unwrap();
     assert_eq!(

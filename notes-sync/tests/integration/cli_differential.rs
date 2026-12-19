@@ -191,7 +191,7 @@ fn subst(text: &str, out: &Path, vault: &Path) -> String {
 /// What one run of the binary on a scenario left behind.
 struct Run {
     /// Holds `vault/`, `requests.json` and `stdout.json`; removed on drop.
-    tmp: tempfile::TempDir,
+    tmp: icloud_session::temp::TempDir,
     exit: i32,
     /// stdout (`--quiet`: the result's data; empty when the run failed), the
     /// run's temp dir replaced by `@OUT@`.
@@ -225,7 +225,7 @@ fn now_ms() -> i64 {
 /// Prepares the scenario's vault (`vaultFrom` copy, `edits`, setup mtimes)
 /// and runs the `icloud-notes-sync` binary on its cassette.
 fn run_binary(scenario: &Scenario) -> Run {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let out = tmp.path().canonicalize().unwrap();
     let vault = out.join("vault");
     if let Some(from) = scenario.raw.get("vaultFrom").and_then(Value::as_str) {

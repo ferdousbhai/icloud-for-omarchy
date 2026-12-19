@@ -2378,7 +2378,7 @@ fn downloads() -> PathBuf {
 fn save_new(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     use std::io::Write;
     std::fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut tmp = icloud_session::temp::NamedTempFile::new_in(dir)?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
     let mut path = dir.join(name);
@@ -2536,7 +2536,7 @@ mod tests {
 
     #[test]
     fn a_saved_file_never_replaces_another() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let first = save_new(dir.path(), "plan.pdf", b"one").unwrap();
         let second = save_new(dir.path(), "plan.pdf", b"two").unwrap();
         assert_eq!(first.file_name().unwrap(), "plan.pdf");

@@ -509,7 +509,7 @@ fn run_case(seed: u64) {
         w.state.put(c);
         check_vcard(&w.state.card(id).unwrap(), &log);
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let transport = SessionTransport::default();
     let svc = Service::new(&transport, Store::new(dir.path().join("data")));
     for step in 0..6 {

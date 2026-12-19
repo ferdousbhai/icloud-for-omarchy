@@ -43,7 +43,7 @@ fn reminders_in_a_list_someone_shared_are_written_to_its_owner_s_zone() {
     share(&state, "_VIEWER", "LOOK", "Look", "REM-LOOK");
     state.view_only("_VIEWER");
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let t = SessionTransport::default();
     let svc = Service::new(&t, Store::new(dir.path().to_path_buf()));
     svc.sync(false).unwrap();

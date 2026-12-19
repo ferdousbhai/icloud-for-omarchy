@@ -442,8 +442,8 @@ mod tests {
 
     /// A folder with files, a hidden one and a link, and a state whose last
     /// listing of iCloud names two things that are not here.
-    fn drive() -> (tempfile::TempDir, PathBuf, State) {
-        let dir = tempfile::tempdir().unwrap();
+    fn drive() -> (icloud_session::temp::TempDir, PathBuf, State) {
+        let dir = icloud_session::temp::tempdir().unwrap();
         let root = dir.path().join("iCloud Drive");
         fs::create_dir_all(root.join("Docs/Old")).unwrap();
         fs::write(root.join("Docs/Plan.pdf"), "plan").unwrap();

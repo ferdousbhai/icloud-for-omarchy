@@ -94,7 +94,7 @@ fn the_lock_path_is_the_apps() {
 
 #[test]
 fn a_run_refuses_at_once_while_the_notes_window_holds_the_vault() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let vault = tmp.path().join("vault");
     std::fs::create_dir(&vault).unwrap();
     let _app = hold(&lock_path(tmp.path(), &vault), "Notes (pid 4242)");
@@ -114,7 +114,7 @@ fn a_run_refuses_at_once_while_the_notes_window_holds_the_vault() {
 
 #[test]
 fn a_run_waits_for_another_holder_as_long_as_wait_says() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let vault = tmp.path().join("vault");
     std::fs::create_dir(&vault).unwrap();
     let path = lock_path(tmp.path(), &vault);
@@ -144,7 +144,7 @@ fn a_run_waits_for_another_holder_as_long_as_wait_says() {
 
 #[test]
 fn read_only_commands_take_no_lock() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let vault = tmp.path().join("vault");
     std::fs::create_dir(&vault).unwrap();
     let _app = hold(&lock_path(tmp.path(), &vault), "Notes (pid 4242)");
@@ -187,7 +187,7 @@ fn a_caller_holding_the_lock_passes_it_down() {
         eprintln!("no flock(1); skipping");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let vault = tmp.path().join("vault");
     std::fs::create_dir(&vault).unwrap();
     let path = lock_path(tmp.path(), &vault);
@@ -213,7 +213,7 @@ fn a_caller_holding_the_lock_passes_it_down() {
 
 #[test]
 fn vault_info_reports_what_the_app_reads() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let vault = tmp.path().join("vault");
     std::fs::create_dir_all(vault.join(".icloud-md/base")).unwrap();
     std::fs::write(
@@ -292,7 +292,7 @@ fn now_ms() -> i64 {
 /// same commit waits for the next due one.
 #[test]
 fn background_decides_with_no_lock_and_no_network() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let vault = tmp.path().join("vault");
     std::fs::create_dir_all(vault.join(".icloud-md/base")).unwrap();
     std::fs::create_dir_all(vault.join("Notes")).unwrap();

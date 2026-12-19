@@ -280,7 +280,7 @@ fn entries(result: &PushResult) -> Vec<(PlanEntryKind, &str, PlanResolution)> {
 /// edit is refused for now, not reported as a note that no longer exists.
 #[test]
 fn an_edit_whose_lookup_answered_an_error_is_refused_not_read_as_gone() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     server.fail_lookup_of(NOTE, "TRY_AGAIN_LATER");
@@ -300,7 +300,7 @@ fn an_edit_whose_lookup_answered_an_error_is_refused_not_read_as_gone() {
 /// The same for a note renamed here.
 #[test]
 fn a_move_whose_lookup_answered_an_error_is_refused_not_read_as_gone() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     server.fail_lookup_of(NOTE, "TRY_AGAIN_LATER");
@@ -335,7 +335,7 @@ fn track_other(vault: &Path, file: &str, base: &str) {
 /// note, and the deleted note is deleted, not overwritten with the copy.
 #[test]
 fn a_copy_of_another_note_is_not_taken_for_a_deleted_note_of_the_same_name() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     // OTHER's file (in a directory of its own) is gone; the copy of NOTE sits
@@ -381,7 +381,7 @@ fn a_copy_of_another_note_is_not_taken_for_a_deleted_note_of_the_same_name() {
 /// the entry is left for the next push, which sends both edits.
 #[test]
 fn a_planned_merge_is_not_written_over_a_later_save() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let saved_later = Arc::new(Mutex::new(false));
     let hook: Hook = {
@@ -467,7 +467,7 @@ fn track_more(server: Option<&Server>, vault: &Path, count: usize) -> Vec<String
 /// pushed, and the error says so; `--yes` (`allow_deletes`) deletes them.
 #[test]
 fn a_push_that_would_delete_most_of_the_vault_is_refused_until_told_to() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     let mut files = track_more(Some(&server), &vault, 5);
@@ -534,7 +534,7 @@ fn a_push_that_would_delete_most_of_the_vault_is_refused_until_told_to() {
 /// nothing is refused.
 #[test]
 fn notes_already_gone_from_icloud_are_not_counted_as_deletions() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     for file in track_more(None, &vault, 5) {
@@ -552,7 +552,7 @@ fn notes_already_gone_from_icloud_are_not_counted_as_deletions() {
 #[test]
 fn deleting_some_notes_is_not_refused() {
     for (more, deleted) in [(2, 3), (7, 4)] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let vault = cloned_vault(dir.path());
         let server = Arc::new(Server::with_note());
         let mut files = track_more(Some(&server), &vault, more);
@@ -571,7 +571,7 @@ fn deleting_some_notes_is_not_refused() {
 /// own notes gone is refused however many shared notes sit beside them.
 #[test]
 fn every_own_note_gone_is_refused_whatever_is_shared_with_the_account() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     let mut own = track_more(Some(&server), &vault, 4);
@@ -655,7 +655,7 @@ fn creates(server: &Server, record_type: &str) -> usize {
 /// and tracks the note it finds instead of creating it a second time.
 #[test]
 fn a_note_created_just_before_the_push_was_killed_is_not_created_twice() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = dies_after_creating("Note");
     std::fs::write(vault.join("Fresh.md"), "Fresh\n\nA note made here.\n").unwrap();
@@ -691,7 +691,7 @@ fn a_note_created_just_before_the_push_was_killed_is_not_created_twice() {
 /// folder the next push puts the note in, not one of two of that name.
 #[test]
 fn a_folder_created_just_before_the_push_was_killed_is_not_created_twice() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = dies_after_creating("Folder");
     std::fs::create_dir_all(vault.join("Projects")).unwrap();
@@ -720,7 +720,7 @@ fn a_folder_created_just_before_the_push_was_killed_is_not_created_twice() {
 /// has no such record, and the note is created as it would have been.
 #[test]
 fn a_create_announced_and_never_sent_is_created_by_the_next_push() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     std::fs::write(vault.join("Fresh.md"), "Fresh\n\nA note made here.\n").unwrap();
@@ -747,7 +747,7 @@ fn a_create_announced_and_never_sent_is_created_by_the_next_push() {
 /// go, instead of leaving one of the two to be created as a second note.
 #[test]
 fn a_pull_before_the_next_push_does_not_make_the_created_note_two() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = dies_after_creating("Note");
     std::fs::write(vault.join("Fresh.md"), "Fresh\n\nA note made here.\n").unwrap();
@@ -791,7 +791,7 @@ fn a_pull_before_the_next_push_does_not_make_the_created_note_two() {
 /// holds no lock and removes nothing.
 #[test]
 fn a_pull_and_a_push_clear_the_temporaries_a_killed_run_left() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     // One past the largest pid Linux hands out: no process has it.

@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn only_files_inside_the_attachments_directory_count() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let folder = dir.path().join("Work");
         fs::create_dir_all(folder.join("attachments")).unwrap();
         fs::write(folder.join("attachments/pic.PNG"), "x").unwrap();

@@ -2428,7 +2428,7 @@ fn check_vault(note: &GenNote, seed: u64) -> Checked {
         return Ok(Outcome::Skipped);
     };
     let server = Arc::new(server);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let fm = note.filename_mode;
 
     // 1.
@@ -2669,7 +2669,7 @@ fn an_in_body_note_keeps_the_empty_line_it_starts_with_through_an_edit() {
     };
     let (server, _) = zone_for(&note, &mut Rng(1)).unwrap();
     let server = Arc::new(server);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = clone_vault(&server, dir.path(), "a", false).unwrap();
     let local = vault_note(&vault, NOTE, false).unwrap();
     std::fs::write(vault.join(&local.file), format!("{}\nmore", local.text)).unwrap();
@@ -2721,7 +2721,7 @@ fn the_generator_covers_what_it_is_meant_to() {
 
 /// A one-paragraph note in iCloud, then its document replaced by `text`
 /// with `runs`, cloned into an in-body vault.
-fn served(text: &str, runs: Vec<AttributeRun>) -> (Arc<Server>, tempfile::TempDir, PathBuf) {
+fn served(text: &str, runs: Vec<AttributeRun>) -> (Arc<Server>, icloud_session::temp::TempDir, PathBuf) {
     let note = GenNote {
         paragraphs: vec![GenParagraph {
             kind: Body,
@@ -2745,7 +2745,7 @@ fn served(text: &str, runs: Vec<AttributeRun>) -> (Arc<Server>, tempfile::TempDi
     doc.attribute_runs = runs;
     server.set_field(NOTE, "TextDataEncrypted", json!(document_base64(&doc)));
     let server = Arc::new(server);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = clone_vault(&server, dir.path(), "a", false).unwrap();
     (server, dir, vault)
 }

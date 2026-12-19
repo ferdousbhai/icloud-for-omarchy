@@ -884,7 +884,7 @@ fn state_db_ino(paths: &Paths) -> Option<u64> {
     fs::metadata(paths.state_dir.join("state.db")).ok().map(|m| m.ino())
 }
 
-/// Keeps `DriveApi` (D-Bus + pooled TLS `ureq::Agent`) and `State` (SQLite + prepared statements)
+/// Keeps `DriveApi` (D-Bus + pooled TLS HTTP client) and `State` (SQLite + prepared statements)
 /// warm across passes in [`run_forever`].
 struct WarmRunner {
     api: Option<DriveApi>,
@@ -1221,7 +1221,7 @@ mod tests {
 
     #[test]
     fn sync_waits_for_the_service_pass_then_gives_up_busy() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let paths = Paths {
             folder: dir.path().join("Drive"),
             state_dir: dir.path().join("state"),
@@ -1236,9 +1236,9 @@ mod tests {
 
     /// A folder with two files and a state whose last listing of iCloud
     /// names one more, not here yet, and a package the sync leaves there.
-    fn drive() -> (tempfile::TempDir, Paths) {
+    fn drive() -> (icloud_session::temp::TempDir, Paths) {
         use crate::remote::{Kind, Node};
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let paths = Paths {
             folder: dir.path().join("iCloud Drive"),
             state_dir: dir.path().join("state"),
@@ -1369,7 +1369,7 @@ mod tests {
     /// `status` says `synced` syncs (a path under home) and which logs its
     /// calls.
     struct Home {
-        dir: tempfile::TempDir,
+        dir: icloud_session::temp::TempDir,
         paths: Paths,
     }
 
@@ -1379,7 +1379,7 @@ mod tests {
     impl Home {
         fn new(synced: &str) -> Home {
             use std::os::unix::fs::PermissionsExt;
-            let dir = tempfile::tempdir().unwrap();
+            let dir = icloud_session::temp::tempdir().unwrap();
             let h = dir.path();
             let folder = h.join("iCloud Drive");
             fs::create_dir_all(folder.join("Docs")).unwrap();

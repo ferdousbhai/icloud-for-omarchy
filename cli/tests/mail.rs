@@ -8,7 +8,6 @@ mod support;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
-use base64::Engine;
 use icloud_app::testing::{code, envelope, failure, stderr, stdout, write_script};
 use serde_json::{Value, json};
 use support::{FMessage, FakeMail};
@@ -75,11 +74,11 @@ fn messages() -> Vec<FMessage> {
 
 struct Home {
     mail: FakeMail,
-    dir: tempfile::TempDir,
+    dir: icloud_session::temp::TempDir,
 }
 
 fn home() -> Home {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     // The stand-in for the desktop's opener: what it was asked to open, a line each.
@@ -216,7 +215,7 @@ fn id_of(v: &Value, subject: &str) -> String {
 /// A thread's ID as the command writes one, for a thread the fake does not have.
 fn thread_id(folder: &str, thread: &str) -> String {
     let json = serde_json::to_vec(&json!({ "f": folder, "t": thread })).unwrap();
-    format!("t{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json))
+    format!("t{}", icloud_session::base64::encode_url_safe_no_pad(json))
 }
 
 #[test]

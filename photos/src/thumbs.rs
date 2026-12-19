@@ -477,7 +477,7 @@ impl Temp {
         std::fs::create_dir_all(dir)?;
         Ok(Temp(dir.join(format!(
             ".icloud-photos-{}.part",
-            uuid::Uuid::new_v4().simple()
+            icloud_session::uuid::Uuid::new_v4().simple()
         ))))
     }
 }

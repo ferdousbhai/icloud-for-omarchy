@@ -191,7 +191,7 @@ fn exists(p: &Path) -> bool {
 
 #[test]
 fn remove_attachments_for_note_deletes_only_that_notes_files() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let dir = dir.path();
     std::fs::create_dir_all(dir.join("attachments")).unwrap();
     std::fs::write(dir.join("attachments/keep-mine.jpg"), "a").unwrap();
@@ -208,7 +208,7 @@ fn remove_attachments_for_note_deletes_only_that_notes_files() {
 
 #[test]
 fn remove_attachments_for_note_tolerates_missing_file() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let all = attachments(&[("ATT1", entry("attachments/missing.jpg", "NOTE1"))]);
     assert_eq!(
         remove_attachments_for_note(dir.path(), "NOTE1", &all).unwrap(),
@@ -218,7 +218,7 @@ fn remove_attachments_for_note_tolerates_missing_file() {
 
 #[test]
 fn remove_attachments_for_note_empty_when_none() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     assert!(
         remove_attachments_for_note(dir.path(), "NOTE1", &IndexMap::new())
             .unwrap()

@@ -303,7 +303,7 @@ mod tests {
     /// Whatever a list's file is named and a line's title holds, the id `list` gives is one `show` takes.
     #[test]
     fn every_id_of_the_files_is_written_as_one() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let long = "L".repeat(1100);
         fs::write(dir.path().join("T.md"), format!("- [ ] Tab\there\n- [ ] {long}\n")).unwrap();
         fs::write(dir.path().join("-Dash.md"), "- [ ] In dash list\n").unwrap();
@@ -317,7 +317,7 @@ mod tests {
     /// What is under a line marked for deletion is not under the line before that one.
     #[test]
     fn a_subtask_of_a_cut_line_has_no_other_parent() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         fs::write(
             dir.path().join("Work.md"),
             "- [ ] Keep\n- [-] Cut parent\n    - [ ] Child of cut\n    - [ ] Its sibling\n- [ ] Next\n    - [-] Cut child\n    - [ ] Kept child\n",
@@ -341,7 +341,7 @@ mod tests {
 
     #[test]
     fn the_files_reminders_carry_their_marks_notes_and_subtasks() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         fs::write(
             dir.path().join("Work.md"),
             "# Work\n\n- [ ] Send the quote #client 🚩 ⏫ 📅 2026-11-18 09:00\n    Ask for the PO.\n    - [x] Find the PO\n- [-] Cut\n- [x] Submit the sitemap\n",
@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn a_filter_keeps_what_was_asked_for() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         fs::write(
             dir.path().join("Work.md"),
             "- [ ] Send the quote #client 🚩 📅 2026-11-18 09:00\n    Ask for the PO.\n- [x] Submit the sitemap\n- [ ] Redo pricing\n",

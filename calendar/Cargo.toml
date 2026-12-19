@@ -36,7 +36,6 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-uuid.workspace = true
 # The GTK 4 omui is built on; cargo resolves both to one gtk4.
 gtk = { workspace = true, optional = true }
 omui = { workspace = true, optional = true }
@@ -45,4 +44,3 @@ icloud-app-ui = { workspace = true, optional = true }
 
 [dev-dependencies]
 icloud-app = { workspace = true, features = ["testing"] }
-tiny_http.workspace = true

@@ -25,7 +25,7 @@ fn apple(put_asset: &'static str) -> FixtureTransport {
 /// A photo to upload, in a directory removed when it drops.
 struct Photo {
     path: std::path::PathBuf,
-    _dir: tempfile::TempDir,
+    _dir: icloud_session::temp::TempDir,
 }
 
 impl std::ops::Deref for Photo {

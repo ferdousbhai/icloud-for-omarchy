@@ -196,7 +196,12 @@ class Packaging(unittest.TestCase):
         self.assertEqual(ceiling[0], "2.39")
         gtk = set(ceiling[1:])
         # The package that brings each library a binary may link; glibc and libgcc_s are every package's.
-        owner = {"libsqlite3.so.0": "sqlite", "libshumate-1.0.so.1": "libshumate", "libwebkitgtk-6.0.so.4": "webkitgtk-6.0"}
+        owner = {
+            "libsqlite3.so.0": "sqlite",
+            "libcurl.so.4": "curl",
+            "libshumate-1.0.so.1": "libshumate",
+            "libwebkitgtk-6.0.so.4": "webkitgtk-6.0",
+        }
         for package in PACKAGES:
             with self.subTest(package=package):
                 body = recipe.split(f"package_{package}() {{", 1)[1].split("\n}", 1)[0]

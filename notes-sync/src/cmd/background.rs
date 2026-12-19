@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn the_record_round_trips_beside_the_state() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".icloud-notes")).unwrap();
         assert_eq!(last_run(dir.path()), None);
         record_run(dir.path(), NOW - MIN, true, None);

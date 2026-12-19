@@ -131,11 +131,11 @@ pub fn say_to(file: &Path, app: &str, how: How, items: impl IntoIterator<Item = 
 /// A link there is not followed, and a pipe neither opened (with no reader
 /// it would wait) nor written.
 fn private_append(path: &Path) -> std::io::Result<File> {
-    use rustix::fs::{Mode, OFlags};
-    use std::os::unix::fs::MetadataExt;
-    let private = |meta: &std::fs::Metadata| {
-        meta.file_type().is_file() && meta.uid() == rustix::process::geteuid().as_raw() && meta.mode() & 0o077 == 0
-    };
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    // SAFETY: `geteuid` has no preconditions and never fails.
+    let euid = unsafe { libc::geteuid() };
+    let private =
+        |meta: &std::fs::Metadata| meta.file_type().is_file() && meta.uid() == euid && meta.mode() & 0o077 == 0;
     let refused = || std::io::Error::other(format!("{} is not a file of this user's alone", path.display()));
     // Before it is opened: a device is never opened at all.
     match std::fs::symlink_metadata(path) {
@@ -144,9 +144,12 @@ fn private_append(path: &Path) -> std::io::Result<File> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    let flags =
-        OFlags::WRONLY | OFlags::APPEND | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = File::from(rustix::fs::open(path, flags, Mode::RUSR | Mode::WUSR)?);
+    let file = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)?;
     // And what was opened, which may have been put there since.
     if !private(&file.metadata()?) {
         return Err(refused());
@@ -184,7 +187,7 @@ mod tests {
 
     #[test]
     fn each_item_a_command_showed_is_a_line_added_to_the_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let file = dir.path().join("sources.jsonl");
         let groceries = Item {
             from: "Notes".into(),
@@ -222,7 +225,7 @@ mod tests {
 
     #[test]
     fn a_long_list_says_its_first_items_and_a_long_text_its_first_words() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let file = dir.path().join("sources.jsonl");
         let long = Item {
             text: "é".repeat(TEXT + 50),
@@ -239,7 +242,7 @@ mod tests {
     #[test]
     fn the_file_is_the_user_s_alone_and_nothing_else_is_written() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
 
         // Made by the first command: readable by the user only, whatever the umask.
@@ -274,20 +277,15 @@ mod tests {
 
         // Nor a pipe, which with no reader would hold the command.
         let fifo = dir.path().join("fifo.jsonl");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-            0,
-        )
-        .unwrap();
+        let c_fifo = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(fifo.as_os_str())).unwrap();
+        // SAFETY: `c_fifo` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
         say_to(&fifo, "icloud-notes", How::Read, [item("a", "A")]);
     }
 
     #[test]
     fn a_file_that_cannot_be_written_is_passed_over() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         // A directory where the file would be, and a folder that is not there.
         say_to(dir.path(), "icloud-notes", How::Read, [item("a", "A")]);
         say_to(

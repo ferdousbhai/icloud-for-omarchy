@@ -29,7 +29,7 @@ fn merge(dir: &Path, record: &str, file: &str, remote: &str) -> MergeStatus {
 
 #[test]
 fn clean_merge_keeps_local_half_uploadable() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_base_copy(dir, "REC1", "line one\n\nline two\n").unwrap();
     write_vault_file(dir, "Notes/Note.md", "line one edited locally\n\nline two\n");
@@ -53,7 +53,7 @@ fn clean_merge_keeps_local_half_uploadable() {
 
 #[test]
 fn tag_only_remote_change_leaves_local_edit_uploadable() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_base_copy(dir, "REC1", "shared text\n").unwrap();
     write_vault_file(dir, "Notes/Note.md", "shared text plus my edit\n");
@@ -71,7 +71,7 @@ fn tag_only_remote_change_leaves_local_edit_uploadable() {
 
 #[test]
 fn merge_preserves_local_only_frontmatter() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_base_copy(dir, "REC1", "body\n").unwrap();
     write_vault_file(dir, "Notes/Note.md", "---\nkeep: me\n---\n\nbody edited\n");
@@ -83,7 +83,7 @@ fn merge_preserves_local_only_frontmatter() {
 
 #[test]
 fn genuine_conflict_writes_markers_and_keeps_base() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_base_copy(dir, "REC1", "shared line\n").unwrap();
     write_vault_file(dir, "Notes/Note.md", "shared line edited locally\n");
@@ -99,7 +99,7 @@ fn genuine_conflict_writes_markers_and_keeps_base() {
 
 #[test]
 fn refuses_to_merge_a_file_with_markers() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     let conflicted = "<<<<<<< local\nshared line edited locally\n||||||| base\nshared line\n=======\nshared line edited remotely\n>>>>>>> remote\n";
     write_base_copy(dir, "REC1", "shared line\n").unwrap();
@@ -116,7 +116,7 @@ const MERGE_NOTE_ID: &str = "089D915D-C76E-4F44-AB80-2190073281A3";
 
 #[test]
 fn merge_stamps_id_into_a_file_that_lost_its_envelope() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_base_copy(dir, MERGE_NOTE_ID, "line one\n\nline two\n").unwrap();
     write_vault_file(dir, "Notes/Note.md", "line one edited locally\n\nline two\n");
@@ -140,7 +140,7 @@ fn merge_stamps_id_into_a_file_that_lost_its_envelope() {
 
 #[test]
 fn merge_keeps_an_existing_id_byte_identical() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     let envelope = format!("---\napple-note-id: {MERGE_NOTE_ID}\n---\n\n");
     write_base_copy(dir, MERGE_NOTE_ID, "line one\n").unwrap();
@@ -153,7 +153,7 @@ fn merge_keeps_an_existing_id_byte_identical() {
 
 #[test]
 fn merge_preserves_user_keys_alongside_the_id() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_base_copy(dir, MERGE_NOTE_ID, "line one\n").unwrap();
     write_vault_file(
@@ -202,7 +202,7 @@ fn resync(
 
 #[test]
 fn clean_absent_note_is_removed_like_a_tombstone() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_vault_file(dir, "Notes/Gone.md", "body\n");
     write_base_copy(dir, "REC-GONE", "body\n").unwrap();
@@ -234,7 +234,7 @@ fn clean_absent_note_is_removed_like_a_tombstone() {
 /// id, untracked), which the next push creates.
 #[test]
 fn absent_note_with_local_edits_is_kept_as_a_new_note() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_vault_file(
         dir,
@@ -254,7 +254,7 @@ fn absent_note_with_local_edits_is_kept_as_a_new_note() {
 
 #[test]
 fn reconciliation_is_scoped_to_one_zone() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     for (file, rec, body) in [
         ("Notes/Private.md", "REC-PRIVATE", "private body\n"),
@@ -294,7 +294,7 @@ fn reconciliation_is_scoped_to_one_zone() {
 
 #[test]
 fn present_under_another_record_type_is_not_deleted() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_vault_file(dir, "Notes/Locked.md", "locked body\n");
     write_base_copy(dir, "REC-LOCKED", "locked body\n").unwrap();
@@ -316,7 +316,7 @@ fn present_under_another_record_type_is_not_deleted() {
 
 #[test]
 fn reconciled_deletion_drops_attachment_tracking_and_files() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_vault_file(dir, "Notes/WithAttachment.md", "body\n");
     write_base_copy(dir, "REC-NOTE", "body\n").unwrap();
@@ -340,8 +340,8 @@ fn reconciled_deletion_drops_attachment_tracking_and_files() {
 
 // --- title modes --------------------------------------------------------------------
 
-fn vault() -> tempfile::TempDir {
-    let tmp = tempfile::tempdir().unwrap();
+fn vault() -> icloud_session::temp::TempDir {
+    let tmp = icloud_session::temp::tempdir().unwrap();
     std::fs::create_dir_all(tmp.path().join("Notes")).unwrap();
     tmp
 }
@@ -742,7 +742,7 @@ fn a_merge_that_cannot_be_written_whole_leaves_the_note_as_it_was() {
         assert!(result.is_err(), "the write was meant to fail");
         return;
     }
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let dir = tmp.path();
     write_base_copy(dir, "REC1", &format!("{}\n\nline two\n", "line one ".repeat(40))).unwrap();
     write_vault_file(dir, "Notes/Note.md", &local);
@@ -773,7 +773,7 @@ fn metadata_only_remote_change_preserves_unescaped_clean_file_and_avoids_dirty_c
 
     use crate::cmd_push_attach::{NOTE, NOTE_FILE, Server, cloned_vault, serve};
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
 
@@ -849,7 +849,7 @@ fn metadata_only_folder_move_relocates_without_escaping_and_real_edits_still_pul
 
     use crate::cmd_push_attach::{NOTE, NOTE_FILE, Server, cloned_vault, reference, serve};
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
 

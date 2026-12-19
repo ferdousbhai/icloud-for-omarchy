@@ -237,12 +237,12 @@ impl Store {
     pub fn replica(&self) -> io::Result<String> {
         let path = self.dir.join("replica");
         match fs::read_to_string(&path) {
-            Ok(s) => match uuid::Uuid::parse_str(s.trim()) {
+            Ok(s) => match icloud_session::uuid::Uuid::parse_str(s.trim()) {
                 Ok(_) => Ok(s.trim().to_owned()),
                 Err(e) => Err(store::damaged(&path, e)),
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let id = uuid::Uuid::new_v4().to_string().to_uppercase();
+                let id = icloud_session::uuid::Uuid::new_v4().to_string().to_uppercase();
                 store::write_atomic(&path, id.as_bytes())?;
                 Ok(id)
             }

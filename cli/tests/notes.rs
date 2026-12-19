@@ -60,7 +60,7 @@ fn stand_in(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
 
 /// `icloud notes <args>` beside the stand-in window: the output, and what the window was handed.
 fn beside_an_app(args: &[&str]) -> (Output, String) {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let (app, ran) = stand_in(tmp.path());
     let out = run(Path::new(BIN), args, tmp.path(), Some(&app));
     (out, fs::read_to_string(ran).unwrap_or_default())
@@ -96,7 +96,7 @@ fn open_runs_the_app_with_nothing_after_it() {
 /// not_found.
 #[test]
 fn open_with_a_note_s_id_runs_the_app_at_that_note() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let (app, ran) = stand_in(tmp.path());
     let vault = tmp.path().join("no-vault");
     fs::create_dir_all(vault.join("Notes/Trips")).unwrap();
@@ -200,7 +200,7 @@ fn open_with_a_note_s_id_runs_the_app_at_that_note() {
 /// its own directory.
 #[test]
 fn open_finds_the_app_where_the_package_puts_it() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let (bin, lib) = (tmp.path().join("bin"), tmp.path().join("lib/icloud-notes"));
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&lib).unwrap();
@@ -240,7 +240,7 @@ fn export_is_laid_out_by_the_app_once_its_arguments_are_right() {
 #[test]
 fn a_failure_keeps_its_exit_code_when_nobody_reads_stderr() {
     // `icloud notes … 2>&1 | head -1`, once head has gone.
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     for (args, code) in [
         (&["--styled", "list", "--nope"][..], 1),
         (&["--styled", "show", "no such note"], 1),
@@ -256,7 +256,7 @@ fn a_failure_keeps_its_exit_code_when_nobody_reads_stderr() {
 
 #[test]
 fn without_an_app_the_binary_says_so() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let nowhere = tmp.path().join("no-app");
     // The window: the contract's failure in the mode asked for (JSON when piped, text with --styled).
     let out = run(Path::new(BIN), &["open"], tmp.path(), Some(&nowhere));

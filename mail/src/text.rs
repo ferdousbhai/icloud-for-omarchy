@@ -353,7 +353,7 @@ mod tests {
 
     #[test]
     fn unused_path_skips_dangling_symlinks() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let link = dir.path().join("report.pdf");
         std::os::unix::fs::symlink(dir.path().join("missing"), &link).unwrap();
         assert_eq!(unused_path(link), dir.path().join("report (1).pdf"));

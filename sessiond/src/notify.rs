@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn recorded_stages_deduplicate_in_order_and_reset_on_new_sign_in() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let path = dir.path().join("notified.json");
         assert!(!already_sent(&path, "cap-1", Stage::Expiring3d));
         record(&path, "cap-1", Stage::Expiring3d);

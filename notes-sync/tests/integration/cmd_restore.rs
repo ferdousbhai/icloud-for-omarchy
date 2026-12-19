@@ -21,7 +21,7 @@ fn note(dir: &Path) -> String {
 
 #[test]
 fn overwrites_a_locally_edited_note_with_its_base_copy() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     setup(dir.path());
     std::fs::write(dir.path().join("Test Note.md"), "Some local edit that can't be pushed").unwrap();
     run_restore(dir.path(), "Test Note.md").unwrap();
@@ -30,7 +30,7 @@ fn overwrites_a_locally_edited_note_with_its_base_copy() {
 
 #[test]
 fn refuses_a_file_that_isnt_tracked() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     setup(dir.path());
     let err = run_restore(dir.path(), "Nonexistent.md").unwrap_err();
     assert!(err.to_string().contains("isn't a tracked note"));
@@ -38,7 +38,7 @@ fn refuses_a_file_that_isnt_tracked() {
 
 #[test]
 fn accepts_a_path_with_directory_components() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     setup(dir.path());
     std::fs::write(dir.path().join("Test Note.md"), "edited").unwrap();
     let arg = dir.path().join("Test Note.md");
@@ -48,14 +48,14 @@ fn accepts_a_path_with_directory_components() {
 
 #[test]
 fn refuses_when_theres_no_cloned_state() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let err = run_restore(dir.path(), "Test Note.md").unwrap_err();
     assert!(err.to_string().contains("doesn't look like a cloned notes directory"));
 }
 
 #[test]
 fn preserves_local_only_frontmatter() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     setup(dir.path());
     let frontmatter = "---\ntags: [recipes, weeknight]\naliases: [Pie]\n---\n\n";
     std::fs::write(dir.path().join("Test Note.md"), format!("{frontmatter}Some local edit")).unwrap();
@@ -65,7 +65,7 @@ fn preserves_local_only_frontmatter() {
 
 #[test]
 fn recreates_a_missing_file_from_the_base_copy() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     setup(dir.path());
     run_restore(dir.path(), "Test Note.md").unwrap();
     assert_eq!(note(dir.path()), "Original synced text");
@@ -73,7 +73,7 @@ fn recreates_a_missing_file_from_the_base_copy() {
 
 #[test]
 fn leaves_a_frontmatter_only_file_as_envelope_plus_base_copy() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     setup(dir.path());
     std::fs::write(dir.path().join("Test Note.md"), "---\ntags: [orphan]\n---\n").unwrap();
     run_restore(dir.path(), "Test Note.md").unwrap();
@@ -86,7 +86,7 @@ fn leaves_a_frontmatter_only_file_as_envelope_plus_base_copy() {
 fn a_restored_file_reads_back_clean_when_its_base_copy_opens_with_blank_lines() {
     use icloud_notes_sync::vault::local::{LocalFileState, local_file_state};
     use icloud_notes_sync::vault::state::TitleMode;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     setup(dir.path());
     write_base_copy(dir.path(), "REC1", "\n\nOriginal synced text").unwrap();
     std::fs::write(
@@ -112,7 +112,7 @@ fn a_restore_that_cannot_be_written_whole_leaves_the_file_as_it_was() {
         );
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     write_base_copy(dir.path(), "REC1", &"Original synced text\n".repeat(40)).unwrap();
     std::fs::write(dir.path().join("Test Note.md"), &edit).unwrap();
@@ -127,7 +127,7 @@ fn a_restore_that_cannot_be_written_whole_leaves_the_file_as_it_was() {
 #[test]
 fn a_restored_file_keeps_its_permissions() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     setup(dir.path());
     let path = dir.path().join("Test Note.md");
     std::fs::write(&path, "edited").unwrap();
@@ -147,7 +147,7 @@ fn a_recreated_file_keeps_its_note_id_and_the_title_its_name_cannot_carry() {
     use icloud_notes_sync::md::frontmatter::{read_note_id, read_note_title, split_frontmatter};
     use icloud_notes_sync::vault::local::split_options;
     use icloud_notes_sync::vault::state::{CloneState, NoteEntry, TitleMode};
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let record = "0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0";
     let title = ".plan";
     let mut entry = NoteEntry::new("Untitled.md", "1a", 100);
@@ -177,7 +177,7 @@ fn a_recreated_file_keeps_its_note_id_and_the_title_its_name_cannot_carry() {
 /// directory").
 #[test]
 fn restores_a_note_whose_directory_is_gone_too() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let mut s = state();
     s.notes["REC1"].file = "Recipes/Pie.md".into();
     write_clone_state(dir.path(), &s).unwrap();

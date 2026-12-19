@@ -16,10 +16,12 @@
 //! an app's library uses belongs here.
 
 mod banner;
+mod channel;
 
 use std::path::Path;
 
 pub use banner::{SignInBanner, sign_in_ask};
+pub use channel::{UiSender, ui_channel};
 
 /// This crate's own strings (the banner's), in every language it has a
 /// catalog for. [`application`] registers them; an app that builds its
@@ -75,7 +77,7 @@ mod tests {
     /// An app's own text handed to `sign_in_ask` is the app's to list.
     #[test]
     fn an_app_lists_the_ask_it_hands_the_banner() {
-        let app = tempfile::tempdir().unwrap();
+        let app = icloud_session::temp::tempdir().unwrap();
         std::fs::create_dir_all(app.path().join("src/i18n")).unwrap();
         std::fs::write(
             app.path().join("src/main.rs"),

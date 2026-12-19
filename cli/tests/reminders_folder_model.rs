@@ -146,7 +146,7 @@ struct Env {
     /// When the case began: both passes of it take their times from this.
     t0: i64,
     state: Arc<fake::State>,
-    dir: tempfile::TempDir,
+    dir: icloud_session::temp::TempDir,
     /// Runs started: each runs with the folder's clock a minute after the
     /// last (`folder::CLOCK`), so a list whose file is gone on two runs in a
     /// row is deleted.
@@ -159,7 +159,7 @@ fn start(order: &'static str, t0: i64) -> Env {
     let state = Arc::new(fake::State::seeded(t0, 0));
     let s = state.clone();
     std::thread::spawn(move || fake::serve_with(listener, s));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     write_script(&bin.join("omarchy-notification-send"), "#!/bin/sh\nexit 0\n");

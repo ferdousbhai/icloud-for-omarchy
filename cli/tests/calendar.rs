@@ -31,13 +31,13 @@ fn utc_day(days: i64) -> civil::Date {
 }
 
 struct Env {
-    tmp: tempfile::TempDir,
+    tmp: icloud_session::temp::TempDir,
     fake: fake::Fake,
 }
 
 fn start() -> Env {
     Env {
-        tmp: tempfile::tempdir().unwrap(),
+        tmp: icloud_session::temp::tempdir().unwrap(),
         fake: fake::start(),
     }
 }

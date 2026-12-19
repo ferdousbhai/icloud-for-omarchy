@@ -83,7 +83,7 @@ fn render_diff_treats_empty_from_as_everything_added() {
 
 #[test]
 fn rejects_a_ref_matching_neither_snapshot_nor_epoch() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     let err = run_diff_with(&no_network(), dir.path(), "Test Note.md", "missing-id", None).unwrap_err();
     assert!(
@@ -94,7 +94,7 @@ fn rejects_a_ref_matching_neither_snapshot_nor_epoch() {
 
 #[test]
 fn refuses_epoch_from_to_form_without_network() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     record_version(
         dir.path(),

@@ -9,11 +9,15 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
+use icloud_session::dbus::{Connection, PROPS_IFACE, REQUEST_NAME_DO_NOT_QUEUE, ReplyHandle, Value, WireMessage};
+use icloud_session::temp;
 use icloud_sessiond::secrets::{self, Kind};
-use zbus::object_server::{ObjectServer, SignalEmitter};
-use zbus::{OwnedObjectPath, OwnedVariant, Variant};
 
 const ROOT: &str = "/org/freedesktop/secrets";
+const SERVICE: &str = "org.freedesktop.Secret.Service";
+const COLLECTION: &str = "org.freedesktop.Secret.Collection";
+const ITEM: &str = "org.freedesktop.Secret.Item";
+const PROMPT: &str = "org.freedesktop.Secret.Prompt";
 
 #[derive(Debug, Clone)]
 struct FakeItem {
@@ -26,6 +30,12 @@ struct FakeItem {
     locked: bool,
 }
 
+/// What a prompt does once the user answers.
+enum Action {
+    MakeCollection(String),
+    Unlock(Vec<String>),
+}
+
 #[derive(Default)]
 struct Store {
     /// The `default` alias.
@@ -35,6 +45,7 @@ struct Store {
     items: Vec<FakeItem>,
     sessions: Vec<String>,
     prompts: usize,
+    prompt_actions: HashMap<String, Action>,
     /// The next prompt is dismissed.
     dismiss: bool,
     next: usize,
@@ -42,257 +53,218 @@ struct Store {
 
 type Shared = Arc<Mutex<Store>>;
 
-fn path(p: &str) -> OwnedObjectPath {
-    OwnedObjectPath::try_from(p.to_string()).unwrap()
+fn new_prompt(st: &mut Store, action: Action) -> String {
+    st.next += 1;
+    let p = format!("{ROOT}/prompt/p{}", st.next);
+    st.prompt_actions.insert(p.clone(), action);
+    p
 }
 
-/// What a prompt does once the user answers.
-enum Action {
-    MakeCollection(String),
-    Unlock(Vec<String>),
-}
+fn dispatch_fake_secret_service(store: &Shared, reply: ReplyHandle, msg: WireMessage) {
+    let path = msg.path.as_deref().unwrap_or_default().to_string();
+    let iface = msg.interface.as_deref().unwrap_or_default();
+    let member = msg.member.as_deref().unwrap_or_default();
+    let args = msg.decode_body().unwrap_or_default();
 
-struct Prompt {
-    store: Shared,
-    action: Mutex<Option<Action>>,
-}
+    if iface == PROPS_IFACE && member == "Get" {
+        let req_iface = args.first().and_then(Value::as_str).unwrap_or_default();
+        let prop = args.get(1).and_then(Value::as_str).unwrap_or_default();
+        let st = store.lock().unwrap();
+        match (req_iface, prop) {
+            (SERVICE, "Collections") => {
+                let mut all: Vec<String> = st.collections.keys().cloned().collect();
+                all.sort();
+                reply.send_reply(&msg, &[Value::variant(Value::object_path_array(&all))]);
+            }
+            (COLLECTION, "Locked") => {
+                let locked = st.collections.get(&path).is_some_and(|c| c.1);
+                reply.send_reply(&msg, &[Value::variant(Value::Bool(locked))]);
+            }
+            (ITEM, "Locked") => {
+                let locked = st.items.iter().find(|i| i.path == path).is_some_and(|i| i.locked);
+                reply.send_reply(&msg, &[Value::variant(Value::Bool(locked))]);
+            }
+            _ => reply.send_error(&msg, "org.freedesktop.DBus.Error.UnknownProperty", prop),
+        }
+        return;
+    }
 
-#[zbus::interface(name = "org.freedesktop.Secret.Prompt")]
-impl Prompt {
-    async fn prompt(
-        &self,
-        _window_id: String,
-        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> zbus::fdo::Result<()> {
-        let action = self.action.lock().unwrap().take();
-        let (dismissed, result) = {
-            let mut st = self.store.lock().unwrap();
-            st.prompts += 1;
-            if std::mem::take(&mut st.dismiss) {
-                (true, Variant::from(""))
-            } else {
-                match action {
-                    Some(Action::MakeCollection(p)) => {
-                        st.collections.get_mut(&p).unwrap().1 = false;
-                        st.default = Some(p.clone());
-                        (false, Variant::from(path(&p)))
-                    }
-                    Some(Action::Unlock(paths)) => {
-                        for p in &paths {
-                            if let Some(c) = st.collections.get_mut(p) {
-                                c.1 = false;
-                            }
-                            for i in st.items.iter_mut().filter(|i| &i.path == p) {
-                                i.locked = false;
-                            }
+    match (iface, member) {
+        (SERVICE, "OpenSession") => {
+            let algorithm = args.first().and_then(Value::as_str).unwrap_or_default();
+            if algorithm != "plain" {
+                reply.send_error(&msg, "org.freedesktop.DBus.Error.NotSupported", algorithm);
+                return;
+            }
+            let mut st = store.lock().unwrap();
+            let p = format!("{ROOT}/session/s{}", st.sessions.len() + 1);
+            st.sessions.push(p.clone());
+            reply.send_reply(&msg, &[Value::variant(Value::Str(String::new())), Value::ObjectPath(p)]);
+        }
+        (SERVICE, "ReadAlias") => {
+            let name = args.first().and_then(Value::as_str).unwrap_or_default();
+            let st = store.lock().unwrap();
+            let p = match (name, &st.default) {
+                ("default", Some(p)) => p.clone(),
+                _ => "/".to_string(),
+            };
+            reply.send_reply(&msg, &[Value::ObjectPath(p)]);
+        }
+        (SERVICE, "CreateCollection") => {
+            let props = args[0].to_variant_map().unwrap();
+            let alias = args[1].as_str().unwrap();
+            assert_eq!(alias, "default");
+            let label = props["org.freedesktop.Secret.Collection.Label"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let p = format!("{ROOT}/collection/made");
+            let prompt = {
+                let mut st = store.lock().unwrap();
+                st.collections.insert(p.clone(), (label, true));
+                new_prompt(&mut st, Action::MakeCollection(p))
+            };
+            reply.send_reply(&msg, &[Value::ObjectPath("/".into()), Value::ObjectPath(prompt)]);
+        }
+        (SERVICE, "Unlock") => {
+            let paths = args[0].to_string_vec().unwrap();
+            let prompt = {
+                let mut st = store.lock().unwrap();
+                new_prompt(&mut st, Action::Unlock(paths))
+            };
+            reply.send_reply(&msg, &[Value::object_path_array(&[]), Value::ObjectPath(prompt)]);
+        }
+        (PROMPT, "Prompt") => {
+            let (dismissed, result) = {
+                let mut st = store.lock().unwrap();
+                st.prompts += 1;
+                let action = st.prompt_actions.remove(&path);
+                if std::mem::take(&mut st.dismiss) {
+                    (true, Value::Str(String::new()))
+                } else {
+                    match action {
+                        Some(Action::MakeCollection(p)) => {
+                            st.collections.get_mut(&p).unwrap().1 = false;
+                            st.default = Some(p.clone());
+                            (false, Value::ObjectPath(p))
                         }
-                        (false, Variant::from(paths.iter().map(|p| path(p)).collect::<Vec<_>>()))
+                        Some(Action::Unlock(paths)) => {
+                            for p in &paths {
+                                if let Some(c) = st.collections.get_mut(p) {
+                                    c.1 = false;
+                                }
+                                for i in st.items.iter_mut().filter(|i| &i.path == p) {
+                                    i.locked = false;
+                                }
+                            }
+                            (false, Value::object_path_array(&paths))
+                        }
+                        None => (false, Value::Str(String::new())),
                     }
-                    None => (false, Variant::from("")),
                 }
+            };
+            reply.emit_signal(
+                None,
+                &path,
+                PROMPT,
+                "Completed",
+                &[Value::Bool(dismissed), Value::variant(result)],
+            );
+            reply.send_reply(&msg, &[]);
+        }
+        (COLLECTION, "SearchItems") => {
+            let attributes = args[0].to_string_map().unwrap();
+            let st = store.lock().unwrap();
+            let items: Vec<String> = if st.collections.get(&path).is_some_and(|c| c.1) {
+                Vec::new()
+            } else {
+                st.items
+                    .iter()
+                    .filter(|i| i.collection == path && attributes.iter().all(|(k, v)| i.attributes.get(k) == Some(v)))
+                    .map(|i| i.path.clone())
+                    .collect()
+            };
+            reply.send_reply(&msg, &[Value::object_path_array(&items)]);
+        }
+        (COLLECTION, "CreateItem") => {
+            let props = args[0].to_variant_map().unwrap();
+            let label = props["org.freedesktop.Secret.Item.Label"].as_str().unwrap().to_string();
+            let attributes = props["org.freedesktop.Secret.Item.Attributes"].to_string_map().unwrap();
+            let secret = args[1].as_struct().unwrap();
+            let session = secret[0].as_str().unwrap();
+            let parameters = secret[1].as_bytes().unwrap();
+            let value = secret[2].as_bytes().unwrap().to_vec();
+            let content_type = secret[3].as_str().unwrap().to_string();
+            let replace = args[2].as_bool().unwrap();
+            let mut st = store.lock().unwrap();
+            if st.collections[&path].1 {
+                reply.send_error(&msg, "org.freedesktop.Secret.Error.Failed", "collection is locked");
+                return;
             }
-        };
-        Prompt::completed(&emitter, dismissed, result).await?;
-        Ok(())
-    }
-
-    #[zbus(signal)]
-    async fn completed(emitter: &SignalEmitter<'_>, dismissed: bool, result: Variant<'_>) -> zbus::Result<()>;
-}
-
-async fn new_prompt(store: &Shared, server: &ObjectServer, action: Action) -> OwnedObjectPath {
-    let p = {
-        let mut st = store.lock().unwrap();
-        st.next += 1;
-        format!("{ROOT}/prompt/p{}", st.next)
-    };
-    server
-        .at(
-            p.as_str(),
-            Prompt {
-                store: store.clone(),
-                action: Mutex::new(Some(action)),
-            },
-        )
-        .await
-        .unwrap();
-    path(&p)
-}
-
-struct Service(Shared);
-
-#[zbus::interface(name = "org.freedesktop.Secret.Service")]
-impl Service {
-    fn open_session(
-        &self,
-        algorithm: String,
-        _input: OwnedVariant,
-    ) -> zbus::fdo::Result<(OwnedVariant, OwnedObjectPath)> {
-        if algorithm != "plain" {
-            return Err(zbus::fdo::Error::NotSupported(algorithm));
-        }
-        let mut st = self.0.lock().unwrap();
-        let p = format!("{ROOT}/session/s{}", st.sessions.len() + 1);
-        st.sessions.push(p.clone());
-        Ok((OwnedVariant::try_from(Variant::from("")).unwrap(), path(&p)))
-    }
-
-    fn read_alias(&self, name: String) -> OwnedObjectPath {
-        let st = self.0.lock().unwrap();
-        match (name.as_str(), &st.default) {
-            ("default", Some(p)) => path(p),
-            _ => path("/"),
-        }
-    }
-
-    async fn create_collection(
-        &self,
-        properties: HashMap<String, OwnedVariant>,
-        alias: String,
-        #[zbus(object_server)] server: &ObjectServer,
-    ) -> (OwnedObjectPath, OwnedObjectPath) {
-        assert_eq!(alias, "default");
-        let label = String::try_from(properties["org.freedesktop.Secret.Collection.Label"].clone()).unwrap();
-        let p = format!("{ROOT}/collection/made");
-        // Locked until the prompt is answered, then made unlocked.
-        self.0.lock().unwrap().collections.insert(p.clone(), (label, true));
-        server
-            .at(p.as_str(), Collection(self.0.clone(), p.clone()))
-            .await
-            .unwrap();
-        let prompt = new_prompt(&self.0, server, Action::MakeCollection(p)).await;
-        (path("/"), prompt)
-    }
-
-    async fn unlock(
-        &self,
-        objects: Vec<OwnedObjectPath>,
-        #[zbus(object_server)] server: &ObjectServer,
-    ) -> (Vec<OwnedObjectPath>, OwnedObjectPath) {
-        let paths: Vec<String> = objects.iter().map(|o| o.as_str().to_string()).collect();
-        let prompt = new_prompt(&self.0, server, Action::Unlock(paths)).await;
-        (vec![], prompt)
-    }
-
-    #[zbus(property)]
-    fn collections(&self) -> Vec<OwnedObjectPath> {
-        let st = self.0.lock().unwrap();
-        let mut all: Vec<&String> = st.collections.keys().collect();
-        all.sort();
-        all.into_iter().map(|p| path(p)).collect()
-    }
-}
-
-#[derive(Debug, zbus::DBusError)]
-#[zbus(prefix = "org.freedesktop.Secret.Error")]
-enum SecretError {
-    #[zbus(error)]
-    ZBus(zbus::Error),
-    NoSession(String),
-    Failed(String),
-    AccessDenied(String),
-}
-
-struct Collection(Shared, String);
-
-#[zbus::interface(name = "org.freedesktop.Secret.Collection")]
-impl Collection {
-    fn search_items(&self, attributes: HashMap<String, String>) -> Vec<OwnedObjectPath> {
-        let st = self.0.lock().unwrap();
-        // As KeePassXC: a locked collection's items are not found.
-        if st.collections.get(&self.1).is_some_and(|c| c.1) {
-            return Vec::new();
-        }
-        st.items
-            .iter()
-            .filter(|i| i.collection == self.1 && attributes.iter().all(|(k, v)| i.attributes.get(k) == Some(v)))
-            .map(|i| path(&i.path))
-            .collect()
-    }
-
-    async fn create_item(
-        &self,
-        properties: HashMap<String, OwnedVariant>,
-        secret: (OwnedObjectPath, Vec<u8>, Vec<u8>, String),
-        replace: bool,
-        #[zbus(object_server)] server: &ObjectServer,
-    ) -> Result<(OwnedObjectPath, OwnedObjectPath), SecretError> {
-        let label = String::try_from(properties["org.freedesktop.Secret.Item.Label"].clone()).unwrap();
-        let attributes =
-            HashMap::<String, String>::try_from(properties["org.freedesktop.Secret.Item.Attributes"].clone()).unwrap();
-        let (session, parameters, value, content_type) = secret;
-        let p = {
-            let mut st = self.0.lock().unwrap();
-            if st.collections[&self.1].1 {
-                return Err(SecretError::Failed("collection is locked".into()));
-            }
-            if !st.sessions.iter().any(|s| s == session.as_str()) {
-                return Err(SecretError::NoSession(
-                    "The session wrapping the secret does not exist".into(),
-                ));
+            if !st.sessions.iter().any(|s| s == session) {
+                reply.send_error(
+                    &msg,
+                    "org.freedesktop.Secret.Error.NoSession",
+                    "The session wrapping the secret does not exist",
+                );
+                return;
             }
             assert!(parameters.is_empty(), "plain: no parameters");
             if replace
                 && let Some(i) = st
                     .items
                     .iter_mut()
-                    .find(|i| i.collection == self.1 && i.attributes == attributes)
+                    .find(|i| i.collection == path && i.attributes == attributes)
             {
                 i.label = label;
                 i.secret = value;
                 i.content_type = content_type;
-                return Ok((path(&i.path), path("/")));
+                let existing = i.path.clone();
+                reply.send_reply(&msg, &[Value::ObjectPath(existing), Value::ObjectPath("/".into())]);
+                return;
             }
             st.next += 1;
-            let p = format!("{}/i{}", self.1, st.next);
+            let p = format!("{path}/i{}", st.next);
             st.items.push(FakeItem {
                 path: p.clone(),
-                collection: self.1.clone(),
+                collection: path,
                 label,
                 attributes,
                 secret: value,
                 content_type,
                 locked: false,
             });
-            p
-        };
-        server.at(p.as_str(), Item(self.0.clone(), p.clone())).await.unwrap();
-        Ok((path(&p), path("/")))
-    }
-
-    #[zbus(property)]
-    fn locked(&self) -> bool {
-        self.0.lock().unwrap().collections[&self.1].1
-    }
-}
-
-struct Item(Shared, String);
-
-#[zbus::interface(name = "org.freedesktop.Secret.Item")]
-impl Item {
-    fn get_secret(&self, session: OwnedObjectPath) -> Result<(OwnedObjectPath, Vec<u8>, Vec<u8>, String), SecretError> {
-        let st = self.0.lock().unwrap();
-        if !st.sessions.iter().any(|s| s == session.as_str()) {
-            return Err(SecretError::NoSession(
-                "The session wrapping the secret does not exist".into(),
-            ));
+            reply.send_reply(&msg, &[Value::ObjectPath(p), Value::ObjectPath("/".into())]);
         }
-        let item = st.items.iter().find(|i| i.path == self.1).unwrap();
-        if item.locked {
-            return Err(SecretError::AccessDenied("item is locked".into()));
+        (ITEM, "GetSecret") => {
+            let session = args[0].as_str().unwrap().to_string();
+            let st = store.lock().unwrap();
+            if !st.sessions.iter().any(|s| s == &session) {
+                reply.send_error(
+                    &msg,
+                    "org.freedesktop.Secret.Error.NoSession",
+                    "The session wrapping the secret does not exist",
+                );
+                return;
+            }
+            let item = st.items.iter().find(|i| i.path == path).unwrap();
+            if item.locked {
+                reply.send_error(&msg, "org.freedesktop.Secret.Error.AccessDenied", "item is locked");
+                return;
+            }
+            let secret = Value::Struct(vec![
+                Value::ObjectPath(session),
+                Value::Bytes(vec![]),
+                Value::Bytes(item.secret.clone()),
+                Value::Str(item.content_type.clone()),
+            ]);
+            reply.send_reply(&msg, &[secret]);
         }
-        Ok((session, vec![], item.secret.clone(), item.content_type.clone()))
-    }
-
-    fn delete(&self) -> OwnedObjectPath {
-        self.0.lock().unwrap().items.retain(|i| i.path != self.1);
-        path("/")
-    }
-
-    #[zbus(property)]
-    fn locked(&self) -> bool {
-        let st = self.0.lock().unwrap();
-        st.items.iter().find(|i| i.path == self.1).is_some_and(|i| i.locked)
+        (ITEM, "Delete") => {
+            store.lock().unwrap().items.retain(|i| i.path != path);
+            reply.send_reply(&msg, &[Value::ObjectPath("/".into())]);
+        }
+        _ => reply.send_error(&msg, "org.freedesktop.DBus.Error.UnknownMethod", member),
     }
 }
 
@@ -337,7 +309,7 @@ fn private_bus(dir: &std::path::Path) -> (Bus, String) {
 
 #[test]
 fn keyring_speaks_the_secret_service() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = temp::tempdir().unwrap();
     let (_bus, address) = private_bus(dir.path());
     let store: Shared = Arc::default();
     // Another application's collection, with an item of ours (an older
@@ -358,15 +330,13 @@ fn keyring_speaks_the_secret_service() {
             });
         }
     }
-    let mut builder = zbus::connection::Builder::address(address.as_str())
-        .name("org.freedesktop.secrets")
-        .serve_at(ROOT, Service(store.clone()))
-        .serve_at(other.as_str(), Collection(store.clone(), other.clone()));
-    for n in [1, 2] {
-        let p = format!("{other}/o{n}");
-        builder = builder.serve_at(p.clone(), Item(store.clone(), p));
-    }
-    let _service = zbus::block_on(builder.build()).unwrap();
+    let service = Connection::connect_address(address.as_str()).unwrap();
+    let store_handler = store.clone();
+    service.set_handler(move |reply, msg| dispatch_fake_secret_service(&store_handler, reply, msg));
+    service
+        .request_name("org.freedesktop.secrets", REQUEST_NAME_DO_NOT_QUEUE)
+        .unwrap();
+    let _service = service;
     // SAFETY: the only test in this binary; set before any thread reads it.
     unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &address) };
 

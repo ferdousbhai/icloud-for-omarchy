@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn one_holder_at_a_time_and_it_says_who() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let path = dir.path().join("v.lock");
         let mut first = VaultLock::new(path.clone());
         let mut second = VaultLock::new(path.clone());

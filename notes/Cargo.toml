@@ -50,8 +50,7 @@ icu_collator.workspace = true
 icu_locale_core = "2"
 # The local time in a conflict backup's name and a trashed file's record.
 jiff.workspace = true
-# renameat2, and the lock's descriptor handed to the engine.
-rustix = { workspace = true, features = ["fs", "process"] }
+libc.workspace = true
 serde_json.workspace = true
 # The application under the one name, the catalog test, and with `qa` the QA scripts' language switch and close
 # (app/ui/): the window's alone.
@@ -64,5 +63,3 @@ pangocairo = { version = "0.22", optional = true }
 
 [dev-dependencies]
 icloud-app = { workspace = true, features = ["testing"] }
-tempfile.workspace = true
-zbus.workspace = true

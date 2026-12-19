@@ -5,18 +5,19 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::task::{Poll, Waker};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use futures_core::Stream;
-use icloud_session::{INTERFACE, OBJECT_PATH, SessionReply, time};
+use icloud_session::dbus::{
+    self, Connection, DbusError, INTROSPECT_IFACE, PEER_IFACE, PROPS_IFACE, REQUEST_NAME_DO_NOT_QUEUE,
+    REQUEST_NAME_REPLY_PRIMARY_OWNER, ReplyHandle, Value, WireMessage,
+};
+use icloud_session::http::Agent;
+use icloud_session::{BUS_NAME, INTERFACE, OBJECT_PATH, SessionReply, time};
 use serde::Deserialize;
-use zbus::{Connection, Variant};
 
 use crate::apple::{self, ValidateError};
 use crate::cookies::{self, Cookie};
@@ -101,11 +102,8 @@ fn signin_bin() -> PathBuf {
         .unwrap_or_else(|| "icloud-session-signin".into())
 }
 
-#[derive(Debug, zbus::DBusError)]
-#[zbus(prefix = "io.github.ferdousbhai.ICloudSession.Error")]
+#[derive(Debug)]
 enum ServiceError {
-    #[zbus(error)]
-    ZBus(zbus::Error),
     /// Signed out: the apps show a sign-in banner.
     SignInRequired(String),
     /// No Find My session: the apps offer `AuthorizeFindMy()`.
@@ -118,6 +116,29 @@ enum ServiceError {
     /// in the keyring, cannot be read (no Secret Service, locked, prompt
     /// dismissed). The message says why.
     KeyringUnavailable(String),
+}
+
+impl ServiceError {
+    fn dbus_error(&self) -> (&'static str, &str) {
+        match self {
+            Self::SignInRequired(m) => ("io.github.ferdousbhai.ICloudSession.Error.SignInRequired", m),
+            Self::FindMyAuthRequired(m) => ("io.github.ferdousbhai.ICloudSession.Error.FindMyAuthRequired", m),
+            Self::PasswordRejected(m) => ("io.github.ferdousbhai.ICloudSession.Error.PasswordRejected", m),
+            Self::Failed(m) => ("io.github.ferdousbhai.ICloudSession.Error.Failed", m),
+            Self::KeyringUnavailable(m) => ("io.github.ferdousbhai.ICloudSession.Error.KeyringUnavailable", m),
+        }
+    }
+}
+
+impl std::fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (name, msg) = self.dbus_error();
+        if msg.is_empty() {
+            f.write_str(name)
+        } else {
+            write!(f, "{name}: {msg}")
+        }
+    }
 }
 
 // The `SignOutReason`s: why the account was signed out, worded for an
@@ -183,17 +204,17 @@ struct Props {
 
 impl Props {
     /// Each property's D-Bus name and value, in a fixed order.
-    fn values(&self) -> [(&'static str, Variant<'_>); 9] {
+    fn values(&self) -> [(&'static str, Value); 9] {
         [
-            ("SignedIn", self.signed_in.into()),
-            ("AppleId", self.apple_id.as_str().into()),
-            ("FullName", self.full_name.as_str().into()),
-            ("Dsid", self.dsid.as_str().into()),
-            ("ExpiresAt", self.expires_at.into()),
-            ("SigningIn", self.signing_in.into()),
-            ("FindMyAuthorized", self.find_my_authorized.into()),
-            ("FindMyPasswordStored", self.find_my_password_stored.into()),
-            ("SignOutReason", self.sign_out_reason.as_str().into()),
+            ("SignedIn", Value::Bool(self.signed_in)),
+            ("AppleId", Value::Str(self.apple_id.clone())),
+            ("FullName", Value::Str(self.full_name.clone())),
+            ("Dsid", Value::Str(self.dsid.clone())),
+            ("ExpiresAt", Value::U64(self.expires_at)),
+            ("SigningIn", Value::Bool(self.signing_in)),
+            ("FindMyAuthorized", Value::Bool(self.find_my_authorized)),
+            ("FindMyPasswordStored", Value::Bool(self.find_my_password_stored)),
+            ("SignOutReason", Value::Str(self.sign_out_reason.clone())),
         ]
     }
 }
@@ -459,7 +480,7 @@ impl State {
 
 pub struct Daemon {
     cfg: Config,
-    agent: ureq::Agent,
+    agent: Agent,
     state: Mutex<State>,
     /// One `/validate` at a time; a waiter re-checks freshness after it.
     validate_lock: Mutex<()>,
@@ -716,10 +737,9 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Takes the bus name, never queueing behind another instance: whether
 /// this one now owns it.
-fn take_name(conn: &Connection) -> zbus::Result<bool> {
-    let flags = zbus::fdo::RequestNameFlags::DO_NOT_QUEUE;
-    let reply = zbus::block_on(conn.request_name_with_flags(icloud_session::BUS_NAME, flags))?;
-    Ok(reply == zbus::fdo::RequestNameReply::PrimaryOwner)
+fn take_name(conn: &Connection) -> dbus::Result<bool> {
+    let reply = conn.request_name(BUS_NAME, REQUEST_NAME_DO_NOT_QUEUE)?;
+    Ok(reply == REQUEST_NAME_REPLY_PRIMARY_OWNER)
 }
 
 /// Kills a sign-in window and reaps it.
@@ -804,21 +824,39 @@ impl Daemon {
     }
 
     /// Serves on the session bus until idle.
-    pub fn run(self: &Arc<Daemon>) -> zbus::Result<()> {
-        // The bus is spoken to from plain threads, each call in a `zbus::block_on` of its own; between them the
-        // connection is served on zbus's helper thread.
-        let conn = zbus::block_on(
-            zbus::connection::Builder::session()
-                .serve_at(OBJECT_PATH, Service(self.clone()))
-                .build(),
-        )?;
+    pub fn run(self: &Arc<Daemon>) -> dbus::Result<()> {
+        let conn = Connection::session()?;
         let _ = self.conn.set(conn.clone());
 
-        // Listen for callers before taking the name: the call that
-        // activated us is delivered as soon as we own it.
-        let messages = zbus::MessageStream::from(&conn);
-        let me = self.clone();
-        thread::spawn(move || me.track_clients(messages));
+        // Listen for callers and register our object handler before taking the name:
+        // the call that activated us is delivered as soon as we own it.
+        let own = conn.unique_name().to_string();
+        let me_obs = self.clone();
+        conn.set_observer(move |msg| {
+            if msg.path.as_deref() != Some(OBJECT_PATH) {
+                return;
+            }
+            let Some(sender) = msg.sender.as_deref() else {
+                return;
+            };
+            if sender == own {
+                if msg.member.as_deref() == Some("Ping") {
+                    me_obs.pings_seen.fetch_add(1, Ordering::SeqCst);
+                }
+                return;
+            }
+            let mut st = lock(&me_obs.state);
+            st.clients.insert(sender.to_string());
+            st.last_call = Instant::now();
+            st.last_activity = Instant::now();
+        });
+        let me_handler = self.clone();
+        conn.set_handler(move |reply, msg| dispatch_method(&me_handler, reply, msg));
+        conn.set_on_disconnect(|| {
+            // The bus went away (session ended): nothing left to serve.
+            eprintln!("icloud-sessiond: lost the bus connection, exiting");
+            std::process::exit(0);
+        });
         // Look in the keyring before taking the name: the call that
         // activated us (often `status`, reading every property) is answered
         // as soon as we own it, and must not see FindMyPasswordStored
@@ -847,7 +885,7 @@ impl Daemon {
         });
         let _ = keyring_looked.recv_timeout(KEYRING_LOOK_WAIT);
         if !take_name(&conn)? {
-            return Err(zbus::Error::NameTaken);
+            return Err(DbusError::NameTaken);
         }
         self.owned.store(true, Ordering::SeqCst);
         // A restarted daemon may differ from the one watchers last heard
@@ -961,22 +999,20 @@ impl Daemon {
         if *published == now && !all {
             return;
         }
-        let changed: HashMap<&str, Variant<'_>> = now
+        let changed: Vec<(String, Value)> = now
             .values()
             .into_iter()
             .zip(published.values())
             .filter(|(new, old)| all || new.1 != old.1)
-            .map(|(new, _)| new)
+            .map(|((k, v), _)| (k.to_string(), v))
             .collect();
         if let Some(conn) = self.conn() {
-            let body = (INTERFACE, changed, Vec::<&str>::new());
-            if let Err(e) = zbus::block_on(conn.emit_signal(
-                None::<zbus::names::BusName<'_>>,
-                OBJECT_PATH,
-                "org.freedesktop.DBus.Properties",
-                "PropertiesChanged",
-                &body,
-            )) {
+            let args = [
+                Value::Str(INTERFACE.to_string()),
+                Value::variant_map(changed),
+                Value::string_array(&[]),
+            ];
+            if let Err(e) = conn.emit_signal(None, OBJECT_PATH, PROPS_IFACE, "PropertiesChanged", &args) {
                 eprintln!("icloud-sessiond: PropertiesChanged: {e}");
             }
         }
@@ -1052,7 +1088,7 @@ impl Daemon {
                 let store = written.secret.as_ref() != Some(&secret);
                 let mut stored = a.stored();
                 stored.jars = match store {
-                    true => uuid::Uuid::new_v4().to_string(),
+                    true => icloud_session::uuid::Uuid::new_v4().to_string(),
                     false => (written.file.as_deref())
                         .and_then(|file| serde_json::from_slice::<Stored>(file).ok())
                         .map(|file| file.jars)
@@ -3001,44 +3037,9 @@ impl Daemon {
 
     // ------------------------------------------------ clients, heartbeat
 
-    /// Records every caller of our object: the heartbeat runs while one
-    /// called recently, and the daemon stays up while one is connected.
-    fn track_clients(&self, mut messages: zbus::MessageStream) {
-        let own = self.conn().and_then(|c| c.unique_name()).map(|n| n.to_string());
-        while let Some(msg) = zbus::block_on(std::future::poll_fn(|cx| Pin::new(&mut messages).poll_next(cx))) {
-            let Ok(msg) = msg else { break };
-            if msg.message_type() != zbus::message::Type::MethodCall {
-                continue;
-            }
-            let header = msg.header();
-            if header.path().map(|p| p.as_str()) != Some(OBJECT_PATH) {
-                continue;
-            }
-            let Some(sender) = header.sender().map(|s| s.to_string()) else {
-                continue;
-            };
-            if Some(&sender) == own.as_ref() {
-                if header.member().is_some_and(|m| m.as_str() == "Ping") {
-                    self.pings_seen.fetch_add(1, Ordering::SeqCst);
-                }
-                continue;
-            }
-            let mut st = lock(&self.state);
-            st.clients.insert(sender);
-            st.last_call = Instant::now();
-            st.last_activity = Instant::now();
-        }
-        // The bus went away (session ended): nothing left to serve.
-        eprintln!("icloud-sessiond: lost the bus connection, exiting");
-        std::process::exit(0);
-    }
-
     fn tick_until_idle(self: &Arc<Daemon>) {
         let tick = (self.cfg.idle.min(self.cfg.validate_max_age) / 4)
             .clamp(Duration::from_millis(50), Duration::from_secs(30));
-        let dbus = self
-            .conn()
-            .and_then(|c| zbus::block_on(zbus::fdo::DBusProxy::new(c)).ok());
         loop {
             thread::sleep(tick);
             self.follow_disk();
@@ -3051,11 +3052,8 @@ impl Daemon {
             let gone: Vec<String> = clients
                 .into_iter()
                 .filter(|name| {
-                    let Some(dbus) = &dbus else { return false };
-                    let Ok(name) = zbus::names::BusName::try_from(name.as_str()) else {
-                        return true;
-                    };
-                    !zbus::block_on(dbus.name_has_owner(name)).unwrap_or(true)
+                    let Some(conn) = self.conn() else { return false };
+                    !conn.name_has_owner(name).unwrap_or(true)
                 })
                 .collect();
 
@@ -3102,19 +3100,13 @@ impl Daemon {
         };
         let decided = Instant::now();
         self.owned.store(false, Ordering::SeqCst);
-        if let Err(e) = zbus::block_on(conn.release_name(icloud_session::BUS_NAME)) {
+        if let Err(e) = conn.release_name(BUS_NAME) {
             eprintln!("icloud-sessiond: releasing the bus name: {e}");
         }
         crash::point("release", "name");
         let pings = self.pings_seen.load(Ordering::SeqCst);
-        let own = conn.unique_name().map(|n| n.to_string()).unwrap_or_default();
-        match zbus::block_on(conn.call_method(
-            Some(own.as_str()),
-            OBJECT_PATH,
-            Some("org.freedesktop.DBus.Peer"),
-            "Ping",
-            &(),
-        )) {
+        let own = conn.unique_name().to_string();
+        match conn.call_method(Some(own.as_str()), OBJECT_PATH, Some(PEER_IFACE), "Ping", &[]) {
             Ok(_) => {
                 let start = Instant::now();
                 while self.pings_seen.load(Ordering::SeqCst) == pings && start.elapsed() < FLUSH_WAIT {
@@ -3430,7 +3422,7 @@ impl Capture {
                 files::CLIENT_ID.to_string(),
                 self.client_id
                     .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                    .unwrap_or_else(|| icloud_session::uuid::Uuid::new_v4().to_string()),
             ),
             (
                 files::CLIENT_BUILD_NUMBER.to_string(),
@@ -3447,193 +3439,213 @@ impl Capture {
 
 // ------------------------------------------------------------------ D-Bus
 
-struct Service(Arc<Daemon>);
+const INTROSPECT_XML: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<node>
+  <interface name="org.freedesktop.DBus.Peer">
+    <method name="Ping"/>
+    <method name="GetMachineId"><arg type="s" direction="out"/></method>
+  </interface>
+  <interface name="org.freedesktop.DBus.Introspectable">
+    <method name="Introspect"><arg type="s" direction="out"/></method>
+  </interface>
+  <interface name="org.freedesktop.DBus.Properties">
+    <method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method>
+    <method name="GetAll"><arg type="s" direction="in"/><arg type="a{sv}" direction="out"/></method>
+    <signal name="PropertiesChanged"><arg type="s"/><arg type="a{sv}"/><arg type="as"/></signal>
+  </interface>
+  <interface name="io.github.ferdousbhai.ICloudSession">
+    <property name="SignedIn" type="b" access="read"/>
+    <property name="AppleId" type="s" access="read"/>
+    <property name="FullName" type="s" access="read"/>
+    <property name="Dsid" type="s" access="read"/>
+    <property name="ExpiresAt" type="t" access="read"/>
+    <property name="SigningIn" type="b" access="read"/>
+    <property name="FindMyAuthorized" type="b" access="read"/>
+    <property name="FindMyPasswordStored" type="b" access="read"/>
+    <property name="SignOutReason" type="s" access="read"/>
+    <method name="Session">
+      <arg name="cookie_header" type="s" direction="out"/>
+      <arg name="client_params" type="a{ss}" direction="out"/>
+      <arg name="webservices" type="a{ss}" direction="out"/>
+    </method>
+    <method name="MergeCookies"><arg name="set_cookies" type="as" direction="in"/></method>
+    <method name="MergeCookiesFor"><arg name="dsid" type="s" direction="in"/><arg name="set_cookies" type="as" direction="in"/></method>
+    <method name="ReportSignInRequired"><arg name="still_signed_in" type="b" direction="out"/></method>
+    <method name="SignIn"/>
+    <method name="AuthorizeFindMy"/>
+    <method name="FindMySession">
+      <arg name="cookie_header" type="s" direction="out"/>
+      <arg name="client_params" type="a{ss}" direction="out"/>
+    </method>
+    <method name="MergeFindMyCookies"><arg name="set_cookies" type="as" direction="in"/></method>
+    <method name="MergeFindMyCookiesFor"><arg name="dsid" type="s" direction="in"/><arg name="set_cookies" type="as" direction="in"/></method>
+    <method name="ReportFindMyAuthRequired"><arg name="reauthorized" type="b" direction="out"/></method>
+    <method name="SetPassword"><arg name="password" type="s" direction="in"/></method>
+    <method name="ForgetPassword"/>
+    <method name="SignOut"/>
+  </interface>
+</node>
+"#;
 
-impl Service {
-    fn props(&self) -> Props {
-        lock(&self.0.state).props()
-    }
-
-    /// Answers a method call with `f`, off the bus's executor, counting it
-    /// as in flight meanwhile.
-    async fn call<T: Send + 'static>(&self, f: impl FnOnce(&Arc<Daemon>) -> T + Send + 'static) -> T {
-        let _busy = Busy::new(&self.0);
-        let d = self.0.clone();
-        unblock(move || f(&d)).await
+fn send_service_result(reply: &ReplyHandle, msg: &WireMessage, res: Result<Vec<Value>, ServiceError>) {
+    match res {
+        Ok(vals) => reply.send_reply(msg, &vals),
+        Err(e) => {
+            let (name, text) = e.dbus_error();
+            reply.send_error(msg, name, text);
+        }
     }
 }
 
-/// Runs a blocking closure on a dedicated OS thread and resolves when it returns.
-async fn unblock<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    let slot: Arc<Mutex<(Option<T>, Option<Waker>)>> = Arc::new(Mutex::new((None, None)));
-    let done = slot.clone();
-    thread::spawn(move || {
-        let value = f();
-        let waker = {
-            let mut g = done.lock().unwrap_or_else(|e| e.into_inner());
-            g.0 = Some(value);
-            g.1.take()
+fn dispatch_method(daemon: &Arc<Daemon>, reply: ReplyHandle, msg: WireMessage) {
+    if msg.path.as_deref() != Some(OBJECT_PATH) {
+        reply.send_error(&msg, "org.freedesktop.DBus.Error.UnknownObject", "unknown object path");
+        return;
+    }
+    let iface = msg.interface.as_deref();
+    let member = msg.member.as_deref().unwrap_or_default();
+
+    if iface == Some(INTROSPECT_IFACE) && member == "Introspect" {
+        reply.send_reply(&msg, &[Value::Str(INTROSPECT_XML.to_string())]);
+        return;
+    }
+
+    if iface == Some(PROPS_IFACE) {
+        let Ok(args) = msg.decode_body() else {
+            reply.send_error(&msg, "org.freedesktop.DBus.Error.InvalidArgs", "invalid arguments");
+            return;
         };
-        if let Some(w) = waker {
-            w.wake();
+        let props = lock(&daemon.state).props();
+        match member {
+            "Get" => {
+                let req_iface = args.first().and_then(Value::as_str).unwrap_or_default();
+                let req_prop = args.get(1).and_then(Value::as_str).unwrap_or_default();
+                if !req_iface.is_empty() && req_iface != INTERFACE {
+                    reply.send_error(&msg, "org.freedesktop.DBus.Error.UnknownInterface", req_iface);
+                    return;
+                }
+                if let Some((_, val)) = props.values().into_iter().find(|(k, _)| *k == req_prop) {
+                    reply.send_reply(&msg, &[Value::variant(val)]);
+                } else {
+                    reply.send_error(&msg, "org.freedesktop.DBus.Error.UnknownProperty", req_prop);
+                }
+            }
+            "GetAll" => {
+                let req_iface = args.first().and_then(Value::as_str).unwrap_or_default();
+                if !req_iface.is_empty() && req_iface != INTERFACE {
+                    reply.send_error(&msg, "org.freedesktop.DBus.Error.UnknownInterface", req_iface);
+                    return;
+                }
+                let entries = props.values().into_iter().map(|(k, v)| (k.to_string(), v));
+                reply.send_reply(&msg, &[Value::variant_map(entries)]);
+            }
+            _ => reply.send_error(&msg, "org.freedesktop.DBus.Error.UnknownMethod", member),
+        }
+        return;
+    }
+
+    if iface.is_some() && iface != Some(INTERFACE) {
+        reply.send_error(
+            &msg,
+            "org.freedesktop.DBus.Error.UnknownInterface",
+            iface.unwrap_or_default(),
+        );
+        return;
+    }
+
+    let args = match msg.decode_body() {
+        Ok(a) => a,
+        Err(e) => {
+            reply.send_error(&msg, "org.freedesktop.DBus.Error.InvalidArgs", &e.to_string());
+            return;
+        }
+    };
+
+    let d = daemon.clone();
+    let busy = Busy::new(daemon);
+    let member_owned = member.to_string();
+    thread::spawn(move || {
+        let _busy = busy;
+        let invalid = || reply.send_error(&msg, "org.freedesktop.DBus.Error.InvalidArgs", "invalid arguments");
+        match member_owned.as_str() {
+            "Session" => send_service_result(
+                &reply,
+                &msg,
+                d.session().map(|(cookie, params, ws)| {
+                    vec![Value::Str(cookie), Value::string_map(&params), Value::string_map(&ws)]
+                }),
+            ),
+            "MergeCookies" => {
+                let Some(Ok(cookies)) = args.first().map(Value::to_string_vec) else {
+                    invalid();
+                    return;
+                };
+                send_service_result(&reply, &msg, d.merge_cookies(None, &cookies).map(|()| vec![]));
+            }
+            "MergeCookiesFor" => {
+                let (Some(dsid), Some(Ok(cookies))) = (
+                    args.first().and_then(Value::as_str),
+                    args.get(1).map(Value::to_string_vec),
+                ) else {
+                    invalid();
+                    return;
+                };
+                send_service_result(&reply, &msg, d.merge_cookies(Some(dsid), &cookies).map(|()| vec![]));
+            }
+            "ReportSignInRequired" => {
+                send_service_result(&reply, &msg, d.report_sign_in_required().map(|v| vec![Value::Bool(v)]))
+            }
+            "SignIn" => {
+                d.sign_in(false);
+                reply.send_reply(&msg, &[]);
+            }
+            "AuthorizeFindMy" => send_service_result(&reply, &msg, d.authorize_find_my().map(|()| vec![])),
+            "FindMySession" => send_service_result(
+                &reply,
+                &msg,
+                d.find_my_session()
+                    .map(|(cookie, params)| vec![Value::Str(cookie), Value::string_map(&params)]),
+            ),
+            "MergeFindMyCookies" => {
+                let Some(Ok(cookies)) = args.first().map(Value::to_string_vec) else {
+                    invalid();
+                    return;
+                };
+                send_service_result(&reply, &msg, d.merge_find_my_cookies(None, &cookies).map(|()| vec![]));
+            }
+            "MergeFindMyCookiesFor" => {
+                let (Some(dsid), Some(Ok(cookies))) = (
+                    args.first().and_then(Value::as_str),
+                    args.get(1).map(Value::to_string_vec),
+                ) else {
+                    invalid();
+                    return;
+                };
+                send_service_result(
+                    &reply,
+                    &msg,
+                    d.merge_find_my_cookies(Some(dsid), &cookies).map(|()| vec![]),
+                );
+            }
+            "ReportFindMyAuthRequired" => send_service_result(
+                &reply,
+                &msg,
+                d.report_find_my_auth_required().map(|v| vec![Value::Bool(v)]),
+            ),
+            "SetPassword" => {
+                let Some(pw) = args.first().and_then(Value::as_str) else {
+                    invalid();
+                    return;
+                };
+                let pw = Password::new(pw.to_string());
+                send_service_result(&reply, &msg, d.set_password(pw).map(|()| vec![]));
+            }
+            "ForgetPassword" => send_service_result(&reply, &msg, d.forget_password().map(|()| vec![])),
+            "SignOut" => send_service_result(&reply, &msg, d.sign_out().map(|()| vec![])),
+            _ => reply.send_error(&msg, "org.freedesktop.DBus.Error.UnknownMethod", &member_owned),
         }
     });
-    std::future::poll_fn(move |cx| {
-        let mut g = slot.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(value) = g.0.take() {
-            Poll::Ready(value)
-        } else {
-            g.1 = Some(cx.waker().clone());
-            Poll::Pending
-        }
-    })
-    .await
-}
-
-#[zbus::interface(name = "io.github.ferdousbhai.ICloudSession")]
-impl Service {
-    #[zbus(property, name = "SignedIn")]
-    fn signed_in(&self) -> bool {
-        self.props().signed_in
-    }
-
-    #[zbus(property, name = "AppleId")]
-    fn apple_id(&self) -> String {
-        self.props().apple_id
-    }
-
-    /// The account's name as Apple has it (`dsInfo`); empty when signed
-    /// out or unknown.
-    #[zbus(property, name = "FullName")]
-    fn full_name(&self) -> String {
-        self.props().full_name
-    }
-
-    #[zbus(property, name = "Dsid")]
-    fn dsid(&self) -> String {
-        self.props().dsid
-    }
-
-    #[zbus(property, name = "ExpiresAt")]
-    fn expires_at(&self) -> u64 {
-        self.props().expires_at
-    }
-
-    #[zbus(property, name = "SigningIn")]
-    fn signing_in(&self) -> bool {
-        self.props().signing_in
-    }
-
-    /// Why the account was last signed out (or the last sign-in could not
-    /// be kept), worded for a sign-in banner; empty while signed in, and before anyone ever signed in.
-    #[zbus(property, name = "SignOutReason")]
-    fn sign_out_reason(&self) -> String {
-        self.props().sign_out_reason
-    }
-
-    /// `(cookie_header, client_params, webservices)`; validates first only
-    /// when the last `/validate` is older than 6 hours, and in the
-    /// background when it is older than 10 minutes.
-    #[zbus(name = "Session", out_args("cookie_header", "client_params", "webservices"))]
-    // The literal tuple (not `SessionReply`) lets the macro see three out args.
-    async fn session(&self) -> Result<(String, HashMap<String, String>, HashMap<String, String>), ServiceError> {
-        self.call(|d| d.session()).await
-    }
-
-    /// Raw `Set-Cookie` header values a client received from Apple.
-    #[zbus(name = "MergeCookies")]
-    async fn merge_cookies(&self, set_cookies: Vec<String>) -> Result<(), ServiceError> {
-        self.call(move |d| d.merge_cookies(None, &set_cookies)).await
-    }
-
-    /// `MergeCookies` for the account `dsid`, which the client got the
-    /// cookies for: error `SignInRequired`, and nothing merged, when the
-    /// daemon holds another account by now (or none).
-    #[zbus(name = "MergeCookiesFor")]
-    async fn merge_cookies_for(&self, dsid: String, set_cookies: Vec<String>) -> Result<(), ServiceError> {
-        self.call(move |d| d.merge_cookies(Some(&dsid), &set_cookies)).await
-    }
-
-    /// A client got 421/401 with the current cookie. The daemon confirms
-    /// with `/validate`: true = still signed in (fetch `Session()` and retry
-    /// once), false = signed out.
-    #[zbus(name = "ReportSignInRequired", out_args("still_signed_in"))]
-    async fn report_sign_in_required(&self) -> Result<bool, ServiceError> {
-        self.call(|d| d.report_sign_in_required()).await
-    }
-
-    #[zbus(property, name = "FindMyAuthorized")]
-    fn find_my_authorized(&self) -> bool {
-        self.props().find_my_authorized
-    }
-
-    /// Opens the sign-in window unless it is open; returns at once.
-    #[zbus(name = "SignIn")]
-    async fn sign_in(&self) {
-        self.call(|d| d.sign_in(false)).await
-    }
-
-    /// Opens the sign-in window on Find My, where Apple asks for the
-    /// password before Find My answers, unless a window is open; returns at
-    /// once. The captured jar becomes the Find My session. Error
-    /// `SignInRequired` when signed out: no window opens.
-    #[zbus(name = "AuthorizeFindMy")]
-    async fn authorize_find_my(&self) -> Result<(), ServiceError> {
-        self.call(|d| d.authorize_find_my()).await
-    }
-
-    /// `(cookie_header, client_params)` of the Find My session, for the
-    /// `findme` host only; error `FindMyAuthRequired` when there is none.
-    #[zbus(name = "FindMySession", out_args("cookie_header", "client_params"))]
-    async fn find_my_session(&self) -> Result<(String, HashMap<String, String>), ServiceError> {
-        self.call(|d| d.find_my_session()).await
-    }
-
-    /// Raw `Set-Cookie` header values a client received from Find My.
-    #[zbus(name = "MergeFindMyCookies")]
-    async fn merge_find_my_cookies(&self, set_cookies: Vec<String>) -> Result<(), ServiceError> {
-        self.call(move |d| d.merge_find_my_cookies(None, &set_cookies)).await
-    }
-
-    /// `MergeFindMyCookies` for the account `dsid`, as `MergeCookiesFor`.
-    #[zbus(name = "MergeFindMyCookiesFor")]
-    async fn merge_find_my_cookies_for(&self, dsid: String, set_cookies: Vec<String>) -> Result<(), ServiceError> {
-        self.call(move |d| d.merge_find_my_cookies(Some(&dsid), &set_cookies))
-            .await
-    }
-
-    /// A client got HTTP 450 from Find My: forgets the Find My session and,
-    /// with a password stored, signs in to Find My again. True = a new
-    /// Find My session is held (retry once).
-    #[zbus(name = "ReportFindMyAuthRequired", out_args("reauthorized"))]
-    async fn report_find_my_auth_required(&self) -> Result<bool, ServiceError> {
-        self.call(|d| d.report_find_my_auth_required()).await
-    }
-
-    #[zbus(property, name = "FindMyPasswordStored")]
-    fn find_my_password_stored(&self) -> bool {
-        self.props().find_my_password_stored
-    }
-
-    /// Verifies the Apple ID password with a Find My sign-in, then stores
-    /// it in the keyring for automatic Find My re-authorization.
-    #[zbus(name = "SetPassword")]
-    async fn set_password(&self, password: String) -> Result<(), ServiceError> {
-        let password = Password::new(password);
-        self.call(move |d| d.set_password(password)).await
-    }
-
-    /// Removes the stored password(s) from the keyring.
-    #[zbus(name = "ForgetPassword")]
-    async fn forget_password(&self) -> Result<(), ServiceError> {
-        self.call(|d| d.forget_password()).await
-    }
-
-    /// Forgets the account and the sign-in window's WebKit profile.
-    #[zbus(name = "SignOut")]
-    async fn sign_out(&self) -> Result<(), ServiceError> {
-        self.call(|d| d.sign_out()).await
-    }
 }
 
 #[cfg(test)]

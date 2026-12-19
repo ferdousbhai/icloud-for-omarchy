@@ -14,9 +14,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use icloud_session::dbus::{self, Connection, DbusError, Value as DbusValue};
+use icloud_session::test_http;
 use icloud_session::{BUS_NAME, ERROR_SIGN_IN_REQUIRED, Error, INTERFACE, OBJECT_PATH, Session, SessionReply};
 use serde_json::{Value, json};
-use zbus::Connection;
 
 const DSID: &str = "12345";
 
@@ -185,7 +186,7 @@ struct Server {
 impl Server {
     /// `handler(request, n, base_url)`, n = how many requests to this path so far.
     fn start(handler: impl Fn(&Seen, usize, &str) -> Reply + Send + Sync + 'static) -> Server {
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let server = Arc::new(test_http::Server::http("127.0.0.1:0").unwrap());
         let url = format!("http://{}", server.server_addr().to_ip().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let handler: Arc<Handler> = Arc::new(handler);
@@ -212,12 +213,12 @@ impl Server {
                 let (handler, base) = (handler.clone(), base.clone());
                 thread::spawn(move || {
                     let reply = handler(&entry, n, &base);
-                    let mut response = tiny_http::Response::from_string(reply.body).with_status_code(reply.status);
+                    let mut response = test_http::Response::from_string(reply.body).with_status_code(reply.status);
                     if let Some(location) = reply.location {
-                        response.add_header(tiny_http::Header::from_bytes("Location", location).unwrap());
+                        response.add_header(test_http::Header::from_bytes("Location", location).unwrap());
                     }
                     for c in reply.set_cookies {
-                        response.add_header(tiny_http::Header::from_bytes("Set-Cookie", c).unwrap());
+                        response.add_header(test_http::Header::from_bytes("Set-Cookie", c).unwrap());
                     }
                     let _ = request.respond(response);
                 });
@@ -296,7 +297,7 @@ fn apple() -> Server {
 // ---------------------------------------------------------------- fixture
 
 struct Env {
-    dir: tempfile::TempDir,
+    dir: icloud_session::temp::TempDir,
     bus: Child,
     address: String,
 }
@@ -355,7 +356,7 @@ fn seed_account(token_expires: u64) -> Value {
 
 impl Env {
     fn start(opts: Opts<'_>) -> Env {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let root = dir.path();
         for d in ["home", "state", "data", "cache", "config", "services", "bin"] {
             fs::create_dir_all(root.join(d)).unwrap();
@@ -469,7 +470,7 @@ exec '{daemon}' "$@""#,
     }
 
     fn conn(&self) -> Connection {
-        zbus::block_on(zbus::connection::Builder::address(self.address.as_str()).build()).unwrap()
+        Connection::connect_address(self.address.as_str()).unwrap()
     }
 
     fn account_path(&self) -> PathBuf {
@@ -677,9 +678,8 @@ exec '{daemon}' "$@""#,
 
     /// SIGKILLs the running daemon and waits until it has left the bus.
     fn kill_daemon(&self, conn: &Connection) {
-        let dbus = zbus::block_on(zbus::fdo::DBusProxy::new(conn)).unwrap();
-        let owner = zbus::block_on(dbus.get_name_owner(BUS_NAME.try_into().unwrap())).unwrap();
-        let pid = zbus::block_on(dbus.get_connection_unix_process_id(BUS_NAME.try_into().unwrap())).unwrap();
+        let owner = conn.get_name_owner(BUS_NAME).unwrap();
+        let pid = conn.get_connection_unix_process_id(BUS_NAME).unwrap();
         assert!(
             Command::new("kill")
                 .args(["-9", &pid.to_string()])
@@ -691,18 +691,12 @@ exec '{daemon}' "$@""#,
         // call to the name still goes to the dead connection. (A client may
         // have started the next daemon already.)
         wait_until("the daemon to leave the bus", Duration::from_secs(30), || {
-            zbus::block_on(dbus.get_name_owner(BUS_NAME.try_into().unwrap())).map_or(true, |now| now != owner)
+            conn.get_name_owner(BUS_NAME).map_or(true, |now| now != owner)
         });
     }
 
     fn daemon_running(&self, conn: &Connection) -> bool {
-        zbus::block_on(async {
-            zbus::fdo::DBusProxy::new(conn)
-                .await?
-                .name_has_owner(BUS_NAME.try_into().unwrap())
-                .await
-        })
-        .unwrap()
+        conn.name_has_owner(BUS_NAME).unwrap()
     }
 }
 
@@ -738,29 +732,109 @@ fn machine_error(out: &std::process::Output) -> Value {
     err
 }
 
-fn call<R: serde::de::DeserializeOwned + zbus::Type>(conn: &Connection, method: &str) -> zbus::Result<R> {
-    let reply = zbus::block_on(conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), method, &()))?;
-    reply.body().deserialize()
+trait FromDbusReply: Sized {
+    fn from_reply(vals: Vec<DbusValue>) -> dbus::Result<Self>;
 }
 
-fn session(conn: &Connection) -> zbus::Result<SessionReply> {
+fn decode_string_map(v: &DbusValue) -> dbus::Result<HashMap<String, String>> {
+    let entries = v
+        .as_dict()
+        .ok_or_else(|| DbusError::Protocol("expected string dict".into()))?;
+    let mut map = HashMap::with_capacity(entries.len());
+    for (k, v) in entries {
+        let k = k
+            .as_str()
+            .ok_or_else(|| DbusError::Protocol("expected string dict key".into()))?;
+        let v = v
+            .as_str()
+            .ok_or_else(|| DbusError::Protocol("expected string dict value".into()))?;
+        map.insert(k.to_string(), v.to_string());
+    }
+    Ok(map)
+}
+
+impl FromDbusReply for () {
+    fn from_reply(_: Vec<DbusValue>) -> dbus::Result<Self> {
+        Ok(())
+    }
+}
+
+impl FromDbusReply for bool {
+    fn from_reply(vals: Vec<DbusValue>) -> dbus::Result<Self> {
+        vals.first()
+            .and_then(DbusValue::as_bool)
+            .ok_or_else(|| DbusError::Protocol("expected bool reply".into()))
+    }
+}
+
+impl FromDbusReply for (String, HashMap<String, String>) {
+    fn from_reply(vals: Vec<DbusValue>) -> dbus::Result<Self> {
+        if vals.len() < 2 {
+            return Err(DbusError::Protocol("expected (s, a{ss}) reply".into()));
+        }
+        let s = vals[0]
+            .as_str()
+            .ok_or_else(|| DbusError::Protocol("expected string".into()))?
+            .to_string();
+        Ok((s, decode_string_map(&vals[1])?))
+    }
+}
+
+impl FromDbusReply for SessionReply {
+    fn from_reply(vals: Vec<DbusValue>) -> dbus::Result<Self> {
+        if vals.len() < 3 {
+            return Err(DbusError::Protocol("expected (s, a{ss}, a{ss}) reply".into()));
+        }
+        let s = vals[0]
+            .as_str()
+            .ok_or_else(|| DbusError::Protocol("expected string".into()))?
+            .to_string();
+        Ok((s, decode_string_map(&vals[1])?, decode_string_map(&vals[2])?))
+    }
+}
+
+trait FromDbusProp: Sized {
+    fn from_prop(v: &DbusValue) -> Self;
+}
+
+impl FromDbusProp for bool {
+    fn from_prop(v: &DbusValue) -> Self {
+        v.as_bool().expect("bool property")
+    }
+}
+
+impl FromDbusProp for u64 {
+    fn from_prop(v: &DbusValue) -> Self {
+        v.as_u64().expect("u64 property")
+    }
+}
+
+impl FromDbusProp for String {
+    fn from_prop(v: &DbusValue) -> Self {
+        v.as_str().expect("string property").to_string()
+    }
+}
+
+fn call<R: FromDbusReply>(conn: &Connection, method: &str) -> dbus::Result<R> {
+    let vals = conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), method, &[])?;
+    R::from_reply(vals)
+}
+
+fn session(conn: &Connection) -> dbus::Result<SessionReply> {
     call(conn, "Session")
 }
 
-fn prop<T: TryFrom<zbus::OwnedVariant>>(conn: &Connection, name: &str) -> T
-where
-    T::Error: std::fmt::Debug,
-{
-    let reply = zbus::block_on(conn.call_method(
-        Some(BUS_NAME),
-        OBJECT_PATH,
-        Some("org.freedesktop.DBus.Properties"),
-        "Get",
-        &(INTERFACE, name),
-    ))
-    .unwrap();
-    let v: zbus::OwnedVariant = reply.body().deserialize().unwrap();
-    T::try_from(v).unwrap()
+fn prop<T: FromDbusProp>(conn: &Connection, name: &str) -> T {
+    let vals = conn
+        .call_method(
+            Some(BUS_NAME),
+            OBJECT_PATH,
+            Some(dbus::PROPS_IFACE),
+            "Get",
+            &[DbusValue::Str(INTERFACE.into()), DbusValue::Str(name.into())],
+        )
+        .unwrap();
+    T::from_prop(vals.first().expect("property reply"))
 }
 
 fn cookie_of(header: &str, name: &str) -> Option<String> {
@@ -1065,16 +1139,16 @@ fn merge_cookies_merges_by_name_and_persists() {
     let conn = env.conn();
     session(&conn).unwrap();
     let expiry = now() + 86400;
-    zbus::block_on(conn.call_method(
+    conn.call_method(
         Some(BUS_NAME),
         OBJECT_PATH,
         Some(INTERFACE),
         "MergeCookies",
-        &(vec![
+        &[DbusValue::string_array(&[
             "X-APPLE-WEBAUTH-TOKEN=merged; Domain=.icloud.com; Path=/; Max-Age=86400; Secure",
             "NEW=1; Path=/",
-        ],),
-    ))
+        ])],
+    )
     .unwrap();
     let (cookie, _, _) = session(&conn).unwrap();
     assert_eq!(
@@ -1100,7 +1174,7 @@ fn merge_cookies_merges_by_name_and_persists() {
 #[test]
 fn merges_that_name_another_account_are_refused() {
     let server = find_my_server(Arc::new(Mutex::new("fmip1".into())), 0);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let signin = find_window(dir.path(), &find_capture(DSID), "0");
     let env = Env::start(Opts {
         setup_url: &server.url,
@@ -1113,17 +1187,17 @@ fn merges_that_name_another_account_are_refused() {
     watch.window_opened();
     assert!(watch.window_closed().find_my_authorized);
     let merge = |method: &str, dsid: &str, cookie: &str| {
-        zbus::block_on(conn.call_method(
+        conn.call_method(
             Some(BUS_NAME),
             OBJECT_PATH,
             Some(INTERFACE),
             method,
-            &(dsid, vec![cookie]),
-        ))
+            &[DbusValue::Str(dsid.into()), DbusValue::string_array(&[cookie])],
+        )
         .map(drop)
     };
-    let refused = |result: zbus::Result<()>| match result {
-        Err(zbus::Error::MethodError(name, _, _)) => name.as_str() == icloud_session::ERROR_SIGN_IN_REQUIRED,
+    let refused = |result: dbus::Result<()>| match result {
+        Err(DbusError::MethodError { name, .. }) => name == icloud_session::ERROR_SIGN_IN_REQUIRED,
         _ => false,
     };
 
@@ -1141,13 +1215,13 @@ fn merges_that_name_another_account_are_refused() {
     icloud_session::sign_out_on(&conn).unwrap();
     assert!(refused(merge("MergeCookiesFor", DSID, "LATE=1; Path=/")));
     assert!(refused(merge("MergeFindMyCookiesFor", DSID, "LATE=1; Path=/")));
-    zbus::block_on(conn.call_method(
+    conn.call_method(
         Some(BUS_NAME),
         OBJECT_PATH,
         Some(INTERFACE),
         "MergeCookies",
-        &(vec!["LATE=1"],),
-    ))
+        &[DbusValue::string_array(&["LATE=1"])],
+    )
     .unwrap();
     assert!(env.account().is_none());
 }
@@ -1157,7 +1231,7 @@ fn merges_that_name_another_account_are_refused() {
 /// has now, which here is a stand-in `systemctl`, and keeps the rest of the daemon's environment.
 #[test]
 fn a_sign_in_window_opens_on_the_display_the_session_has_now() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let bin = dir.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
     write_script(
@@ -1187,7 +1261,8 @@ printf 'HOME=/elsewhere\nWAYLAND_DISPLAY=wayland-7\nDISPLAY=:7\nXDG_CURRENT_DESK
         ..Default::default()
     });
     let conn = env.conn();
-    zbus::block_on(conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), "SignIn", &())).unwrap();
+    conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), "SignIn", &[])
+        .unwrap();
     wait_until("the window to start", Duration::from_secs(10), || seen.exists());
     let home = env.root().join("home");
     assert_eq!(
@@ -1243,7 +1318,7 @@ const SESSION_ENDED: &str =
 /// answer with that error.
 fn sign_in_required_message(conn: &Connection) -> String {
     match session(conn) {
-        Err(zbus::Error::MethodError(name, msg, _)) if name.as_str() == ERROR_SIGN_IN_REQUIRED => msg.unwrap(),
+        Err(DbusError::MethodError { name, message }) if name == ERROR_SIGN_IN_REQUIRED => message,
         other => panic!("{other:?}"),
     }
 }
@@ -1257,7 +1332,7 @@ fn apple_ending_the_session_says_why_until_a_sign_in_even_across_a_restart() {
         VALIDATE => validate_ok(n, base),
         _ => Reply::json(404, json!({})),
     });
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let capture =
         json!({"cookies": [{"name": "X-APPLE-WEBAUTH-TOKEN", "value": "t", "domain": ".icloud.com", "expires": null}]});
     let signin = printing_window(dir.path(), "", &capture);
@@ -1335,7 +1410,7 @@ fn a_session_item_removed_while_the_daemon_was_away_says_so() {
 #[test]
 fn sign_in_with_a_fake_window_stores_the_account() {
     let server = apple();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let capture = json!({
         "cookies": [
             {"name": "X-APPLE-WEBAUTH-USER", "value": "\"v=1:s=0:d=12345\"", "domain": ".icloud.com", "path": "/", "expires": null},
@@ -1414,7 +1489,7 @@ fn sign_in_with_a_fake_window_stores_the_account() {
 #[test]
 fn sign_in_closed_or_without_params() {
     let server = apple();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let marker = dir.path().join("closed-once");
     // First run: the user closes the window. Second: a capture without params.
     let capture = json!({"cookies": [{"name": "X-APPLE-WEBAUTH-TOKEN", "value": "t", "domain": ".icloud.com"}]});
@@ -1451,7 +1526,7 @@ fn sign_in_closed_or_without_params() {
 #[test]
 fn a_sign_in_that_cannot_be_kept_says_why() {
     let server = apple();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let capture =
         json!({"cookies": [{"name": "X-APPLE-WEBAUTH-TOKEN", "value": "t", "domain": ".icloud.com", "expires": null}]});
     let signin = printing_window(dir.path(), "", &capture);
@@ -1575,7 +1650,7 @@ fn given_cookies(dir: &Path, run: usize) -> Value {
 #[test]
 fn device_trust_is_kept_in_the_keyring_and_the_old_profile_goes() {
     let server = apple();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let capture = json!({
         "cookies": [
             {"name": "X-APPLE-WEBAUTH-USER", "value": "\"v=1:s=0:d=12345\"", "domain": ".icloud.com", "path": "/", "expires": null},
@@ -1677,7 +1752,7 @@ EOF"#,
 #[test]
 fn a_sign_in_after_a_sign_out_the_keyring_refused_starts_without_the_old_trust() {
     let server = apple();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let capture = json!({
         "cookies": [{"name": "X-APPLE-WEBAUTH-TOKEN", "value": "t", "domain": ".icloud.com", "expires": null}],
         "trust": [{"name": "DES6a1b2c", "value": "trusted", "domain": "idmsa.apple.com", "path": "/", "expires": now() + 86400}],
@@ -1729,7 +1804,7 @@ fn a_sign_in_after_a_sign_out_the_keyring_refused_starts_without_the_old_trust()
 #[test]
 fn a_keyring_back_during_a_sign_in_does_not_keep_the_signed_out_trust() {
     let server = apple();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let token = json!({"name": "X-APPLE-WEBAUTH-TOKEN", "value": "t", "domain": ".icloud.com", "expires": null});
     let trusted = json!({
         "cookies": [token],
@@ -1838,7 +1913,7 @@ fn old_rows() -> [(&'static str, &'static str, &'static str, u64); 5] {
 #[test]
 fn the_old_profile_s_device_trust_moves_to_the_keyring() {
     let server = apple();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let signin = write_script(
         dir.path(),
         "signin",
@@ -1972,7 +2047,7 @@ fn client_lib_against_the_daemon() {
 
     // A file, streamed: the body arrives whole with its length and its
     // content type, and it carries the jar and params like post_json.
-    let out = tempfile::tempdir().unwrap();
+    let out = icloud_session::temp::tempdir().unwrap();
     let upload = out.path().join("upload.bin");
     let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
     fs::write(&upload, &bytes).unwrap();
@@ -2117,7 +2192,7 @@ fn production_session_refuses_http_and_isolates_credentials_across_redirects() {
     });
     *content_url.lock().unwrap() = content.url.clone();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let signin = write_script(
         dir.path(),
         "signin",
@@ -2134,7 +2209,7 @@ fn production_session_refuses_http_and_isolates_credentials_across_redirects() {
     //    every plaintext HTTP URL — including loopback webservices,
     //    http://www.icloud.com, and asset downloads — without connecting.
     let prod = Session::connect_on(&conn).unwrap();
-    let out = tempfile::tempdir().unwrap();
+    let out = icloud_session::temp::tempdir().unwrap();
     let base = prod.webservices().unwrap().url("ckdatabasews").unwrap().to_string();
     for res in [
         prod.get(&format!("{base}/data")).map(|_| ()),
@@ -2375,7 +2450,7 @@ fn one_executable_answers_to_both_names() {
 #[test]
 fn cli_status_validate_sign_in_and_sign_out() {
     let server = apple();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let capture =
         json!({"cookies": [{"name": "X-APPLE-WEBAUTH-TOKEN", "value": "t", "domain": ".icloud.com", "expires": null}]});
     let signin = printing_window(dir.path(), "", &capture);
@@ -2946,10 +3021,9 @@ fn a_keyring_that_cannot_be_read_holds_back_the_session_until_it_can() {
     assert!(status.signed_in);
     assert_eq!(status.apple_id.as_deref(), Some("someone@example.com"));
     // A client's 421 report gets the same answer, not "signed out".
-    let proxy = zbus::block_on(zbus::Proxy::new(&conn, BUS_NAME, OBJECT_PATH, INTERFACE)).unwrap();
-    match zbus::block_on(proxy.call::<_, _, bool>("ReportSignInRequired", &())) {
-        Err(zbus::Error::MethodError(name, _, _)) => {
-            assert_eq!(name.as_str(), icloud_session::ERROR_KEYRING_UNAVAILABLE)
+    match call::<bool>(&conn, "ReportSignInRequired") {
+        Err(DbusError::MethodError { name, .. }) => {
+            assert_eq!(name, icloud_session::ERROR_KEYRING_UNAVAILABLE)
         }
         other => panic!("{other:?}"),
     }
@@ -3134,7 +3208,7 @@ fn a_late_validate_of_the_old_jar_leaves_a_new_sign_in_alone() {
     // sign-in that finishes meanwhile must survive it. The window finishes
     // only once that /validate has arrived, and the 421 is checked for only
     // once it has been answered.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let (seen, answered) = (dir.path().join("seen"), dir.path().join("answered"));
     let (seen_by_server, answered_by_server) = (seen.clone(), answered.clone());
     let server = Server::start(move |s, n, base| match s.path() {
@@ -3176,7 +3250,7 @@ fn a_late_validate_of_the_old_jar_leaves_a_new_sign_in_alone() {
 #[test]
 fn sign_out_closes_an_open_sign_in_window() {
     let server = apple();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
     let capture = json!({"cookies": [{"name": "X-APPLE-WEBAUTH-TOKEN", "value": "late", "domain": ".icloud.com"}]});
     // The window: records its pid, then "signs in" after a while.
@@ -3238,7 +3312,7 @@ fn watch_notices_the_daemon_restarting() {
 
 #[test]
 fn cli_sign_in_ends_when_the_daemon_dies() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
     let signin = write_script(
         dir.path(),
@@ -3304,7 +3378,7 @@ fn a_session_refuses_to_serve_another_account() {
         "/data" => Reply::json(200, json!({})).cookie("DATA=1; Path=/"),
         _ => Reply::json(404, json!({})),
     });
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let capture = json!({"cookies": [{"name": "X-APPLE-WEBAUTH-TOKEN", "value": "other", "domain": ".icloud.com"}]});
     let signin = printing_window(dir.path(), "", &capture);
     let env = Env::start(Opts {
@@ -3356,7 +3430,7 @@ fn a_session_still_cached_never_mixes_its_account_with_the_next() {
         INIT_CLIENT => Reply::json(200, json!({"content": []})),
         _ => Reply::json(404, json!({})),
     });
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let capture = json!({"cookies": [{"name": "X-APPLE-WEBAUTH-TOKEN", "value": "other", "domain": ".icloud.com"}]});
     let signin = write_script(
         dir.path(),
@@ -3491,7 +3565,7 @@ fn find_my_server(accepted: Arc<Mutex<String>>, slow_ms: u64) -> Server {
 fn authorize_find_my_keeps_a_separate_jar_until_a_450() {
     let accepted = Arc::new(Mutex::new("fmip1".to_string()));
     let server = find_my_server(accepted.clone(), 0);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let signin = find_window(dir.path(), &find_capture(DSID), "0.2");
     let env = Env::start(Opts {
         setup_url: &server.url,
@@ -3606,7 +3680,7 @@ fn a_450_with_a_jar_replaced_meanwhile_retries_once() {
     // not forget the new one: the request is retried with it instead.
     let accepted = Arc::new(Mutex::new("fmip1".to_string()));
     let server = find_my_server(accepted.clone(), 1500);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let signin = find_window(dir.path(), &find_capture(DSID), "0");
     let env = Env::start(Opts {
         setup_url: &server.url,
@@ -3637,7 +3711,7 @@ fn a_450_with_a_jar_replaced_meanwhile_retries_once() {
 #[test]
 fn a_find_my_jar_of_another_apple_id_is_not_kept() {
     let server = find_my_server(Arc::new(Mutex::new("fmip1".into())), 0);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let signin = find_window(dir.path(), &find_capture("67890"), "0");
     let env = Env::start(Opts {
         setup_url: &server.url,
@@ -3660,7 +3734,7 @@ fn a_find_my_jar_of_another_apple_id_is_not_kept() {
 /// opens, and the caller is told to sign in.
 #[test]
 fn authorize_find_my_while_signed_out_opens_no_window() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let signin = find_window(dir.path(), &find_capture(DSID), "0");
     let env = Env::start(Opts {
         signin: Some(&signin),
@@ -3686,7 +3760,7 @@ fn authorize_find_my_while_signed_out_opens_no_window() {
 #[test]
 fn sign_out_during_authorize_find_my_drops_its_result() {
     let server = find_my_server(Arc::new(Mutex::new("fmip1".into())), 0);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let signin = find_window(dir.path(), &find_capture(DSID), "1.5");
     let env = Env::start(Opts {
         setup_url: &server.url,
@@ -3734,13 +3808,13 @@ const PASSWORD: &str = "correct horse";
 /// out of place (other arguments, another Apple ID, the password in its
 /// argv or env) is written to `bad` and fails the run.
 struct Autofill {
-    dir: tempfile::TempDir,
+    dir: icloud_session::temp::TempDir,
     bin: String,
 }
 
 impl Autofill {
     fn new() -> Autofill {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let capture = json!({
             "cookies": [
                 {"name": "X-APPLE-WEBAUTH-USER", "value": "\"v=1:s=1:d=12345\"", "domain": ".icloud.com", "path": "/", "expires": null},
@@ -4101,7 +4175,7 @@ fn sign_out_closes_the_autofill_window() {
 fn find_my_windows_keep_the_device_trust() {
     // AuthorizeFindMy's window (`--find`).
     let server = find_my_server(Arc::new(Mutex::new("fmip1".into())), 0);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let mut capture: Value = serde_json::from_str(&find_capture(DSID)).unwrap();
     capture["trust"] = json!([
         {"name": "X-APPLE-WEBAUTH-HSA-TRUST", "value": "hsa", "domain": ".icloud.com", "path": "/", "expires": now() + 86400},
@@ -4331,7 +4405,7 @@ fn cli_error_at(address: &str, args: &[&str]) -> (Option<i32>, Value) {
 #[test]
 fn an_unreachable_daemon_is_session_service() {
     // No session bus at all.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let nobus = format!("unix:path={}", dir.path().join("no-bus").display());
     for cmd in [
         &["status"][..],
@@ -4357,7 +4431,7 @@ fn an_unreachable_daemon_is_session_service() {
 
 #[test]
 fn skill_prints_the_markdown_and_install_remove_report_paths() {
-    let home = tempfile::tempdir().unwrap();
+    let home = icloud_session::temp::tempdir().unwrap();
     let run = |args: &[&str]| {
         Command::new(cli_bin())
             .args(args)
@@ -4402,7 +4476,7 @@ fn skill_prints_the_markdown_and_install_remove_report_paths() {
     assert!(!old.join(".managed-by-icloud").exists());
 
     // Same for `.managed-by-icloud` without `.opted-in-by-icloud`.
-    let legacy_home = tempfile::tempdir().unwrap();
+    let legacy_home = icloud_session::temp::tempdir().unwrap();
     let legacy_dir = legacy_home.path().join(".agents/skills/icloud");
     fs::create_dir_all(&legacy_dir).unwrap();
     fs::write(legacy_dir.join("SKILL.md"), "legacy pre-0.21.2").unwrap();
@@ -4581,7 +4655,7 @@ fi"#,
         pub(super) conn: Connection,
         pub(super) server: Server,
         signin: String,
-        pub(super) window: tempfile::TempDir,
+        pub(super) window: icloud_session::temp::TempDir,
         /// Apple ends A's session.
         pub(super) ended: Arc<AtomicBool>,
         /// `/validate` rotates no cookie.
@@ -4599,7 +4673,7 @@ fi"#,
             let ended = Arc::new(AtomicBool::new(false));
             let still = Arc::new(AtomicBool::new(false));
             let server = two_accounts(ended.clone(), still.clone());
-            let window = tempfile::tempdir().unwrap();
+            let window = icloud_session::temp::tempdir().unwrap();
             let signin = two_window(window.path());
             let env = Env::start(Opts {
                 setup_url: &server.url,
@@ -4991,14 +5065,16 @@ fi"#,
         run(&Change {
             name: "cookie merge",
             act: &|rig| {
-                let cookies = vec!["X-APPLE-WEBAUTH-TOKEN=a-merged; Domain=.icloud.com; Path=/".to_string()];
-                let _ = zbus::block_on(rig.conn.call_method(
+                let _ = rig.conn.call_method(
                     Some(BUS_NAME),
                     OBJECT_PATH,
                     Some(INTERFACE),
                     "MergeCookiesFor",
-                    &(DSID, cookies),
-                ));
+                    &[
+                        DbusValue::Str(DSID.into()),
+                        DbusValue::string_array(&["X-APPLE-WEBAUTH-TOKEN=a-merged; Domain=.icloud.com; Path=/"]),
+                    ],
+                );
             },
             done: &|rig| {
                 wait_until("the merged cookie stored", Duration::from_secs(30), || {
@@ -5028,13 +5104,13 @@ fi"#,
         run(&Change {
             name: "SetPassword",
             act: &|rig| {
-                let _ = zbus::block_on(rig.conn.call_method(
+                let _ = rig.conn.call_method(
                     Some(BUS_NAME),
                     OBJECT_PATH,
                     Some(INTERFACE),
                     "SetPassword",
-                    &("hunter2",),
-                ));
+                    &[DbusValue::Str("hunter2".into())],
+                );
             },
             done: &|rig| {
                 rig.until("the password stored", |s| {
@@ -5463,24 +5539,11 @@ fi"#,
     impl Rig {
         /// The unique bus name of the daemon owning the name now.
         fn owner(&self) -> String {
-            zbus::block_on(async {
-                zbus::fdo::DBusProxy::new(&self.conn)
-                    .await?
-                    .get_name_owner(BUS_NAME.try_into().unwrap())
-                    .await
-            })
-            .unwrap()
-            .to_string()
+            self.conn.get_name_owner(BUS_NAME).unwrap()
         }
 
         fn on_bus(&self, unique: &str) -> bool {
-            zbus::block_on(async {
-                zbus::fdo::DBusProxy::new(&self.conn)
-                    .await?
-                    .name_has_owner(unique.try_into().unwrap())
-                    .await
-            })
-            .unwrap()
+            self.conn.name_has_owner(unique).unwrap()
         }
 
         /// Waits until the armed pause is reached; `paused` is its file.
@@ -5532,7 +5595,9 @@ fi"#,
         // The caller that had it by its unique name opens a window there.
         let direct = rig.env.conn();
         fs::write(rig.window.path().join("who"), "b").unwrap();
-        zbus::block_on(direct.call_method(Some(first.as_str()), OBJECT_PATH, Some(INTERFACE), "SignIn", &())).unwrap();
+        direct
+            .call_method(Some(first.as_str()), OBJECT_PATH, Some(INTERFACE), "SignIn", &[])
+            .unwrap();
         // The next daemon starts, signed in as A.
         assert_eq!(rig.status().dsid.as_deref(), Some(DSID));
         assert_ne!(rig.owner(), first);
@@ -5551,16 +5616,19 @@ fi"#,
 
         // Its own writes since: a merge for A is refused, a /validate
         // stores B.
-        let cookies = vec!["X-APPLE-WEBAUTH-TOKEN=a-merged; Domain=.icloud.com; Path=/".to_string()];
         assert!(
-            zbus::block_on(rig.conn.call_method(
-                Some(BUS_NAME),
-                OBJECT_PATH,
-                Some(INTERFACE),
-                "MergeCookiesFor",
-                &(DSID, cookies)
-            ))
-            .is_err()
+            rig.conn
+                .call_method(
+                    Some(BUS_NAME),
+                    OBJECT_PATH,
+                    Some(INTERFACE),
+                    "MergeCookiesFor",
+                    &[
+                        DbusValue::Str(DSID.into()),
+                        DbusValue::string_array(&["X-APPLE-WEBAUTH-TOKEN=a-merged; Domain=.icloud.com; Path=/"]),
+                    ],
+                )
+                .is_err()
         );
         rig.still.store(true, Ordering::SeqCst);
         assert!(call::<bool>(&rig.conn, "ReportSignInRequired").unwrap());
@@ -5601,7 +5669,8 @@ fi"#,
             rig.paused(&paused);
             let direct = rig.env.conn();
             fs::write(rig.window.path().join("who"), "b").unwrap();
-            zbus::block_on(direct.call_method(Some(first.as_str()), OBJECT_PATH, Some(INTERFACE), "SignIn", &()))
+            direct
+                .call_method(Some(first.as_str()), OBJECT_PATH, Some(INTERFACE), "SignIn", &[])
                 .unwrap();
             assert_eq!(rig.status().dsid.as_deref(), Some(DSID), "{case}");
             assert_ne!(rig.owner(), first, "{case}");
@@ -5645,14 +5714,15 @@ fi"#,
         rig.paused(&paused);
 
         let direct = rig.env.conn();
-        zbus::block_on(direct.call_method(
-            Some(first.as_str()),
-            OBJECT_PATH,
-            Some(INTERFACE),
-            "AuthorizeFindMy",
-            &(),
-        ))
-        .unwrap();
+        direct
+            .call_method(
+                Some(first.as_str()),
+                OBJECT_PATH,
+                Some(INTERFACE),
+                "AuthorizeFindMy",
+                &[],
+            )
+            .unwrap();
         assert!(!rig.status().find_my_authorized);
         assert_ne!(rig.owner(), first);
         fs::remove_file(&paused).unwrap();
@@ -5676,14 +5746,14 @@ fi"#,
     }
 
     fn merge_on(conn: &Connection, dest: &str, cookie: &str) {
-        let cookies = vec![format!("{cookie}; Domain=.icloud.com; Path=/")];
-        zbus::block_on(conn.call_method(
+        let cookie = format!("{cookie}; Domain=.icloud.com; Path=/");
+        conn.call_method(
             Some(dest),
             OBJECT_PATH,
             Some(INTERFACE),
             "MergeCookiesFor",
-            &(DSID, cookies),
-        ))
+            &[DbusValue::Str(DSID.into()), DbusValue::string_array(&[cookie.as_str()])],
+        )
         .unwrap();
     }
 
@@ -6003,13 +6073,13 @@ fn dry_runs_change_nothing_and_a_delete_needs_yes() {
 /// renewal) and `--cookies` (manual sign-in), verifying the cookie jar and
 /// credential hygiene for each run.
 struct RenewalWindow {
-    dir: tempfile::TempDir,
+    dir: icloud_session::temp::TempDir,
     bin: String,
 }
 
 impl RenewalWindow {
     fn new() -> RenewalWindow {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let exp = now() + 30 * 86400;
         let trust_exp = now() + 86400;
         let bin = write_script(
@@ -6165,7 +6235,7 @@ fn offline_validate_failures_are_deduplicated_until_apple_answers_again() {
     assert_eq!(offline_lines, 1, "expected 1 deduplicated offline log line:\n{log}");
 
     // Once Apple answers again, the daemon logs recovery with the suppressed count.
-    let srv = Arc::new(tiny_http::Server::http(addr).unwrap());
+    let srv = Arc::new(test_http::Server::http(addr).unwrap());
     let srv2 = srv.clone();
     let base = url.clone();
     thread::spawn(move || {
@@ -6173,9 +6243,9 @@ fn offline_validate_failures_are_deduplicated_until_apple_answers_again() {
             let mut body = Vec::new();
             let _ = req.as_reader().read_to_end(&mut body);
             let reply = validate_ok(1, &base);
-            let mut resp = tiny_http::Response::from_string(reply.body).with_status_code(reply.status);
+            let mut resp = test_http::Response::from_string(reply.body).with_status_code(reply.status);
             for c in reply.set_cookies {
-                resp.add_header(tiny_http::Header::from_bytes("Set-Cookie", c).unwrap());
+                resp.add_header(test_http::Header::from_bytes("Set-Cookie", c).unwrap());
             }
             let _ = req.respond(resp);
         }
@@ -6220,14 +6290,15 @@ fn expiring_session_notifies_at_three_days_and_one_day_once_across_restarts() {
     assert_eq!(env.notifications().len(), 1, "must not repeat across restart");
 
     // Moving inside the 1-day window triggers the final warning once.
-    let one_hour = vec!["X-APPLE-WEBAUTH-TOKEN=soon1d; Domain=.icloud.com; Path=/; Max-Age=3600".to_string()];
-    zbus::block_on(conn.call_method(
+    conn.call_method(
         Some(BUS_NAME),
         OBJECT_PATH,
         Some(INTERFACE),
         "MergeCookies",
-        &(one_hour,),
-    ))
+        &[DbusValue::string_array(&[
+            "X-APPLE-WEBAUTH-TOKEN=soon1d; Domain=.icloud.com; Path=/; Max-Age=3600",
+        ])],
+    )
     .unwrap();
     wait_until("1-day notification", Duration::from_secs(5), || {
         env.notifications().len() >= 2

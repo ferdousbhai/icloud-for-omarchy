@@ -33,7 +33,6 @@ qa = ["ui", "omui/qa", "icloud-app-ui/qa"]
 icloud-session = { workspace = true, features = ["clap"] }
 # What the iCloud GTK apps share (app/).
 icloud-app.workspace = true
-base64.workspace = true
 clap.workspace = true
 # TitleDocument/NotesDocument are zlib-compressed protobufs.
 flate2.workspace = true
@@ -42,7 +41,6 @@ jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-uuid.workspace = true
 # The GTK 4 omui is built on; cargo resolves both to one gtk4.
 gtk = { workspace = true, optional = true }
 omui = { workspace = true, optional = true }
@@ -51,5 +49,3 @@ icloud-app-ui = { workspace = true, optional = true }
 
 [dev-dependencies]
 icloud-app = { workspace = true, features = ["testing"] }
-tempfile.workspace = true
-tiny_http.workspace = true

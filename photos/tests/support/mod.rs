@@ -177,8 +177,8 @@ pub fn library(call: &Call) -> Result<Value> {
 }
 
 /// A fresh directory, removed when the returned guard drops.
-pub fn temp_dir(name: &str) -> tempfile::TempDir {
-    tempfile::Builder::new()
+pub fn temp_dir(name: &str) -> icloud_session::temp::TempDir {
+    icloud_session::temp::Builder::new()
         .prefix(&format!("icloud-photos-test-{name}-"))
         .tempdir()
         .unwrap()

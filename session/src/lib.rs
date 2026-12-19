@@ -29,23 +29,29 @@
 //!   `ICLOUD_SESSION_MOCK_URL` (default `http://127.0.0.1:8765`) keeping
 //!   path and query; [`sign_in`] posts to the fake's `/mock/reauthenticate`.
 
+pub mod base64;
 pub mod cli;
+pub mod curl;
+pub mod dbus;
+pub mod http;
 pub mod output;
+pub mod temp;
+#[cfg(any(test, feature = "testing"))]
+pub mod test_http;
 pub mod time;
+pub mod uuid;
 
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::Poll;
 use std::time::{Duration, Instant};
 
-use futures_core::Stream;
-use zbus::{Connection, OwnedVariant};
+use crate::dbus::{Connection, DBUS_DEST, DBUS_IFACE, DBUS_PATH, DbusError, PROPS_IFACE, SignalSubscription, Value};
+use crate::http::{Agent, AgentConfig, HttpError, RequestBody, Response as HttpResponse};
 
 /// Well-known bus name of the daemon, on the session bus.
 pub const BUS_NAME: &str = "io.github.ferdousbhai.ICloudSession";
@@ -113,9 +119,9 @@ const MAX_BODY: u64 = 64 << 20;
 /// note's text) into memory; large files stream to disk with
 /// [`Session::download`].
 const MAX_BYTES: u64 = 32 << 20;
-/// Maximum redirects followed for one request (`ureq`'s own redirect following
-/// is disabled so every hop is re-checked for HTTPS and session-host scope
-/// before credentials are attached).
+/// Maximum redirects followed for one request (`http::Agent` never follows
+/// redirects automatically so every hop is re-checked for HTTPS and
+/// session-host scope before credentials are attached).
 const MAX_REDIRECTS: usize = 10;
 /// Maximum retries on transient HTTP 429 / 503 backpressure.
 const MAX_TRANSIENT_RETRIES: u32 = 3;
@@ -183,41 +189,28 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-impl From<zbus::Error> for Error {
-    fn from(e: zbus::Error) -> Error {
+impl From<DbusError> for Error {
+    fn from(e: DbusError) -> Error {
         match &e {
-            zbus::Error::MethodError(name, _, _) if name.as_str() == ERROR_SIGN_IN_REQUIRED => Error::SignInRequired,
-            zbus::Error::MethodError(name, _, _) if name.as_str() == ERROR_FIND_MY_AUTH_REQUIRED => {
-                Error::FindMyAuthRequired
+            DbusError::MethodError { name, .. } if name == ERROR_SIGN_IN_REQUIRED => Error::SignInRequired,
+            DbusError::MethodError { name, .. } if name == ERROR_FIND_MY_AUTH_REQUIRED => Error::FindMyAuthRequired,
+            DbusError::MethodError { name, message } if name == ERROR_KEYRING_UNAVAILABLE => {
+                Error::KeyringUnavailable(message.clone())
             }
-            zbus::Error::MethodError(name, msg, _) if name.as_str() == ERROR_KEYRING_UNAVAILABLE => {
-                Error::KeyringUnavailable(msg.clone().unwrap_or_default())
-            }
-            zbus::Error::MethodError(name, msg, _) if !is_unreachable_error_name(name.as_str()) => Error::Daemon {
-                name: name.to_string(),
-                message: msg.clone().unwrap_or_default(),
+            DbusError::MethodError { name, message } if !is_unreachable_error_name(name) => Error::Daemon {
+                name: name.clone(),
+                message: message.clone(),
             },
-            zbus::Error::FDO(fdo) if !is_unreachable_error_name(zbus::DBusError::name(&**fdo).as_str()) => {
-                Error::Daemon {
-                    name: zbus::DBusError::name(&**fdo).to_string(),
-                    message: zbus::DBusError::description(&**fdo).unwrap_or_default().to_string(),
-                }
-            }
-            // An unreachable daemon's error names, and every other zbus
-            // error (no bus, I/O, a broken connection, an unreadable reply).
+            // An unreachable daemon's error names, and every other D-Bus error
+            // (no bus, I/O, a broken connection, an unreadable reply).
             _ => Error::Service(e.to_string()),
         }
     }
 }
 
 /// The daemon has no such method: it is older than the method.
-fn is_unknown_method(e: &zbus::Error) -> bool {
-    const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
-    match e {
-        zbus::Error::MethodError(name, _, _) => name.as_str() == UNKNOWN_METHOD,
-        zbus::Error::FDO(fdo) => matches!(**fdo, zbus::fdo::Error::UnknownMethod(_)),
-        _ => false,
-    }
+fn is_unknown_method(e: &DbusError) -> bool {
+    e.method_error_name() == Some("org.freedesktop.DBus.Error.UnknownMethod")
 }
 
 fn daemon_detail<'a>(name: &'a str, message: &'a str) -> &'a str {
@@ -248,12 +241,6 @@ fn is_unreachable_error_name(name: &str) -> bool {
                 | "LimitsExceeded"
                 | "NoMemory"
         )
-}
-
-impl From<zbus::fdo::Error> for Error {
-    fn from(e: zbus::fdo::Error) -> Error {
-        Error::from(zbus::Error::from(e))
-    }
 }
 
 /// The `webservices` map from `/validate`, e.g. `ckdatabasews`, `findme`.
@@ -346,41 +333,47 @@ fn mock_status() -> Status {
 
 // ------------------------------------------------------------------ D-Bus
 
-#[zbus::proxy(
-    interface = "io.github.ferdousbhai.ICloudSession",
-    default_service = "io.github.ferdousbhai.ICloudSession",
-    default_path = "/io/github/ferdousbhai/ICloudSession"
-)]
-trait Daemon {
-    #[zbus(name = "Session")]
-    fn session(&self) -> zbus::Result<SessionReply>;
-    fn merge_cookies(&self, set_cookies: &[&str]) -> zbus::Result<()>;
-    fn merge_cookies_for(&self, dsid: &str, set_cookies: &[&str]) -> zbus::Result<()>;
-    fn report_sign_in_required(&self) -> zbus::Result<bool>;
-    fn report_find_my_auth_required(&self) -> zbus::Result<bool>;
-    #[zbus(name = "FindMySession")]
-    fn find_my_session(&self) -> zbus::Result<(String, HashMap<String, String>)>;
-    fn merge_find_my_cookies(&self, set_cookies: &[&str]) -> zbus::Result<()>;
-    fn merge_find_my_cookies_for(&self, dsid: &str, set_cookies: &[&str]) -> zbus::Result<()>;
-    fn sign_in(&self) -> zbus::Result<()>;
-    fn authorize_find_my(&self) -> zbus::Result<()>;
-    fn sign_out(&self) -> zbus::Result<()>;
+fn daemon_call(conn: &Connection, member: &str, args: &[Value]) -> dbus::Result<Vec<Value>> {
+    conn.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), member, args)
 }
 
-async fn proxy(conn: &Connection) -> zbus::Result<DaemonProxy<'static>> {
-    DaemonProxy::builder(conn)
-        .cache_properties(zbus::proxy::CacheProperties::No)
-        .build()
-        .await
+fn daemon_session(conn: &Connection) -> dbus::Result<SessionReply> {
+    let reply = daemon_call(conn, "Session", &[])?;
+    if reply.len() != 3 {
+        return Err(DbusError::Protocol("Session reply expected 3 arguments".into()));
+    }
+    let cookie = reply[0]
+        .as_str()
+        .ok_or_else(|| DbusError::Protocol("Session reply cookie not string".into()))?
+        .to_string();
+    let params = reply[1].to_string_map()?;
+    let webservices = reply[2].to_string_map()?;
+    Ok((cookie, params, webservices))
 }
 
-/// One call to the daemon, made on this thread: the D-Bus API is async, this crate's is blocking.
-fn call<T>(conn: &Connection, f: impl AsyncFnOnce(&DaemonProxy<'static>) -> zbus::Result<T>) -> zbus::Result<T> {
-    zbus::block_on(async { f(&proxy(conn).await?).await })
+fn daemon_find_my_session(conn: &Connection) -> dbus::Result<(String, HashMap<String, String>)> {
+    let reply = daemon_call(conn, "FindMySession", &[])?;
+    if reply.len() != 2 {
+        return Err(DbusError::Protocol("FindMySession reply expected 2 arguments".into()));
+    }
+    let cookie = reply[0]
+        .as_str()
+        .ok_or_else(|| DbusError::Protocol("FindMySession reply cookie not string".into()))?
+        .to_string();
+    let params = reply[1].to_string_map()?;
+    Ok((cookie, params))
+}
+
+fn daemon_bool(conn: &Connection, member: &str) -> dbus::Result<bool> {
+    let reply = daemon_call(conn, member, &[])?;
+    reply
+        .first()
+        .and_then(Value::as_bool)
+        .ok_or_else(|| DbusError::Protocol(format!("{member} reply missing bool")))
 }
 
 fn session_bus() -> Result<Connection> {
-    Ok(zbus::block_on(Connection::session())?)
+    Ok(Connection::session()?)
 }
 
 fn read_status(conn: &Connection) -> Result<Status> {
@@ -388,25 +381,26 @@ fn read_status(conn: &Connection) -> Result<Status> {
 }
 
 /// Every property of the daemon, one `GetAll`.
-fn read_props(conn: &Connection) -> Result<HashMap<String, OwnedVariant>> {
-    Ok(zbus::block_on(async {
-        let props = zbus::fdo::PropertiesProxy::builder(conn)
-            .destination(BUS_NAME)
-            .path(OBJECT_PATH)
-            .cache_properties(zbus::proxy::CacheProperties::No)
-            .build()
-            .await?;
-        props
-            .get_all(zbus::names::InterfaceName::from_static_str_unchecked(INTERFACE))
-            .await
-    })?)
+fn read_props(conn: &Connection) -> Result<HashMap<String, Value>> {
+    let reply = conn.call_method(
+        Some(BUS_NAME),
+        OBJECT_PATH,
+        Some(PROPS_IFACE),
+        "GetAll",
+        &[Value::Str(INTERFACE.to_string())],
+    )?;
+    let map = reply
+        .first()
+        .ok_or_else(|| DbusError::Protocol("GetAll reply missing dict".into()))?
+        .to_variant_map()?;
+    Ok(map)
 }
 
-fn status_from(all: &HashMap<String, OwnedVariant>) -> Status {
-    let bool_of = |k: &str| all.get(k).and_then(|v| bool::try_from(v).ok()).unwrap_or(false);
+fn status_from(all: &HashMap<String, Value>) -> Status {
+    let bool_of = |k: &str| all.get(k).and_then(Value::as_bool).unwrap_or(false);
     let str_of = |k: &str| {
         all.get(k)
-            .and_then(|v| <&str>::try_from(v).ok())
+            .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
@@ -415,10 +409,7 @@ fn status_from(all: &HashMap<String, OwnedVariant>) -> Status {
         apple_id: str_of("AppleId"),
         full_name: str_of("FullName"),
         dsid: str_of("Dsid"),
-        expires_at: all
-            .get("ExpiresAt")
-            .and_then(|v| u64::try_from(v).ok())
-            .filter(|&t| t > 0),
+        expires_at: all.get("ExpiresAt").and_then(Value::as_u64).filter(|&t| t > 0),
         signing_in: bool_of("SigningIn"),
         find_my_authorized: bool_of("FindMyAuthorized"),
         find_my_password_stored: bool_of("FindMyPasswordStored"),
@@ -440,7 +431,8 @@ pub fn sign_in() -> Result<()> {
 
 /// [`sign_in`] on a given bus connection.
 pub fn sign_in_on(conn: &Connection) -> Result<()> {
-    Ok(call(conn, async |d| d.sign_in().await)?)
+    daemon_call(conn, "SignIn", &[])?;
+    Ok(())
 }
 
 /// Asks the daemon to open its sign-in window on Find My, where Apple asks
@@ -459,7 +451,8 @@ pub fn authorize_find_my() -> Result<()> {
 
 /// [`authorize_find_my`] on a given bus connection.
 pub fn authorize_find_my_on(conn: &Connection) -> Result<()> {
-    Ok(call(conn, async |d| d.authorize_find_my().await)?)
+    daemon_call(conn, "AuthorizeFindMy", &[])?;
+    Ok(())
 }
 
 /// Forgets the account and the sign-in window's WebKit profile.
@@ -472,7 +465,8 @@ pub fn sign_out() -> Result<()> {
 
 /// [`sign_out`] on a given bus connection.
 pub fn sign_out_on(conn: &Connection) -> Result<()> {
-    Ok(call(conn, async |d| d.sign_out().await)?)
+    daemon_call(conn, "SignOut", &[])?;
+    Ok(())
 }
 
 /// The daemon's properties, one D-Bus round trip (starts the daemon if needed).
@@ -495,7 +489,7 @@ pub fn report_sign_in_required() -> Result<bool> {
     if mock_url().is_some() {
         return Ok(false);
     }
-    Ok(call(&session_bus()?, async |d| d.report_sign_in_required().await)?)
+    Ok(daemon_bool(&session_bus()?, "ReportSignInRequired")?)
 }
 
 /// A blocking iterator yielding the new [`Status`] after every change.
@@ -631,24 +625,28 @@ fn watch_loop_with<W>(
 /// [`watch`] on a given bus connection.
 pub fn watch_on(conn: &Connection) -> Result<Watch> {
     // Subscribe before reading, so no change falls between the two.
-    let (changes, owners) = zbus::block_on(async {
-        let props = zbus::fdo::PropertiesProxy::builder(conn)
-            .destination(BUS_NAME)
-            .path(OBJECT_PATH)
-            .cache_properties(zbus::proxy::CacheProperties::No)
-            .build()
-            .await?;
-        let changes = props.receive_properties_changed().await?;
-        let dbus = zbus::fdo::DBusProxy::new(conn).await?;
-        let owners = dbus.receive_name_owner_changed_with_args(&[(0, BUS_NAME)]).await?;
-        Ok::<_, zbus::Error>((changes, owners))
+    let rules = vec![
+        format!(
+            "type='signal',sender='{BUS_NAME}',path='{OBJECT_PATH}',interface='{PROPS_IFACE}',member='PropertiesChanged',arg0='{INTERFACE}'"
+        ),
+        format!(
+            "type='signal',sender='{DBUS_DEST}',path='{DBUS_PATH}',interface='{DBUS_IFACE}',member='NameOwnerChanged',arg0='{BUS_NAME}'"
+        ),
+    ];
+    let sub = conn.subscribe(&rules, |msg| {
+        let is_props = msg.path.as_deref() == Some(OBJECT_PATH)
+            && msg.interface.as_deref() == Some(PROPS_IFACE)
+            && msg.member.as_deref() == Some("PropertiesChanged");
+        let is_owner = msg.path.as_deref() == Some(DBUS_PATH)
+            && msg.interface.as_deref() == Some(DBUS_IFACE)
+            && msg.member.as_deref() == Some("NameOwnerChanged");
+        is_props || is_owner
     })?;
     let props = read_props(conn)?;
     Ok(Watch {
         inner: Some(WatchInner {
             conn: conn.clone(),
-            changes: Some(changes),
-            owners: Some(owners),
+            sub,
             state: WatchState::new(props),
         }),
     })
@@ -659,25 +657,11 @@ pub struct Watch {
     inner: Option<WatchInner>,
 }
 
-enum Event {
-    Changed(zbus::fdo::PropertiesChanged),
-    /// The daemon left the bus.
-    OwnerGone,
-    /// A daemon took the name. It announces every property right after,
-    /// so nothing is read here while status is already authoritative: a read
-    /// now would see the state as of now, and older changes still queued
-    /// behind this event would then be replayed on top of it (a closed window
-    /// reported open again). When authoritative status was previously lost,
-    /// we re-read immediately so callers recover even if the daemon starts
-    /// with unchanged properties.
-    OwnerAppeared,
-}
-
 enum WatchInput {
     OwnerGone,
     OwnerAppeared,
     Changed {
-        changed: Vec<(String, OwnedVariant)>,
+        changed: Vec<(String, Value)>,
         invalidated: bool,
     },
 }
@@ -685,12 +669,12 @@ enum WatchInput {
 struct WatchState {
     /// The daemon's properties as last heard, and the authoritative status
     /// they make (`None` when a daemon refresh failed and status is unknown).
-    props: HashMap<String, OwnedVariant>,
+    props: HashMap<String, Value>,
     last: Option<Status>,
 }
 
 impl WatchState {
-    fn new(props: HashMap<String, OwnedVariant>) -> Self {
+    fn new(props: HashMap<String, Value>) -> Self {
         let last = Some(status_from(&props));
         Self { props, last }
     }
@@ -703,7 +687,7 @@ impl WatchState {
     fn apply(
         &mut self,
         input: WatchInput,
-        refresh: impl FnOnce() -> Result<HashMap<String, OwnedVariant>>,
+        refresh: impl FnOnce() -> Result<HashMap<String, Value>>,
     ) -> Option<WatchEvent> {
         match input {
             WatchInput::OwnerAppeared => {
@@ -742,42 +726,8 @@ impl WatchState {
 
 struct WatchInner {
     conn: Connection,
-    changes: Option<zbus::fdo::PropertiesChangedStream>,
-    owners: Option<zbus::fdo::NameOwnerChangedStream>,
+    sub: SignalSubscription,
     state: WatchState,
-}
-
-impl WatchInner {
-    async fn next_event(&mut self) -> Option<Event> {
-        std::future::poll_fn(|cx| {
-            if let Some(changes) = self.changes.as_mut() {
-                match Pin::new(changes).poll_next(cx) {
-                    Poll::Ready(Some(sig)) => return Poll::Ready(Some(Event::Changed(sig))),
-                    Poll::Ready(None) => self.changes = None,
-                    Poll::Pending => {}
-                }
-            }
-            if let Some(owners) = self.owners.as_mut() {
-                match Pin::new(owners).poll_next(cx) {
-                    Poll::Ready(Some(sig)) => {
-                        let ev = match sig.args() {
-                            Ok(args) if args.new_owner().is_some() => Event::OwnerAppeared,
-                            _ => Event::OwnerGone,
-                        };
-                        return Poll::Ready(Some(ev));
-                    }
-                    Poll::Ready(None) => self.owners = None,
-                    Poll::Pending => {}
-                }
-            }
-            if self.changes.is_none() || self.owners.is_none() {
-                Poll::Ready(None)
-            } else {
-                Poll::Pending
-            }
-        })
-        .await
-    }
 }
 
 impl Watch {
@@ -792,24 +742,37 @@ impl Watch {
     pub fn next_event(&mut self) -> Option<WatchEvent> {
         let w = self.inner.as_mut()?;
         loop {
-            let input = match zbus::block_on(w.next_event())? {
-                Event::OwnerAppeared => WatchInput::OwnerAppeared,
-                Event::OwnerGone => WatchInput::OwnerGone,
-                Event::Changed(signal) => {
-                    let Ok(args) = signal.args() else { continue };
-                    if args.interface_name().as_str() != INTERFACE {
+            let msg = w.sub.recv()?;
+            let Ok(args) = msg.decode_body() else { continue };
+            let input = match (msg.interface.as_deref(), msg.member.as_deref()) {
+                (Some(DBUS_IFACE), Some("NameOwnerChanged")) => {
+                    if args.first().and_then(Value::as_str) != Some(BUS_NAME) {
                         continue;
                     }
-                    let changed = args
-                        .changed_properties()
-                        .iter()
-                        .filter_map(|(name, value)| OwnedVariant::try_from(value).ok().map(|v| (name.to_string(), v)))
-                        .collect();
-                    WatchInput::Changed {
-                        changed,
-                        invalidated: !args.invalidated_properties().is_empty(),
+                    let new_owner = args.get(2).and_then(Value::as_str).unwrap_or_default();
+                    if new_owner.is_empty() {
+                        WatchInput::OwnerGone
+                    } else {
+                        WatchInput::OwnerAppeared
                     }
                 }
+                (Some(PROPS_IFACE), Some("PropertiesChanged")) => {
+                    if args.first().and_then(Value::as_str) != Some(INTERFACE) {
+                        continue;
+                    }
+                    let Ok(changed_map) = args.get(1).ok_or(()).and_then(|v| v.to_variant_map().map_err(|_| ())) else {
+                        continue;
+                    };
+                    let invalidated = args
+                        .get(2)
+                        .and_then(|v| v.to_string_vec().ok())
+                        .is_some_and(|v| !v.is_empty());
+                    WatchInput::Changed {
+                        changed: changed_map.into_iter().collect(),
+                        invalidated,
+                    }
+                }
+                _ => continue,
             };
             if let Some(ev) = w.state.apply(input, || read_props(&w.conn)) {
                 return Some(ev);
@@ -849,7 +812,7 @@ struct Inner {
     /// while keeping production builds strictly HTTPS-only.
     #[cfg(feature = "testing")]
     http_loopback: bool,
-    agent: ureq::Agent,
+    agent: Agent,
     cached: Mutex<Option<(Instant, Snapshot)>>,
     /// The daemon's `FindMySession()`, until Find My sets cookies, refuses
     /// it, or the snapshot is dropped.
@@ -912,9 +875,6 @@ impl std::fmt::Debug for Session {
             .finish()
     }
 }
-
-/// An answer, its body still to read.
-type HttpResponse = ureq::http::Response<ureq::Body>;
 
 enum Sent {
     Ok(Box<HttpResponse>),
@@ -1034,28 +994,19 @@ impl Session {
     ) -> Session {
         #[cfg(not(feature = "testing"))]
         let _ = http_loopback;
-        let agent = ureq::Agent::config_builder()
+        let agent = Agent::new(AgentConfig {
             // A connect that takes longer is a network that is down: fail
             // with `Offline` rather than sit for long.
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_per_read(Some(Duration::from_secs(120)))
-            .timeout_per_write(Some(Duration::from_secs(120)))
+            timeout_connect: Some(Duration::from_secs(10)),
+            timeout_read: Some(Duration::from_secs(120)),
+            timeout_write: Some(Duration::from_secs(120)),
+            timeout_global: None,
             // Apps download in parallel (thumbnails, attachments): keep an
-            // idle connection per worker rather than ureq's default of three
-            // per host, so a burst reuses its TLS connections.
-            .max_idle_connections(100)
-            .max_idle_connections_per_host(8)
-            .user_agent(concat!("icloud-session/", env!("CARGO_PKG_VERSION")))
-            .tls_config(tls())
-            // Redirects are handled explicitly in `send_once` so every hop is
-            // checked for HTTPS and session-host scope before sending cookies.
-            .max_redirects(0)
-            // An error status is answered here (its body read, a 421 judged), and no proxy is taken from the
-            // environment.
-            .http_status_as_error(false)
-            .proxy(None)
-            .build()
-            .into();
+            // idle connection per worker so a burst reuses its TLS connections.
+            max_idle_connections: 100,
+            max_idle_connections_per_host: 8,
+            user_agent: concat!("icloud-session/", env!("CARGO_PKG_VERSION")).to_string(),
+        });
         Session {
             inner: Arc::new(Inner {
                 conn,
@@ -1111,7 +1062,7 @@ impl Session {
             return Ok(snap.clone());
         }
         let conn = self.inner.conn.as_ref().expect("a real session has a connection");
-        let (cookie, params, webservices) = call(conn, async |d| d.session().await)?;
+        let (cookie, params, webservices) = daemon_session(conn)?;
         // The cookies must belong to the account this Session was made for:
         // after a sign-out and a sign-in as someone else, they would go out
         // with the old dsid. Read after the reply, so a switch in between
@@ -1138,26 +1089,36 @@ impl Session {
     /// and a sign-in as someone else the daemon merges nothing into their
     /// jar, and this is `SignInRequired` with the snapshot dropped.
     fn merge(&self, conn: &Connection, find_my: bool, set_cookies: &[&str]) -> Result<()> {
-        let daemon = zbus::block_on(proxy(conn))?;
         let dsid = self.inner.dsid.as_str();
-        let merged = zbus::block_on(async {
-            if find_my {
-                daemon.merge_find_my_cookies_for(dsid, set_cookies).await
-            } else {
-                daemon.merge_cookies_for(dsid, set_cookies).await
-            }
-        });
+        let cookies_val = Value::string_array(set_cookies);
+        let merged = if find_my {
+            daemon_call(
+                conn,
+                "MergeFindMyCookiesFor",
+                &[Value::Str(dsid.to_string()), cookies_val.clone()],
+            )
+        } else {
+            daemon_call(
+                conn,
+                "MergeCookiesFor",
+                &[Value::Str(dsid.to_string()), cookies_val.clone()],
+            )
+        };
         let merged = match merged {
             // A daemon from before the methods that name the account (it
             // merges into whatever account it holds): ask who that is
             // first, which leaves only the moment between the two calls.
             Err(e) if is_unknown_method(&e) => match self.is_the_daemons_account(conn) {
-                Ok(true) if find_my => zbus::block_on(daemon.merge_find_my_cookies(set_cookies)).map_err(Error::from),
-                Ok(true) => zbus::block_on(daemon.merge_cookies(set_cookies)).map_err(Error::from),
+                Ok(true) if find_my => daemon_call(conn, "MergeFindMyCookies", &[cookies_val])
+                    .map(|_| ())
+                    .map_err(Error::from),
+                Ok(true) => daemon_call(conn, "MergeCookies", &[cookies_val])
+                    .map(|_| ())
+                    .map_err(Error::from),
                 Ok(false) => Err(Error::SignInRequired),
                 Err(e) => Err(e),
             },
-            merged => merged.map_err(Error::from),
+            merged => merged.map(|_| ()).map_err(Error::from),
         };
         if matches!(merged, Err(Error::SignInRequired)) {
             self.forget_snapshot();
@@ -1202,7 +1163,7 @@ impl Session {
             if let Some(jar) = cached.as_ref() {
                 return Ok(jar.clone());
             }
-            let jar = call(conn, async |d| d.find_my_session().await)?;
+            let jar = daemon_find_my_session(conn)?;
             // Read after the reply, as `snapshot` does.
             if self.is_the_daemons_account(conn)? {
                 *cached = Some(jar.clone());
@@ -1307,7 +1268,7 @@ impl Session {
 
     fn request(&self, request: Request<'_>) -> Result<Response> {
         let response = self.send(&request)?;
-        let status = response.status().as_u16();
+        let status = response.status();
         let body = read_limited(response, MAX_BODY, "reading response")?;
         Ok(Response { status, body })
     }
@@ -1362,7 +1323,7 @@ impl Session {
                 .create_new(true)
                 .mode(0o644)
                 .open(&tmp)?;
-            let mut reader = response.into_body().into_reader();
+            let mut reader = response.into_reader();
             let mut buf = [0u8; 64 * 1024];
             let mut written = 0u64;
             loop {
@@ -1455,10 +1416,10 @@ impl Session {
             return Err(Error::SignInRequired);
         }
         self.forget_find_my();
-        let changed = match call(conn, async |d| d.find_my_session().await) {
+        let changed = match daemon_find_my_session(conn) {
             Ok((now, _)) => now != cookie,
             // None held (another client's report is re-authorizing): report.
-            Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == ERROR_FIND_MY_AUTH_REQUIRED => false,
+            Err(ref e) if e.method_error_name() == Some(ERROR_FIND_MY_AUTH_REQUIRED) => false,
             Err(e) => return Err(e.into()),
         };
         if !changed && !self.report_find_my_auth_required()? {
@@ -1486,7 +1447,7 @@ impl Session {
     /// mode. Its errors (e.g. `KeyringUnavailable`) are the caller's.
     fn report_find_my_auth_required(&self) -> Result<bool> {
         match &self.inner.conn {
-            Some(conn) => Ok(call(conn, async |d| d.report_find_my_auth_required().await)?),
+            Some(conn) => Ok(daemon_bool(conn, "ReportFindMyAuthRequired")?),
             None => Ok(false),
         }
     }
@@ -1495,7 +1456,7 @@ impl Session {
     fn report_sign_in_required(&self) -> Result<bool> {
         self.forget_snapshot();
         match &self.inner.conn {
-            Some(conn) => Ok(call(conn, async |d| d.report_sign_in_required().await)?),
+            Some(conn) => Ok(daemon_bool(conn, "ReportSignInRequired")?),
             None => Ok(false),
         }
     }
@@ -1577,34 +1538,30 @@ impl Session {
                 && carry_session
                 && origin(&wire_url).is_some_and(|(s, h, _)| scheme_allowed(&s, &h, allow_http_loopback));
 
-            let mut req = ureq::http::Request::builder()
-                .method(method)
-                .uri(&wire_url)
-                .header("Origin", ORIGIN)
-                .header("Referer", REFERER)
-                .header("Accept", request.accept);
+            let mut req_headers: Vec<(&str, &str)> = Vec::with_capacity(5 + extra_headers.len());
+            req_headers.push(("Origin", ORIGIN));
+            req_headers.push(("Referer", REFERER));
+            req_headers.push(("Accept", request.accept));
             if trusted_session_hop && !cookie.is_empty() {
-                req = req.header("Cookie", cookie);
+                req_headers.push(("Cookie", cookie));
             }
             if let Some(ct) = content_type {
-                req = req.header("Content-Type", ct);
+                req_headers.push(("Content-Type", ct));
             }
-            for (name, value) in extra_headers {
-                req = req.header(*name, *value);
-            }
-            let bad_request =
-                |e: ureq::http::Error| Error::Network(format!("bad request to {}: {e}", redacted_url(&logical_url)));
+            req_headers.extend_from_slice(extra_headers);
             let agent = &self.inner.agent;
             let result = match body {
-                Body::None => agent.run(req.body(()).map_err(bad_request)?),
-                Body::Bytes(bytes) => agent.run(req.body(bytes).map_err(bad_request)?),
+                Body::None => agent.send(method, &wire_url, &req_headers, RequestBody::Empty),
+                Body::Bytes(bytes) => agent.send(method, &wire_url, &req_headers, RequestBody::Bytes(bytes)),
                 Body::File(path) => {
                     let mut file = fs::File::open(path)?;
                     let len = file.metadata()?.len();
-                    let req = req
-                        .header("Content-Length", len)
-                        .body(ureq::SendBody::from_reader(&mut file));
-                    agent.run(req.map_err(bad_request)?)
+                    agent.send(
+                        method,
+                        &wire_url,
+                        &req_headers,
+                        RequestBody::Reader { reader: &mut file, len },
+                    )
                 }
             };
 
@@ -1614,13 +1571,11 @@ impl Session {
                 Err(e) => return Err(Error::Network(e.to_string())),
             };
 
-            let status = response.status().as_u16();
+            let status = response.status();
             if status < 400 {
                 let set_cookies: Vec<String> = response
-                    .headers()
-                    .get_all("set-cookie")
-                    .iter()
-                    .filter_map(|v| v.to_str().ok())
+                    .headers_all("set-cookie")
+                    .into_iter()
                     .map(str::to_string)
                     .collect();
                 if trusted_session_hop
@@ -1636,12 +1591,7 @@ impl Session {
                 }
 
                 if matches!(status, 301 | 302 | 303 | 307 | 308) {
-                    let Some(location) = response
-                        .headers()
-                        .get("location")
-                        .and_then(|v| v.to_str().ok())
-                        .map(str::to_string)
-                    else {
+                    let Some(location) = response.header("location").map(str::to_string) else {
                         return Err(Error::Http {
                             status,
                             body: read_body_lossy(response),
@@ -1666,8 +1616,8 @@ impl Session {
                             redacted_url(&next_url)
                         )));
                     }
-                    // Drain small redirect bodies so ureq returns the keep-alive
-                    // connection to its pool instead of closing it unread.
+                    // Drain small redirect bodies so the keep-alive connection
+                    // returns to the pool instead of closing unread.
                     drain_small_body(response);
                     logical_url = next_url;
                     client_params = false;
@@ -1706,9 +1656,7 @@ impl Session {
             }
             if matches!(status, 429 | 503) {
                 let retry_after = response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
+                    .header("retry-after")
                     .and_then(|v| parse_retry_after(v, time::now_secs()));
                 return Ok(Sent::Transient {
                     status,
@@ -1767,31 +1715,8 @@ impl Session {
 
 /// The name did not resolve or nothing answered the connect: no network,
 /// rather than a slow or broken server.
-pub fn is_offline(e: &ureq::Error) -> bool {
-    use std::io::ErrorKind::{AddrNotAvailable, ConnectionRefused, HostUnreachable, NetworkDown, NetworkUnreachable};
-    match e {
-        ureq::Error::HostNotFound
-        | ureq::Error::ConnectionFailed
-        | ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect) => true,
-        ureq::Error::Io(e) => matches!(
-            e.kind(),
-            ConnectionRefused | HostUnreachable | NetworkUnreachable | NetworkDown | AddrNotAvailable
-        ),
-        _ => false,
-    }
-}
-
-/// rustls on aws-lc-rs, with Mozilla's roots: the TLS of every request here, of the daemon's to Apple (`apple.rs`) and
-/// of the apps' push channel.
-pub fn tls_provider() -> Arc<rustls::crypto::CryptoProvider> {
-    Arc::new(rustls::crypto::aws_lc_rs::default_provider())
-}
-
-/// ureq's TLS on [`tls_provider`].
-pub fn tls() -> ureq::tls::TlsConfig {
-    ureq::tls::TlsConfig::builder()
-        .unversioned_rustls_crypto_provider(tls_provider())
-        .build()
+pub fn is_offline(e: &HttpError) -> bool {
+    e.is_offline()
 }
 
 #[cfg(test)]
@@ -1867,12 +1792,11 @@ fn temp_sibling(path: &Path) -> PathBuf {
     path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()))
 }
 
-/// A body of at most `limit` bytes, counted after ureq has ungzipped it: a
+/// A body of at most `limit` bytes, counted after gzip decoding: a
 /// longer one is a `BadResponse`, never read on.
 fn read_limited(response: HttpResponse, limit: u64, interrupted: &str) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     response
-        .into_body()
         .into_reader()
         .take(limit + 1)
         .read_to_end(&mut body)
@@ -1887,19 +1811,15 @@ fn read_limited(response: HttpResponse, limit: u64, interrupted: &str) -> Result
 /// which drops everything on invalid UTF-8, as a cut inside a character is.
 fn read_body_lossy(response: HttpResponse) -> String {
     let mut body = Vec::new();
-    let _ = response
-        .into_body()
-        .into_reader()
-        .take(64 * 1024)
-        .read_to_end(&mut body);
+    let _ = response.into_reader().take(64 * 1024).read_to_end(&mut body);
     String::from_utf8_lossy(&body).into_owned()
 }
 
-/// Drains up to [`MAX_DRAIN`] bytes of a redirect/auth response so ureq can
-/// return the underlying keep-alive socket to its pool.
+/// Drains up to [`MAX_DRAIN`] bytes of a redirect/auth response so the
+/// underlying keep-alive socket returns to its pool.
 fn drain_small_body(response: HttpResponse) {
     let mut sink = std::io::sink();
-    let _ = std::io::copy(&mut response.into_body().into_reader().take(MAX_DRAIN), &mut sink);
+    let _ = std::io::copy(&mut response.into_reader().take(MAX_DRAIN), &mut sink);
 }
 
 static JITTER_SEED: AtomicU64 = AtomicU64::new(1);
@@ -2078,16 +1998,15 @@ fn merge_cookie_header(existing: &str, set_cookies: &[&str], now: u64) -> String
 #[cfg(test)]
 mod tests {
     use super::{ERROR_PASSWORD_REJECTED, ERROR_SIGN_IN_REQUIRED, Error, read_body_lossy};
-    use zbus::names::OwnedErrorName;
+    use crate::dbus::{DbusError, Value};
+    use crate::http::Response as HttpResponse;
+    use crate::test_http;
 
     #[test]
     fn an_error_body_cut_inside_a_character_keeps_its_text() {
         // The 64 KiB cut falls in the middle of the two-byte "é".
         let text = format!("{}é tail", "a".repeat(64 * 1024 - 1));
-        let response = ureq::http::Response::builder()
-            .status(500)
-            .body(ureq::Body::builder().data(text))
-            .unwrap();
+        let response = HttpResponse::from_bytes(500, text.into_bytes());
         let body = read_body_lossy(response);
         assert_eq!(body.len(), 64 * 1024 - 1 + '\u{FFFD}'.len_utf8());
         assert!(
@@ -2097,13 +2016,11 @@ mod tests {
         );
     }
 
-    fn method_error(name: &str, message: Option<&str>) -> zbus::Error {
-        let msg = zbus::message::Message::method_call("/", "M").build(&()).unwrap();
-        zbus::Error::MethodError(
-            OwnedErrorName::try_from(name).unwrap(),
-            message.map(str::to_string),
-            msg,
-        )
+    fn method_error(name: &str, message: Option<&str>) -> DbusError {
+        DbusError::MethodError {
+            name: name.to_string(),
+            message: message.unwrap_or_default().to_string(),
+        }
     }
 
     #[test]
@@ -2136,25 +2053,16 @@ mod tests {
             Error::from(method_error(ERROR_SIGN_IN_REQUIRED, None)),
             Error::SignInRequired
         ));
-        // FDO errors, as proxies return them.
         assert!(matches!(
-            Error::from(zbus::fdo::Error::ServiceUnknown("gone".into())),
-            Error::Service(_)
-        ));
-        assert!(matches!(
-            Error::from(zbus::fdo::Error::UnknownProperty("x".into())),
+            Error::from(method_error("org.freedesktop.DBus.Error.UnknownProperty", Some("x"))),
             Error::Daemon { name, message }
                 if name == "org.freedesktop.DBus.Error.UnknownProperty" && message == "x"
         ));
         // Not a D-Bus error reply at all.
-        assert!(matches!(Error::from(zbus::Error::InvalidReply), Error::Service(_)));
-        // What an older daemon answers a method it lacks, either way zbus
-        // hands it over.
+        assert!(matches!(Error::from(DbusError::Disconnected), Error::Service(_)));
+        // What an older daemon answers a method it lacks.
         let unknown = "org.freedesktop.DBus.Error.UnknownMethod";
         assert!(super::is_unknown_method(&method_error(unknown, None)));
-        assert!(super::is_unknown_method(&zbus::Error::from(
-            zbus::fdo::Error::UnknownMethod("x".into())
-        )));
         assert!(!super::is_unknown_method(&method_error(ERROR_SIGN_IN_REQUIRED, None)));
     }
 
@@ -2233,10 +2141,10 @@ mod tests {
         assert_eq!(super::redacted_url(&u), "https://cvws.icloud-content.com/B/asset");
     }
 
-    fn signed_in_props(dsid: &str) -> std::collections::HashMap<String, zbus::OwnedVariant> {
+    fn signed_in_props(dsid: &str) -> std::collections::HashMap<String, Value> {
         let mut props = std::collections::HashMap::new();
-        props.insert("SignedIn".into(), zbus::OwnedVariant::from(true));
-        props.insert("Dsid".into(), zbus::Variant::from(dsid).try_to_owned().unwrap());
+        props.insert("SignedIn".into(), Value::Bool(true));
+        props.insert("Dsid".into(), Value::Str(dsid.to_string()));
         props
     }
 
@@ -2261,7 +2169,7 @@ mod tests {
         // fabricate a partial status; failing refresh stays unavailable.
         let ev = state.apply(
             WatchInput::Changed {
-                changed: vec![("SigningIn".into(), zbus::OwnedVariant::from(false))],
+                changed: vec![("SigningIn".into(), Value::Bool(false))],
                 invalidated: false,
             },
             || Err(Error::Service("unreachable".into())),
@@ -2404,7 +2312,7 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let server = Arc::new(test_http::Server::http("127.0.0.1:0").unwrap());
         let base = format!("http://{}", server.server_addr().to_ip().unwrap());
         let attempts_429 = Arc::new(AtomicUsize::new(0));
         let attempts_503 = Arc::new(AtomicUsize::new(0));
@@ -2421,33 +2329,33 @@ mod tests {
                 let resp = match path.as_str() {
                     "/flaky-429" => {
                         if a429.fetch_add(1, Ordering::SeqCst) < 2 {
-                            tiny_http::Response::from_string("slow down")
+                            test_http::Response::from_string("slow down")
                                 .with_status_code(429)
-                                .with_header("Retry-After: 0".parse::<tiny_http::Header>().unwrap())
+                                .with_header("Retry-After: 0".parse::<test_http::Header>().unwrap())
                         } else {
-                            tiny_http::Response::from_string(r#"{"ok":"429"}"#).with_status_code(200)
+                            test_http::Response::from_string(r#"{"ok":"429"}"#).with_status_code(200)
                         }
                     }
                     "/flaky-503" => {
                         if a503.fetch_add(1, Ordering::SeqCst) < 1 {
-                            tiny_http::Response::from_string("busy")
+                            test_http::Response::from_string("busy")
                                 .with_status_code(503)
-                                .with_header("Retry-After: 0".parse::<tiny_http::Header>().unwrap())
+                                .with_header("Retry-After: 0".parse::<test_http::Header>().unwrap())
                         } else {
-                            tiny_http::Response::from_string(r#"{"ok":"503"}"#).with_status_code(200)
+                            test_http::Response::from_string(r#"{"ok":"503"}"#).with_status_code(200)
                         }
                     }
                     "/huge-retry-after" => {
                         acap.fetch_add(1, Ordering::SeqCst);
-                        tiny_http::Response::from_string("come back later")
+                        test_http::Response::from_string("come back later")
                             .with_status_code(429)
-                            .with_header("Retry-After: 3600".parse::<tiny_http::Header>().unwrap())
+                            .with_header("Retry-After: 3600".parse::<test_http::Header>().unwrap())
                     }
-                    "/redir" => tiny_http::Response::from_string("redirect body".repeat(100))
+                    "/redir" => test_http::Response::from_string("redirect body".repeat(100))
                         .with_status_code(302)
-                        .with_header("Location: /target".parse::<tiny_http::Header>().unwrap()),
-                    "/target" => tiny_http::Response::from_string(r#"{"ok":"redir"}"#).with_status_code(200),
-                    _ => tiny_http::Response::from_string("not found").with_status_code(404),
+                        .with_header("Location: /target".parse::<test_http::Header>().unwrap()),
+                    "/target" => test_http::Response::from_string(r#"{"ok":"redir"}"#).with_status_code(200),
+                    _ => test_http::Response::from_string("not found").with_status_code(404),
                 };
                 let _ = request.respond(resp);
             }

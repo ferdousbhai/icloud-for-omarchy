@@ -301,7 +301,7 @@ pub fn upload_batch(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let client_id = uuid::Uuid::new_v4().to_string();
+        let client_id = icloud_session::uuid::Uuid::new_v4().to_string();
         let result = up.upload(path, &client_id, &|step| {
             on(BatchEvent::Step {
                 index,

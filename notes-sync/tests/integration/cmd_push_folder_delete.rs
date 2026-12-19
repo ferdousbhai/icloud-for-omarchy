@@ -262,7 +262,7 @@ fn delete_its_folder(vault: &Path, extra: &[Value]) -> (PushResult, Vec<Value>, 
 }
 
 fn deleting_its_folder_keeps(extra: Value) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     let (result, modifies, token, records) = delete_its_folder(&vault, &[extra]);
     assert!(modifies.is_empty(), "deleted the folder: {modifies:?}");
@@ -305,7 +305,7 @@ fn an_empty_folder_and_one_holding_only_deleted_notes_are_deleted() {
     trashed["fields"]["Deleted"]["value"] = json!(1);
     trashed["fields"]["TextDataEncrypted"] = json!({ "value": "bm90IGEgbm90ZQ==", "type": "ENCRYPTED_BYTES" });
     for extra in [vec![], vec![deleted, trashed]] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let vault = dir.path().join("vault");
         let (_, modifies, _, _) = delete_its_folder(&vault, &extra);
         assert_eq!(modifies.len(), 1, "{modifies:?}");
@@ -322,7 +322,7 @@ fn an_empty_folder_and_one_holding_only_deleted_notes_are_deleted() {
 /// folder stayed in iCloud.
 #[test]
 fn a_folder_deleted_here_is_not_made_again_by_a_pull_before_the_push() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     let (clone, all_records) = clone_with(&[]);
     run_clone_with(
@@ -401,7 +401,7 @@ fn push_and_assert_folder_deleted(vault: &Path, token: String, records: Vec<Valu
 
 #[test]
 fn moving_a_note_out_updates_parent_and_allows_deleting_the_folder() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     let (token, records) = clone_with_note_in_private(&vault, &CloneOptions::default());
 
@@ -418,7 +418,7 @@ fn moving_a_note_out_updates_parent_and_allows_deleting_the_folder() {
 
 #[test]
 fn moving_and_retitling_a_note_out_keeps_the_new_parent() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     let options = CloneOptions {
         filename_as_title: true,
@@ -441,7 +441,7 @@ fn moving_and_retitling_a_note_out_keeps_the_new_parent() {
 
 #[test]
 fn trashing_a_note_updates_parent_and_allows_deleting_the_folder() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = dir.path().join("vault");
     let (token, records) = clone_with_note_in_private(&vault, &CloneOptions::default());
 
@@ -462,7 +462,7 @@ fn trashing_a_note_updates_parent_and_allows_deleting_the_folder() {
 #[test]
 fn notes_that_left_the_folder_with_a_stale_parent_do_not_keep_it() {
     for edited in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let vault = dir.path().join("vault");
         let mut trashed = skipped_note("TRASHED-1", "Note");
         trashed["fields"]["Folder"]["value"]["recordName"] = json!("TrashFolder-CloudKit");

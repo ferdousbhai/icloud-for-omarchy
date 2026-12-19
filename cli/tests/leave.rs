@@ -14,7 +14,7 @@ fn script(path: &Path, body: &str) {
 
 #[test]
 fn dry_run_lists_each_app_and_photos() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = icloud_session::temp::tempdir().unwrap();
     let (bin, home) = (tmp.path().join("bin"), tmp.path().join("home"));
     std::fs::create_dir_all(&bin).unwrap();
     // Notes and Photos are installed (their windows are there), Reminders is not.

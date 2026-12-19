@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 struct Env {
     base: String,
     state: Arc<fake::State>,
-    dir: tempfile::TempDir,
+    dir: icloud_session::temp::TempDir,
 }
 
 /// A seeded fake server of its own per test, and an empty home.
@@ -29,7 +29,7 @@ fn start() -> Env {
     Env {
         base,
         state,
-        dir: tempfile::tempdir().unwrap(),
+        dir: icloud_session::temp::tempdir().unwrap(),
     }
 }
 

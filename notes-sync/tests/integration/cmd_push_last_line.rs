@@ -50,7 +50,7 @@ fn a_last_line_that_is_an_empty_item_heading_or_quote_goes_up_as_an_empty_line()
         ("\n## ", vec![Body]),
         ("\n> quoted\n> ", vec![Body, Body]),
     ] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let vault = dir.path().join("vault");
         let clone = replay("tiny-clone.json", dir.path().join("clone.json"));
         run_clone_with(&clone, &vault, &mut NoProgress, &CloneOptions::default()).unwrap();

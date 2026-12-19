@@ -263,7 +263,10 @@ fn repeats(e: &Value) -> bool {
 
 fn upper_uuid() -> String {
     // A version-4 GUID, upper-case like Apple's own.
-    uuid::Uuid::new_v4().hyphenated().to_string().to_uppercase()
+    icloud_session::uuid::Uuid::new_v4()
+        .hyphenated()
+        .to_string()
+        .to_uppercase()
 }
 
 fn percent(s: &str) -> String {

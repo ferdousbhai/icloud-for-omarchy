@@ -118,13 +118,13 @@ fn reason(e: &PlanEntry) -> &str {
 
 #[test]
 fn refuses_when_theres_no_cloned_state() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     assert!(matches!(plan_err(dir.path()), Error::NotClonedDirectory { .. }));
 }
 
 #[test]
 fn untracked_md_in_known_folder_is_a_create_candidate_reaching_network() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     write_vault_file(dir.path(), "Recipes/New Note.md", "Hello");
     assert_unbound(dir.path());
@@ -134,7 +134,7 @@ fn untracked_md_in_known_folder_is_a_create_candidate_reaching_network() {
 /// made outside any folder does in Notes.
 #[test]
 fn loose_top_level_md_is_a_create_candidate_reaching_network() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &empty_state()).unwrap();
     write_vault_file(dir.path(), "Loose.md", "Hello");
     assert_unbound(dir.path());
@@ -142,7 +142,7 @@ fn loose_top_level_md_is_a_create_candidate_reaching_network() {
 
 #[test]
 fn md_in_unknown_directory_is_a_real_change() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &empty_state()).unwrap();
     write_vault_file(dir.path(), "Brand New Folder/Note.md", "Hello");
     assert_unbound(dir.path());
@@ -150,7 +150,7 @@ fn md_in_unknown_directory_is_a_real_change() {
 
 #[test]
 fn refuses_md_loose_at_top_of_sharer_home() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &empty_state()).unwrap();
     write_vault_file(dir.path(), "Pat/Loose.md", "Hello");
     let entries = plan_entries(dir.path());
@@ -162,7 +162,7 @@ fn refuses_md_loose_at_top_of_sharer_home() {
 
 #[test]
 fn new_md_inside_shared_folder_is_a_create_candidate() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &empty_state()).unwrap();
     write_vault_file(dir.path(), "Pat/Shared Recipes/Mine.md", "Hello");
     assert_unbound(dir.path());
@@ -170,7 +170,7 @@ fn new_md_inside_shared_folder_is_a_create_candidate() {
 
 #[test]
 fn refuses_new_md_in_read_only_shared_folder() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &empty_state_with_shared_permission("READ_ONLY")).unwrap();
     write_vault_file(dir.path(), "Pat/Shared Recipes/Mine.md", "Hello");
     let entries = plan_entries(dir.path());
@@ -181,7 +181,7 @@ fn refuses_new_md_in_read_only_shared_folder() {
 
 #[test]
 fn refuses_edit_in_read_only_shared_folder() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let s = with_notes(
         empty_state_with_shared_permission("READ_ONLY"),
         vec![("SH1", shared_note("Pat/Shared Recipes/Theirs.md", Some("F-SHARED")))],
@@ -198,7 +198,7 @@ fn refuses_edit_in_read_only_shared_folder() {
 
 #[test]
 fn edit_in_writable_shared_folder_reaches_network() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let s = with_notes(
         empty_state_with_shared_permission("READ_WRITE"),
         vec![("SH1", shared_note("Pat/Shared Recipes/Theirs.md", Some("F-SHARED")))],
@@ -211,7 +211,7 @@ fn edit_in_writable_shared_folder_reaches_network() {
 
 #[test]
 fn refuses_edit_to_individually_shared_note() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let s = with_notes(empty_state(), vec![("LOOSE1", shared_note("Pat/Travel List.md", None))]);
     write_clone_state(dir.path(), &s).unwrap();
     write_base_copy(dir.path(), "LOOSE1", "Hello").unwrap();
@@ -232,7 +232,7 @@ fn keyed_loose_state(frontmatter_title: Option<&str>) -> CloneState {
 
 #[test]
 fn recorded_apple_note_title_reads_as_synced() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &keyed_loose_state(Some("Restaurants "))).unwrap();
     write_base_copy(dir.path(), "LOOSE1", "Hello").unwrap();
     write_vault_file(
@@ -245,7 +245,7 @@ fn recorded_apple_note_title_reads_as_synced() {
 
 #[test]
 fn refuses_genuine_retitle_via_key_of_individually_shared_note() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &keyed_loose_state(Some("Restaurants "))).unwrap();
     write_base_copy(dir.path(), "LOOSE1", "Hello").unwrap();
     write_vault_file(
@@ -261,7 +261,7 @@ fn refuses_genuine_retitle_via_key_of_individually_shared_note() {
 
 #[test]
 fn defers_title_only_refusal_to_live_record_when_state_predates_frontmatter_title() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &keyed_loose_state(None)).unwrap();
     write_base_copy(dir.path(), "LOOSE1", "Hello").unwrap();
     write_vault_file(
@@ -274,7 +274,7 @@ fn defers_title_only_refusal_to_live_record_when_state_predates_frontmatter_titl
 
 #[test]
 fn refuses_locally_deleted_shared_note_without_network() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let s = with_notes(
         empty_state(),
         vec![("SH1", shared_note("Pat/Shared Recipes/Theirs.md", Some("F-SHARED")))],
@@ -294,7 +294,7 @@ fn refuses_locally_deleted_shared_note_without_network() {
 /// dropped as "already deleted remotely".
 #[test]
 fn refuses_emptied_note_in_writable_shared_folder_without_network() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let s = with_notes(
         empty_state_with_shared_permission("READ_WRITE"),
         vec![("SH1", shared_note("Pat/Shared Recipes/Theirs.md", Some("F-SHARED")))],
@@ -311,7 +311,7 @@ fn refuses_emptied_note_in_writable_shared_folder_without_network() {
 
 #[test]
 fn pairs_renamed_shared_note_into_refused_move() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let s = with_notes(
         empty_state(),
         vec![("SH1", shared_note("Pat/Shared Recipes/Theirs.md", Some("F-SHARED")))],
@@ -332,7 +332,7 @@ fn pairs_renamed_shared_note_into_refused_move() {
 
 #[test]
 fn refuses_empty_untracked_file_locally() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &empty_state()).unwrap();
     write_vault_file(dir.path(), "Notes/Empty.md", "");
     let entries: Vec<_> = plan_entries(dir.path());
@@ -345,7 +345,7 @@ fn refuses_empty_untracked_file_locally() {
 
 #[test]
 fn refuses_untracked_file_with_conflict_markers() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &empty_state()).unwrap();
     write_vault_file(
         dir.path(),
@@ -361,7 +361,7 @@ fn refuses_untracked_file_with_conflict_markers() {
 
 #[test]
 fn refuses_untracked_file_referencing_attachments() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &empty_state()).unwrap();
     write_vault_file(
         dir.path(),
@@ -376,7 +376,7 @@ fn refuses_untracked_file_referencing_attachments() {
 
 #[test]
 fn ignores_a_file_already_tracked() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), "REC1", "Synced text").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", "Synced text");
     write_clone_state(dir.path(), &state()).unwrap();
@@ -385,7 +385,7 @@ fn ignores_a_file_already_tracked() {
 
 #[test]
 fn ignores_md_files_inside_attachments_directories() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), "REC1", "Synced text").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", "Synced text");
     write_vault_file(dir.path(), "Notes/attachments/Nested.md", "Hello");
@@ -395,7 +395,7 @@ fn ignores_md_files_inside_attachments_directories() {
 
 #[test]
 fn missing_tracked_file_needs_a_live_check() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), "REC1", "Synced text").unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     assert_unbound(dir.path());
@@ -403,7 +403,7 @@ fn missing_tracked_file_needs_a_live_check() {
 
 #[test]
 fn pairs_missing_file_with_identical_untracked_one_as_move() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), "REC1", "Synced text").unwrap();
     write_vault_file(dir.path(), "Recipes/Tracked.md", "Synced text");
     write_clone_state(dir.path(), &state()).unwrap();
@@ -412,7 +412,7 @@ fn pairs_missing_file_with_identical_untracked_one_as_move() {
 
 #[test]
 fn refuses_local_move_into_sharer_area_as_a_move() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), "REC1", "Synced text").unwrap();
     write_vault_file(dir.path(), "Pat/Tracked.md", "Synced text");
     write_clone_state(dir.path(), &state()).unwrap();
@@ -427,7 +427,7 @@ fn refuses_local_move_into_sharer_area_as_a_move() {
 
 #[test]
 fn pairs_moved_and_edited_note_by_unique_basename() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), "REC1", "Synced text").unwrap();
     write_vault_file(dir.path(), "Pat/Tracked.md", "Edited after moving");
     write_clone_state(dir.path(), &state()).unwrap();
@@ -448,7 +448,7 @@ fn attachment(file: &str) -> AttachmentEntry {
 
 #[test]
 fn moving_a_note_with_tracked_attachments_reaches_network() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let mut s = state();
     s.attachments = Some(
         [("ATT1".to_owned(), attachment("Notes/attachments/pic.jpg"))]
@@ -463,7 +463,7 @@ fn moving_a_note_with_tracked_attachments_reaches_network() {
 
 #[test]
 fn deleting_a_note_with_a_tracked_attachment_reaches_network() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let mut s = state();
     s.attachments = Some(
         [("ATT1".to_owned(), attachment("Notes/attachments/keep.jpg"))]
@@ -477,7 +477,7 @@ fn deleting_a_note_with_a_tracked_attachment_reaches_network() {
 
 #[test]
 fn deleting_a_note_with_a_tracked_table_attachment_reaches_network() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let mut s = state();
     s.table_attachments = Some(
         [(
@@ -498,7 +498,7 @@ fn deleting_a_note_with_a_tracked_table_attachment_reaches_network() {
 
 #[test]
 fn remote_merge_keeps_merged_file_modified() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let mut s = state();
     let entry = s.notes["REC1"].clone();
     write_base_copy(dir.path(), "REC1", "line one\n\nline two\n").unwrap();
@@ -531,7 +531,7 @@ fn remote_merge_keeps_merged_file_modified() {
 
 #[test]
 fn remote_merge_with_tag_only_bump_leaves_edit_uploadable() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let mut s = state();
     let entry = s.notes["REC1"].clone();
     write_base_copy(dir.path(), "REC1", "shared text\n").unwrap();
@@ -560,7 +560,7 @@ fn remote_merge_with_tag_only_bump_leaves_edit_uploadable() {
 
 #[test]
 fn remote_merge_preserves_frontmatter() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let mut s = state();
     let entry = s.notes["REC1"].clone();
     write_base_copy(dir.path(), "REC1", "body\n").unwrap();
@@ -582,7 +582,7 @@ fn remote_merge_preserves_frontmatter() {
 
 #[test]
 fn remote_merge_conflict_writes_markers_and_keeps_base() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let mut s = state();
     let entry = s.notes["REC1"].clone();
     write_base_copy(dir.path(), "REC1", "shared line\n").unwrap();
@@ -610,7 +610,7 @@ fn remote_merge_conflict_writes_markers_and_keeps_base() {
 
 #[test]
 fn never_re_merges_a_file_that_still_carries_conflict_markers() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), "REC1", "shared line\n").unwrap();
     write_vault_file(
         dir.path(),
@@ -627,7 +627,7 @@ fn never_re_merges_a_file_that_still_carries_conflict_markers() {
 
 #[test]
 fn run_push_returns_no_entries_and_zero_pushed_when_plan_is_empty() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), "REC1", "Synced text").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", "Synced text");
     write_clone_state(dir.path(), &state()).unwrap();
@@ -655,7 +655,7 @@ fn with_id(id: &str, body: &str) -> String {
 
 #[test]
 fn id_pairs_a_note_renamed_moved_and_edited_at_once() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), NOTE_ID, "Synced text").unwrap();
     write_vault_file(
         dir.path(),
@@ -672,7 +672,7 @@ fn id_pairs_a_note_renamed_moved_and_edited_at_once() {
 
 #[test]
 fn envelope_stripped_falls_back_to_delete_plus_create() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), NOTE_ID, "Synced text").unwrap();
     write_vault_file(dir.path(), "Pat/Totally Different.md", "Edited after renaming");
     write_clone_state(dir.path(), &id_state()).unwrap();
@@ -683,7 +683,7 @@ fn envelope_stripped_falls_back_to_delete_plus_create() {
 /// in Notes: the create gives it its own id.
 #[test]
 fn copy_with_original_in_place_is_a_create() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), NOTE_ID, "Synced text").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", "Synced text");
     write_vault_file(dir.path(), "Recipes/Tracked copy.md", &with_id(NOTE_ID, "Synced text"));
@@ -694,7 +694,7 @@ fn copy_with_original_in_place_is_a_create() {
 /// A byte-identical twin of the tracked file is a copy like any other.
 #[test]
 fn byte_identical_twin_is_a_create() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let file = with_id(NOTE_ID, "Synced text");
     write_base_copy(dir.path(), NOTE_ID, "Synced text").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", &file);
@@ -706,7 +706,7 @@ fn byte_identical_twin_is_a_create() {
 /// Without the id line the same copy is an ordinary new note.
 #[test]
 fn copy_without_the_id_line_is_still_a_create() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), NOTE_ID, "Synced text").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", &with_id(NOTE_ID, "Synced text"));
     write_vault_file(dir.path(), "Notes/Tracked 2.md", "Synced text");
@@ -716,7 +716,7 @@ fn copy_without_the_id_line_is_still_a_create() {
 
 #[test]
 fn duplicate_id_claims_without_original_are_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), NOTE_ID, "Synced text").unwrap();
     write_vault_file(dir.path(), "Recipes/Pie.md", &with_id(NOTE_ID, "Synced text"));
     write_vault_file(dir.path(), "Recipes/Pie copy.md", &with_id(NOTE_ID, "Synced text"));
@@ -734,7 +734,7 @@ fn duplicate_id_claims_without_original_are_refused() {
 
 #[test]
 fn id_from_another_vault_plans_as_new_note_with_notice() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), NOTE_ID, "Synced text").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", "Synced text");
     write_vault_file(
@@ -767,7 +767,7 @@ fn conflict_notices(result: &BuildPushPlanResult) -> Vec<&str> {
 
 #[test]
 fn a_syncthing_conflict_copy_is_reported_and_not_created_as_a_note() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &id_state()).unwrap();
     write_base_copy(dir.path(), NOTE_ID, "Synced text").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", &with_id(NOTE_ID, "Synced text"));
@@ -790,7 +790,7 @@ fn a_syncthing_conflict_copy_is_reported_and_not_created_as_a_note() {
 
 #[test]
 fn a_syncthing_conflict_copy_is_not_taken_for_the_note_whose_file_is_gone() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     // A shared note, so that its missing file is a refused delete and the
     // plan needs no network.
     let state = with_notes(state(), vec![(NOTE_ID, shared_note("Pat/Tracked.md", None))]);
@@ -813,7 +813,7 @@ fn a_syncthing_conflict_copy_is_not_taken_for_the_note_whose_file_is_gone() {
 
 #[test]
 fn tracked_file_with_stripped_frontmatter_is_still_that_note() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), NOTE_ID, "Synced text").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", "Edited, and the id is gone");
     write_clone_state(dir.path(), &id_state()).unwrap();
@@ -822,7 +822,7 @@ fn tracked_file_with_stripped_frontmatter_is_still_that_note() {
 
 #[test]
 fn malformed_id_is_ignored() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), NOTE_ID, "Synced text").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", "Synced text");
     write_vault_file(
@@ -848,7 +848,7 @@ fn title_mode_state() -> CloneState {
 
 #[test]
 fn empty_file_is_a_title_only_note_in_filename_vault() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &with_notes(title_mode_state(), vec![])).unwrap();
     write_vault_file(dir.path(), "Recipes/Sourdough.md", "");
     assert_unbound(dir.path());
@@ -856,7 +856,7 @@ fn empty_file_is_a_title_only_note_in_filename_vault() {
 
 #[test]
 fn empty_file_in_in_body_vault_is_nothing_to_create() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &empty_state()).unwrap();
     write_vault_file(dir.path(), "Recipes/Sourdough.md", "");
     let entries = plan_entries(dir.path());
@@ -866,7 +866,7 @@ fn empty_file_in_in_body_vault_is_nothing_to_create() {
 
 #[test]
 fn emptying_body_in_filename_vault_is_an_ordinary_edit() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), "REC1", "Synced text").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", "");
     write_clone_state(dir.path(), &title_mode_state()).unwrap();
@@ -875,7 +875,7 @@ fn emptying_body_in_filename_vault_is_an_ordinary_edit() {
 
 #[test]
 fn renaming_a_note_with_attachments_in_place_is_allowed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let mut s = title_mode_state();
     s.attachments = Some(
         [("ATT1".to_owned(), attachment("Notes/attachments/pic.jpg"))]
@@ -892,7 +892,7 @@ fn renaming_a_note_with_attachments_in_place_is_allowed() {
 
 #[test]
 fn clean_files_apple_note_title_goes_to_the_network() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), "REC1", "Synced text").unwrap();
     write_vault_file(
         dir.path(),
@@ -905,7 +905,7 @@ fn clean_files_apple_note_title_goes_to_the_network() {
 
 #[test]
 fn in_body_vault_ignores_apple_note_title() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), "REC1", "Synced text").unwrap();
     write_vault_file(
         dir.path(),
@@ -918,7 +918,7 @@ fn in_body_vault_ignores_apple_note_title() {
 
 #[test]
 fn still_ignores_ordinary_frontmatter_on_a_clean_file() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_base_copy(dir.path(), "REC1", "Synced text").unwrap();
     write_vault_file(
         dir.path(),
@@ -1053,7 +1053,7 @@ fn the_default_folder_is_never_deleted() {
 /// spells: a retitle, which needs the live record.
 #[test]
 fn removing_the_title_key_retitles_to_the_file_name() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let mut s = state();
     s.title_mode = Some(TitleMode::Filename);
     s.notes.get_mut("REC1").unwrap().frontmatter_title = Some("Restaurants ".into());
@@ -1071,7 +1071,7 @@ fn removing_the_title_key_retitles_to_the_file_name() {
 /// it doesn't read as the key removed, so nothing retitles to "Untitled".
 #[test]
 fn unreadable_frontmatter_is_not_a_request_for_the_file_name_title() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let long = "A title far too long for any file name to hold, ".repeat(3);
     let mut s = state();
     s.title_mode = Some(TitleMode::Filename);
@@ -1098,7 +1098,7 @@ fn unreadable_frontmatter_is_not_a_request_for_the_file_name_title() {
 
 #[test]
 fn notes_put_in_an_attachments_directory_are_reported() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     write_base_copy(dir.path(), "REC1", "Synced text").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", "Synced text");
@@ -1145,7 +1145,7 @@ fn changed(dir: &Path) -> Vec<(PlanEntryKind, String)> {
 /// Found with no connector at all, and without writing a byte.
 #[test]
 fn local_changes_are_found_without_icloud_or_a_write() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     write_base_copy(dir.path(), "REC1", "Hello").unwrap();
     write_vault_file(dir.path(), "Notes/Tracked.md", "Hello");
@@ -1177,7 +1177,7 @@ fn local_changes_are_found_without_icloud_or_a_write() {
 /// listed apart, with why.
 #[test]
 fn local_changes_lists_a_refused_change_apart() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     write_clone_state(dir.path(), &state()).unwrap();
     write_base_copy(dir.path(), "REC1", "Hello").unwrap();
     write_vault_file(
@@ -1196,7 +1196,7 @@ fn local_changes_lists_a_refused_change_apart() {
 
 #[test]
 fn local_changes_refuses_a_vault_not_cloned() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     assert!(matches!(
         local_changes(dir.path()),
         Err(Error::NotClonedDirectory { .. })

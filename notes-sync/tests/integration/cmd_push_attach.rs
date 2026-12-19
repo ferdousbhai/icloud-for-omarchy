@@ -410,7 +410,7 @@ fn assert_nothing_made(server: &Server, vault: &Path) {
 
 #[test]
 fn a_linked_file_is_uploaded_and_created_with_the_edit_in_one_atomic_request() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     let image = png(640, 480);
@@ -602,7 +602,7 @@ fn a_linked_file_is_uploaded_and_created_with_the_edit_in_one_atomic_request() {
 /// first attachment keeps its placeholder; the new one is the one after it.
 #[test]
 fn a_second_attachment_goes_in_after_the_first_which_keeps_its_place() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     attach(&vault, "one.txt", b"first file");
@@ -670,7 +670,7 @@ fn a_second_attachment_goes_in_after_the_first_which_keeps_its_place() {
 
 #[test]
 fn a_failed_upload_makes_and_tracks_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server {
         fail_upload: Some(503),
@@ -700,7 +700,7 @@ fn a_failed_upload_makes_and_tracks_nothing() {
 
 #[test]
 fn a_rejected_request_makes_and_tracks_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server {
         reject: Some(("Media", "BAD_REQUEST")),
@@ -738,7 +738,7 @@ fn a_rejected_request_makes_and_tracks_nothing() {
 
 #[test]
 fn links_that_cannot_be_attachments_are_still_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     let original = std::fs::read_to_string(vault.join(NOTE_FILE)).unwrap();
@@ -834,7 +834,7 @@ fn links_that_cannot_be_attachments_are_still_refused() {
 /// `attachments/`) is that note's: removing either note would take it.
 #[test]
 fn a_file_that_is_already_an_attachment_is_not_attached_again() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     attach(&vault, "theirs.png", &png(1, 1));
@@ -865,7 +865,7 @@ fn a_file_that_is_already_an_attachment_is_not_attached_again() {
 /// attachments are made in the owner's zone: not from here.
 #[test]
 fn a_shared_note_gets_no_attachment_from_here() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     let mut shared = state(&vault);
@@ -895,7 +895,7 @@ fn a_shared_note_gets_no_attachment_from_here() {
 /// Attachment record per file, are created in one atomic request.
 #[test]
 fn a_new_note_is_created_with_its_attachments() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     attach(&vault, "hello.txt", b"hello");
@@ -1005,7 +1005,7 @@ fn a_new_note_is_created_with_its_attachments() {
 /// missing embed marker, and the note was refused by every push after.)
 #[test]
 fn a_new_note_whose_push_was_killed_keeps_its_attachment_tracked() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server {
         die_after_modify: Mutex::new(true),
@@ -1068,7 +1068,7 @@ fn names_in(vault: &Path, dir: &str) -> Vec<String> {
 /// second copy of the file and merges nothing.
 #[test]
 fn an_edit_adding_an_attachment_whose_push_was_killed_is_settled_by_the_next_push() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     attach(&vault, "hello.txt", b"hello");
@@ -1126,7 +1126,7 @@ fn an_edit_adding_an_attachment_whose_push_was_killed_is_settled_by_the_next_pus
 /// without a second copy of the attachment.
 #[test]
 fn a_killed_attachment_edit_followed_by_another_edit_merges_cleanly() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     attach(&vault, "hello.txt", b"hello");
@@ -1160,7 +1160,7 @@ fn a_killed_attachment_edit_followed_by_another_edit_merges_cleanly() {
 /// pulled twins go, and nothing is removed from the note or uploaded again.
 #[test]
 fn a_pull_before_the_next_push_leaves_the_new_notes_attachment_as_it_was_made() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     attach(&vault, "hello.txt", b"hello");
@@ -1279,7 +1279,7 @@ fn exists(vault: &Path, file: &str) -> bool {
 
 #[test]
 fn a_link_gone_from_the_note_removes_the_attachment_in_one_atomic_request() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     let image = png(4, 3);
@@ -1407,7 +1407,7 @@ fn a_link_gone_from_the_note_removes_the_attachment_in_one_atomic_request() {
 /// the attachment, and drops the file it had.
 #[test]
 fn a_device_that_pulls_the_removal_loses_the_link_and_the_file() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     attached(&server, &vault, &[("plan.pdf", b"%PDF-1.7")]);
@@ -1445,7 +1445,7 @@ fn copy_dir(from: &Path, to: &Path) {
 /// text around them edited. The attachment that stays keeps its character.
 #[test]
 fn removals_go_up_with_edits_and_additions_and_leave_the_others_in_place() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     let ids = attached(
@@ -1564,7 +1564,7 @@ fn removals_go_up_with_edits_and_additions_and_leave_the_others_in_place() {
 /// somewhere else, is no removal: refused, with nothing sent or deleted.
 #[test]
 fn a_link_changed_or_moved_is_still_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     attached(&server, &vault, &[("one.txt", b"first"), ("two.pdf", b"%PDF second")]);
@@ -1595,7 +1595,7 @@ fn a_link_changed_or_moved_is_still_refused() {
 /// owner's zone, and are not removed from here.
 #[test]
 fn a_shared_note_loses_no_attachment_from_here() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     let ids = attached(&server, &vault, &[("plan.pdf", b"%PDF-1.7")]);
@@ -1631,7 +1631,7 @@ fn a_shared_note_loses_no_attachment_from_here() {
 /// to it, or when it is tracked for another attachment.
 #[test]
 fn a_file_another_note_still_uses_is_kept() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     let ids = attached(
@@ -1683,7 +1683,7 @@ fn a_file_another_note_still_uses_is_kept() {
 #[test]
 fn a_removal_that_fails_leaves_state_and_file_alone() {
     for failure in ["rejected", "http"] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let vault = cloned_vault(dir.path());
         let good = Arc::new(Server::with_note());
         let ids = attached(&good, &vault, &[("plan.pdf", b"%PDF-1.7")]);
@@ -1736,7 +1736,7 @@ fn a_removal_that_fails_leaves_state_and_file_alone() {
 /// operation: the note's text still loses the placeholder.
 #[test]
 fn records_that_are_deleted_already_are_not_sent_again() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     let ids = attached(&server, &vault, &[("one.txt", b"first"), ("two.txt", b"second")]);
@@ -1776,7 +1776,7 @@ fn records_that_are_deleted_already_are_not_sent_again() {
 /// saying it is gone: the removal is refused for now, not sent without it.
 #[test]
 fn a_removal_whose_lookup_answered_an_error_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     let ids = attached(&server, &vault, &[("one.txt", b"first")]);
@@ -1801,7 +1801,7 @@ fn a_removal_whose_lookup_answered_an_error_is_refused() {
 /// file attachment in iCloud: anything else is not marked deleted.
 #[test]
 fn a_record_that_is_not_this_notes_attachment_is_not_touched() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     let ids = attached(&server, &vault, &[("one.txt", b"first")]);
@@ -1829,7 +1829,7 @@ fn a_record_that_is_not_this_notes_attachment_is_not_touched() {
 /// that follows the move, as an addition does.
 #[test]
 fn a_renamed_notes_removal_goes_up_with_its_edit() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     let ids = attached(&server, &vault, &[("one.txt", b"first")]);

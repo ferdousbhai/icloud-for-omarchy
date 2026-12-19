@@ -5,11 +5,11 @@ use std::fs;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use icloud_session::{Error, MOCK_APPLE_ID, MOCK_DSID, Session};
+use icloud_session::{Error, MOCK_APPLE_ID, MOCK_DSID, Session, temp, test_http};
 
 #[test]
 fn mock_mode_needs_no_dbus_and_rewrites_every_url() {
-    let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+    let server = Arc::new(test_http::Server::http("127.0.0.1:0").unwrap());
     let base = format!("http://{}", server.server_addr().to_ip().unwrap());
     let seen = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
     {
@@ -31,7 +31,7 @@ fn mock_mode_needs_no_dbus_and_rewrites_every_url() {
                 } else {
                     200
                 };
-                let _ = request.respond(tiny_http::Response::from_string("{\"ok\":true}").with_status_code(status));
+                let _ = request.respond(test_http::Response::from_string("{\"ok\":true}").with_status_code(status));
             }
         });
     }
@@ -73,7 +73,7 @@ fn mock_mode_needs_no_dbus_and_rewrites_every_url() {
     );
     assert_eq!(cookie, None);
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = temp::tempdir().unwrap();
     let dest = dir.path().join("photo.jpg");
     s.download("https://cvws.icloud-content.com/B/abc?o=1", &dest).unwrap();
     assert_eq!(fs::read_to_string(&dest).unwrap(), "{\"ok\":true}");

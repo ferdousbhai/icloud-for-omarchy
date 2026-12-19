@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn scan_lists_parents_first_and_leaves_out_what_cannot_sync() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let root = dir.path();
         fs::create_dir_all(root.join("a/b")).unwrap();
         fs::write(root.join("a/b/c.txt"), "c").unwrap();
@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn nothing_is_below_a_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         fs::write(dir.path().join("Docs"), "a file where a folder was").unwrap();
         assert_eq!(stat(&dir.path().join("Docs/a.txt")).unwrap(), None);
         assert_eq!(stat(&dir.path().join("gone")).unwrap(), None);
@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn a_rename_never_replaces_what_is_there() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let (a, b, c) = (dir.path().join("a"), dir.path().join("b"), dir.path().join("c"));
         fs::write(&a, "a").unwrap();
         fs::write(&b, "b").unwrap();
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn conflict_names_keep_the_extension_and_do_not_collide() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let path = dir.path().join("report.pdf");
         let first = conflict_path(&path, "desk", "2026-11-11");
         assert_eq!(
@@ -362,7 +362,7 @@ mod tests {
 
     #[test]
     fn trash_moves_the_file_and_records_where_it_was() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let file = dir.path().join("my file.txt");
         fs::write(&file, "x").unwrap();
         let trash_dir = dir.path().join("Trash");
@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn trash_does_not_replace_a_file_that_has_no_info() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         let trash_dir = dir.path().join("Trash");
         fs::create_dir_all(trash_dir.join("files")).unwrap();
         fs::write(trash_dir.join("files/a.txt"), "left by something else").unwrap();
@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn a_missing_top_folder_is_an_error_not_an_empty_one() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = icloud_session::temp::tempdir().unwrap();
         assert!(scan(&dir.path().join("gone")).is_err());
     }
 }

@@ -53,8 +53,8 @@ fn put_out_of_order(server: &Server, name: &str) {
     record["recordChangeTag"] = json!("left-by-0.21");
 }
 
-fn set_up() -> (tempfile::TempDir, PathBuf, Arc<Server>) {
-    let dir = tempfile::tempdir().unwrap();
+fn set_up() -> (icloud_session::temp::TempDir, PathBuf, Arc<Server>) {
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     put_out_of_order(&server, NOTE);
@@ -109,7 +109,7 @@ fn a_note_left_out_of_order_is_sent_again_once_with_nothing_else_changed() {
 
 #[test]
 fn a_vault_with_every_note_in_order_sends_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = icloud_session::temp::tempdir().unwrap();
     let vault = cloned_vault(dir.path());
     let server = Arc::new(Server::with_note());
     assert_eq!(sync(&serve(&server), &vault), Vec::<String>::new());

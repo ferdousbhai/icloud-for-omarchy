@@ -11,11 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, UnparsedPublicKey};
-use base64::Engine;
-use tungstenite::Message;
-use tungstenite::protocol::{Role, WebSocket};
 
 use crate::push::wire::{self, Value};
+use crate::push::ws::{self, Message, Role, WebSocket};
 
 #[derive(Default)]
 pub struct State {
@@ -145,16 +143,13 @@ fn verifies(public_key: &[u8], nonce: &[u8], signature: &[u8]) -> bool {
 
 fn socket(mut stream: TcpStream, hex: &str, headers: &HashMap<String, String>, state: &Mutex<State>) {
     let key = headers.get("sec-websocket-key").cloned().unwrap_or_default();
-    let accept = base64::engine::general_purpose::STANDARD.encode(aws_lc_rs::digest::digest(
-        &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY,
-        format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes(),
-    ));
+    let accept = ws::accept_key(&key);
     let _ = write!(
         stream,
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
     );
     stream.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
-    let mut ws = WebSocket::from_raw_socket(stream, Role::Server, None);
+    let mut ws = WebSocket::from_raw_socket(stream, Role::Server);
     let v1 = unhex(hex)
         .and_then(|b| wire::fields(&b))
         .and_then(|f| wire::bytes(&f, 1).map(<[u8]>::to_vec))
@@ -176,7 +171,7 @@ fn socket(mut stream: TcpStream, hex: &str, headers: &HashMap<String, String>, s
     };
     let mut connected = Vec::new();
     if ok {
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&token);
+        let encoded = icloud_session::base64::encode(&token);
         wire::put_bytes(&mut connected, 1, encoded.as_bytes());
         wire::put_int(&mut connected, 2, 0);
     } else {
@@ -184,12 +179,12 @@ fn socket(mut stream: TcpStream, hex: &str, headers: &HashMap<String, String>, s
     }
     let mut frame = Vec::new();
     wire::put_bytes(&mut frame, 1, &connected);
-    if ws.send(Message::Binary(frame.into())).is_err() || !ok {
+    if ws.send(Message::Binary(frame)).is_err() || !ok {
         return;
     }
     loop {
         while let Ok(out) = rx.try_recv() {
-            if !out.is_empty() && ws.send(Message::Binary(out.into())).is_err() {
+            if !out.is_empty() && ws.send(Message::Binary(out)).is_err() {
                 return;
             }
         }
@@ -202,7 +197,7 @@ fn socket(mut stream: TcpStream, hex: &str, headers: &HashMap<String, String>, s
                     wire::put_int(&mut jwt, 2, 1);
                     let mut out = Vec::new();
                     wire::put_bytes(&mut out, 8, &jwt);
-                    if ws.send(Message::Binary(out.into())).is_err() {
+                    if ws.send(Message::Binary(out)).is_err() {
                         return;
                     }
                 }
@@ -212,10 +207,9 @@ fn socket(mut stream: TcpStream, hex: &str, headers: &HashMap<String, String>, s
                     state.lock().unwrap().acks.push(id);
                 }
             }
-            Ok(Message::Close(_)) => return,
+            Ok(Message::Close) => return,
             Ok(_) => {}
-            Err(tungstenite::Error::Io(e))
-                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(e) if e.is_timeout() => {}
             Err(_) => return,
         }
     }
