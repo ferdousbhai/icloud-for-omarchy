@@ -134,6 +134,8 @@ const MAX_DRAIN: u64 = 16 * 1024;
 
 const ORIGIN: &str = "https://www.icloud.com";
 const REFERER: &str = "https://www.icloud.com/";
+const ORIGIN_CN: &str = "https://www.icloud.com.cn";
+const REFERER_CN: &str = "https://www.icloud.com.cn/";
 
 /// Everything a call can fail with. New variants may be added in a minor
 /// release: match with a wildcard arm.
@@ -848,7 +850,12 @@ impl Snapshot {
 
     fn is_session_origin(&self, o: &Origin, allow_http_loopback: bool, mock_origin: Option<&Origin>) -> bool {
         let (scheme, host, _) = o;
-        if scheme == "https" && (host == "icloud.com" || host.ends_with(".icloud.com")) {
+        if scheme == "https"
+            && (host == "icloud.com"
+                || host.ends_with(".icloud.com")
+                || host == "icloud.com.cn"
+                || host.ends_with(".icloud.com.cn"))
+        {
             return true;
         }
         if mock_origin.is_some_and(|m| m == o) {
@@ -1538,9 +1545,21 @@ impl Session {
                 && carry_session
                 && origin(&wire_url).is_some_and(|(s, h, _)| scheme_allowed(&s, &h, allow_http_loopback));
 
+            let is_cn = origin(&wire_url)
+                .is_some_and(|(_, h, _)| h == "icloud.com.cn" || h.ends_with(".icloud.com.cn"))
+                || snap
+                    .service_origins
+                    .iter()
+                    .any(|(_, h, _)| h == "icloud.com.cn" || h.ends_with(".icloud.com.cn"));
+            let (req_origin, req_referer) = if is_cn {
+                (ORIGIN_CN, REFERER_CN)
+            } else {
+                (ORIGIN, REFERER)
+            };
+
             let mut req_headers: Vec<(&str, &str)> = Vec::with_capacity(5 + extra_headers.len());
-            req_headers.push(("Origin", ORIGIN));
-            req_headers.push(("Referer", REFERER));
+            req_headers.push(("Origin", req_origin));
+            req_headers.push(("Referer", req_referer));
             req_headers.push(("Accept", request.accept));
             if trusted_session_hop && !cookie.is_empty() {
                 req_headers.push(("Cookie", cookie));
@@ -2075,9 +2094,11 @@ mod tests {
         ws.insert("insecure".into(), "http://p42-insecure.icloud.com".into());
         ws.insert("loopback".into(), "http://127.0.0.1:8765".into());
 
-        // HTTPS .icloud.com and HTTPS webservices match.
+        // HTTPS .icloud.com / .icloud.com.cn and HTTPS webservices match.
         assert!(super::is_session_host("https://icloud.com/a", &ws, false, None));
         assert!(super::is_session_host("https://www.icloud.com/a", &ws, false, None));
+        assert!(super::is_session_host("https://icloud.com.cn/a", &ws, false, None));
+        assert!(super::is_session_host("https://www.icloud.com.cn/a", &ws, false, None));
         assert!(super::is_session_host(
             "https://p42-ckdatabasews.icloud.com/a",
             &ws,

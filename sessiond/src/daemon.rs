@@ -1518,7 +1518,7 @@ impl Daemon {
     fn ensure_fresh(self: &Arc<Daemon>, fresh: Fresh) -> Result<(), Refresh> {
         let arrived = Instant::now();
         let _one = lock(&self.validate_lock);
-        let (cookie, params, dsid, apple_id, token_expiry, captured_at, generation) = {
+        let (cookie, params, dsid, apple_id, token_expiry, captured_at, generation, is_cn) = {
             let st = lock(&self.state);
             let generation = st.generation;
             let Some(a) = &st.account else {
@@ -1538,6 +1538,16 @@ impl Daemon {
                     return Err(Refresh::Failed);
                 }
             }
+            let is_cn = a
+                .cookies
+                .iter()
+                .any(|c| cookies::domain_within(&c.domain, "icloud.com.cn"))
+                || a.webservices.values().any(|u| {
+                    url::Url::parse(u)
+                        .ok()
+                        .and_then(|parsed| parsed.host_str().map(|h| cookies::domain_within(h, "icloud.com.cn")))
+                        .unwrap_or(false)
+                });
             (
                 a.cookie_header(time::now_secs()),
                 a.client_params.clone(),
@@ -1546,11 +1556,17 @@ impl Daemon {
                 cookies::token_expiry(&a.cookies),
                 a.captured_at.clone(),
                 generation,
+                is_cn,
             )
+        };
+        let setup_url = if is_cn && self.cfg.setup_url == "https://setup.icloud.com" {
+            apple::SETUP_URL_CN
+        } else {
+            &self.cfg.setup_url
         };
         // An answer about another account says nothing about this one: none
         // of it (name, webservices, cookies) is kept. A failed validate.
-        let result = apple::validate(&self.agent, &self.cfg.setup_url, &cookie, &params, Some(&dsid)).and_then(|v| {
+        let result = apple::validate(&self.agent, setup_url, &cookie, &params, Some(&dsid)).and_then(|v| {
             if v.dsid == dsid {
                 return Ok(v);
             }
@@ -2382,17 +2398,18 @@ impl Daemon {
             return Err("the sign-in window captured no icloud.com cookies".into());
         }
         let now = time::now_secs();
-        let v = apple::validate(
-            &self.agent,
-            &self.cfg.setup_url,
-            &cookies::header(&jar, now),
-            &params,
-            None,
-        )
-        .map_err(|e| match e {
-            ValidateError::SignedOut(why) => format!("Apple did not accept the captured session ({why})"),
-            ValidateError::Offline(m) | ValidateError::Failed(m) => m,
-        })?;
+        let is_cn = jar.iter().any(|c| cookies::domain_within(&c.domain, "icloud.com.cn"));
+        let setup_url = if is_cn && self.cfg.setup_url == "https://setup.icloud.com" {
+            apple::SETUP_URL_CN
+        } else {
+            &self.cfg.setup_url
+        };
+        let v = apple::validate(&self.agent, setup_url, &cookies::header(&jar, now), &params, None).map_err(
+            |e| match e {
+                ValidateError::SignedOut(why) => format!("Apple did not accept the captured session ({why})"),
+                ValidateError::Offline(m) | ValidateError::Failed(m) => m,
+            },
+        )?;
         if let Some(expected) = expected_dsid
             && v.dsid != expected
         {

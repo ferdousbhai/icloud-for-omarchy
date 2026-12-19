@@ -21,7 +21,7 @@ const KEEP_SIGNED_IN_HELPER_JS: &str = r#"  const keepSignedIn = () => {
     const remember = document.getElementById("remember-me");
     if (remember && remember.type === "checkbox" && !remember.checked) remember.click();
     for (const label of document.querySelectorAll("label")) {
-      if (!/keep me signed in|stay signed in/i.test(label.textContent || "")) continue;
+      if (!/keep me signed in|stay signed in|保持登录/i.test(label.textContent || "")) continue;
       const box = label.control || label.querySelector("input[type=checkbox]") ||
         (label.htmlFor && document.getElementById(label.htmlFor));
       if (box && box !== remember && box.type === "checkbox" && !box.checked) box.click();
@@ -168,13 +168,13 @@ __KEEP_SIGNED_IN__
 /// what loads Apple's sign-in frame. At most twice.
 const OPEN_SIGN_IN_JS: &str = r##"
 (() => {
-  if (location.hostname !== __TOP_HOST__ || window.top !== window) return;
+  if ((location.hostname !== __TOP_HOST__ && location.hostname !== "www.icloud.com.cn") || window.top !== window) return;
   const post = (m) => { try { icloudSessionTrace("autofill: " + m); } catch (_) {} };
   let clicks = 0;
   const timer = setInterval(() => {
     if (clicks >= 2 || [...document.querySelectorAll("iframe")].some((f) => (f.src || "").includes(__FORM_HOST__))) { clearInterval(timer); return; }
     const button = [...document.querySelectorAll("button, [role=button]")]
-      .find((b) => b.offsetParent !== null && /^sign in$/i.test((b.textContent || "").trim()));
+      .find((b) => b.offsetParent !== null && /^(?:sign in|登录)$/i.test((b.textContent || "").trim()));
     if (button) { clicks++; button.click(); post("clicked Sign In"); }
   }, 1000);
 })();
@@ -233,9 +233,13 @@ fn client_query(client_id: &str) -> String {
 /// does). The body of an async function that answers
 /// `{"status": n, "body": "..."}` as a JSON string.
 pub fn validate_js(site: &Site, client_id: &str) -> String {
-    let url = js_string(&format!("{}?{}", site.validate, client_query(client_id)));
+    let q = client_query(client_id);
+    let url = js_string(&format!("{}?{q}", site.validate));
+    let cn_url = js_string(&format!("https://setup.icloud.com.cn/setup/ws/1/validate?{q}"));
     format!(
-        r#"const r = await fetch({url}, {{method: "POST", credentials: "include",
+        r#"const h = typeof location !== "undefined" ? (location.hostname || "").toLowerCase() : "";
+const targetUrl = (h === "icloud.com.cn" || h.endsWith(".icloud.com.cn")) ? {cn_url} : {url};
+const r = await fetch(targetUrl, {{method: "POST", credentials: "include",
   headers: {{"Content-Type": "text/plain;charset=UTF-8"}}, body: ""}});
 return JSON.stringify({{status: r.status, body: r.ok ? await r.text() : ""}});"#
     )
@@ -247,8 +251,11 @@ return JSON.stringify({{status: r.status, body: r.ok ? await r.text() : ""}});"#
 pub fn find_js(site: &Site, client_id: &str) -> String {
     let query = js_string(&client_query(client_id));
     let validate = js_string(&site.validate);
+    let cn_validate = js_string("https://setup.icloud.com.cn/setup/ws/1/validate");
     format!(
         r#"const q = {query};
+const h = typeof location !== "undefined" ? (location.hostname || "").toLowerCase() : "";
+const validateBase = (h === "icloud.com.cn" || h.endsWith(".icloud.com.cn")) ? {cn_validate} : {validate};
 const post = (url, body) => fetch(url, {{method: "POST", credentials: "include",
   headers: {{"Content-Type": "text/plain;charset=UTF-8"}}, body}});
 // Validate once per page (each /validate rotates the session token; many in
@@ -257,7 +264,7 @@ const post = (url, body) => fetch(url, {{method: "POST", credentials: "include",
 let text = globalThis.__icloudSessionAccount;
 let account;
 if (!text) {{
-  const v = await post({validate} + "?" + q, "");
+  const v = await post(validateBase + "?" + q, "");
   if (!v.ok) return JSON.stringify({{status: v.status, body: ""}});
   text = await v.text();
   try {{ account = JSON.parse(text); }} catch (_) {{ return JSON.stringify({{status: 0, body: ""}}); }}
@@ -331,7 +338,7 @@ mod tests {
         assert!(filled[1].contains(r#"location.hostname !== "idmsa.apple.com""#));
         // A password cannot break out of its string, and is not rewritten.
         assert!(filled[1].contains(r#"const ID = "me__PW__@example.com", PW = "p\"w\\ __FORM_HOST____ID__";"#));
-        assert!(filled[2].contains(r#"location.hostname !== "www.icloud.com" || window.top !== window"#));
+        assert!(filled[2].contains(r#"(location.hostname !== "www.icloud.com" && location.hostname !== "www.icloud.com.cn") || window.top !== window"#));
         for script in [&plain[0], &filled[0], &filled[2]] {
             assert!(!script.contains("__"), "a placeholder is left");
             assert!(!script.contains("webkit"), "no WebKit message handler is left");
