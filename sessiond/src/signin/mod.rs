@@ -79,19 +79,60 @@ fn within(domain: &str, base: &str) -> bool {
     crate::cookies::domain_within(domain, base)
 }
 
+/// Whether China mainland iCloud (`icloud.com.cn`) is explicitly requested via
+/// `ICLOUD_CN=1`, `ICLOUD_REGION=cn`, or `$XDG_CONFIG_HOME/icloud-session/cn`.
+pub fn use_cn_region() -> bool {
+    if std::env::var("ICLOUD_CN")
+        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    if std::env::var("ICLOUD_REGION")
+        .map(|v| v.trim().eq_ignore_ascii_case("cn"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let cfg_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
+    cfg_dir
+        .map(|d| d.join("icloud-session").join("cn").exists())
+        .unwrap_or(false)
+}
+
 impl Site {
     pub fn apple() -> Site {
+        Self::for_region(false)
+    }
+
+    pub fn apple_cn() -> Site {
+        Self::for_region(true)
+    }
+
+    pub fn configured() -> Site {
+        Self::for_region(use_cn_region())
+    }
+
+    fn for_region(cn: bool) -> Site {
         Site {
-            home: "https://www.icloud.com/".into(),
-            find: "https://www.icloud.com/find".into(),
-            validate: "https://setup.icloud.com/setup/ws/1/validate".into(),
+            home: if cn { "https://www.icloud.com.cn/" } else { "https://www.icloud.com/" }.into(),
+            find: if cn { "https://www.icloud.com.cn/find" } else { "https://www.icloud.com/find" }.into(),
+            validate: if cn {
+                "https://setup.icloud.com.cn/setup/ws/1/validate"
+            } else {
+                "https://setup.icloud.com/setup/ws/1/validate"
+            }
+            .into(),
             scheme: "https".into(),
-            domains: ["apple.com", "icloud.com", "cdn-apple.com", "apple-cloudkit.com"]
+            domains: ["apple.com", "icloud.com", "icloud.com.cn", "cdn-apple.com", "apple-cloudkit.com"]
                 .map(String::from)
                 .to_vec(),
             icloud: "icloud.com".into(),
             apple: "apple.com".into(),
-            top_host: "www.icloud.com".into(),
+            top_host: if cn { "www.icloud.com.cn" } else { "www.icloud.com" }.into(),
             form_host: "idmsa.apple.com".into(),
         }
     }
@@ -113,7 +154,7 @@ impl Site {
     }
 
     pub fn is_icloud(&self, domain: &str) -> bool {
-        within(domain, &self.icloud)
+        within(domain, &self.icloud) || within(domain, "icloud.com.cn")
     }
 
     pub fn is_apple(&self, domain: &str) -> bool {
@@ -392,7 +433,7 @@ fn phase(
     display: Display,
     limit: Option<Duration>,
 ) -> Phase {
-    let first_parties = [site.icloud.clone(), site.apple.clone()];
+    let first_parties = [site.icloud.clone(), "icloud.com.cn".into(), site.apple.clone()];
     let launch = Launch {
         program: opts.browser.as_deref(),
         runtime: &opts.runtime,
@@ -903,6 +944,8 @@ mod tests {
     fn only_apple_stays_in_the_window() {
         let site = Site::apple();
         assert!(site.stays_in_window("https://www.icloud.com/"));
+        assert!(site.stays_in_window("https://www.icloud.com.cn/"));
+        assert!(site.stays_in_window("https://icloud.com.cn"));
         assert!(site.stays_in_window("https://idmsa.apple.com/appleauth/auth/signin"));
         assert!(site.stays_in_window("https://icloud.com"));
         assert!(site.stays_in_window("https://WWW.ICLOUD.COM/"));

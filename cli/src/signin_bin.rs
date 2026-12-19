@@ -28,7 +28,7 @@ pub fn main() -> u8 {
             }
         }
     }
-    let site = Site::apple();
+    let site = Site::configured();
     // Read before any window opens; the credentials are kept only in the
     // page script, the cookies only in the browser's jar: neither is an
     // argument, a file or a line of the log.

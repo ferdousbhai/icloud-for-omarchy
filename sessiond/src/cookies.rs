@@ -64,9 +64,9 @@ pub(crate) fn domain_within(domain: &str, base: &str) -> bool {
             && host[host.len() - base.len()..].eq_ignore_ascii_case(base))
 }
 
-/// True for icloud.com and any subdomain, with or without a leading dot.
+/// True for icloud.com / icloud.com.cn and any subdomain, with or without a leading dot.
 pub fn is_icloud_domain(domain: &str) -> bool {
-    domain_within(domain, "icloud.com")
+    domain_within(domain, "icloud.com") || domain_within(domain, "icloud.com.cn")
 }
 
 /// True for apple.com and any subdomain (idmsa.apple.com, Apple's sign-in
@@ -414,7 +414,10 @@ mod tests {
     fn icloud_domains() {
         assert!(is_icloud_domain(".icloud.com"));
         assert!(is_icloud_domain("setup.icloud.com"));
+        assert!(is_icloud_domain(".icloud.com.cn"));
+        assert!(is_icloud_domain("setup.icloud.com.cn"));
         assert!(!is_icloud_domain("icloud.com.evil"));
+        assert!(!is_icloud_domain("icloud.com.cn.evil"));
         assert!(!is_icloud_domain("apple.com"));
         assert!(is_apple_domain("idmsa.apple.com"));
         assert!(is_apple_domain(".apple.com"));
