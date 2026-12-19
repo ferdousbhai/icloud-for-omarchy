@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "icloud"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "clap",
  "icloud-app",
@@ -717,7 +717,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-app"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "aws-lc-rs",
  "clap",
@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-app-ui"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "gtk4",
  "icloud-session",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-calendar"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "clap",
  "gtk4",
@@ -754,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-contacts"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "clap",
  "gtk4",
@@ -770,7 +770,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-drive"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "clap",
  "icloud-app",
@@ -784,7 +784,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-findmy"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "clap",
  "gtk4",
@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-mail"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "ammonia",
  "clap",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-notes"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "cairo-rs",
  "clap",
@@ -841,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-notes-sync"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "clap",
  "flate2",
@@ -861,7 +861,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-photos"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "clap",
  "gtk4",
@@ -879,7 +879,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-reminders"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "clap",
  "flate2",
@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-session"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "clap",
  "flate2",
@@ -910,7 +910,7 @@ dependencies = [
 
 [[package]]
 name = "icloud-sessiond"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "clap",
  "icloud-app",
