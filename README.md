@@ -18,8 +18,8 @@ Native GTK4 desktop apps and one scriptable `icloud` CLI for Apple Notes, Photos
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.23.0/install.sh &&
-  echo "1eb8322c0e1c7b8f3423654a7fb97fa7f50fd70563fa3051353a414d23500812  $f" | sha256sum -c && bash "$f"'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.23.1/install.sh &&
+  echo "2240b11d90239bf7d1d59ccc5bef34621121b7e0dcfbee5adf3c4e93f16de217  $f" | sha256sum -c && bash "$f"'
 ```
 
 | Directory | Package | Role |
@@ -91,8 +91,8 @@ Coding-agent skill registration is opt-in: pass `--with-skill` to `install.sh` o
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.23.0/install.sh &&
-  echo "1eb8322c0e1c7b8f3423654a7fb97fa7f50fd70563fa3051353a414d23500812  $f" | sha256sum -c && bash "$f"'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.23.1/install.sh &&
+  echo "2240b11d90239bf7d1d59ccc5bef34621121b7e0dcfbee5adf3c4e93f16de217  $f" | sha256sum -c && bash "$f"'
 ```
 
 Root downloads the release `install.sh` to a private temp file, verifies its SHA-256, and executes that file. By default it installs all eight apps plus `icloud` (iCloud Drive stays off until `icloud drive start`). To install a subset, pass package names after `bash "$f"`, e.g. `bash "$f" icloud-photos icloud-findmy'` or `bash "$f" icloud'`.
@@ -101,8 +101,8 @@ To install this suite, optionally add [Recall](https://github.com/ferdousbhai/re
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.23.0/install-everything.sh &&
-  echo "39d0ed521351f759c4516d1c5301e7eb0475a391c4d65b710898b3a79ba4d856  $f" | sha256sum -c && bash "$f"'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.23.1/install-everything.sh &&
+  echo "e3a2423b7b0796e8114a127f26ef786111650262e35903bec90da9efb6925e98  $f" | sha256sum -c && bash "$f"'
 ```
 
 `install-everything.sh` downloads each product's pinned release `install.sh` and verifies its SHA-256 before running it. Pass `icloud` or `recall` to install one product; non-interactive runs skip Recall and print `icloud auth sign-in`. Project page: <https://ferdousbhai.com/icloud>.

@@ -13,8 +13,8 @@ Three panes: mailboxes (Inbox with unread count, Archive, Sent, All Mail, Drafts
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.23.0/install.sh &&
-  echo "1eb8322c0e1c7b8f3423654a7fb97fa7f50fd70563fa3051353a414d23500812  $f" | sha256sum -c && bash "$f" icloud-mail'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.23.1/install.sh &&
+  echo "2240b11d90239bf7d1d59ccc5bef34621121b7e0dcfbee5adf3c4e93f16de217  $f" | sha256sum -c && bash "$f" icloud-mail'
 ```
 
 `icloud mail open [ID]` launches or focuses the window at a thread or draft (falls back to `https://www.icloud.com/mail/` via `xdg-open` if `icloud-mail` is not installed).

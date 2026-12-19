@@ -8,8 +8,8 @@ Needs an Apple ID with Advanced Data Protection off and Access iCloud Data on th
 
 ```bash
 sudo bash -c 'f=$(mktemp) && trap "rm -f $f" EXIT &&
-  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.23.0/install.sh &&
-  echo "1eb8322c0e1c7b8f3423654a7fb97fa7f50fd70563fa3051353a414d23500812  $f" | sha256sum -c && bash "$f" icloud-notes'
+  curl -fsSLo "$f" https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v0.23.1/install.sh &&
+  echo "2240b11d90239bf7d1d59ccc5bef34621121b7e0dcfbee5adf3c4e93f16de217  $f" | sha256sum -c && bash "$f" icloud-notes'
 ```
 
 Uninstalling (`omarchy pkg drop icloud-notes`) removes the window, sync engine, and timer. From source: `bin/build icloud-notes && target/release/icloud notes open` (set `ICLOUD_NOTES_SYNC_BIN` to override engine lookup).
