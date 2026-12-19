@@ -13,6 +13,8 @@ use crate::files::{CLIENT_BUILD_NUMBER, CLIENT_ID, CLIENT_MASTERING_NUMBER};
 
 /// Apple's setup host, where `/setup/ws/1/validate` lives.
 const SETUP_URL: &str = "https://setup.icloud.com";
+/// China mainland Apple setup host (`icloud.com.cn`).
+pub const SETUP_URL_CN: &str = "https://setup.icloud.com.cn";
 
 fn is_test_secret_file_mode() -> bool {
     std::env::var_os("ICLOUD_SESSION_TEST_SECRET_FILE")
@@ -41,6 +43,9 @@ pub fn setup_url() -> String {
         && let Some(url) = std::env::var("ICLOUD_SESSION_SETUP_URL").ok().filter(|v| !v.is_empty())
     {
         return url;
+    }
+    if crate::signin::use_cn_region() {
+        return SETUP_URL_CN.to_string();
     }
     SETUP_URL.to_string()
 }
@@ -113,13 +118,21 @@ pub fn validate(
             query.append_pair("dsid", dsid);
         }
     }
+    let is_cn = url
+        .host_str()
+        .is_some_and(|h| crate::cookies::domain_within(h, "icloud.com.cn"));
+    let (origin, referer) = if is_cn {
+        ("https://www.icloud.com.cn", "https://www.icloud.com.cn/")
+    } else {
+        ("https://www.icloud.com", "https://www.icloud.com/")
+    };
     let result = agent.send(
         "POST",
         url.as_str(),
         &[
             ("Cookie", cookie),
-            ("Origin", "https://www.icloud.com"),
-            ("Referer", "https://www.icloud.com/"),
+            ("Origin", origin),
+            ("Referer", referer),
             ("Accept", "application/json"),
         ],
         RequestBody::Empty,
