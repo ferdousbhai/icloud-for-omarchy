@@ -82,17 +82,9 @@ fn all_day(cal: &str, guid: &str, title: &str, first: Date, days: i64, extra: Va
 /// The seeded events by guid, around `today`.
 fn seed(today: Date) -> BTreeMap<String, Value> {
     let day = |n: i64| today + n.days();
-    let fixed = jiff::civil::date(2026, 12, 21);
-    // The first of `days` days from n days from today, moved past the fixed day when they would cover it: an event
-    // that moves with today never lands among the fixed day's own, whose number dev/qa/week-start.jsonl counts.
-    let off = |n: i64, days: i64| {
-        let d = day(n);
-        if d <= fixed && fixed < d + days.days() {
-            fixed + 1.day()
-        } else {
-            d
-        }
-    };
+    // A fixed Monday in the past (December 2020 starts on a Tuesday), so today and the events around it never land on
+    // it or its month.
+    let fixed = jiff::civil::date(2020, 12, 21);
     let mut events = vec![
         timed(
             "home",
@@ -118,39 +110,32 @@ fn seed(today: Date) -> BTreeMap<String, Value> {
             90,
             json!({"location": "Room 4", "description": "Agenda in the shared folder.", "url": "https://example.com/agenda"}),
         ),
-        timed("home", "yoga", "Yoga", at(off(1, 1), 7, 30), 60, json!({})),
+        timed("home", "yoga", "Yoga", at(day(1), 7, 30), 60, json!({})),
         timed(
             "work",
             "planning",
             "Quarterly planning",
-            at(off(2, 1), 13, 0),
+            at(day(2), 13, 0),
             120,
             json!({"location": "Room 2"}),
         ),
-        timed(
-            "family",
-            "dinner",
-            "Dinner at Sam's",
-            at(off(3, 1), 19, 0),
-            150,
-            json!({}),
-        ),
-        timed("home", "haircut", "Haircut", at(off(-2, 1), 17, 0), 45, json!({})),
+        timed("family", "dinner", "Dinner at Sam's", at(day(3), 19, 0), 150, json!({})),
+        timed("home", "haircut", "Haircut", at(day(-2), 17, 0), 45, json!({})),
         timed(
             "work",
             "launch",
             "Launch party",
-            at(off(9, 1), 18, 0),
+            at(day(9), 18, 0),
             180,
             json!({"location": "Rooftop"}),
         ),
-        timed("home", "plumber", "Plumber", at(off(12, 1), 8, 0), 60, json!({})),
-        timed("work", "offsite", "Team offsite", at(off(-8, 1), 9, 0), 480, json!({})),
+        timed("home", "plumber", "Plumber", at(day(12), 8, 0), 60, json!({})),
+        timed("work", "offsite", "Team offsite", at(day(-8), 9, 0), 480, json!({})),
         all_day(
             "family",
             "trip",
             "Trip to the coast",
-            off(4, 3),
+            day(4),
             3,
             json!({"location": "Seaside"}),
         ),
@@ -158,11 +143,11 @@ fn seed(today: Date) -> BTreeMap<String, Value> {
             "birthdays",
             "ada",
             "Ada's birthday",
-            off(6, 1),
+            day(6),
             1,
             json!({"readOnly": true}),
         ),
-        all_day("home", "holiday", "Bank holiday", off(-5, 1), 1, json!({})),
+        all_day("home", "holiday", "Bank holiday", day(-5), 1, json!({})),
         // On a day that does not move with today, a Monday: dev/qa/week-start.jsonl opens it and reads its week, and
         // its five events (the standup's among them) are more than a month's day shows.
         timed("family", "fair", "Winter fair", at(fixed, 11, 0), 120, json!({})),
