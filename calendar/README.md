@@ -47,12 +47,14 @@ icloud calendar show home/1F2E3D4C-0000-4000-8000-000000000000
 icloud calendar add --calendar home --title Lunch --start "tomorrow 12:30" --length 45m --location "Corner cafe"
 icloud calendar edit home/1F2E3D4C-0000-4000-8000-000000000000 --start "2026-10-14 15:00" --location ""
 icloud calendar delete home/1F2E3D4C-0000-4000-8000-000000000000 --yes
+icloud calendar sync [--dir ~/Calendar/iCloud] [--from -30] [--days 211]
 icloud calendar watch --minutes-before 30,10            # JSONL stream of upcoming timed leads
 icloud calendar open home/1F2E3D4C-0000-4000-8000-000000000000
 ```
 
 - **IDs:** calendar IDs come from `calendar list`; event IDs are `<calendar>/<event>`, and recurring occurrences append `~<start>` (`~20261013T080000Z` UTC or `~20261013` all-day). Always quote IDs.
 - **Dates/times:** `DAY` = `YYYY-MM-DD`, `today`, `tomorrow`, `yesterday`, `+N`/`-N`. `WHEN` = `DAY` (all-day), `DAY HH:MM`, `HH:MM` (today), or RFC 3339 in local timezone (`TZ` or system). Lengths: `30m`, `1h30m`, `2d` (max 366d; defaults to 1h or 1d).
+- **`sync`:** 1-way monthly read-only Markdown mirror under `~/Calendar/iCloud` (or `--dir`, dirs `0700`, files `0600`, atomic writes): `<YYYY-MM>.md` grouping events chronologically (repeating events marked `(recurring, read-only)`) plus `_status.json`, pruning stale month files outside the synced range (default 30 days back to 180 days ahead). Does not write `GHOST_SOURCES`.
 - **`watch`:** streams raw JSONL (`{source:"calendar", id, at, from, title, text, event, start, end, location?, minutes_before}`, plus `change:"deleted"` when an upcoming event disappears). Woken by Apple's push WebSocket (+ 15-min poll, or `--interval 60` s without push). Skips all-day events.
 - **`open`:** runs `icloud-calendar-app` if installed, else opens `https://www.icloud.com/calendar/` via `xdg-open` (icloud.com has no per-event URL).
 - **`GHOST_SOURCES`:** `list`, `search` (first 100), and `show` append `calendar:<id>` lines (suppressed by `--count`).
@@ -65,5 +67,5 @@ icloud calendar open home/1F2E3D4C-0000-4000-8000-000000000000
 - **Timezone:** writes always use the local machine timezone.
 - **Search:** fetches the entire date window (default +/-1 year, max 10 years) and filters locally; does not search attendees.
 - **Window & notifications:** no time-grid drag/drop, no year view, no offline cache, no snooze, no custom sound/email alerts; alerts >7 days ahead or modified <1 hour before firing may be missed; notifier polls every 10 minutes.
-- **Local state:** only `~/.local/share/icloud-calendar/notify.json` (notifier) and `~/.config/icloud-calendar/window.json` (view + hidden calendars).
+- **Local state:** `~/.local/share/icloud-calendar/notify.json` (notifier), `~/.config/icloud-calendar/window.json` (view + hidden calendars), and optional 1-way Markdown mirror in `~/Calendar/iCloud` (written by `icloud calendar sync`).
 - **Undocumented Apple API:** event updates are the least established request (`src/icloud.rs` header); unreadable server shapes fail with `bad_response` instead of guessing.

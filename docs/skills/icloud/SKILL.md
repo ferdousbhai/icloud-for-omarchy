@@ -116,10 +116,11 @@ Ids: thread `t...` (mailbox-specific), message `t.../m...`, attachment `a...`, d
 - Files: `attachment list THREAD`, `attachment export ATTACHMENT -o DIR/`, `export MESSAGE -o FILE` (`.eml`).
 - Organize: `edit THREAD... --read|--unread|--mailbox archive|inbox`, `delete THREAD... --yes` (to Trash). Multi-id failures populate `.failed` with exit 1.
 - Drafts: `draft add`, `draft list`, `draft show ID`, `draft edit ID ...` (returns new id), `draft delete ID --yes`.
-- Send (only when asked): `draft send ID --yes`, `send --to A --subject S -m TEXT --yes`, `reply THREAD -m TEXT [-a] --yes`, `forward THREAD --to A [-m TEXT] --yes`. `--dry-run` previews without sending. `address list` lists valid `--from` addresses.
+- Mirror: `sync [--dir PATH] [--mailbox inbox|archive|sent|all] [--limit N] [--follow]` writes a 1-way read-only Markdown mirror under `~/Mail/iCloud` (`<mailbox>/<YYYY-MM-DD>-<slug>-<tid>.md`, `Drafts/`, `_status.json`).
+- Send (only when asked): `draft send ID --yes`, `send --to A --subject S -m TEXT --yes`, `send --draft-file FILE [--keep] --yes` (YAML frontmatter `to:`, optional `cc:`, `bcc:`, `from:`, `subject:`, `reply_to:`, `reply_all:`, `attach:`, plus body after `---`; deletes `FILE` on confirmed send unless `--keep`), `reply THREAD -m TEXT [-a] --yes`, `forward THREAD --to A [-m TEXT] --yes`. `--dry-run` previews without sending. `address list` lists valid `--from` addresses.
 - `watch`: JSONL stream of incoming Inbox threads (push-driven + 15-min fallback; `--interval` 30 s without push). `open [ID]`: opens Mail window (or icloud.com without `icloud-mail`); only when asked (opening marks read).
 
-Limits: only Inbox, Archive, Sent, Drafts (no custom folders, Junk, Trash, VIP, flags); thread-level ops only; plain text writes; max 200 threads/request (paged automatically), 14 MB attachments/message. Inline-image drafts and multi-draft threads cannot be edited/deleted here (`usage`). Stateless: nothing cached, no offline mode.
+Limits: only Inbox, Archive, Sent, Drafts (no custom folders, Junk, Trash, VIP, flags); thread-level ops only; plain text writes; max 200 threads/request (paged automatically), 14 MB attachments/message. Inline-image drafts and multi-draft threads cannot be edited/deleted here (`usage`). Mirror is 1-way read-only (online iCloud required for reads/writes).
 
 ## Calendar: `icloud calendar`
 
@@ -127,19 +128,20 @@ Ids: calendar `id` from `calendar list`; event `<calendar>/<event>` (recurring o
 
 - Read: `calendar list`, `list [--range today|week] [--from DAY] [--days N]`, `search WORDS [--calendar ID|NAME] [--since DAY] [--before DAY] [--limit N]`, `show ID` (adds `repeat`, `attendees`, `alarms`, `link`).
 - Write: `add --calendar ID --title T --start WHEN [--end WHEN|--length 1h30m] [--location T] [--notes T]`, `edit ID ...` (`--location ""` clears), `delete ID --yes`. `conflict` -> re-read and retry. Confirm exact day/time back to the user when adding/moving from vague input.
+- Mirror: `sync [--dir PATH] [--from DAY] [--days N]` writes a 1-way monthly read-only Markdown mirror under `~/Calendar/iCloud` (`<YYYY-MM>.md`, `_status.json`; default 30 days back to 180 days ahead; repeating events marked `(recurring, read-only)`).
 - `watch [--minutes-before 10[,60]]`: JSONL stream of upcoming timed events (push + 15-min fallback; skips all-day). `open [ID]`: Calendar window (or icloud.com); only when asked.
 
-Limits: repeating events are `read_only` (tell user to edit on Apple device/icloud.com); cannot invite, RSVP, set alarms, manage calendars, move across calendars, or pick non-local timezones. No offline mode (only notifier cache in `~/.local/share/icloud-calendar/notify.json`).
+Limits: repeating events are `read_only` (tell user to edit on Apple device/icloud.com); cannot invite, RSVP, set alarms, manage calendars, move across calendars, or pick non-local timezones. Mirror is 1-way read-only (notifier cache in `~/.local/share/icloud-calendar/notify.json`).
 
 ## Contacts: `icloud contacts`
 
 `CONTACT` = id, `me`, exact name, email, phone (by digits), or unique name substring (`ambiguous` -> use id).
 
-- Read: `list [QUERY]`, `search QUERY`, `show CONTACT` (fetches all contacts first; pass `--cached` for offline re-reads), `sync`, `status`.
+- Read: `list [QUERY]`, `search QUERY`, `show CONTACT` (fetches all contacts first; pass `--cached` for offline re-reads), `sync [--dir PATH] [--no-mirror]` (also mirrors per-contact Markdown files into `~/Contacts/iCloud` with `_status.json`), `status`.
 - Write (immediate in iCloud): `add --first N --last N [--company C] [--phone work=+1...] [--email E] [--url U] [--birthday YYYY-MM-DD] [--notes T]`, `edit CONTACT ...` (empty string clears; `--remove-phone|--remove-email|--remove-url`; repeatable `--address [LABEL=]STREET;CITY;STATE;POSTAL;COUNTRY` replaces all addresses; `--no-address` clears), `delete CONTACT --yes`. Show the card first if matched by partial name.
 - `export [CONTACT...] [-o FILE]` (vCard 3.0). `open CONTACT_ID` (only when asked).
 
-Limits: no photos, groups/lists, social profiles/related names (preserved on edit, not shown), vCard import, merge, or setting "me". **Deleted contacts cannot be recovered from here** (no Recently Deleted; never delete on a guess). No offline queue; no `watch`. Cache: `~/.local/share/icloud-contacts/cache.json`.
+Limits: no photos, groups/lists, social profiles/related names (preserved on edit, not shown), vCard import, merge, or setting "me". **Deleted contacts cannot be recovered from here** (no Recently Deleted; never delete on a guess). No offline queue; no `watch`. Cache: `~/.local/share/icloud-contacts/cache.json`; 1-way Markdown mirror: `~/Contacts/iCloud`.
 
 ## Recipes
 

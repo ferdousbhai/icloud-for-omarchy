@@ -25,7 +25,7 @@ pub const APP: App = App {
         Record::new("mail.delete", Delete).data(BATCH).errors(&["not_found", "cancelled"]),
         Record::new("mail.send", Send)
             .data(SENT)
-            .errors(&["io", "cancelled"])
+            .errors(&["io", "cancelled", "not_found"])
             .native(),
         Record::new("mail.reply", Send)
             .data(SENT)
@@ -38,6 +38,9 @@ pub const APP: App = App {
         Record::new("mail.export", Read)
             .data("with -o FILE {id, path, size}; otherwise the message's bytes on stdout, no envelope")
             .errors(&["io", "not_found"]),
+        Record::new("mail.sync", Write)
+            .data("{dir, mailboxes: [\"inbox\"|\"archive\"|\"sent\"], threads, written, removed}; --count prints threads")
+            .errors(&["io"]),
         Record::new("mail.watch", Read)
             .data("no envelope: one JSON object a line, {source: \"mail\", id (the thread's), at (Unix ms, its last message), from (the sender's name, or address), subject, text (its first words), unread}; when an Inbox thread leaves Inbox (deleted or moved), {source: \"mail\", change: \"deleted\", id, at}"),
         Record::new("mail.open", Read)

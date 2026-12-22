@@ -860,3 +860,98 @@ fn every_command_has_help_and_is_in_the_readme() {
     let help = env.ok(&["list", "--help"]);
     assert!(help.contains("Usage: icloud contacts"), "{help}");
 }
+
+#[test]
+fn sync_mirrors_contacts_to_markdown_and_prunes_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = start();
+
+    // --dry-run touches neither iCloud nor disk.
+    let dry = env.json(&["sync", "--dry-run"]);
+    assert_eq!(dry["dry_run"], true);
+    assert!(!env.dir.path().join("home/Contacts/iCloud").exists());
+    assert_eq!(env.state.request_count(), 0);
+
+    // Default sync writes ~/Contacts/iCloud + _status.json while keeping data & GHOST_SOURCES backwards-compatible.
+    let (raw, said) = env.said(&["sync"]);
+    assert!(said.is_empty(), "sync must not write GHOST_SOURCES");
+    let v = envelope(raw);
+    assert_eq!(v["data"], json!({ "contacts": 4, "changed": 4 }));
+    let mirror = env.dir.path().join("home/Contacts/iCloud");
+    assert_eq!(v["meta"]["mirror"]["dir"], mirror.to_str().unwrap());
+    assert_eq!(v["meta"]["mirror"]["written"], 4);
+    assert_eq!(v["meta"]["mirror"]["removed"], 0);
+
+    assert_eq!(std::fs::metadata(&mirror).unwrap().permissions().mode() & 0o777, 0o700);
+    let status_path = mirror.join("_status.json");
+    assert_eq!(
+        std::fs::metadata(&status_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let status: Value = serde_json::from_str(&std::fs::read_to_string(&status_path).unwrap()).unwrap();
+    assert_eq!(status["contacts"], 4);
+
+    let md_files: Vec<_> = std::fs::read_dir(&mirror)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
+        .collect();
+    assert_eq!(md_files.len(), 4);
+    for p in &md_files {
+        assert_eq!(std::fs::metadata(p).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    let ann_file = md_files
+        .iter()
+        .find(|p| p.file_name().unwrap().to_str().unwrap().starts_with("ann-lee-"))
+        .unwrap();
+    let ann_md = std::fs::read_to_string(ann_file).unwrap();
+    for expected in [
+        "id: \"ANN-LEE\"\n",
+        "name: \"Ann Lee\"\n",
+        "company: \"Acme\"\n",
+        "birthday: \"1990-05-01\"\n",
+        "# Ann Lee\n",
+        "- **work:** ann@acme.example\n",
+        "- **mobile:** +1 (555) 010-0100\n",
+        "Springfield",
+    ] {
+        assert!(ann_md.contains(expected), "{expected:?} missing in:\n{ann_md}");
+    }
+
+    let bob_file = md_files
+        .iter()
+        .find(|p| p.file_name().unwrap().to_str().unwrap().starts_with("bob-berg-"))
+        .unwrap()
+        .clone();
+    assert!(
+        std::fs::read_to_string(&bob_file)
+            .unwrap()
+            .contains("Met at the conference")
+    );
+
+    // Deleting a contact and adding a stale .md file prunes both on the next sync.
+    let stale = mirror.join("stale-contact-0000000000.md");
+    std::fs::write(&stale, "stale").unwrap();
+    env.json(&["delete", "bob", "--yes"]);
+    let v = envelope(env.ok(&["sync"]));
+    assert_eq!(v["data"]["contacts"], 3);
+    assert_eq!(v["meta"]["mirror"]["written"], 0);
+    assert_eq!(v["meta"]["mirror"]["removed"], 2);
+    assert!(!stale.exists());
+    assert!(!bob_file.exists());
+
+    // Custom --dir writes to that directory.
+    let custom = env.dir.path().join("custom-contacts");
+    let v = envelope(env.ok(&["sync", "--dir", custom.to_str().unwrap()]));
+    assert_eq!(v["meta"]["mirror"]["dir"], custom.to_str().unwrap());
+    assert_eq!(v["meta"]["mirror"]["written"], 3);
+    assert!(custom.join("_status.json").is_file());
+
+    // --no-mirror skips writing the mirror directory.
+    let fresh_env = start();
+    let v = envelope(fresh_env.ok(&["sync", "--no-mirror"]));
+    assert_eq!(v["data"], json!({ "contacts": 4, "changed": 4 }));
+    assert!(v.get("meta").is_none() || v["meta"].get("mirror").is_none(), "{v}");
+    assert!(!fresh_env.dir.path().join("home/Contacts/iCloud").exists());
+}

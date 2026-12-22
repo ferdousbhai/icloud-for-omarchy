@@ -47,12 +47,12 @@ icloud contacts edit "Dee Park" --company Acme --remove-phone +15550100 --phone 
 icloud contacts edit "Dee Park" --address "work=1 Main St;Springfield;IL;62701;USA"  # replaces all addresses
 icloud contacts delete "Dee Park" --yes    # permanent across all devices
 icloud contacts export -o contacts.vcf     # vCard 3.0 (all or named contacts; atomic file replace)
-icloud contacts sync                       # refresh local cache
+icloud contacts sync [--dir ~/Contacts/iCloud] [--no-mirror]  # refresh local cache + 1-way Markdown mirror
 icloud contacts status                     # sign-in state and cached count
 icloud contacts open [CONTACT_ID]          # open Contacts window (optionally at ID)
 ```
 
-Read commands fetch all contacts in one request into `~/.local/share/icloud-contacts/cache.json` (pass `--cached` for offline re-reads, or `--data-dir DIR` to relocate). Edits merge per field on HTTP 412 etag conflicts, retry expired tokens (HTTP 420), and echo unshown card fields (photo, social profiles, related names, extra dates) untouched.
+Read commands fetch all contacts in one request into `~/.local/share/icloud-contacts/cache.json` (pass `--cached` for offline re-reads, or `--data-dir DIR` to relocate). `icloud contacts sync` also writes a 1-way per-contact Markdown mirror (`<slug>-<shortid>.md` + `_status.json`, dirs `0700`, files `0600`, pruning deleted contacts) into `~/Contacts/iCloud` (or `--dir`; pass `--no-mirror` to skip). Edits merge per field on HTTP 412 etag conflicts, retry expired tokens (HTTP 420), and echo unshown card fields (photo, social profiles, related names, extra dates) untouched.
 
 Full output/error contract and JSON schema: [docs/CLI.md](../docs/CLI.md). `list`, `search`, `show`, and named `export` to stdout emit `contacts:<id>` lines when `GHOST_SOURCES` is set.
 
@@ -61,7 +61,7 @@ Full output/error contract and JSON schema: [docs/CLI.md](../docs/CLI.md). `list
 - **Missing:** contact photos (preserved on edit, not shown/set/exported), groups/lists, social profiles, related names, non-birthday dates (preserved, not shown), vCard import, duplicate merge, and setting "My Card". Window omits middle name and department (supported by CLI).
 - **Permanent delete:** iCloud has no Recently Deleted for contacts (recovery requires icloud.com Data Recovery).
 - **No offline queue / no `watch`:** writes fail when offline.
-- **Local state:** only `~/.local/share/icloud-contacts/cache.json` (safe to delete; holds no password or cookies).
+- **Local state:** `~/.local/share/icloud-contacts/cache.json` and 1-way Markdown mirror in `~/Contacts/iCloud` (safe to delete; holds no password or cookies).
 - **Undocumented Apple API:** upstream changes can break endpoints until updated.
 
 ## Development

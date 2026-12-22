@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use crate::api::SessionTransport;
 use crate::error::Error;
+use crate::mirror;
 use crate::model::{self, Change, Contact, Field, Multi};
 use crate::service::Service;
 use crate::store::{Cache, Store};
@@ -220,8 +221,14 @@ enum Command {
         #[arg(long, short, value_name = "FILE")]
         output: Option<PathBuf>,
     },
-    /// Fetch every contact into this computer's cache (--count prints how many changed)
+    /// Fetch every contact into this computer's cache and mirror them as Markdown (--count prints how many changed)
     Sync {
+        /// Mirror directory (default ~/Contacts/iCloud).
+        #[arg(long, value_name = "PATH", conflicts_with = "no_mirror")]
+        dir: Option<PathBuf>,
+        /// Update only the JSON cache; do not write the Markdown mirror.
+        #[arg(long)]
+        no_mirror: bool,
         /// Say what would be fetched, and fetch nothing.
         #[arg(long)]
         dry_run: bool,
@@ -347,7 +354,7 @@ impl Ctx<'_> {
             }
             Command::Delete { contact, yes, .. } => self.delete(&contact, yes),
             Command::Export { contacts, output } => self.export(&contacts, output),
-            Command::Sync { .. } => self.refresh(),
+            Command::Sync { dir, no_mirror, .. } => self.refresh(dir, no_mirror),
             Command::Open { id } => self.open(id.as_deref().unwrap_or_default()),
         }
     }
@@ -521,14 +528,35 @@ impl Ctx<'_> {
         Ok(resp.ids(ids))
     }
 
-    fn refresh(&self) -> Outcome {
-        let (report, _) = self.svc.sync().map_err(failed)?;
-        Ok(Response::new(
+    fn refresh(&self, dir: Option<PathBuf>, no_mirror: bool) -> Outcome {
+        let (report, cache) = self.svc.sync().map_err(failed)?;
+        let mirror = if no_mirror {
+            None
+        } else if let Some(target) = dir.or_else(mirror::default_dir) {
+            let m = mirror::sync_dir(&target, &cache).map_err(|e| {
+                CliError::new(
+                    "io",
+                    EXIT_ERROR,
+                    format!("cannot mirror contacts to {}: {e}", target.display()),
+                )
+            })?;
+            Some(m)
+        } else {
+            None
+        };
+        let mut resp = Response::new(
             json!({ "contacts": report.contacts, "changed": report.changed }),
             format!("Synced: {} changed", report.changed),
         )
         .human(format!("{} ({} changed)", contacts(report.contacts), report.changed))
-        .count(report.changed))
+        .count(report.changed);
+        if let Some(m) = mirror {
+            resp = resp.meta(
+                "mirror",
+                json!({ "dir": m.dir, "written": m.written, "removed": m.removed }),
+            );
+        }
+        Ok(resp)
     }
 
     /// `open ID`: the window at that contact, in this process's place

@@ -1714,6 +1714,7 @@ fn every_command_has_help_that_states_the_contract() {
         "reply",
         "forward",
         "export",
+        "sync",
         "watch",
         "open",
         "draft",
@@ -1732,4 +1733,305 @@ fn every_command_has_help_that_states_the_contract() {
     // No command, or one there is not, is a usage error and asks iCloud nothing.
     h.fails(&["frobnicate"], "usage");
     assert!(h.mail.state.lock().unwrap().log.is_empty());
+}
+
+#[test]
+fn sync_mirrors_threads_to_markdown_and_prunes_stale_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = home();
+    // Add an HTML-only message with unsafe script tags to verify clean plain-text rendering.
+    let mut html_only = FMessage::new(
+        "40",
+        "INBOX",
+        "t-html",
+        "Alerts <alerts@example.org>",
+        "Security Alert",
+        T0 + 5 * HOUR,
+    );
+    html_only.text = String::new();
+    html_only.html = Some("<script>alert('xss')</script><style>p{color:red}</style><p>Safe <b>body</b>.</p>".into());
+    h.mail.state.lock().unwrap().messages.push(html_only);
+
+    // --dry-run touches neither iCloud nor disk.
+    let dry = h.json(&["sync", "--dry-run"]);
+    assert_eq!(dry["data"]["dry_run"], true);
+    assert!(!h.path("home/Mail/iCloud").exists());
+    assert!(h.mail.state.lock().unwrap().log.is_empty());
+
+    // Default sync writes ~/Mail/iCloud/{inbox,archive,sent,Drafts} + _status.json and emits no GHOST_SOURCES.
+    let out = h.run_said(&["sync"]);
+    let v = envelope(&out.stdout);
+    assert!(h.said().is_empty(), "sync must not write GHOST_SOURCES");
+    let mirror = h.path("home/Mail/iCloud");
+    assert_eq!(v["data"]["dir"], mirror.to_str().unwrap());
+    assert_eq!(v["data"]["mailboxes"], json!(["inbox", "archive", "sent"]));
+    assert_eq!(v["data"]["threads"], 6); // 4 inbox + 1 archive + 1 sent
+    assert_eq!(v["data"]["written"], 6);
+    assert_eq!(v["data"]["removed"], 0);
+    assert!(!h.mail.seen("12"), "sync must not mark messages read");
+
+    // Directory permissions 0700, file permissions 0600, Drafts/ exists.
+    assert_eq!(std::fs::metadata(&mirror).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(
+        std::fs::metadata(mirror.join("Drafts")).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(mirror.join("inbox")).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let status_path = mirror.join("_status.json");
+    assert_eq!(
+        std::fs::metadata(&status_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let status: Value = serde_json::from_str(&std::fs::read_to_string(&status_path).unwrap()).unwrap();
+    assert_eq!(status["threads"], 6);
+
+    // Inspect mirrored Lunch? and Security Alert thread files.
+    let inbox_files: Vec<PathBuf> = std::fs::read_dir(mirror.join("inbox"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(inbox_files.len(), 4);
+    for p in &inbox_files {
+        assert_eq!(std::fs::metadata(p).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let lunch_file = inbox_files
+        .iter()
+        .find(|p| p.file_name().unwrap().to_str().unwrap().contains("-lunch-"))
+        .unwrap();
+    let lunch_md = std::fs::read_to_string(lunch_file).unwrap();
+    for expected in [
+        "mailbox: inbox\n",
+        "subject: \"Lunch?\"\n",
+        "from: \"Bob Lee <bob@example.com>\"\n",
+        "unread: true\n",
+        "has_attachments: true\n",
+        "Text of Lunch?",
+        "Attachments: menu.pdf (application/pdf, 13 B)",
+    ] {
+        assert!(lunch_md.contains(expected), "{expected} missing in:\n{lunch_md}");
+    }
+
+    let alert_file = inbox_files
+        .iter()
+        .find(|p| p.file_name().unwrap().to_str().unwrap().contains("-security-alert-"))
+        .unwrap();
+    let alert_md = std::fs::read_to_string(alert_file).unwrap();
+    assert!(alert_md.contains("Safe body."), "{alert_md}");
+    assert!(
+        !alert_md.contains("<script>") && !alert_md.contains("alert('xss')") && !alert_md.contains("<b>"),
+        "raw unsafe HTML leaked:\n{alert_md}"
+    );
+
+    // Re-sync with no changes rewrites 0 files.
+    let v = h.json(&["sync"]);
+    assert_eq!(
+        (v["data"]["written"].as_u64(), v["data"]["removed"].as_u64()),
+        (Some(0), Some(0))
+    );
+
+    // Stale thread files in synced folders are pruned; Drafts/ is never touched.
+    let user_draft = mirror.join("Drafts/my-draft.md");
+    std::fs::write(&user_draft, "---\nto: bob@example.com\nsubject: Hi\n---\n\nHello\n").unwrap();
+    let stale = mirror.join("inbox/2020-01-01-old-stale-0000000000.md");
+    std::fs::write(&stale, "stale").unwrap();
+    h.mail.state.lock().unwrap().messages.retain(|m| m.thread != "t-offer");
+    let v = h.json(&["sync", "--mailbox", "inbox"]);
+    assert_eq!(v["data"]["threads"], 3);
+    assert_eq!(v["data"]["removed"], 2); // stale file + removed t-offer
+    assert!(!stale.exists());
+    assert!(user_draft.exists(), "Drafts/ must never be pruned");
+    assert_eq!(std::fs::read_dir(mirror.join("archive")).unwrap().count(), 1);
+
+    // Custom --dir + --limit respects limit.
+    let custom = h.path("custom-mail");
+    let v = h.json(&[
+        "sync",
+        "--dir",
+        custom.to_str().unwrap(),
+        "--mailbox",
+        "inbox",
+        "--limit",
+        "2",
+    ]);
+    assert_eq!(v["data"]["threads"], 2);
+    assert_eq!(std::fs::read_dir(custom.join("inbox")).unwrap().count(), 2);
+    assert!(custom.join("Drafts").is_dir());
+    assert!(!custom.join("archive").exists());
+
+    // Invalid args fail cleanly.
+    h.fails(&["sync", "--limit", "0"], "usage");
+    h.fails(&["sync", "--interval", "0"], "usage");
+}
+
+#[test]
+fn sync_follow_updates_mirrored_threads_on_push() {
+    use icloud_app::fake_push::FakePush;
+    let h = home();
+    let push = FakePush::start();
+    let dir = h.path("follow-mail");
+    let searches = || h.mail.log("/thread/search").len();
+
+    let mut c = h.command(&[
+        "sync",
+        "--dir",
+        dir.to_str().unwrap(),
+        "--mailbox",
+        "inbox",
+        "--follow",
+        "--interval",
+        "3600",
+        "--max-polls",
+        "2",
+    ]);
+    c.env("ICLOUD_PUSH_MOCK_URL", &push.url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = c.spawn().unwrap();
+    assert!(push.wait_for(20, |s| s.registrations.len() == 1), "registered");
+    // Wait for initial sync (search 1) + post-registration catch-up poll (search 2).
+    let start = std::time::Instant::now();
+    while searches() < 2 && start.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_dir(dir.join("inbox")).unwrap().count(), 3);
+
+    // Add a new thread and remove an existing one, then push.
+    {
+        let mut st = h.mail.state.lock().unwrap();
+        st.messages.retain(|m| m.thread != "t-offer");
+        st.messages.push(FMessage::new(
+            "60",
+            "INBOX",
+            "t-pushed",
+            "Cy <cy@example.com>",
+            "Pushed Update",
+            T0 + 5 * HOUR,
+        ));
+    }
+    assert_eq!(push.push("com.me.mail"), 1);
+    let o = finished(child, 30);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let v = envelope(&o.stdout);
+    assert_eq!(v["data"]["threads"], 3);
+    let names: Vec<String> = std::fs::read_dir(dir.join("inbox"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(names.iter().any(|n| n.contains("-pushed-update-")), "{names:?}");
+    assert!(!names.iter().any(|n| n.contains("-win-big-")), "{names:?}");
+}
+
+#[test]
+fn send_draft_file_respects_safety_and_deletes_on_confirmed_send() {
+    let h = home();
+    let lunch = id_of(&h.json(&["list"]), "Lunch?");
+    std::fs::write(h.path("plan.txt"), "the plan").unwrap();
+
+    // 1. Compose draft file with to, cc, bcc, from, subject, attach.
+    let draft = h.path("compose.md");
+    std::fs::write(
+        &draft,
+        "\
+---
+to: Carol <carol@example.com>
+cc:
+  - dave@example.com
+bcc: [eve@example.com]
+from: hi@ann.example
+subject: \"Ferry plan\"
+attach:
+  - plan.txt
+---
+
+Two for the 9:10 ferry.
+",
+    )
+    .unwrap();
+
+    // Missing --yes is refused and leaves draft file intact.
+    let e = h.fails(&["send", "--draft-file", draft.to_str().unwrap()], "usage");
+    assert!(e["message"].as_str().unwrap().contains("asks before it sends"), "{e}");
+    assert!(draft.exists());
+    assert!(h.mail.state.lock().unwrap().sent.is_empty());
+
+    // --dry-run previews the exact request without sending or deleting the file.
+    let v = h.json(&["send", "--draft-file", draft.to_str().unwrap(), "--dry-run"]);
+    assert_eq!(v["data"]["dry_run"], true);
+    let req = &v["data"]["request"];
+    assert_eq!(req["from"], "hi@ann.example");
+    assert_eq!(req["to"], json!(["Carol <carol@example.com>"]));
+    assert_eq!(req["cc"], json!(["dave@example.com"]));
+    assert_eq!(req["bcc"], json!(["eve@example.com"]));
+    assert_eq!(req["subject"], "Ferry plan");
+    assert_eq!(req["text"], "Two for the 9:10 ferry.");
+    assert_eq!(
+        req["attachments"],
+        json!([{ "filename": "plan.txt", "mime_type": "text/plain", "size": 8 }])
+    );
+    assert!(draft.exists());
+    assert!(h.mail.state.lock().unwrap().sent.is_empty());
+
+    // Error on server leaves draft file untouched.
+    h.mail.state.lock().unwrap().status = Some(503);
+    h.fails(&["send", "--draft-file", draft.to_str().unwrap(), "--yes"], "http");
+    assert!(draft.exists());
+    h.mail.state.lock().unwrap().status = None;
+
+    // --keep --yes sends once and keeps the draft file.
+    let v = h.json(&["send", "--draft-file", draft.to_str().unwrap(), "--keep", "--yes"]);
+    assert_eq!(v["data"], json!({ "thread_id": null }));
+    assert_eq!(h.mail.state.lock().unwrap().sent.len(), 1);
+    assert!(draft.exists(), "--keep must preserve the draft file");
+
+    // Confirmed --yes without --keep sends once and deletes the draft file.
+    let v = h.json(&["send", "--draft-file", draft.to_str().unwrap(), "--yes"]);
+    assert_eq!(v["data"], json!({ "thread_id": null }));
+    assert_eq!(h.mail.state.lock().unwrap().sent.len(), 2);
+    assert!(!draft.exists(), "confirmed send must delete the draft file");
+
+    // 2. Reply draft file with reply_to + reply_all sends a threaded reply and deletes the file.
+    let reply_draft = h.path("reply.md");
+    std::fs::write(
+        &reply_draft,
+        format!("---\nreply_to: {lunch}\nreply_all: true\n---\n\nFriday works for me!\n"),
+    )
+    .unwrap();
+    let v = h.json(&["send", "--draft-file", reply_draft.to_str().unwrap(), "--yes"]);
+    assert_eq!(v["data"]["thread_id"], lunch);
+    assert!(!reply_draft.exists());
+    {
+        let st = h.mail.state.lock().unwrap();
+        assert_eq!(st.sent.len(), 3);
+        let sent = &st.sent[2];
+        assert_eq!(sent["to"], json!(["Bob Lee <bob@example.com>"]));
+        assert_eq!(sent["subject"], "Re: Lunch?");
+        assert_eq!(sent["headerInReplyTo"], "<12.t-lunch@example.com>");
+        assert!(
+            sent["textBody"]
+                .as_str()
+                .unwrap()
+                .starts_with("Friday works for me!\n\nOn ")
+        );
+    }
+
+    // 3. Invalid draft files and missing paths fail cleanly without touching the file.
+    let bad = h.path("bad.md");
+    std::fs::write(&bad, "---\nreply_to: teyJmIjoiSU5CT1giLCJ0IjoidC1nb25lIn0\n---\n\nHi\n").unwrap();
+    h.fails(&["send", "--draft-file", bad.to_str().unwrap(), "--yes"], "not_found");
+    assert!(bad.exists());
+    h.fails(&["send", "--draft-file", "does-not-exist.md", "--yes"], "io");
+    h.fails(
+        &[
+            "send",
+            "--draft-file",
+            bad.to_str().unwrap(),
+            "--to",
+            "x@example.com",
+            "--yes",
+        ],
+        "usage",
+    );
 }

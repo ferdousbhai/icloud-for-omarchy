@@ -3,6 +3,7 @@
 //! as its `sources.rs` said it, through `icloud_app::sources`.)
 
 use std::io::Write;
+use std::path::PathBuf;
 
 use clap::{Args as ClapArgs, Subcommand, ValueEnum};
 use icloud_app::cli::{confirm, other, usage, warning};
@@ -16,13 +17,14 @@ use serde_json::json;
 use crate::error::Error;
 use crate::icloud::ICloud;
 use crate::types::{Event, EventChange, NewEvent, Range, check_span, soonest_first};
-use crate::{ids, notify, render, time, watch};
+use crate::{ids, mirror, notify, render, time, watch};
 use icloud_app::push::{Topic, Waiter};
 
 const AFTER_HELP: &str = "\
 Events are read from and written to iCloud at once, through the sign-in
-`icloud auth` keeps for every app: nothing is kept on this computer, and
-there is no account to link.
+`icloud auth` keeps for every app (`icloud calendar sync` writes a one-way
+monthly Markdown mirror under ~/Calendar/iCloud), and there is no account
+to link.
 
 IDs: a calendar's is the one `icloud calendar calendar list` prints, an
 event's is <calendar>/<event>, as the listings print it. A repeating event
@@ -106,6 +108,18 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Mirror events as monthly read-only Markdown files in a local folder (default ~/Calendar/iCloud)
+    ///
+    /// One-way mirror: writes `<dir>/<YYYY-MM>.md` grouping events chronologically with date/time, title,
+    /// calendar name, location, notes, event ID and `(recurring, read-only)` for repeating events, writes
+    /// `<dir>/_status.json`, and prunes stale month files outside the synced range.
+    ///
+    /// Examples:
+    ///   icloud calendar sync
+    ///   icloud calendar sync --from 2026-10-01 --days 60
+    ///   icloud calendar sync --dir ~/Calendar/iCloud
+    #[command(verbatim_doc_comment)]
+    Sync(SyncArgs),
     /// Print one JSON object a line as each event reaches its lead time, until stopped
     ///
     /// For a program that reads a pipe: stays running and prints a line for each timed event as it comes within
@@ -215,6 +229,22 @@ struct SearchArgs {
     limit: usize,
     #[command(flatten)]
     paging: Paging,
+}
+
+#[derive(ClapArgs)]
+struct SyncArgs {
+    /// Mirror directory (default ~/Calendar/iCloud).
+    #[arg(long, value_name = "PATH")]
+    dir: Option<PathBuf>,
+    /// First day to sync (YYYY-MM-DD, today, tomorrow, +N, -N; default -30).
+    #[arg(long, default_value = mirror::DEFAULT_DAYS_BACK, allow_hyphen_values = true)]
+    from: String,
+    /// How many days to sync, 1 to 3660 (default 211: 30 days back through 180 days ahead).
+    #[arg(long, default_value_t = mirror::DEFAULT_DAYS)]
+    days: u32,
+    /// Say what would be synced, and change nothing.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(ClapArgs)]
@@ -348,6 +378,7 @@ impl Ctx {
             Command::Add(a) => self.add(a),
             Command::Edit(a) => self.edit(a),
             Command::Delete { id, yes, dry_run: _ } => self.delete(&id, yes),
+            Command::Sync(a) => self.sync(a),
             Command::Watch {
                 since,
                 interval,
@@ -579,6 +610,18 @@ impl Ctx {
         )?;
         self.icloud.delete(id).map_err(failure)?;
         Ok(Response::new(json!({ "id": id }), format!("deleted {id}")).ids(vec![id.to_string()]))
+    }
+
+    fn sync(&self, a: SyncArgs) -> Outcome {
+        mirror::sync(
+            &self.icloud,
+            a.dir.as_deref(),
+            &a.from,
+            a.days,
+            today(),
+            MAX_DAYS,
+            failure,
+        )
     }
 
     /// `background`: one run of the notifier ([`crate::notify`]). The kept events are read again when stale; a read

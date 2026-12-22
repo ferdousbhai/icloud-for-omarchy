@@ -13,6 +13,7 @@ pub mod cli;
 pub mod drafts;
 pub mod error;
 pub mod mail;
+pub mod mirror;
 pub mod open;
 pub mod render;
 pub mod search;

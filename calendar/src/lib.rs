@@ -8,6 +8,7 @@ pub mod cli;
 pub mod error;
 pub mod icloud;
 pub mod ids;
+pub mod mirror;
 pub mod notify;
 pub mod render;
 pub mod time;

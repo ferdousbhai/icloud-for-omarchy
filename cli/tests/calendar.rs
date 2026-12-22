@@ -1338,7 +1338,7 @@ fn help_and_version_work_for_every_command() {
     };
     let top = help(&["--help"]);
     for command in [
-        "list", "search", "show", "add", "edit", "delete", "watch", "open", "calendar",
+        "list", "search", "show", "add", "edit", "delete", "sync", "watch", "open", "calendar",
     ] {
         assert!(top.contains(&format!("\n  {command} ")), "{command} in {top}");
     }
@@ -1417,4 +1417,106 @@ fn watch_reads_again_on_a_push_and_says_a_lead_on_the_second() {
         late >= SignedDuration::ZERO && late < SignedDuration::from_secs(5),
         "said {late} after the event started"
     );
+}
+
+#[test]
+fn sync_mirrors_events_to_monthly_markdown_and_prunes_stale_months() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = start();
+
+    // --dry-run touches neither iCloud nor disk.
+    let dry = env.json(&["sync", "--dry-run"]);
+    assert_eq!(dry["data"]["dry_run"], true);
+    assert!(!env.path("home/Calendar/iCloud").exists());
+    assert!(env.fake.log.lock().unwrap().is_empty());
+
+    // Default --dir resolves to ~/Calendar/iCloud; GHOST_SOURCES is untouched.
+    let sources = env.path("sources.jsonl");
+    let v = env.json_with(
+        &["sync", "--from", "2026-10-01", "--days", "61"],
+        &[("GHOST_SOURCES", &sources)],
+    );
+    assert!(!sources.exists(), "sync must not write GHOST_SOURCES");
+    let mirror = env.path("home/Calendar/iCloud");
+    assert_eq!(v["data"]["dir"], mirror.to_str().unwrap());
+    assert_eq!(v["data"]["from"], "2026-10-01");
+    assert_eq!(v["data"]["to"], "2026-11-30");
+    assert_eq!(v["data"]["days"], 61);
+    assert_eq!(v["data"]["events"], 3);
+    assert_eq!(v["data"]["months"], json!(["2026-10"]));
+    assert_eq!(v["data"]["written"], 1);
+    assert_eq!(v["data"]["removed"], 0);
+
+    // Permissions: 0700 dir, 0600 files.
+    assert_eq!(std::fs::metadata(&mirror).unwrap().permissions().mode() & 0o777, 0o700);
+    let oct_path = mirror.join("2026-10.md");
+    let status_path = mirror.join("_status.json");
+    assert_eq!(
+        std::fs::metadata(&oct_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::metadata(&status_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    let oct = std::fs::read_to_string(&oct_path).unwrap();
+    for expected in [
+        "month: \"2026-10\"\n",
+        "# 2026-10\n",
+        "## Tue 2026-10-13\n",
+        "- **08:00–08:15** Standup (recurring, read-only) — *Home*\n",
+        "  - ID: `home/standup~20261013T080000Z`\n",
+        "## Wed 2026-10-14\n",
+        "- **09:00–10:00** Dentist — *Home*\n",
+        "  - Location: Main St\n",
+        "  - Notes: bring forms\n",
+        "  - ID: `home/dentist`\n",
+        "## Fri 2026-10-16\n",
+        "- **all day (2026-10-16 to 2026-10-17)** Trip — *Home*\n",
+        "  - ID: `home/trip`\n",
+    ] {
+        assert!(oct.contains(expected), "{expected:?} missing in:\n{oct}");
+    }
+    let status: Value = serde_json::from_str(&std::fs::read_to_string(&status_path).unwrap()).unwrap();
+    assert_eq!(status["events"], 3);
+    assert_eq!(status["months"], json!(["2026-10"]));
+
+    // Stale month files outside the synced range are pruned; unrelated files stay.
+    let stale = mirror.join("2025-01.md");
+    let unrelated = mirror.join("notes.md");
+    std::fs::write(&stale, "old month").unwrap();
+    std::fs::write(&unrelated, "keep me").unwrap();
+    let v = env.json(&["sync", "--from", "2026-10-01", "--days", "31"]);
+    assert_eq!(
+        (v["data"]["written"].as_u64(), v["data"]["removed"].as_u64()),
+        (Some(0), Some(1))
+    );
+    assert!(!stale.exists());
+    assert!(unrelated.exists());
+
+    // Syncing a range with no October events prunes 2026-10.md.
+    let v = env.json(&["sync", "--from", "2026-11-01", "--days", "30"]);
+    assert_eq!(v["data"]["events"], 0);
+    assert_eq!(v["data"]["removed"], 1);
+    assert!(!oct_path.exists());
+
+    // Default window (30 days back to 180 days ahead) into a custom --dir picks up an event today.
+    let today = utc_day(0);
+    env.add("today-ev", "Today Sync Test", utc_at(today, 14), json!({}));
+    let custom = env.path("custom-cal");
+    let v = env.json(&["sync", "--dir", custom.to_str().unwrap()]);
+    let ym = today.strftime("%Y-%m").to_string();
+    assert_eq!(v["data"]["days"], 211);
+    assert!(custom.join(format!("{ym}.md")).is_file());
+    assert!(
+        std::fs::read_to_string(custom.join(format!("{ym}.md")))
+            .unwrap()
+            .contains("Today Sync Test")
+    );
+
+    // Usage and signed-out error checks.
+    assert_eq!(env.fails(&["sync", "--days", "0"])["code"], "usage");
+    env.fake.signed_out.store(true, Ordering::SeqCst);
+    assert_eq!(env.fails(&["sync"])["code"], "sign_in_required");
 }

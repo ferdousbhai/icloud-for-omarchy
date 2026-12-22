@@ -570,6 +570,9 @@ fn send_or_preview(ctx: &Ctx, req: SendRequest, dry_run: bool, yes: bool) -> Out
 }
 
 pub fn compose(ctx: &Ctx, a: &ComposeArgs) -> Outcome {
+    if let Some(path) = &a.draft_file {
+        return send_draft_file(ctx, path, a.dry_run, a.yes, a.keep);
+    }
     let to = addresses(&a.to)?;
     if to.is_empty() {
         return Err(usage("--to needs at least one address"));
@@ -586,12 +589,90 @@ pub fn compose(ctx: &Ctx, a: &ComposeArgs) -> Outcome {
         to,
         cc,
         bcc,
-        subject: a.subject.clone(),
+        subject: a.subject.clone().unwrap_or_default(),
         text,
         reply_to_message_id: None,
         attachments: files,
     };
     send_or_preview(ctx, req, a.dry_run, a.yes)
+}
+
+fn send_draft_file(ctx: &Ctx, path: &Path, dry_run: bool, yes: bool, keep: bool) -> Outcome {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| CliError::new("io", 1, format!("could not read {}: {e}", path.display())))?;
+    let draft = crate::mirror::parse_draft_file(&raw, path)?;
+    if draft.body.trim().is_empty() {
+        return Err(usage("the message body is empty; nothing sent"));
+    }
+    let to = addresses(&draft.to)?;
+    let cc = addresses(&draft.cc)?;
+    let bcc = addresses(&draft.bcc)?;
+    let files = attachments(&draft.attach)?;
+
+    let req = if let Some(thread_id) = &draft.reply_to {
+        let detail = ctx
+            .mail
+            .thread(thread_id)
+            .map_err(missing("thread", thread_id, THREAD_HINT))?;
+        let identities = ctx.mail.identities().map_err(failure)?;
+        let own: Vec<String> = identities.iter().map(|i| i.email.to_ascii_lowercase()).collect();
+        if let Some(f) = draft.from.as_deref()
+            && !own.contains(&bare_email(f))
+        {
+            return Err(
+                usage(format!("{f} is not one of your iCloud Mail addresses")).hint("see `icloud mail address list`")
+            );
+        }
+        let default_from = identities.first().map(|d| d.email.as_str());
+        let (mut req, quoted) = build_reply(&detail, &own, default_from, draft.reply_all, draft.from.as_deref())?;
+        if !to.is_empty() {
+            req.to = to;
+        }
+        for addr in cc {
+            let bare = bare_email(&addr);
+            if !req.cc.iter().any(|existing| bare_email(existing) == bare) {
+                req.cc.push(addr);
+            }
+        }
+        req.bcc.extend(bcc);
+        if let Some(subject) = draft.subject {
+            req.subject = subject;
+        }
+        req.text = if draft.no_quote {
+            draft.body
+        } else {
+            format!("{}{quoted}", draft.body.trim_end())
+        };
+        req.attachments = files;
+        req
+    } else {
+        if to.is_empty() {
+            return Err(usage("draft file needs at least one `to:` recipient"));
+        }
+        let subject = draft
+            .subject
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| usage("draft file needs a `subject:`"))?;
+        SendRequest {
+            from: draft.from,
+            to,
+            cc,
+            bcc,
+            subject,
+            text: draft.body,
+            reply_to_message_id: None,
+            attachments: files,
+        }
+    };
+
+    let resp = send_or_preview(ctx, req, dry_run, yes)?;
+    if !dry_run
+        && !keep
+        && let Err(e) = std::fs::remove_file(path)
+    {
+        icloud_app::cli::warning(&format!("sent, but could not delete {}: {e}", path.display()));
+    }
+    Ok(resp)
 }
 
 /// Builds a reply: recipients, From address, subject and quoted text.

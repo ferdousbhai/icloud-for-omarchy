@@ -9,6 +9,7 @@ pub mod api;
 pub mod cli;
 pub mod draft;
 pub mod error;
+pub mod mirror;
 pub mod model;
 pub mod service;
 pub mod store;

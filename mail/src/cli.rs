@@ -17,7 +17,7 @@ use icloud_session::output::{self, CliError, Mode, Response};
 
 use crate::error::Error;
 use crate::service::Mail;
-use crate::{drafts, mail, search};
+use crate::{drafts, mail, mirror, search};
 
 const AFTER_HELP: &str = "\
 IDs: a thread is t…, a message t…/m… (in `icloud mail show`), an attachment
@@ -29,7 +29,8 @@ Sending: send, reply and draft send ask first at a terminal and need --yes
 anywhere else, as a delete does. Write a draft (icloud mail draft add)
 unless the person asked for the message to be sent.
 
-Nothing is kept on this computer: every command asks iCloud. A file being
+Read and write commands ask iCloud directly; `icloud mail sync` writes a
+one-way read-only Markdown mirror (default ~/Mail/iCloud). A file being
 attached passes through a private temporary file, removed at once.";
 
 /// `icloud mail`: iCloud Mail.
@@ -101,15 +102,18 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Write and send a new message
+    /// Write and send a new message (or send a Markdown draft file with --draft-file)
     ///
     /// The text comes from -m, --message-file, or stdin when it is piped; at a terminal with none of them
-    /// $VISUAL or $EDITOR opens. It asks first at a terminal, and needs --yes anywhere else: use
-    /// `icloud mail draft add` unless the person asked for it to be sent, and --dry-run to see what would go.
+    /// $VISUAL or $EDITOR opens. With --draft-file, recipients, subject, optional reply_to/attachments and body
+    /// are read from a Markdown file with YAML frontmatter (and the file is deleted after a confirmed send unless
+    /// --keep is passed). It asks first at a terminal, and needs --yes anywhere else: use `icloud mail draft add`
+    /// unless the person asked for it to be sent, and --dry-run to see what would go.
     ///
     /// Examples:
     ///   icloud mail send --to ann@example.com --subject "Ferry" -m "Two for the 9:10." --dry-run
     ///   icloud mail send --to ann@example.com --subject "Plan" --message-file plan.txt --attach plan.pdf --yes
+    ///   icloud mail send --draft-file ~/Mail/iCloud/Drafts/ferry.md --dry-run
     #[command(verbatim_doc_comment)]
     Send(ComposeArgs),
     /// Reply to the latest incoming message in a thread
@@ -142,6 +146,19 @@ enum Command {
     ///   icloud mail export <message-id> -o message.eml
     #[command(verbatim_doc_comment)]
     Export(RawArgs),
+    /// Mirror threads as read-only Markdown files in a local folder (default ~/Mail/iCloud)
+    ///
+    /// One-way mirror: writes `<dir>/<mailbox>/<YYYY-MM-DD>-<slug>-<tid>.md` with YAML frontmatter and
+    /// plain-text bodies, creates `<dir>/Drafts/` for outgoing Markdown drafts, writes `<dir>/_status.json`,
+    /// and prunes stale thread files in synced mailbox folders without touching `Drafts/`. With --follow,
+    /// keeps the mirror updated as mail arrives or leaves the Inbox.
+    ///
+    /// Examples:
+    ///   icloud mail sync
+    ///   icloud mail sync --mailbox inbox --limit 50
+    ///   icloud mail sync --dir ~/Mail/iCloud --follow
+    #[command(verbatim_doc_comment)]
+    Sync(SyncArgs),
     /// Print one JSON object a line for each Inbox thread as mail comes into it, until stopped
     ///
     /// For a program that reads a pipe. It looks when iCloud's push says Mail changed (every --interval when
@@ -351,7 +368,7 @@ pub struct BodyArgs {
 #[derive(ClapArgs, Debug)]
 pub struct ComposeArgs {
     /// Recipient(s); repeat or comma-separate. "Name <a@example.org>" works
-    #[arg(long, required = true, num_args = 1..)]
+    #[arg(long, required_unless_present = "draft_file", num_args = 1..)]
     pub to: Vec<String>,
     /// Cc recipient(s); repeat or comma-separate
     #[arg(long, num_args = 1..)]
@@ -363,13 +380,23 @@ pub struct ComposeArgs {
     #[arg(long)]
     pub from: Option<String>,
     /// The subject line
-    #[arg(long, short = 's', required = true)]
-    pub subject: String,
+    #[arg(long, short = 's', required_unless_present = "draft_file")]
+    pub subject: Option<String>,
     #[command(flatten)]
     pub body: BodyArgs,
     /// Attach a file; repeat for more (the type is guessed from the extension; 14 MB in all)
     #[arg(long, value_name = "FILE")]
     pub attach: Vec<PathBuf>,
+    /// Read recipients, subject, optional reply_to/attachments and body from a Markdown draft file with YAML frontmatter
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["to", "cc", "bcc", "from", "subject", "message", "message_file", "attach"]
+    )]
+    pub draft_file: Option<PathBuf>,
+    /// With --draft-file: keep the draft file on disk after sending instead of deleting it
+    #[arg(long, requires = "draft_file")]
+    pub keep: bool,
     /// Show the request that would be sent, without sending
     #[arg(long)]
     pub dry_run: bool,
@@ -621,6 +648,31 @@ pub struct RawArgs {
 }
 
 #[derive(ClapArgs, Debug)]
+pub struct SyncArgs {
+    /// Mirror directory (default ~/Mail/iCloud)
+    #[arg(long, value_name = "PATH")]
+    pub dir: Option<PathBuf>,
+    /// Which mailbox to mirror: inbox, archive, sent, or all three
+    #[arg(long, short = 'f', value_enum, default_value_t = Folder::All)]
+    pub mailbox: Folder,
+    /// Maximum number of threads per mailbox to mirror
+    #[arg(long, short = 'n', default_value_t = 100)]
+    pub limit: u32,
+    /// Keep running after the initial sync and update mirrored threads as mail arrives
+    #[arg(long)]
+    pub follow: bool,
+    /// Seconds between polls in --follow mode when push is unavailable
+    #[arg(long, default_value_t = 30, value_name = "SECONDS")]
+    pub interval: u64,
+    /// Stop --follow after this many polls (for scripts and tests)
+    #[arg(long, value_name = "N", requires = "follow")]
+    pub max_polls: Option<u64>,
+    /// Say what would be synced, and change nothing
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(ClapArgs, Debug)]
 pub struct WatchArgs {
     /// Also print the threads with mail since this time, in Unix milliseconds.
     #[arg(long, value_name = "UNIX_MS")]
@@ -689,6 +741,7 @@ fn dispatch(ctx: &Ctx, command: Command) -> Outcome {
         Command::Reply(a) => mail::reply(ctx, &a),
         Command::Forward(a) => mail::forward(ctx, &a),
         Command::Export(a) => mail::raw(ctx, &a),
+        Command::Sync(a) => mirror::sync(ctx, &a),
         Command::Watch(a) => mail::watch(ctx, &a),
         Command::Open { id } => mail::open(id.as_deref()),
         Command::Draft(d) => drafts::draft(ctx, d),

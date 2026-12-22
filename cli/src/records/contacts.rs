@@ -32,7 +32,10 @@ pub const APP: App = App {
         Record::new("contacts.export", Read)
             .data("{action: \"export\", count, file?, vcard?} (vcard when there is no --output); in text mode into a pipe, the vCards themselves")
             .errors(&["not_found", "ambiguous"]),
-        Record::new("contacts.sync", Write).data("{contacts, changed}; --count prints changed"),
+        Record::new("contacts.sync", Write)
+            .data("{contacts, changed}; --count prints changed")
+            .meta("{mirror?: {dir, written, removed}}")
+            .errors(&["io"]),
         Record::new("contacts.open", Read)
             .local()
             .data("nothing: the Contacts window opens (at the contact), in this command's place")
