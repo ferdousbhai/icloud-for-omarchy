@@ -35,7 +35,7 @@ Explain what this runs (adds signed repo, verifies SHA-256, installs `icloud`); 
 
 - Pass `--quiet` for bare JSON `data` (default piped output is `{"ok":true,"data":...,"summary":"...","meta"?}`; `--ids-only` and `--count` also work). Page `list`/`search` with `--limit N` + `--page-token "$(... | jq -r .meta.next_page_token)"` or `--all` (up to 1000).
 - Exit `0` = success, `1` = failure (stderr last line: `{"ok":false,"error":{"code","message","hint"?}}`). Branch on exit status + `error.code`: `sign_in_required`/`session_rejected` → user runs `icloud auth sign-in`; `find_my_auth_required` → `icloud auth sign-in --find-my`; `not_cloned` → `icloud notes clone`.
-- **Mail safety:** draft by default (`icloud mail draft add ...`) and send (`send`, `reply`, `forward`, `draft send`) ONLY when explicitly asked.
+- **Mail safety:** draft by default (`icloud mail draft add ...`) and send (`send`, `reply`, `forward`, `draft send`) ONLY when explicitly asked. After a send expecting a reply, start a bounded watcher (`icloud mail watch --thread <id> --since <send_ms> --exit-on-first --timeout 2h`; skip FYI-only sends).
 - **Confirm `--yes`:** never prompts off a TTY; deletes, sends, `findmy sound|lost-mode`, `leave`, and large-deletion syncs require `--yes` — pass `--yes` ONLY for the exact action requested (`--dry-run` previews). Deleted contacts cannot be recovered.
 - `icloud open <app>:<id>` opens an item in its window/app (run only when asked; opening Mail marks read). Mail, Calendar, and Contacts cover iCloud accounts only.
 

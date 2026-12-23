@@ -68,7 +68,7 @@ icloud mail attachment export ATTACHMENT -o ~/Downloads/
 icloud mail export MESSAGE -o message.eml
 icloud mail address list
 icloud mail sync [--dir ~/Mail/iCloud] [--mailbox inbox|archive|sent|all] [--limit 100] [--follow]
-icloud mail watch [--since UNIX_MS] [--interval 30]
+icloud mail watch [--since UNIX_MS] [--thread ID] [--exit-on-first] [--timeout DURATION] [--interval 30]
 icloud mail open [THREAD|DRAFT]
 ```
 
@@ -76,7 +76,7 @@ icloud mail open [THREAD|DRAFT]
 - **Body input & Markdown drafts:** `-m TEXT`, `--message-file FILE`, piped stdin (`-m -`), `$VISUAL`/`$EDITOR` on a TTY, or `send --draft-file FILE` (Markdown with `---` YAML frontmatter: `to:`, optional `cc:`, `bcc:`, `from:`, `subject:`, `reply_to:`, `reply_all:`, `attach:`, plus body after `---`; deletes `FILE` on confirmed send unless `--keep`). Plain text only.
 - **`sync`:** 1-way read-only Markdown mirror under `~/Mail/iCloud` (or `--dir`, dirs `0700`, files `0600`, atomic writes): `<mailbox>/<YYYY-MM-DD>-<slug>-<tid>.md`, empty `Drafts/`, and `_status.json`. Prunes stale thread files in synced mailbox folders without touching `Drafts/`. With `--follow`, tracks Inbox changes via push/watch. Does not write `GHOST_SOURCES`.
 - **`search`:** iCloud Mail accepts one term/field per request, so multi-term and refined searches run separate queries and intersect locally across pages; server caveats appear in `meta.notes` (e.g. `--exact` matches words in any order).
-- **`watch`:** streams raw JSONL for incoming Inbox threads (`{source:"mail", id, at, from, subject, text, unread}`) and Inbox removals (`change:"deleted"`). Woken by Apple's push WebSocket (`websocket.push.apple.com`) plus 15-min safety poll (falls back to `--interval 30` s without push).
+- **`watch`:** streams raw JSONL for incoming Inbox threads (`{source:"mail", id, at, from, subject, text, unread}`) and Inbox removals (`change:"deleted"`). Woken by Apple's push WebSocket (`websocket.push.apple.com`) plus 15-min safety poll (falls back to `--interval 30` s without push). `--thread ID` scopes to one conversation (Inbox, Archive, or Sent ID), `--exit-on-first` ignores removals and exits `0` after the first matching incoming event, and `--timeout DURATION` (e.g. `90s`, `30m`, `2h`) bounds the wait.
 - **`GHOST_SOURCES`:** `list`, `search`, `draft list`, `show`, and `draft show` emit `mail:<id>` lines.
 
 Full schema, output modes, and error codes: [docs/CLI.md](../docs/CLI.md).

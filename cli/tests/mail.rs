@@ -1659,6 +1659,196 @@ fn watch_emits_deleted_when_a_thread_leaves_inbox_on_push() {
             .any(|l| l["source"] == "mail" && l["change"] == "deleted" && l["id"] == lunch),
         "{lines:?}"
     );
+
+    // With --thread (without --exit-on-first), deletions of unrelated threads are suppressed
+    // while deletion of the watched thread is emitted.
+    let h2 = home();
+    let push2 = FakePush::start();
+    let lunch2 = id_of(&h2.json(&["list"]), "Lunch?");
+    let searches2 = || h2.mail.log("/thread/search").len();
+    let mut c2 = h2.command(&["watch", "--thread", &lunch2, "--interval", "3600", "--max-polls", "3"]);
+    c2.env("ICLOUD_PUSH_MOCK_URL", &push2.url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child2 = c2.spawn().unwrap();
+    assert!(push2.wait_for(20, |s| s.registrations.len() == 1), "registered");
+    let start2 = std::time::Instant::now();
+    while searches2() < 4 && start2.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h2.mail
+        .state
+        .lock()
+        .unwrap()
+        .messages
+        .retain(|m| m.thread != "t-lunch" && m.thread != "t-news");
+    assert_eq!(push2.push("com.me.mail"), 1);
+    let o2 = finished(child2, 30);
+    assert_eq!(code(&o2), 0, "{}", stderr(&o2));
+    let lines2: Vec<Value> = stdout(&o2).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines2.len(), 1, "only the watched thread's deletion: {lines2:?}");
+    assert_eq!(lines2[0]["change"], "deleted");
+    assert_eq!(lines2[0]["id"], lunch2);
+}
+
+#[test]
+fn watch_filters_by_thread_and_exits_on_first_incoming() {
+    let h = home();
+    let inbox = h.json(&["list"]);
+    let lunch = id_of(&inbox, "Lunch?");
+    let news = id_of(&inbox, "Weekly news");
+    let lunch_sent = id_of(&h.json(&["list", "--mailbox", "sent"]), "Lunch?");
+    let lunch_archive = thread_id("Archive", "t-lunch");
+    let since = (T0 + HOUR).to_string();
+
+    // --thread filters to the requested conversation, accepting Inbox, Sent, and Archive IDs.
+    for target in [&lunch, &lunch_sent, &lunch_archive] {
+        let o = h.run(&["watch", "--since", &since, "--thread", target, "--max-polls", "1"]);
+        assert_eq!(code(&o), 0, "{target}: {}", stderr(&o));
+        let lines: Vec<Value> = stdout(&o).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 1, "{target}: {lines:?}");
+        assert_eq!(lines[0]["id"], lunch);
+        assert_eq!(lines[0]["subject"], "Lunch?");
+    }
+
+    // --exit-on-first without --thread emits only the oldest matching incoming thread and exits 0 without --max-polls.
+    let o = h.run(&["watch", "--since", &since, "--exit-on-first"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let lines: Vec<Value> = stdout(&o).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["id"], lunch);
+
+    // --thread + --exit-on-first skips earlier unrelated threads and exits 0 on the matching one.
+    let o = h.run(&["watch", "--since", &since, "--thread", &news, "--exit-on-first"]);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let lines: Vec<Value> = stdout(&o).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["id"], news);
+    assert_eq!(lines[0]["subject"], "Weekly news");
+
+    // Validation errors fail immediately as usage without calling iCloud.
+    let asks = h.mail.log("/thread/search").len();
+    h.fails(&["watch", "--thread", ""], "usage");
+    h.fails(&["watch", "--thread", "   "], "usage");
+    for bad_timeout in ["0s", "0ms", "-5s", "30", "forever"] {
+        h.fails(&["watch", "--timeout", bad_timeout], "usage");
+    }
+    assert_eq!(h.mail.log("/thread/search").len(), asks);
+}
+
+#[test]
+fn watch_exit_on_first_ignores_deletions_until_matching_reply_arrives() {
+    use icloud_app::fake_push::FakePush;
+    let h = home();
+    let push = FakePush::start();
+    let lunch = id_of(&h.json(&["list"]), "Lunch?");
+    let searches = || h.mail.log("/thread/search").len();
+
+    let mut c = h.command(&[
+        "watch",
+        "--thread",
+        &lunch,
+        "--exit-on-first",
+        "--interval",
+        "3600",
+        "--timeout",
+        "30s",
+    ]);
+    c.env("ICLOUD_PUSH_MOCK_URL", &push.url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    assert!(push.wait_for(20, |s| s.registrations.len() == 1), "registered");
+    let start = std::time::Instant::now();
+    // 1 (`list`) + 1 (seed) + 1 (poll 0) + 1 (post-Event::Up poll 1) = 4 searches.
+    while searches() < 4 && start.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    // 1. Delete/archive the watched thread and an unrelated thread -> must NOT emit deleted or exit.
+    let before = searches();
+    h.mail
+        .state
+        .lock()
+        .unwrap()
+        .messages
+        .retain(|m| m.thread != "t-lunch" && m.thread != "t-news");
+    assert_eq!(push.push("com.me.mail"), 1);
+    while searches() <= before && start.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "deletion must not trigger --exit-on-first"
+    );
+
+    // 2. An unrelated incoming thread arrives -> must NOT emit or exit.
+    let before = searches();
+    h.mail.state.lock().unwrap().messages.push(FMessage::new(
+        "61",
+        "INBOX",
+        "t-other",
+        "Other <other@example.com>",
+        "Unrelated",
+        T0 + 5 * HOUR,
+    ));
+    assert_eq!(push.push("com.me.mail"), 1);
+    while searches() <= before && start.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "unrelated thread must not trigger --thread --exit-on-first"
+    );
+
+    // 3. Matching reply arrives in Inbox -> emits only that incoming event and exits 0 immediately.
+    h.mail.state.lock().unwrap().messages.push(FMessage::new(
+        "62",
+        "INBOX",
+        "t-lunch",
+        "Bob Lee <bob@example.com>",
+        "Re: Lunch?",
+        T0 + 6 * HOUR,
+    ));
+    assert_eq!(push.push("com.me.mail"), 1);
+    let o = finished(child, 20);
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    let lines: Vec<Value> = stdout(&o).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].get("change").is_none(), "no deleted event: {lines:?}");
+    assert_eq!(lines[0]["id"], lunch);
+    assert_eq!(lines[0]["at"], T0 + 6 * HOUR);
+}
+
+#[test]
+fn watch_timeout_exits_cleanly_with_and_without_push() {
+    use icloud_app::fake_push::FakePush;
+    let h = home();
+
+    // Without push: exits 0 cleanly after --timeout even when --interval is 3600s.
+    let started = std::time::Instant::now();
+    let o = h.run(&["watch", "--interval", "3600", "--timeout", "150ms"]);
+    let elapsed = started.elapsed();
+    assert_eq!((code(&o), stdout(&o).as_str()), (0, ""), "{}", stderr(&o));
+    assert!(
+        elapsed >= std::time::Duration::from_millis(120) && elapsed < std::time::Duration::from_secs(5),
+        "unexpected timeout duration: {elapsed:?}"
+    );
+
+    // With push connected and quiet: exits 0 cleanly after --timeout with no hanging process.
+    let push = FakePush::start();
+    let started = std::time::Instant::now();
+    let mut c = h.command(&["watch", "--interval", "3600", "--timeout", "300ms"]);
+    c.env("ICLOUD_PUSH_MOCK_URL", &push.url)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let o = finished(c.spawn().unwrap(), 10);
+    let elapsed = started.elapsed();
+    assert_eq!((code(&o), stdout(&o).as_str()), (0, ""), "{}", stderr(&o));
+    assert!(
+        elapsed >= std::time::Duration::from_millis(250) && elapsed < std::time::Duration::from_secs(5),
+        "unexpected push timeout duration: {elapsed:?}"
+    );
 }
 
 #[test]

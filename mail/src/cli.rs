@@ -165,6 +165,7 @@ enum Command {
     /// push is not available, which it says once on stderr); each look asks iCloud for the Inbox threads with mail
     /// since the last one. It only reads: nothing is marked read and nothing is saved. A look that fails is said on stderr
     /// and tried again, more slowly; signed out, it stops (sign_in_required). The lines are not an envelope.
+    /// Use --thread, --exit-on-first and --timeout to wait for a single reply with a bounded lifetime.
     Watch(WatchArgs),
     /// Open the Mail window, at a thread or a draft
     ///
@@ -677,6 +678,15 @@ pub struct WatchArgs {
     /// Also print the threads with mail since this time, in Unix milliseconds.
     #[arg(long, value_name = "UNIX_MS")]
     pub since: Option<i64>,
+    /// Only emit events for this thread ID (t…).
+    #[arg(long, value_name = "ID")]
+    pub thread: Option<String>,
+    /// Exit 0 immediately after emitting the first matching incoming thread (ignores deletions).
+    #[arg(long)]
+    pub exit_on_first: bool,
+    /// Stop cleanly after this duration (e.g. 90s, 30m, 2h, 1h30m).
+    #[arg(long, value_name = "DURATION", value_parser = crate::watch::parse_duration)]
+    pub timeout: Option<std::time::Duration>,
     /// Seconds between looks while iCloud's push is not available (with it, a look every 15 minutes besides).
     #[arg(long, default_value_t = 30, value_name = "SECONDS")]
     pub interval: u64,
@@ -778,5 +788,36 @@ mod tests {
         assert_eq!(code(refused(400)), "http");
         assert_eq!(code(refused(421)), "session_rejected");
         assert!(failure(refused(503)).hint.is_some());
+    }
+
+    #[test]
+    fn watch_flags_parse_and_reject_bad_timeout() {
+        use clap::{Args as _, FromArgMatches as _};
+        let cmd = Cli::augment_args(clap::Command::new("mail"));
+        let m = cmd
+            .clone()
+            .try_get_matches_from([
+                "mail",
+                "watch",
+                "--thread",
+                "t123",
+                "--since",
+                "42",
+                "--exit-on-first",
+                "--timeout",
+                "2h",
+            ])
+            .unwrap();
+        let cli = Cli::from_arg_matches(&m).unwrap();
+        match cli.command {
+            Command::Watch(a) => {
+                assert_eq!(a.thread.as_deref(), Some("t123"));
+                assert_eq!(a.since, Some(42));
+                assert!(a.exit_on_first);
+                assert_eq!(a.timeout, Some(std::time::Duration::from_secs(7200)));
+            }
+            _ => panic!("expected watch command"),
+        }
+        assert!(cmd.try_get_matches_from(["mail", "watch", "--timeout", "0s"]).is_err());
     }
 }

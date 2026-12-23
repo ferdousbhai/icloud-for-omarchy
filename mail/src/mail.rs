@@ -1101,12 +1101,28 @@ pub fn open(id: Option<&str>) -> Outcome {
 // ---------- watch ----------
 
 pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
+    use std::time::{Duration, Instant};
+
     if !(1..=3600).contains(&a.interval) {
         return Err(usage(format!(
             "--interval must be 1 to 3600 seconds, not {}",
             a.interval
         )));
     }
+    let thread_filter = a
+        .thread
+        .as_deref()
+        .map(watch::ThreadFilter::parse)
+        .transpose()
+        .map_err(usage)?;
+    let deadline = a
+        .timeout
+        .map(|d| {
+            Instant::now()
+                .checked_add(d)
+                .ok_or_else(|| usage("--timeout is too large"))
+        })
+        .transpose()?;
     let fetch = |since: Option<i64>, before: Option<i64>, limit: u32| {
         ctx.mail.threads(&ThreadQuery {
             folder: "inbox".into(),
@@ -1130,7 +1146,7 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
         eprintln!("Watching the Inbox (Ctrl+C to stop)…");
     }
     // Woken by iCloud's push for Mail; every --interval while there is none, and every 15 minutes besides.
-    let interval = std::time::Duration::from_secs(a.interval);
+    let interval = Duration::from_secs(a.interval);
     let mut waiter = Waiter::new(&[Topic::Mail], interval);
     let mut polls = 0u64;
     let mut failures = 0u32;
@@ -1144,6 +1160,10 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
             Ok((top, threads)) => {
                 failures = 0;
                 for t in &threads {
+                    since = since.max(t.last_at);
+                    if thread_filter.as_ref().is_some_and(|f| !f.matches(&t.id)) {
+                        continue;
+                    }
                     let line = if machine {
                         output::compact(&watch::Line::of(t))
                     } else {
@@ -1161,13 +1181,20 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
                         // The reader went away.
                         return Ok(Response::silent());
                     }
-                    since = since.max(t.last_at);
+                    if a.exit_on_first {
+                        return Ok(Response::silent());
+                    }
                 }
-                if let Some(top) = top {
+                if !a.exit_on_first
+                    && let Some(top) = top
+                {
                     let full_page = top.len() == watch::PAGE as usize;
                     if let Some(prev) = &known {
                         let at = now_ms();
                         for id in watch::removed_ids(prev, &top, full_page) {
+                            if thread_filter.as_ref().is_some_and(|f| !f.matches(&id)) {
+                                continue;
+                            }
                             let line = if machine {
                                 output::compact(&watch::Deleted::of(id, at))
                             } else {
@@ -1194,12 +1221,15 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
             }
         }
         polls += 1;
-        if a.max_polls.is_some_and(|m| polls >= m) {
+        if a.max_polls.is_some_and(|m| polls >= m) || deadline.is_some_and(|d| Instant::now() >= d) {
             return Ok(Response::silent());
         }
         // A look that failed is tried again after --interval, then less often, push or not.
-        let retry = (failures > 0).then(|| std::time::Instant::now() + interval * failures.clamp(1, 6));
-        waiter.wait(retry);
+        let retry = (failures > 0).then(|| Instant::now() + interval * failures.clamp(1, 6));
+        let wake = waiter.wait(watch::next_wake(retry, deadline));
+        if watch::timed_out(Instant::now(), deadline, retry, wake) {
+            return Ok(Response::silent());
+        }
     }
 }
 
