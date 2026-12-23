@@ -159,3 +159,13 @@ See [AGENTS.md](AGENTS.md) for the crate map, invariants, CI layout, and release
 ## License
 
 MIT ([LICENSE](LICENSE)). Third-party notices (icloud-md, node-diff3, mdast/micromark, yaml, pyicloud, Lucide icons): [NOTICE](NOTICE).
+
+## More Linux & Omarchy apps
+
+All native Linux and Omarchy apps live at [ferdousbhai.com](https://ferdousbhai.com):
+
+- [Omacloud](https://github.com/ferdousbhai/omacloud): encrypted backup, sync, and machine migration for Linux files, dotfiles, settings, and packages.
+- [Messages](https://github.com/ferdousbhai/messages-for-omarchy): WhatsApp, Telegram, and Signal in one GTK4 app with a Screener, local plaintext folders, and CLIs.
+- [Recall](https://github.com/ferdousbhai/recall-for-omarchy): offline Spotlight and semantic search for photos, screenshots, PDFs, audio, video, and code.
+- [Cloudmail](https://github.com/ferdousbhai/cloudmail): private custom-domain email with a Screener, native desktop app, web PWA, and CLI on Cloudflare.
+- [Ghost](https://github.com/ferdousbhai/ghost): personal desktop assistant over your local mail, chats, calendar, notes, and files.
