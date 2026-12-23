@@ -15,6 +15,8 @@ pub struct Skill {
     pub name: &'static str,
     /// Embedded SKILL.md.
     pub body: &'static str,
+    /// Optional on-demand reference files written under `references/<filename>`.
+    pub references: &'static [(&'static str, &'static str)],
     /// The CLI that manages it, used in the ownership marker name.
     pub cli: &'static str,
     /// The CLI version, stamped so a new release refreshes the copy.
@@ -33,6 +35,7 @@ pub struct Outcome {
 }
 
 const SKILL_FILE: &str = "SKILL.md";
+const REFERENCES_DIR: &str = "references";
 const VERSION_FILE: &str = ".installed-version";
 
 impl Skill {
@@ -92,6 +95,23 @@ fn write_file(path: &Path, data: &str, cli: &str) -> io::Result<()> {
     fs::write(path, data)
 }
 
+fn write_references(dir: &Path, skill: &Skill) -> io::Result<()> {
+    if skill.references.is_empty() {
+        return Ok(());
+    }
+    let refs = dir.join(REFERENCES_DIR);
+    match fs::symlink_metadata(&refs) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(&refs)?,
+        Err(e) => return Err(e),
+        Ok(m) if !m.is_dir() => return Err(unmanaged(&refs, skill.cli)),
+        Ok(_) => {}
+    }
+    for (name, body) in skill.references {
+        write_file(&refs.join(name), body, skill.cli)?;
+    }
+    Ok(())
+}
+
 /// Installs or updates the skill. Fails without writing when the skill
 /// directory is a symlink, a file, or a non-empty directory this CLI did not create.
 pub fn install(home: &Path, skill: &Skill) -> io::Result<Outcome> {
@@ -111,6 +131,7 @@ pub fn install(home: &Path, skill: &Skill) -> io::Result<Outcome> {
     );
     write_file(&dir.join(skill.marker()), &marker, skill.cli)?;
     write_file(&dir.join(SKILL_FILE), skill.body, skill.cli)?;
+    write_references(&dir, skill)?;
     write_file(&dir.join(VERSION_FILE), skill.version, skill.cli)?;
     let mut out = Outcome {
         paths: vec![dir.join(SKILL_FILE)],
@@ -156,6 +177,19 @@ pub fn remove(home: &Path, skill: &Skill) -> io::Result<Outcome> {
     }
     let dir = skill.dir(home);
     if skill.owns(&dir) {
+        if !skill.references.is_empty() {
+            let refs = dir.join(REFERENCES_DIR);
+            if fs::symlink_metadata(&refs).is_ok_and(|m| m.is_dir()) {
+                for (name, _) in skill.references {
+                    match fs::remove_file(refs.join(name)) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                let _ = fs::remove_dir(&refs);
+            }
+        }
         for f in [SKILL_FILE, VERSION_FILE, &skill.marker()] {
             match fs::remove_file(dir.join(f)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -191,6 +225,7 @@ pub fn refresh(home: &Path, skill: &Skill) -> bool {
         return false;
     }
     write_file(&dir.join(SKILL_FILE), skill.body, skill.cli).is_ok()
+        && write_references(&dir, skill).is_ok()
         && write_file(&dir.join(VERSION_FILE), skill.version, skill.cli).is_ok()
 }
 
@@ -213,6 +248,7 @@ mod tests {
     const S: Skill = Skill {
         name: "demo",
         body: "# demo v2\n",
+        references: &[("guide.md", "# guide v2\n")],
         cli: "demo",
         version: "2",
         adopts_legacy: false,
@@ -234,6 +270,10 @@ mod tests {
             S.body
         );
         assert_eq!(
+            fs::read_to_string(h.join(".agents/skills/demo/references/guide.md")).unwrap(),
+            "# guide v2\n"
+        );
+        assert_eq!(
             fs::read_link(h.join(".claude/skills/demo")).unwrap(),
             Path::new("../../.agents/skills/demo")
         );
@@ -246,6 +286,7 @@ mod tests {
 
         let old = Skill {
             body: "# demo v1\n",
+            references: &[("guide.md", "# guide v1\n")],
             version: "1",
             ..S
         };
@@ -255,6 +296,10 @@ mod tests {
         assert_eq!(
             fs::read_to_string(h.join(".agents/skills/demo/SKILL.md")).unwrap(),
             S.body
+        );
+        assert_eq!(
+            fs::read_to_string(h.join(".agents/skills/demo/references/guide.md")).unwrap(),
+            "# guide v2\n"
         );
 
         remove(&h, &S).unwrap();

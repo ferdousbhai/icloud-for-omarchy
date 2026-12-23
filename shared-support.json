@@ -1,7 +1,7 @@
 {
   "product": "icloud-for-omarchy",
   "groups": {
-    "agent_skill.rs": "67ca2428b5930d9be33a6425fa28b83e8ea6d430f75255f2a8eafad5c74af397",
+    "agent_skill.rs": "9b276f722d30751e61ff1c967422daea88d73864ed0da03bfae75908e7ea17c3",
     "recall_client.rs": "203bdb63f5b595955afc7120a2a1985360e0339f41928fd560a64da0fc5ea0d6",
     "check-changed": "55a03a8ea71c1edae78a2ae3d28c9022f8972fd75a796e8d9ab2ba0c91821fd2",
     "test-check-changed": "9204a83c26fcd795340b552e9adef7a5bde4af2b32490f853cbfc1357c1365ac"
