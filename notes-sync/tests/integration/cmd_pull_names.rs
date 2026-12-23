@@ -617,3 +617,176 @@ fn a_shared_table_named_like_an_own_table_leaves_it_alone() {
         read(&vault, shared_file)
     );
 }
+
+// --- shared-zone attachment HTTP 400 fallback & skip (#37) --------------------
+
+const SHARED_IMAGE: &str = "7ED80274-4400-4C02-87EA-F542F056FF99";
+const SHARED_MEDIA: &str = "SHARER-MEDIA-99";
+
+fn shared_image_records(download_url: &str, filename: Option<&str>, wrapping_key: Option<&str>) -> Vec<Value> {
+    let mut asset = json!({
+        "fileChecksum": "shared-checksum-99",
+        "size": 7,
+        "downloadURL": download_url,
+    });
+    if let Some(uk) = wrapping_key {
+        asset["wrappingKey"] = json!(uk);
+    }
+    let mut media_fields = json!({
+        "Asset": { "value": asset, "type": "ASSETID" },
+    });
+    if let Some(name) = filename {
+        media_fields["FilenameEncrypted"] = json!({
+            "value": base64_encode(name.as_bytes()),
+            "type": "ENCRYPTED_BYTES",
+        });
+    }
+    vec![
+        json!({
+            "recordName": SHARED_IMAGE,
+            "recordType": "Attachment",
+            "recordChangeTag": "s1",
+            "fields": {
+                "UTI": { "value": "public.jpeg", "type": "STRING" },
+                "Media": { "value": { "recordName": SHARED_MEDIA, "action": "VALIDATE" }, "type": "REFERENCE" },
+            },
+        }),
+        json!({
+            "recordName": SHARED_MEDIA,
+            "recordType": "Media",
+            "recordChangeTag": "s2",
+            "fields": media_fields,
+        }),
+    ]
+}
+
+fn shared_note_with_image(record_name: &str, tag: &str) -> Value {
+    let mut shared = note(record_name, "x", tag);
+    shared["fields"]["TextDataEncrypted"]["value"] = json!(text_data_with_embed(SHARED_IMAGE, "public.jpeg"));
+    shared
+}
+
+#[test]
+fn clone_and_pull_skip_shared_attachment_returning_http_400_and_advance_sync_token() {
+    let bad_url = "https://cvws.icloud-content.com/B/shared-bad-400";
+    let mut c = listing_in(
+        attach_cassette(),
+        private_records(&attach_cassette()),
+        Some(vec![shared_note_with_image(SHARED_NOTE, "s0")]),
+    );
+    shared_lookup(&mut c, json!(shared_image_records(bad_url, Some("receipt.jpeg"), None)));
+    let mut bad_dl = attach_cassette().interactions.pop().unwrap();
+    bad_dl.request.url = Some(bad_url.into());
+    bad_dl.response.status = 400;
+    bad_dl.response.body = None;
+    bad_dl.response.body_base64 = None;
+    bad_dl.repeat = true;
+    c.interactions.push(bad_dl);
+
+    let (tmp, vault, summary) = clone_from(c);
+    assert_contained(tmp.path());
+    assert_eq!(summary.written_shared, 1, "{summary:?}");
+    assert!(warned(&summary.notices, "HTTP 400"), "{:?}", summary.notices);
+    assert!(warned(&summary.notices, SHARED_IMAGE), "{:?}", summary.notices);
+
+    let state = read_clone_state(&vault).unwrap().unwrap();
+    assert!(
+        state
+            .shared_zone_sync_tokens
+            .as_ref()
+            .is_some_and(|t| t.get(OWNER).map(String::as_str) == Some("shared-1")),
+        "shared sync token must advance after skipping permanent 400: {state:?}"
+    );
+    assert_eq!(
+        state.shared_database.as_ref().map(|d| d.sync_token.as_str()),
+        Some("db-1")
+    );
+    assert!(!state.attachments.unwrap_or_default().contains_key(SHARED_IMAGE));
+    let shared_file = &state.notes[SHARED_NOTE].file;
+    assert!(
+        read(&vault, shared_file).contains("<apple-embed"),
+        "{}",
+        read(&vault, shared_file)
+    );
+    assert!(!vault.join("Shared/attachments/receipt.jpeg").exists());
+
+    // Subsequent pull with a new shared note whose attachment also returns 400 succeeds and advances sync tokens.
+    let second_shared = "a1b2c3d4-0000-4000-8000-0000000000bc";
+    let mut pull_c = listing(vec![], Some(vec![shared_note_with_image(second_shared, "s1")]));
+    shared_lookup(
+        &mut pull_c,
+        json!(shared_image_records(bad_url, Some("receipt2.jpeg"), None)),
+    );
+    let mut bad_dl2 = attach_cassette().interactions.pop().unwrap();
+    bad_dl2.request.url = Some(bad_url.into());
+    bad_dl2.response.status = 400;
+    bad_dl2.response.body = None;
+    bad_dl2.response.body_base64 = None;
+    bad_dl2.repeat = true;
+    pull_c.interactions.push(bad_dl2);
+
+    let pull_summary = pull(&vault, pull_c);
+    assert_eq!(pull_summary.added, 1, "{pull_summary:?}");
+    assert!(warned(&pull_summary.notices, "HTTP 400"), "{:?}", pull_summary.notices);
+    let state2 = read_clone_state(&vault).unwrap().unwrap();
+    assert!(state2.notes.contains_key(second_shared));
+    assert!(read(&vault, &state2.notes[second_shared].file).contains("<apple-embed"));
+}
+
+#[test]
+fn shared_attachment_retries_with_substituted_download_url_on_http_400() {
+    let raw_url = "https://cvws.icloud-content.com/B/tok/${f}?k=${uk}";
+    let resolved_url = "https://cvws.icloud-content.com/B/tok/photo%201.jpeg?k=wrap%2Bkey%2F%3D%3D";
+    let mut c = listing_in(
+        attach_cassette(),
+        private_records(&attach_cassette()),
+        Some(vec![shared_note_with_image(SHARED_NOTE, "s0")]),
+    );
+    shared_lookup(
+        &mut c,
+        json!(shared_image_records(raw_url, Some("photo 1.jpeg"), Some("wrap+key/=="))),
+    );
+    let template = attach_cassette().interactions.pop().unwrap();
+    let mut raw_400 = template.clone();
+    raw_400.request.url = Some(raw_url.into());
+    raw_400.response.status = 400;
+    raw_400.response.body = None;
+    raw_400.response.body_base64 = None;
+    c.interactions.push(raw_400);
+
+    let mut ok_dl = template;
+    ok_dl.request.url = Some(resolved_url.into());
+    ok_dl.response.status = 200;
+    ok_dl.response.body = None;
+    ok_dl.response.body_base64 = Some(base64_encode(b"sharer!"));
+    c.interactions.push(ok_dl);
+
+    let (_tmp, vault, summary) = clone_from(c);
+    assert_eq!(summary.written_shared, 1, "{summary:?}");
+    assert!(summary.notices.is_empty(), "{:?}", summary.notices);
+    let state = read_clone_state(&vault).unwrap().unwrap();
+    let entry = &state.attachments.unwrap()[SHARED_IMAGE];
+    assert_eq!(std::fs::read(vault.join(&entry.file)).unwrap(), b"sharer!");
+    assert!(
+        read(&vault, &state.notes[SHARED_NOTE].file).contains("photo%201.jpeg"),
+        "{}",
+        read(&vault, &state.notes[SHARED_NOTE].file)
+    );
+}
+
+#[test]
+fn private_attachment_returning_http_400_still_fails() {
+    let mut c = attach_cassette();
+    let last = c.interactions.last_mut().unwrap();
+    last.response.status = 400;
+    last.response.body = None;
+    last.response.body_base64 = None;
+
+    let tmp = icloud_session::temp::tempdir().unwrap();
+    let vault = tmp.path().join("vault");
+    let err = run_clone_with(&replay(c), &vault, &mut NoProgress, &CloneOptions::default()).unwrap_err();
+    assert!(
+        err.to_string().contains("Attachment download failed: HTTP 400"),
+        "{err:?}"
+    );
+}

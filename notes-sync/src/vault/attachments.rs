@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::layout::reference_record_name;
 use super::state::{AttachmentEntry, TableAttachmentEntry, is_plain_record_name};
 use crate::cloudkit::client::DownloadQueue;
-use crate::cloudkit::{CloudKitRecord, Database, FieldValue, NoteZone, Transport};
+use crate::cloudkit::{CkError, CloudKitRecord, Database, DatabaseScope, FieldValue, NoteZone, Transport};
 use crate::cmd::errors::Error;
 use crate::doc::attach::{MAX_NEW_ATTACHMENT_BYTES, uti_for_file_name};
 use crate::doc::decode::is_deleted;
@@ -21,6 +21,7 @@ use crate::doc::embeds::{
 use crate::doc::tables::decode_table_markdown;
 use crate::js::base64_decode;
 use crate::js::decode_uri_component;
+use crate::js::encode_uri_component;
 use crate::js::posix;
 use crate::md::filename::unique_file_name;
 
@@ -44,6 +45,65 @@ pub fn parse_asset_field(field: Option<&FieldValue>) -> Option<AttachmentAsset> 
         download_url: value.get("downloadURL")?.as_str()?.to_owned(),
         file_checksum: value.get("fileChecksum")?.as_str()?.to_owned(),
     })
+}
+
+fn asset_wrapping_key(field: Option<&FieldValue>) -> Option<&str> {
+    let field = field?;
+    if field.type_ != "ASSETID" {
+        return None;
+    }
+    field
+        .value
+        .as_object()?
+        .get("wrappingKey")?
+        .as_str()
+        .filter(|k| !k.is_empty())
+}
+
+/// Replace CloudKit `downloadURL` template placeholders (`${f}` and `${uk}`)
+/// when present. Returns `Some(url)` only if at least one placeholder changed.
+pub fn substitute_download_url(url: &str, file_name: &str, wrapping_key: Option<&str>) -> Option<String> {
+    let mut out = url.to_owned();
+    if out.contains("${f}") {
+        let name = if file_name.is_empty() { "asset" } else { file_name };
+        out = out.replace("${f}", &encode_uri_component(name));
+    }
+    if out.contains("${uk}")
+        && let Some(uk) = wrapping_key.filter(|k| !k.is_empty())
+    {
+        out = out.replace("${uk}", &encode_uri_component(uk));
+    }
+    (out != url).then_some(out)
+}
+
+fn permanent_asset_refusal_status(err: &CkError) -> Option<u16> {
+    match err {
+        CkError::RequestFailed {
+            status: Some(status @ (400 | 403 | 404 | 410)),
+            ..
+        } => Some(*status),
+        _ => None,
+    }
+}
+
+fn fetch_shared_asset<T: Transport>(
+    db: &Database<T>,
+    url: &str,
+    file_name: &str,
+    wrapping_key: Option<&str>,
+    dest: &Path,
+) -> Result<(), CkError> {
+    match db.fetch_asset(url, dest) {
+        Ok(_) => Ok(()),
+        Err(e) if matches!(&e, CkError::RequestFailed { status: Some(400), .. }) => {
+            if let Some(alt) = substitute_download_url(url, file_name, wrapping_key) {
+                db.fetch_asset(&alt, dest).map(drop)
+            } else {
+                Err(e)
+            }
+        }
+        Err(e) => Err(e),
+    }
 }
 
 pub fn extension_for_uti(type_uti: &str) -> &'static str {
@@ -216,6 +276,16 @@ pub struct TableAttachmentSnapshotSource {
     pub value_base64: String,
 }
 
+/// A shared-zone attachment whose download iCloud permanently refused
+/// (HTTP 400/403/404/410); left as a lossless `<apple-embed>` marker so
+/// the rest of the clone or pull can complete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedAttachmentDownload {
+    pub record_name: String,
+    pub file_name: String,
+    pub status: u16,
+}
+
 /// `AttachmentSyncResult`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AttachmentSyncResult {
@@ -225,6 +295,8 @@ pub struct AttachmentSyncResult {
     pub table_attachments: IndexMap<String, TableAttachmentEntry>,
     pub stale_table_attachment_record_names: Vec<String>,
     pub table_attachment_snapshots: Vec<TableAttachmentSnapshotSource>,
+    pub downloaded_inline: usize,
+    pub skipped_downloads: Vec<SkippedAttachmentDownload>,
 }
 
 /// The Attachment and Media records of the notes a pull or clone resolves,
@@ -493,14 +565,23 @@ pub fn resolve_note_attachments<T: Transport>(
     }
 
     let mut attachments = IndexMap::new();
+    let mut downloaded_inline = 0usize;
+    let mut skipped_downloads = Vec::new();
+    let is_shared = zone.database == DatabaseScope::Shared;
     if !file_refs.is_empty() {
         let media_record_names = extract_media_record_names(&file_refs, &attachment_records);
         let known: Vec<String> = media_record_names.iter().flatten().cloned().collect();
         records.ensure(db, zone, &known)?;
         let media_records = records.records_named(zone, &known);
+        let wrapping_keys: HashMap<&str, &str> = media_records
+            .iter()
+            .filter(|m| m.record_type == "Media")
+            .filter_map(|m| Some((m.record_name.as_str(), asset_wrapping_key(m.fields.get("Asset"))?)))
+            .collect();
         let adopted = match on_disk {
             Some(on_disk) => adopt_downloaded_files(
                 db,
+                is_shared,
                 target_dir,
                 note_dir,
                 &file_refs,
@@ -537,6 +618,36 @@ pub fn resolve_note_attachments<T: Transport>(
             let mut entry = attachment.entry.clone();
             if attachment.needs_download {
                 match downloads.as_mut() {
+                    Some(_) if is_shared => {
+                        let dest = target_dir.join(&attachment.relative_file);
+                        if let Some(parent) = dest.parent() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        let file_name = posix::basename(&attachment.relative_file);
+                        let wrapping_key = wrapping_keys.get(attachment.entry.media_record_name.as_str()).copied();
+                        match fetch_shared_asset(db, &attachment.download_url, file_name, wrapping_key, &dest) {
+                            Ok(()) => downloaded_inline += 1,
+                            Err(err) => {
+                                let Some(status) = permanent_asset_refusal_status(&err) else {
+                                    return Err(err.into());
+                                };
+                                let _ = safe_unlink(&dest);
+                                if let Some(parent) = dest.parent() {
+                                    let _ = std::fs::remove_dir(parent);
+                                }
+                                if !existing_attachments.contains_key(&attachment.record_name) {
+                                    used_attachment_file_names.remove(file_name);
+                                }
+                                skipped_downloads.push(SkippedAttachmentDownload {
+                                    record_name: attachment.record_name.clone(),
+                                    file_name: file_name.to_owned(),
+                                    status,
+                                });
+                                replacements[index] = Some(format_embed_marker(&marker_for(r)));
+                                continue;
+                            }
+                        }
+                    }
                     Some(downloads) => {
                         let dest = target_dir.join(&attachment.relative_file);
                         if let Some(parent) = dest.parent() {
@@ -568,6 +679,8 @@ pub fn resolve_note_attachments<T: Transport>(
         table_attachments,
         stale_table_attachment_record_names,
         table_attachment_snapshots,
+        downloaded_inline,
+        skipped_downloads,
     })
 }
 
@@ -579,6 +692,7 @@ pub fn resolve_note_attachments<T: Transport>(
 #[allow(clippy::too_many_arguments)]
 fn adopt_downloaded_files<T: Transport>(
     db: &Database<T>,
+    is_shared: bool,
     target_dir: &Path,
     note_dir: &str,
     file_refs: &[AttachmentReference],
@@ -608,6 +722,7 @@ fn adopt_downloaded_files<T: Transport>(
             &r.attachment_identifier,
             &r.type_uti,
         );
+        let wrapping_key = asset_wrapping_key(media.fields.get("Asset"));
         let size = media
             .fields
             .get("Asset")
@@ -619,7 +734,7 @@ fn adopt_downloaded_files<T: Transport>(
         // first name nothing holds, which that clone would have taken.
         let ext = posix::extname(&base).to_owned();
         let stem = base[..base.len() - ext.len()].to_owned();
-        let candidates = std::iter::once(base).chain((2u64..).map(|n| format!("{stem} {n}{ext}")));
+        let candidates = std::iter::once(base.clone()).chain((2u64..).map(|n| format!("{stem} {n}{ext}")));
         let mut downloaded: Option<Vec<u8>> = None;
         for name in candidates {
             if !on_disk.contains(&name) {
@@ -636,7 +751,22 @@ fn adopt_downloaded_files<T: Transport>(
                 continue;
             }
             if downloaded.is_none() {
-                downloaded = Some(db.fetch_asset_bytes(&asset.download_url)?);
+                let fetched = match db.fetch_asset_bytes(&asset.download_url) {
+                    Ok(bytes) => Ok(bytes),
+                    Err(e) if is_shared && matches!(&e, CkError::RequestFailed { status: Some(400), .. }) => {
+                        if let Some(alt) = substitute_download_url(&asset.download_url, &base, wrapping_key) {
+                            db.fetch_asset_bytes(&alt)
+                        } else {
+                            Err(e)
+                        }
+                    }
+                    Err(e) => Err(e),
+                };
+                match fetched {
+                    Ok(bytes) => downloaded = Some(bytes),
+                    Err(e) if is_shared && permanent_asset_refusal_status(&e).is_some() => break,
+                    Err(e) => return Err(e.into()),
+                }
             }
             if downloaded.as_deref() == Some(std::fs::read(&path)?.as_slice()) {
                 on_disk.remove(&name);

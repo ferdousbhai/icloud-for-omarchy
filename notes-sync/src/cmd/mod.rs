@@ -125,6 +125,22 @@ pub(crate) fn attachment_lookup_notice(note: &str, failure: &(String, String)) -
     }
 }
 
+/// The warning for a shared-zone attachment whose asset download iCloud
+/// permanently refused (HTTP 400/403/404/410): left as an embed marker so
+/// the rest of the clone or pull can complete.
+pub(crate) fn attachment_download_skipped_notice(
+    note: &str,
+    skipped: &crate::vault::attachments::SkippedAttachmentDownload,
+) -> SyncNotice {
+    SyncNotice {
+        level: NoticeLevel::Warn,
+        message: format!(
+            "{note}: iCloud returned HTTP {} downloading shared attachment {:?} ({}) - left as an embed marker",
+            skipped.status, skipped.file_name, skipped.record_name
+        ),
+    }
+}
+
 /// [`skipped_note_notice`]'s `why` for a record name that can't name a file.
 pub(crate) const UNSAFE_RECORD_NAME: &str = "its record name isn't one plain file name";
 

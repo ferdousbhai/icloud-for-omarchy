@@ -10,9 +10,9 @@ use super::remote::{Connector, resolve_folder_account};
 use super::report::{LISTING_INDENT, labelled_line, remark_line};
 use super::{
     Error, LeftAnywhere, NoticeLevel, OTHER_ZONES_RECORD_NAME, PENDING_DIRS_KEY, SyncNotice, SyncProgress,
-    UNSAFE_RECORD_NAME, UNSHARED_KEY, attachment_lookup_notice, is_purged, left_untouched, redo_downloads,
-    remote_body_matches_base, remove_left_files, shared_zone_tokens_and_records, skipped_note_notice,
-    skipped_zone_notice, skipped_zone_owner, unshared_note_ids, used_names_for, zone_for_owner,
+    UNSAFE_RECORD_NAME, UNSHARED_KEY, attachment_download_skipped_notice, attachment_lookup_notice, is_purged,
+    left_untouched, redo_downloads, remote_body_matches_base, remove_left_files, shared_zone_tokens_and_records,
+    skipped_note_notice, skipped_zone_notice, skipped_zone_owner, unshared_note_ids, used_names_for, zone_for_owner,
 };
 use crate::cloudkit::client::{DownloadQueue, merge_looked_up_records, needs_body_lookup};
 use crate::cloudkit::{CloudKitRecord, DatabaseScope, NoteZone, SharedZoneChanges, Transport, note_zone};
@@ -648,9 +648,17 @@ pub fn run_pull_with(
                         None,
                         &attachment_dir,
                     )?;
+                    for skipped in &resolved.skipped_downloads {
+                        let note = existing
+                            .as_ref()
+                            .map_or_else(|| format!("The new note {:?}", decoded.title_line), |e| e.file.clone());
+                        summary.notices.push(attachment_download_skipped_notice(&note, skipped));
+                    }
                     embeds_changed = !resolved.stale_attachment_record_names.is_empty()
                         || !resolved.stale_table_attachment_record_names.is_empty()
                         || downloads.len() > queued_before
+                        || resolved.downloaded_inline > 0
+                        || !resolved.skipped_downloads.is_empty()
                         || resolved
                             .attachments
                             .iter()

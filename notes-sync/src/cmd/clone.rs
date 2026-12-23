@@ -10,8 +10,8 @@ use super::pull::backfill_new_note_bodies;
 use super::remote::{Connector, DefaultConnector, bind_account};
 use super::{
     Error, LeftAnywhere, NoticeLevel, OTHER_ZONES_RECORD_NAME, SyncNotice, SyncProgress, UNSAFE_RECORD_NAME,
-    attachment_lookup_notice, redo_downloads, remove_left_files, shared_zone_tokens_and_records, skipped_note_notice,
-    skipped_zone_notice, used_names_for, zone_for_owner,
+    attachment_download_skipped_notice, attachment_lookup_notice, redo_downloads, remove_left_files,
+    shared_zone_tokens_and_records, skipped_note_notice, skipped_zone_notice, used_names_for, zone_for_owner,
 };
 use crate::cloudkit::CloudKitRecord;
 use crate::cloudkit::client::DownloadQueue;
@@ -233,6 +233,10 @@ pub fn run_clone_with(
                         attachments_on_disk.get_mut(&placement.dir),
                         &placement.dir,
                     )?;
+                    for skipped in &resolved.skipped_downloads {
+                        let note = format!("The note {:?}", decoded.title_line);
+                        summary.notices.push(attachment_download_skipped_notice(&note, skipped));
+                    }
                     body_text = resolved.body_text;
                     summary.attachments_downloaded += resolved.attachments.len();
                     attachments.extend(resolved.attachments);
