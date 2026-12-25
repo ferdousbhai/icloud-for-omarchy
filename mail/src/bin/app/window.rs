@@ -665,7 +665,7 @@ impl Window {
                 this.open_thread(&id, false);
             }
         });
-        // A click or Enter on a conversation shows it in a narrow window; on a draft, opens it to write.
+        // Double-click (or Enter) opens a draft to write, or shows the conversation in a narrow window.
         let weak = Rc::downgrade(self);
         self.list_view.connect_activate(move |_, pos| {
             let Some(this) = weak.upgrade() else { return };
@@ -679,6 +679,49 @@ impl Window {
                 this.inner.set_show_content(true);
             }
         });
+        // In a narrow window (one pane at a time), a single click on a conversation row still slides to the
+        // reading pane even though `single_click_activate` stays off (to prevent hover-to-select). Runs on idle
+        // after GTK updates `thread_selection` so both unselected rows and an already-selected row after Back work.
+        let narrow_click = gtk::GestureClick::builder()
+            .button(gdk::BUTTON_PRIMARY)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let weak = Rc::downgrade(self);
+        narrow_click.connect_released(move |gesture, n_press, x, y| {
+            let Some(this) = weak.upgrade() else { return };
+            if n_press != 1 || !this.inner.is_collapsed() || this.in_drafts() {
+                return;
+            }
+            let mods = gesture.current_event_state()
+                & (gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::ALT_MASK);
+            if !mods.is_empty() {
+                return;
+            }
+            let hit_row = this
+                .list_view
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .is_some_and(|w| &w != this.list_view.upcast_ref::<gtk::Widget>());
+            if !hit_row {
+                return;
+            }
+            let weak = Rc::downgrade(&this);
+            glib::idle_add_local_once(move || {
+                let Some(this) = weak.upgrade() else { return };
+                if !this.inner.is_collapsed() || this.in_drafts() {
+                    return;
+                }
+                let pos = this.thread_selection.selected();
+                if pos == gtk::INVALID_LIST_POSITION {
+                    return;
+                }
+                let Some(id) = this.item_id(pos) else { return };
+                if this.opening.borrow().as_deref() != Some(id.as_str()) {
+                    this.open_thread(&id, false);
+                }
+                this.inner.set_show_content(true);
+            });
+        });
+        self.list_view.add_controller(narrow_click);
         let weak = Rc::downgrade(self);
         self.scroller.connect_edge_reached(move |_, pos| {
             if let Some(this) = weak.upgrade()
@@ -1271,8 +1314,9 @@ impl Window {
     fn show_draft_hint(&self) {
         self.clear_reader();
         self.placeholder.set_title(&tr("Draft"));
-        self.placeholder
-            .set_description(&tr("Press Enter, or click it, to change, send or discard the draft."));
+        self.placeholder.set_description(&tr(
+            "Press Enter, or double-click it, to change, send or discard the draft.",
+        ));
     }
 
     fn open_thread(self: &Rc<Self>, id: &str, force: bool) {
@@ -1460,9 +1504,11 @@ impl Window {
     }
 
     fn focus_reader(&self) {
-        if self.current.borrow().is_some() {
+        if self.current.borrow().is_some() || self.opening.borrow().is_some() {
             self.inner.set_show_content(true);
-            self.webview.grab_focus();
+            if self.current.borrow().is_some() {
+                self.webview.grab_focus();
+            }
         }
     }
 
@@ -2138,10 +2184,13 @@ fn build(app: &gtk::Application, banner: SignInBanner) -> Window {
             list_item.set_child(gtk::Widget::NONE);
         });
     }
+    // Keep `single_click_activate` off: in GTK 4's ListView, enabling it selects rows on pointer hover,
+    // which opens (and marks read) every email the cursor passes over. Single click still selects a row
+    // and opens it in the reader; double-click activates (opens Compose in Drafts).
     let list_view = gtk::ListView::builder()
         .model(&thread_selection)
         .factory(&factory)
-        .single_click_activate(true)
+        .single_click_activate(false)
         .css_classes(["threadlist"])
         .build();
     let scroller = gtk::ScrolledWindow::builder()

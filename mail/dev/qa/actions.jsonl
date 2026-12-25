@@ -32,7 +32,7 @@
 {"do":"wait","role":"list-item","name":"Harbour Dental","visible":true}
 
 # # asks first: Escape keeps the conversation, and Delete takes it, with a toast whose Undo brings it back.
-{"do":"click","role":"list-item","name":"December at the garden: seed swap and winter beds"}
+{"do":"select","role":"list-item","name":"December at the garden: seed swap and winter beds"}
 {"do":"wait","role":"list-item","name":"December at the garden: seed swap and winter beds","selected":true}
 {"do":"wait","role":"button","name":"Delete (#)","sensitive":true}
 {"do":"key","keys":"numbersign"}

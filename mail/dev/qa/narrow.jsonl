@@ -9,7 +9,9 @@
 {"do":"shot","path":"narrow-list.png"}
 
 # A conversation: the reading pane alone.
-{"do":"click","role":"list-item","name":"Ferry to the islands on Saturday"}
+{"do":"select","role":"list-item","name":"Ferry to the islands on Saturday"}
+{"do":"focus","role":"list-item","name":"Ferry to the islands on Saturday"}
+{"do":"key","keys":"Return"}
 {"do":"wait","role":"button","name":"Conversations","visible":true}
 {"do":"wait","role":"button","name":"Reply (r)","visible":true,"sensitive":true}
 {"do":"wait","role":"search-box","name":"Search Inbox, Archive and Sent","visible":false}
@@ -19,7 +21,9 @@
 # Back to the list by the button, and by Escape after another conversation.
 {"do":"click","role":"button","name":"Conversations"}
 {"do":"wait","role":"search-box","name":"Search Inbox, Archive and Sent","visible":true}
-{"do":"click","role":"list-item","name":"Photos from the lake"}
+{"do":"select","role":"list-item","name":"Photos from the lake"}
+{"do":"focus","role":"list-item","name":"Photos from the lake"}
+{"do":"key","keys":"Return"}
 {"do":"wait","role":"button","name":"Conversations","visible":true}
 {"do":"key","keys":"Escape"}
 {"do":"wait","role":"button","name":"Conversations","visible":false}

@@ -17,7 +17,7 @@
 
 # r on the open conversation: a reply to Maya, Re: and the quote filled in; saved, it waits in Drafts.
 {"do":"key","keys":"1"}
-{"do":"click","role":"list-item","name":"Ferry to the islands on Saturday"}
+{"do":"select","role":"list-item","name":"Ferry to the islands on Saturday"}
 {"do":"wait","role":"button","name":"Reply (r)","sensitive":true}
 {"do":"key","keys":"r"}
 {"do":"wait","role":"text-box","name":"Subject","text":"Re: Ferry to the islands on Saturday"}
