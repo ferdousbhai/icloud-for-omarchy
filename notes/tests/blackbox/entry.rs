@@ -94,9 +94,10 @@ fn every_command_has_its_own_help() {
         assert_eq!(w.run(&json).out, help.out, "{command:?}");
     }
     let (message, hint) = w.run(["help", "bogus"]).fails("usage");
-    assert_eq!(
-        (message.as_str(), hint.as_str()),
-        ("unrecognized subcommand 'bogus'", USAGE_HINT)
+    assert_eq!(message, "unrecognized subcommand 'bogus'");
+    assert!(
+        hint.starts_with("Try: icloud notes <") && hint.contains(USAGE_HINT),
+        "{hint}"
     );
 }
 
@@ -153,7 +154,10 @@ fn usage_errors_name_what_is_wrong() {
     // With no command at all, the usage.
     let (said, hint) = w.run(["--json"]).fails("usage");
     assert!(said.starts_with("'icloud notes' requires a subcommand"), "{said}");
-    assert_eq!(hint, USAGE_HINT);
+    assert!(
+        hint.starts_with("Try: icloud notes <") && hint.contains(USAGE_HINT),
+        "{hint}"
+    );
     assert!(!w.exists("Notes/T.md"), "a usage error changes nothing");
 }
 

@@ -146,9 +146,13 @@ struct Filters {
 /// A reminder's priority, as the window and the files have it.
 #[derive(ValueEnum, Clone, Copy)]
 enum Priority {
+    #[value(alias = "1")]
     High,
+    #[value(alias = "5")]
     Medium,
+    #[value(alias = "9")]
     Low,
+    #[value(alias = "0")]
     None,
 }
 
@@ -165,7 +169,7 @@ impl Priority {
 }
 
 /// The page `list` and `search` print when no --limit says.
-const LIST_PAGE: usize = 200;
+const LIST_PAGE: usize = 50;
 
 #[derive(Subcommand)]
 enum Command {
@@ -270,8 +274,15 @@ enum Command {
     #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
     Add {
         /// The title.
-        #[arg(value_name = "TITLE")]
-        title: String,
+        #[arg(
+            value_name = "TITLE",
+            required_unless_present = "title_flag",
+            conflicts_with = "title_flag"
+        )]
+        title: Option<String>,
+        /// The title (alias for positional TITLE).
+        #[arg(long = "title", id = "title_flag", value_name = "TITLE", hide = true)]
+        title_flag: Option<String>,
         /// The list: its name (case aside) or its id.
         #[arg(long, value_name = "LIST")]
         list: Option<String>,
@@ -618,6 +629,7 @@ impl Ctx<'_> {
             }
             Command::Add {
                 title,
+                title_flag,
                 list,
                 notes,
                 due,
@@ -626,7 +638,10 @@ impl Ctx<'_> {
                 tags,
                 parent,
                 ..
-            } => self.add(&title, list.as_deref(), notes, due, priority, flagged, tags, parent),
+            } => {
+                let title = title.or(title_flag).unwrap_or_default();
+                self.add(&title, list.as_deref(), notes, due, priority, flagged, tags, parent)
+            }
             Command::Edit {
                 id,
                 title,
@@ -718,6 +733,7 @@ impl Ctx<'_> {
             text.map(|text| self.when(flag, &text).map(|d| d.instant(&self.local).as_millisecond()))
                 .transpose()
         };
+        let is_search = query.is_some();
         let filter = Filter {
             which: match (f.done, f.include_done) {
                 (_, true) => Which::All,
@@ -748,13 +764,27 @@ impl Ctx<'_> {
         sources::say(NAME, How::Listed, rows.iter().map(|r| r.source()));
         let total = page.total;
         let summary = if rows.len() < total {
-            format!("{} of {total} reminders", rows.len())
+            format!("showing {} of {total} reminders", rows.len())
         } else if total == 1 {
             "1 reminder".to_owned()
         } else {
             format!("{total} reminders")
         };
-        let human = rows.iter().map(|r| r.line()).collect::<Vec<_>>().join("\n");
+        let mut human = if rows.is_empty() {
+            if is_search {
+                "No matches (0).".to_owned()
+            } else {
+                "No reminders (0).".to_owned()
+            }
+        } else {
+            rows.iter().map(|r| r.line()).collect::<Vec<_>>().join("\n")
+        };
+        if let Some(next) = &page.next {
+            human.push_str(&format!(
+                "\nShowing {} of {total} reminders (pass --page-token {next} for more)",
+                rows.len()
+            ));
+        }
         let response = Response::new(&rows, summary)
             .human(human)
             .ids(rows.iter().map(|r| r.id.clone()).collect());

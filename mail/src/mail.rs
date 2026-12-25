@@ -132,15 +132,31 @@ pub fn list(ctx: &Ctx, a: &ListArgs) -> Outcome {
         Folder::Sent => "Sent",
         f => f.as_str(),
     };
-    let summary = format!("{} in {where_}", plural(threads.len(), "thread"));
-    let human = render::threads(&threads, folder == Folder::All);
+    let next_token = next.map(|before| format!("b{before}"));
+    let mut summary = if threads.is_empty() {
+        format!("No threads in {where_} (0)")
+    } else {
+        format!("{} in {where_}", plural(threads.len(), "thread"))
+    };
+    let mut human = if threads.is_empty() {
+        format!("No threads in {where_} (0).")
+    } else {
+        render::threads(&threads, folder == Folder::All)
+    };
+    if let Some(token) = &next_token {
+        summary.push_str(&format!("; more available (--page-token {token})"));
+        human.push_str(&format!(
+            "\nShowing {} (more available; pass --page-token {token})",
+            plural(threads.len(), "thread")
+        ));
+    }
     sources::say(How::Listed, &threads);
     let ids = threads.iter().map(|t| t.id.clone()).collect();
     let r = Response::new(&threads, summary)
         .human(human)
         .ids(ids)
         .meta("mailbox", folder.as_str());
-    Ok(next_meta(r, next.map(|before| format!("b{before}")).as_deref()))
+    Ok(next_meta(r, next_token.as_deref()))
 }
 
 /// What `search` was asked, in iCloud Mail's terms, and in words for the summary.
@@ -210,14 +226,40 @@ pub fn search(ctx: &Ctx, a: &SearchArgs) -> Outcome {
     let page = a.paging.page(found.threads, a.limit as usize)?;
     let threads = page.items.clone();
     // What iCloud Mail could not do as asked is part of the answer, not a footnote to miss.
-    let mut summary = format!("{} matching {said}", plural(threads.len(), "thread"));
+    let mut summary = if threads.is_empty() {
+        format!("No matches (0) for {said}")
+    } else if let Some(next) = &page.next {
+        format!(
+            "showing {} matching {said}; more available (--page-token {next})",
+            plural(threads.len(), "thread")
+        )
+    } else {
+        format!("{} matching {said}", plural(threads.len(), "thread"))
+    };
     for note in &found.notes {
         summary.push_str(&format!("; {note}"));
     }
-    let mut human = render::threads(&threads, true);
-    if !threads.is_empty() && !found.notes.is_empty() {
-        human = format!("{human}\n{}", found.notes.join("\n"));
-    }
+    let human = if threads.is_empty() {
+        let mut s = format!("No matches (0) for {said}.");
+        if !found.notes.is_empty() {
+            s.push('\n');
+            s.push_str(&found.notes.join("\n"));
+        }
+        s
+    } else {
+        let mut s = render::threads(&threads, true);
+        if let Some(next) = &page.next {
+            s.push_str(&format!(
+                "\nShowing {} (more available; pass --page-token {next})",
+                plural(threads.len(), "thread")
+            ));
+        }
+        if !found.notes.is_empty() {
+            s.push('\n');
+            s.push_str(&found.notes.join("\n"));
+        }
+        s
+    };
     sources::say(How::Listed, &threads);
     let ids = threads.iter().map(|t| t.id.clone()).collect();
     let mut r = Response::new(&threads, summary)

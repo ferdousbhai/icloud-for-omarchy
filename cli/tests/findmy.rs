@@ -365,7 +365,10 @@ fn usage_errors_are_code_usage_and_exit_1() {
     let env_err = failure(&out);
     assert_eq!(env_err["ok"], false);
     assert_eq!(env_err["error"]["code"], "usage");
-    assert_eq!(env_err["error"]["hint"], "run `icloud findmy locate --help`");
+    assert_eq!(
+        env_err["error"]["hint"],
+        "Try: icloud findmy locate <NAME|ID> (run `icloud findmy locate --help`)"
+    );
     assert_eq!(stderr(&out).lines().count(), 1, "{}", stderr(&out));
     // Piped with no flag is a machine too.
     let out = env.run(&["locate"]);

@@ -147,6 +147,84 @@ fn a_usage_error_names_the_command_in_its_hint() {
     assert_eq!(command_words(&argv), ["mail", "draft", "add"]);
 }
 
+#[test]
+fn usage_errors_give_self_healing_try_hints() {
+    let hint_of = |args: &[&str]| -> String {
+        let argv: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let err = Args::command().try_get_matches_from(&argv).unwrap_err();
+        let words = command_words(&argv);
+        usage_hint_for(&err, &argv, &words)
+    };
+    let cases = [
+        (&["icloud", "inbox"][..], "Try: icloud mail list --mailbox inbox"),
+        (&["icloud", "mail", "read", "t1"][..], "Try: icloud mail show <id>"),
+        (&["icloud", "mail", "draft", "create"][..], "Try: icloud mail draft add"),
+        (
+            &["icloud", "mail", "list", "--folder", "inbox"][..],
+            "Try: icloud mail list --mailbox",
+        ),
+        (
+            &["icloud", "calendar", "today"][..],
+            "Try: icloud calendar list --range today",
+        ),
+        (
+            &["icloud", "reminders", "done", "r1"][..],
+            "Try: icloud reminders edit <id> --done",
+        ),
+        (&["icloud", "notes", "create", "Hi"][..], "Try: icloud notes add"),
+        (
+            &["icloud", "notes", "list", "--query", "hi"][..],
+            "Try: icloud notes search",
+        ),
+        (
+            &["icloud", "photos", "list", "--kind", "painting"][..],
+            "Try: --kind photo|video|live|screenshot",
+        ),
+        (
+            &["icloud", "findmy", "locate"][..],
+            "Try: icloud findmy locate <NAME|ID>",
+        ),
+        (&["icloud", "auth", "login"][..], "Try: icloud auth sign-in"),
+    ];
+    for (args, expected) in cases {
+        let hint = hint_of(args);
+        assert!(hint.contains(expected), "{args:?} -> {hint}");
+    }
+}
+
+#[test]
+fn cross_os_parity_flags_parse_cleanly() {
+    let cases: &[&[&str]] = &[
+        &[
+            "icloud",
+            "mail",
+            "draft",
+            "add",
+            "--to",
+            "a@b.com",
+            "--subject",
+            "Hi",
+            "--body",
+            "Hello",
+        ],
+        &[
+            "icloud",
+            "calendar",
+            "add",
+            "--title",
+            "Lunch",
+            "--start",
+            "2026-10-15 12:30",
+        ],
+        &["icloud", "reminders", "add", "--title", "Buy milk", "--priority", "1"],
+        &["icloud", "notes", "add", "--title", "Idea", "--body", "Draft"],
+    ];
+    for args in cases {
+        let res = Args::command().try_get_matches_from(*args);
+        assert!(res.is_ok(), "{args:?} failed to parse: {}", res.unwrap_err());
+    }
+}
+
 /// `icloud schema` says what each argument is: none goes without a description.
 #[test]
 fn every_argument_says_what_it_is() {

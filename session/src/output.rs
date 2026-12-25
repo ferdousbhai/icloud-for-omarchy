@@ -440,7 +440,7 @@ impl CliError {
 
     /// Prints the error on stderr and returns the exit code, 1.
     pub fn report(&self, mode: Mode) -> u8 {
-        eprintln!("{}", self.render(mode));
+        let _ = writeln!(std::io::stderr(), "{}", self.render(mode));
         crate::cli::EXIT_ERROR
     }
 

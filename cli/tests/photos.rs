@@ -305,7 +305,10 @@ fn usage_help_and_exit_codes() {
     assert_eq!(r.code, 1);
     let err = error_doc(&r);
     assert_eq!(err["error"]["code"], "usage");
-    assert_eq!(err["error"]["hint"], "run `icloud photos list --help`");
+    assert_eq!(
+        err["error"]["hint"],
+        "Try: --kind photo|video|live|screenshot (run `icloud photos list --help`)"
+    );
     // In text mode clap's own message, on stderr.
     let r = env.styled(&["list", "--kind", "painting"]);
     assert_eq!(r.code, 1);
@@ -470,10 +473,15 @@ fn albums_list_and_info() {
     assert_eq!(env.run(&["list", "--album", "NOPE"]).code, 1);
 
     let human = env.styled(&["list", "--limit", "1"]);
-    let cols: Vec<&str> = human.stdout.trim_end().split('\t').collect();
+    let mut lines = human.stdout.lines();
+    let cols: Vec<&str> = lines.next().unwrap().split('\t').collect();
     assert_eq!(cols.len(), 6, "{}", human.stdout);
     assert_eq!(cols[0], all[0]["id"]);
     assert_eq!(cols[5], "-", "not downloaded");
+    assert_eq!(
+        lines.next(),
+        Some("Showing 1 item (more available; pass --page-token o1)")
+    );
 
     let id = all[0]["id"].as_str().unwrap();
     let info = env.json(&["show", id]);

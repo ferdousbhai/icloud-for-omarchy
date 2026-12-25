@@ -243,7 +243,7 @@ enum Cmd {
 }
 
 /// The page `list` and `search` print when no --limit says.
-const PAGE: usize = 500;
+const PAGE: usize = 50;
 
 struct Paths {
     folder: PathBuf,
@@ -428,15 +428,30 @@ fn list(
     let (total, rows) = (page.total, page.items);
     sources::say(APP, How::Listed, rows.iter().map(|item| item.source(&paths.folder)));
     let summary = if rows.len() < total {
-        format!("{} of {total} items", rows.len())
+        format!("showing {} of {total} items", rows.len())
     } else if total == 1 {
         "1 item".to_string()
     } else {
         format!("{total} items")
     };
+    let mut human = if rows.is_empty() {
+        if query.is_some() {
+            "No matches (0).".to_string()
+        } else {
+            "No items (0).".to_string()
+        }
+    } else {
+        rows.iter().map(|item| item.line()).collect::<Vec<_>>().join("\n")
+    };
+    if let Some(next) = &page.next {
+        human.push_str(&format!(
+            "\nShowing {} of {total} items (pass --page-token {next} for more)",
+            rows.len()
+        ));
+    }
     let data: Vec<_> = rows.iter().map(|item| item.json()).collect();
     let response = Response::new(data, summary)
-        .human(rows.iter().map(|item| item.line()).collect::<Vec<_>>().join("\n"))
+        .human(human)
         .ids(rows.iter().map(|item| item.path.clone()).collect());
     Ok(icloud_app::page::next_meta(response, page.next.as_deref()))
 }

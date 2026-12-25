@@ -162,8 +162,11 @@ fn text_mode_prints_the_commands_own_text() {
         format!("Moved Notes/Texted.md to Work/Texted.md\n{not_committed}")
     );
     // Nothing to print is the summary.
-    assert_eq!(text(&["search", "no such text"]), "0 notes matching \"no such text\"\n");
-    assert_eq!(text(&["list", "--flag", "no-such-flag"]), "0 notes\n");
+    assert_eq!(
+        text(&["search", "no such text"]),
+        "No matches (0) for \"no such text\".\n"
+    );
+    assert_eq!(text(&["list", "--flag", "no-such-flag"]), "No notes (0).\n");
 }
 
 #[test]

@@ -66,11 +66,11 @@ const DEFAULT_WAIT: Duration = Duration::from_secs(30);
 /// How often a command waiting for the lock looks again.
 const LOCK_POLL: Duration = Duration::from_millis(200);
 /// How many notes a `list` page holds, unless `--limit` says otherwise.
-pub const LIST_PAGE: usize = 500;
-/// How many hits a `search` page holds: the window's search stops at 100 too.
-pub const SEARCH_PAGE: usize = 100;
+pub const LIST_PAGE: usize = 50;
+/// How many hits a `search` page holds, unless `--limit` says otherwise.
+pub const SEARCH_PAGE: usize = 25;
 /// How many folders a `folder list` page holds.
-pub const FOLDER_PAGE: usize = 500;
+pub const FOLDER_PAGE: usize = 100;
 
 /// What text mode adds to a change made without `--push`.
 const NOT_COMMITTED: &str = "\nNot committed: `icloud notes commit -m WHY` sends it to iCloud.";
@@ -1337,7 +1337,24 @@ fn list(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
         How::Listed,
         page.items.iter().filter(|n| note_id(&n.path())).map(Note::source),
     );
-    let mut done = Done::new(json!(items), lines.join("\n"), plural(ids.len(), "note", "notes"));
+    let summary = if page.next.is_some() {
+        format!("showing {} of {}", ids.len(), plural(page.total, "note", "notes"))
+    } else {
+        plural(ids.len(), "note", "notes")
+    };
+    let text = if lines.is_empty() {
+        "No notes (0).".to_string()
+    } else if let Some(next) = &page.next {
+        lines.push(format!(
+            "Showing {} of {} notes (pass --page-token {next} for more)",
+            ids.len(),
+            page.total
+        ));
+        lines.join("\n")
+    } else {
+        lines.join("\n")
+    };
+    let mut done = Done::new(json!(items), text, summary);
     done.ids = Some(ids);
     Ok(paged(done, page.next))
 }
@@ -1418,8 +1435,26 @@ fn search(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
         ids.push(path);
     }
     sources::say(NAME, How::Listed, shown);
-    let summary = format!("{} matching \"{query}\"", plural(ids.len(), "note", "notes"));
-    let mut done = Done::new(json!(items), lines.join("\n"), summary);
+    let summary = if page.next.is_some() {
+        format!(
+            "showing {} matching \"{query}\" (more available)",
+            plural(ids.len(), "note", "notes")
+        )
+    } else {
+        format!("{} matching \"{query}\"", plural(ids.len(), "note", "notes"))
+    };
+    let text = if lines.is_empty() {
+        format!("No matches (0) for \"{query}\".")
+    } else if let Some(next) = &page.next {
+        lines.push(format!(
+            "Showing {} matching notes (more available; pass --page-token {next})",
+            ids.len()
+        ));
+        lines.join("\n")
+    } else {
+        lines.join("\n")
+    };
+    let mut done = Done::new(json!(items), text, summary);
     done.ids = Some(ids);
     Ok(paged(done, page.next))
 }

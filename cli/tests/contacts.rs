@@ -278,10 +278,10 @@ fn errors_go_to_stderr_as_text_or_json_and_exit_1() {
     let out = env.run(&["--help"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(stdout(&out).contains("icloud contacts"));
-    // A usage error clap finds reads the same way, and its hint is the command's help.
+    // A usage error clap finds reads the same way, and its hint gives a Try: recovery command.
     let (exit, e) = env.fails(&["list", "--no-such-flag"]);
     assert_eq!((exit, e["code"].as_str()), (1, Some("usage")));
-    assert_eq!(e["hint"], "run `icloud contacts list --help`");
+    assert_eq!(e["hint"], "Try: icloud contacts list --help");
 }
 
 #[test]
@@ -567,7 +567,7 @@ fn delete_asks_or_needs_yes() {
     assert_eq!((exit, e["code"].as_str()), (1, Some("usage")));
     assert_eq!(
         e["hint"],
-        "pass --yes to icloud contacts delete when the person asked for it"
+        "Nothing was deleted. Try: `icloud contacts delete ... --dry-run` to preview, or confirm with the user and pass `--yes`"
     );
     let out = env.run(&["delete", "bob", "--styled"]);
     assert_eq!(code(&out), 1);

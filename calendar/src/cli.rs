@@ -205,7 +205,7 @@ struct ListArgs {
     #[arg(long, default_value_t = 7)]
     days: u32,
     /// How many events a page.
-    #[arg(long, short = 'n', default_value_t = 200)]
+    #[arg(long, short = 'n', default_value_t = 50)]
     limit: usize,
     #[command(flatten)]
     paging: Paging,
@@ -249,9 +249,9 @@ struct SyncArgs {
 
 #[derive(ClapArgs)]
 struct EventAddArgs {
-    /// The calendar's ID (see `icloud calendar calendar list`).
+    /// The calendar's ID or name (see `icloud calendar calendar list`; defaults to the first writable calendar).
     #[arg(long)]
-    calendar: String,
+    calendar: Option<String>,
     /// The event's title.
     #[arg(long)]
     title: String,
@@ -417,9 +417,22 @@ impl Ctx {
         let page = a.paging.page(events, a.limit)?;
         let events = &page.items;
         self.say(How::Listed, events);
+        let summary = if page.next.is_some() {
+            format!("showing {} of {} events in {what}", events.len(), page.total)
+        } else {
+            format!("{} events in {what}", events.len())
+        };
+        let mut human = render::agenda(events, &range).trim_end().to_string();
+        if let Some(next) = &page.next {
+            human.push_str(&format!(
+                "\nShowing {} of {} events (pass --page-token {next} for more)",
+                events.len(),
+                page.total
+            ));
+        }
         Ok(page.meta(
-            Response::new(events, format!("{} events in {what}", events.len()))
-                .human(render::agenda(events, &range).trim_end())
+            Response::new(events, summary)
+                .human(human)
                 .ids(events.iter().map(|e| e.id.clone()).collect()),
         ))
     }
@@ -517,7 +530,13 @@ impl Ctx {
             summary.push_str(" (one year back to one year ahead)");
         }
         self.say(How::Listed, &events);
-        let human = format!("{}{summary}", render::found(&events));
+        let mut human = format!("{}{summary}", render::found(&events));
+        if let Some(next) = &page.next {
+            human.push_str(&format!(
+                "\nShowing {} of {found} (pass --page-token {next} for more)",
+                events.len()
+            ));
+        }
         Ok(page.meta(
             Response::new(&events, summary)
                 .human(human)
@@ -547,10 +566,53 @@ impl Ctx {
         }
         .map_err(failure)?;
         check_span(&start, &end).map_err(failure)?;
+        let calendar_id = match a.calendar {
+            Some(wanted) => {
+                if wanted.trim().is_empty() || wanted.contains('/') || wanted == "." || wanted == ".." {
+                    return Err(usage(format!(
+                        "{wanted:?} isn't a calendar's ID (see `icloud calendar calendar list`)"
+                    )));
+                }
+                let all = self.icloud.calendars().map_err(failure)?;
+                if all.iter().any(|c| c.id == wanted) {
+                    wanted
+                } else {
+                    let named: Vec<&crate::types::Calendar> =
+                        all.iter().filter(|c| c.name.eq_ignore_ascii_case(&wanted)).collect();
+                    match named.as_slice() {
+                        [cal] => cal.id.clone(),
+                        [] => wanted,
+                        many => {
+                            let list = many
+                                .iter()
+                                .map(|c| format!("\n  {}  ({})", c.name, c.id))
+                                .collect::<String>();
+                            return Err(CliError::new(
+                                "ambiguous",
+                                EXIT_ERROR,
+                                format!("more than one calendar is named {wanted:?}"),
+                            )
+                            .hint(format!("Try: pass --calendar <id>:{list}")));
+                        }
+                    }
+                }
+            }
+            None => self
+                .icloud
+                .calendars()
+                .map_err(failure)?
+                .into_iter()
+                .find(|c| c.writable)
+                .map(|c| c.id)
+                .ok_or_else(|| {
+                    CliError::new("read_only", EXIT_ERROR, "no writable calendar found")
+                        .hint("Try: icloud calendar calendar list")
+                })?,
+        };
         let id = self
             .icloud
             .create(&NewEvent {
-                calendar_id: a.calendar,
+                calendar_id,
                 title: a.title.clone(),
                 start,
                 end,

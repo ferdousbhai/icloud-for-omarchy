@@ -134,30 +134,46 @@ fn list(ctx: &Ctx, limit: usize, paging: &icloud_app::page::Paging) -> Outcome {
         .collect();
     let id_w = drafts.iter().map(|d| d.id.chars().count()).max().unwrap_or(0);
     let subject_w = render::width().saturating_sub(id_w + 22 + 10 + 6).max(20);
-    let human = drafts
-        .iter()
-        .map(|d| {
-            let to = if d.to_line().is_empty() {
-                "(no recipient)".to_string()
-            } else {
-                d.to_line()
-            };
-            let mut subject = clean_line(&d.subject);
-            if !d.attachments.is_empty() {
-                subject.push_str(" 📎");
-            }
-            format!(
-                "  {} {} {} {}",
-                dim(&pad(&d.id, id_w)),
-                pad(&truncate(&clean_line(&to), 22), 22),
-                pad(&truncate(&subject, subject_w), subject_w),
-                dim(&short_time(d.updated_at)),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut human = if drafts.is_empty() {
+        "No drafts (0).".to_string()
+    } else {
+        drafts
+            .iter()
+            .map(|d| {
+                let to = if d.to_line().is_empty() {
+                    "(no recipient)".to_string()
+                } else {
+                    d.to_line()
+                };
+                let mut subject = clean_line(&d.subject);
+                if !d.attachments.is_empty() {
+                    subject.push_str(" 📎");
+                }
+                format!(
+                    "  {} {} {} {}",
+                    dim(&pad(&d.id, id_w)),
+                    pad(&truncate(&clean_line(&to), 22), 22),
+                    pad(&truncate(&subject, subject_w), subject_w),
+                    dim(&short_time(d.updated_at)),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let summary = if let Some(next) = &page.next {
+        human.push_str(&format!(
+            "\nShowing {} (more available; pass --page-token {next})",
+            plural(drafts.len(), "draft")
+        ));
+        format!(
+            "showing {} (more available; --page-token {next})",
+            plural(drafts.len(), "draft")
+        )
+    } else {
+        plural(drafts.len(), "draft")
+    };
     Ok(page.meta(
-        Response::new(&data, plural(drafts.len(), "draft"))
+        Response::new(&data, summary)
             .human(human)
             .ids(drafts.iter().map(|d| d.id.clone()).collect()),
     ))

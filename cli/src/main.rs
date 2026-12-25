@@ -132,18 +132,238 @@ fn command_words(argv: &[OsString]) -> Vec<String> {
 }
 
 fn usage_error(e: &clap::Error, argv: &[OsString], mode: Mode) -> u8 {
-    if !mode.is_machine() {
-        let _ = e.print();
-        return EXIT_ERROR;
-    }
     let words = command_words(argv);
+    let hint = usage_hint_for(e, argv, &words);
+    CliError::new("usage", EXIT_ERROR, output::usage_message(e))
+        .hint(hint)
+        .report(mode)
+}
+
+/// Self-healing recovery hint for clap parse failures, giving Ghost/humans an exact `Try: ...` command.
+fn usage_hint_for(e: &clap::Error, argv: &[OsString], words: &[String]) -> String {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+
+    let root = Args::command();
     let bin = std::iter::once("icloud".to_string())
-        .chain(words)
+        .chain(words.iter().cloned())
         .collect::<Vec<_>>()
         .join(" ");
-    CliError::new("usage", EXIT_ERROR, output::usage_message(e))
-        .hint(output::usage_hint(&bin))
-        .report(mode)
+    let help = format!("run `{bin} --help`");
+    let path = words.join(".");
+    let target_cmd = if words.is_empty() {
+        Some(&root)
+    } else {
+        find(&root, &path)
+    };
+    let visible_subs = |cmd: &clap::Command| -> String {
+        cmd.get_subcommands()
+            .filter(|s| !s.is_hide_set() && s.get_name() != "help")
+            .map(|s| s.get_name())
+            .collect::<Vec<_>>()
+            .join("|")
+    };
+
+    match e.kind() {
+        ErrorKind::InvalidSubcommand => {
+            let bad = e
+                .get(ContextKind::InvalidSubcommand)
+                .and_then(|v| match v {
+                    ContextValue::String(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .or_else(|| first_bad_subcommand(argv, words));
+            if let Some(bad) = bad
+                && let Some(cmd) = suggest_subcommand(words, bad, &root)
+            {
+                return format!("Try: {cmd} ({help})");
+            }
+            if let Some(cmd) = target_cmd {
+                let subs = visible_subs(cmd);
+                if !subs.is_empty() {
+                    return format!("Try: {bin} <{subs}> ({help})");
+                }
+            }
+            format!("Try: {bin} --help")
+        }
+        ErrorKind::MissingSubcommand => {
+            if let Some(cmd) = target_cmd {
+                let subs = visible_subs(cmd);
+                if !subs.is_empty() {
+                    return format!("Try: {bin} <{subs}> ({help})");
+                }
+            }
+            format!("Try: {bin} --help")
+        }
+        ErrorKind::UnknownArgument => {
+            let bad = e.get(ContextKind::InvalidArg).and_then(|v| match v {
+                ContextValue::String(s) => Some(s.as_str()),
+                _ => None,
+            });
+            if let Some(bad) = bad
+                && let Some(cmd) = suggest_flag(words, bad)
+            {
+                return format!("Try: {cmd} ({help})");
+            }
+            if let Some(ContextValue::String(suggested)) = e.get(ContextKind::SuggestedArg) {
+                return format!("Try: {bin} {suggested} ({help})");
+            }
+            format!("Try: {bin} --help")
+        }
+        ErrorKind::InvalidValue => {
+            if let Some(ContextValue::Strings(vals)) = e.get(ContextKind::ValidValue)
+                && !vals.is_empty()
+            {
+                let arg = e
+                    .get(ContextKind::InvalidArg)
+                    .and_then(|v| match v {
+                        ContextValue::String(s) => Some(s.as_str()),
+                        _ => None,
+                    })
+                    .unwrap_or("value");
+                let arg = arg.split_whitespace().next().unwrap_or(arg);
+                return format!("Try: {arg} {} ({help})", vals.join("|"));
+            }
+            format!("Try: {bin} --help")
+        }
+        ErrorKind::MissingRequiredArgument => {
+            if let Some(ContextValue::Strings(missing)) = e.get(ContextKind::InvalidArg)
+                && !missing.is_empty()
+            {
+                return format!("Try: {bin} {} ({help})", missing.join(" "));
+            }
+            format!("Try: {bin} --help")
+        }
+        _ => format!("Try: {bin} --help"),
+    }
+}
+
+fn first_bad_subcommand<'a>(argv: &'a [OsString], words: &[String]) -> Option<&'a str> {
+    let mut matched = 0usize;
+    for arg in argv.iter().skip(1) {
+        let s = arg.to_str()?;
+        if s == "--" {
+            break;
+        }
+        if s.starts_with('-') {
+            continue;
+        }
+        if matched < words.len() && s == words[matched] {
+            matched += 1;
+            continue;
+        }
+        return Some(s);
+    }
+    None
+}
+
+fn suggest_subcommand(words: &[String], bad: &str, root: &clap::Command) -> Option<String> {
+    let low = bad.to_ascii_lowercase();
+    let w: Vec<&str> = words.iter().map(String::as_str).collect();
+    let specific: Option<&str> = match (w.as_slice(), low.as_str()) {
+        // Top-level app guesses
+        (&[], "inbox") => Some("icloud mail list --mailbox inbox"),
+        (&[], "archive") => Some("icloud mail list --mailbox archive"),
+        (&[], "sent") => Some("icloud mail list --mailbox sent"),
+        (&[], "email" | "emails") => Some("icloud mail list"),
+        (&[], "note") => Some("icloud notes list"),
+        (&[], "reminder" | "task" | "tasks" | "todo" | "todos") => Some("icloud reminders list"),
+        (&[], "contact") => Some("icloud contacts list"),
+        (&[], "photo" | "pictures") => Some("icloud photos list"),
+        (&[], "event" | "events" | "agenda" | "cal") => Some("icloud calendar list"),
+        (&[], "file" | "files") => Some("icloud drive list"),
+        (&[], "device" | "devices" | "locate") => Some("icloud findmy list"),
+        (&[], "login" | "signin" | "sign-in") => Some("icloud auth sign-in"),
+        (&[], "logout" | "signout" | "sign-out") => Some("icloud auth sign-out"),
+        (&[], "status" | "doctor") => Some("icloud auth status"),
+        (&[], "messages" | "imessage") => Some("icloud mail list (Linux has no iMessage; use wacli, tgcli, or sigcli)"),
+        // Mail guesses
+        (&["mail"], "inbox") => Some("icloud mail list --mailbox inbox"),
+        (&["mail"], "archive") => {
+            Some("icloud mail edit <id> --mailbox archive (or icloud mail list --mailbox archive)")
+        }
+        (&["mail"], "sent") => Some("icloud mail list --mailbox sent"),
+        (&["mail"], "compose") => Some("icloud mail draft add --to <addr> --subject \"<subject>\" -m \"<text>\""),
+        (&["mail"], "threads") => Some("icloud mail list"),
+        (&["mail"], "thread") => Some("icloud mail show <id>"),
+        (&["mail"], "markread" | "mark-read" | "mark_read") => Some("icloud mail edit <id> --read"),
+        (&["mail"], "unread") => Some("icloud mail edit <id> --unread"),
+        (&["mail"], "addresses") => Some("icloud mail address list"),
+        (&["mail"], "raw") => Some("icloud mail export <message-id>"),
+        (&["mail", "draft"], "create" | "new") => {
+            Some("icloud mail draft add --to <addr> --subject \"<subject>\" -m \"<text>\"")
+        }
+        (&["mail", "draft"], "read" | "get" | "view") => Some("icloud mail draft show <draft-id>"),
+        (&["mail", "draft"], "remove" | "rm") => Some("icloud mail draft delete <draft-id> --yes"),
+        // Calendar guesses
+        (&["calendar"], "today") => Some("icloud calendar list --range today"),
+        (&["calendar"], "tomorrow") => Some("icloud calendar list --range tomorrow"),
+        (&["calendar"], "week") => Some("icloud calendar list --range week"),
+        (&["calendar"], "agenda") => Some("icloud calendar list"),
+        (&["calendar"], "calendars") => Some("icloud calendar calendar list"),
+        (&["calendar"], "event") => Some("icloud calendar show <id>"),
+        // Reminders guesses
+        (&["reminders"], "done" | "complete" | "check") => Some("icloud reminders edit <id> --done"),
+        (&["reminders"], "undone" | "uncomplete" | "reopen") => Some("icloud reminders edit <id> --undone"),
+        (&["reminders"], "list-all") => Some("icloud reminders list --include-done"),
+        // Notes guesses
+        (&["notes"], "write") => Some("icloud notes edit <note> --body \"<text>\""),
+        (&["notes"], "toggle") => Some("icloud notes edit <note> --toggle <line>"),
+        (&["notes"], "folders") => Some("icloud notes folder list"),
+        (&["notes"], "new-folder") => Some("icloud notes folder add <name>"),
+        (&["notes"], "pull") => Some("icloud notes sync --only pull"),
+        (&["notes"], "push") => Some("icloud notes sync --only push"),
+        (&["notes"], "restore") => Some("icloud notes revert <note> --yes"),
+        (&["notes"], "attach") => Some("icloud notes attachment add <note> <file>"),
+        (&["notes"], "detach") => Some("icloud notes attachment delete <note> <file> --yes"),
+        (&["notes"], "export-pdf") => Some("icloud notes export <note>"),
+        // Contacts, Photos, Find My, Auth guesses
+        (&["contacts"], "refresh") => Some("icloud contacts sync"),
+        (&["photos"], "albums") => Some("icloud photos album list"),
+        (&["photos"], "download" | "thumb") => Some("icloud photos export <id>"),
+        (&["photos"], "upload") => Some("icloud photos add <file>"),
+        (&["photos"], "restore") => Some("icloud photos undelete <id>"),
+        (&["photos"], "prune-cache") => Some("icloud photos prune"),
+        (&["findmy"], "devices") => Some("icloud findmy list"),
+        (&["findmy"], "play-sound" | "ring" | "ping") => Some("icloud findmy sound <name> --yes"),
+        (&["auth"], "login" | "signin") => Some("icloud auth sign-in"),
+        (&["auth"], "logout" | "signout") => Some("icloud auth sign-out"),
+        (&["auth"], "authorize-find-my") => Some("icloud auth sign-in --find-my"),
+        (&["auth"], "set-password") => Some("icloud auth password add"),
+        (&["auth"], "forget-password") => Some("icloud auth password delete --yes"),
+        _ => None,
+    };
+    if let Some(cmd) = specific {
+        return Some(cmd.to_string());
+    }
+    // Generic verb mapping when the target app actually owns the canonical verb.
+    let [app] = w.as_slice() else { return None };
+    let (canonical, suffix) = match low.as_str() {
+        "read" | "get" | "view" | "cat" | "info" => ("show", " <id>"),
+        "create" | "new" => ("add", " --help"),
+        "update" | "modify" | "set" | "rename" | "move" => ("edit", " --help"),
+        "remove" | "rm" | "trash" => ("delete", " <id> --yes"),
+        "ls" | "all" => ("list", ""),
+        "find" | "query" | "grep" => ("search", " \"<words>\""),
+        _ => return None,
+    };
+    find(root, &format!("{app}.{canonical}")).map(|_| format!("icloud {app} {canonical}{suffix}"))
+}
+
+fn suggest_flag(words: &[String], bad_arg: &str) -> Option<String> {
+    let w: Vec<&str> = words.iter().map(String::as_str).collect();
+    match (w.as_slice(), bad_arg) {
+        (&["mail", "list"], "--folder") => Some("icloud mail list --mailbox inbox|archive|sent|all".into()),
+        (&["mail", "search"], "--mailbox" | "--folder") => Some("icloud mail search --in inbox|archive|sent".into()),
+        (&["mail", "draft", "add"] | &["mail", "send"] | &["mail", "reply"] | &["mail", "forward"], "--text") => {
+            Some("pass -m \"<text>\" (or --message / --body)".into())
+        }
+        (&["reminders", "list"], "--query" | "-q") => Some("icloud reminders search \"<words>\"".into()),
+        (&["drive", "list"], "--query" | "-q") => Some("icloud drive search \"<words>\"".into()),
+        (&["notes", "list"], "--query" | "-q") => Some("icloud notes search \"<words>\"".into()),
+        (&["calendar", "list"], "--query" | "-q") => Some("icloud calendar search \"<words>\"".into()),
+        (&["mail", "list"], "--query" | "-q") => Some("icloud mail search \"<words>\"".into()),
+        _ => None,
+    }
 }
 
 /// The leaf of the parsed command line: its path (`mail.draft.add`) and its matches.
@@ -223,15 +443,22 @@ fn run(argv: Vec<OsString>) -> u8 {
     if let Some((_, record)) = schema::record(&path) {
         if record.effect.asks() && !flag(m, "yes") && !flag(m, "dry_run") && !output::interactive(mode) {
             let command = format!("icloud {}", path.replace('.', " "));
+            let past = match record.effect {
+                schema::Effect::Send => "sent",
+                schema::Effect::Delete => "deleted",
+                _ => "changed",
+            };
             return CliError::new(
                 "usage",
                 EXIT_ERROR,
                 format!(
-                    "{command} asks before it {}s, and nobody can be asked here",
+                    "{command} asks before it {}s, and nobody can be asked here; nothing was {past}",
                     record.effect.name()
                 ),
             )
-            .hint(format!("pass --yes to {command} when the person asked for it"))
+            .hint(format!(
+                "Nothing was {past}. Try: `{command} ... --dry-run` to preview, or confirm with the user and pass `--yes`"
+            ))
             .report(mode);
         }
         if record.effect.changes() && record.dry_run == DryRun::Echo && flag(m, "dry_run") {
@@ -285,10 +512,7 @@ fn open(reference: &str, argv: &[OsString], mode: Mode) -> u8 {
         .filter(|(app, id)| OPENS.contains(app) && !id.is_empty())
     else {
         return CliError::new("usage", EXIT_ERROR, format!("{reference:?} is not <app>:<id>"))
-            .hint(format!(
-                "the app is one of {}, then a colon and the id as the app printed it",
-                OPENS.join(", ")
-            ))
+            .hint(format!("Try: icloud open <app>:<id> (apps: {})", OPENS.join(", ")))
             .report(mode);
     };
     let flags = argv.iter().skip(1).filter(|a| {
@@ -308,7 +532,7 @@ fn print_schema(root: &clap::Command, path: Option<&str>, markdown: bool, mode: 
             Some(v) => v,
             None => {
                 return CliError::new("not_found", EXIT_ERROR, format!("no command {path}"))
-                    .hint("`icloud schema` lists every command's path")
+                    .hint("Try: icloud schema (lists every command's path)")
                     .report(mode);
             }
         },

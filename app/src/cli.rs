@@ -138,10 +138,12 @@ pub fn confirm(mode: Mode, cmd: &str, yes: bool, question: &str) -> Result<(), C
         return Ok(());
     }
     if !output::interactive(mode) {
-        return Err(
-            usage(format!("{cmd} asks before it acts, and nobody can be asked here"))
-                .hint(format!("pass --yes to {cmd} without asking")),
-        );
+        return Err(usage(format!(
+            "{cmd} asks before it acts, and nobody can be asked here; nothing was changed"
+        ))
+        .hint(format!(
+            "Nothing was changed. Try: confirm with the user and pass --yes to {cmd}"
+        )));
     }
     if icloud_session::cli::confirm(question) {
         Ok(())
@@ -221,7 +223,11 @@ mod tests {
         assert!(confirm(Mode::Json, "delete", true, "Delete?").is_ok());
         let e = confirm(Mode::Json, "delete", false, "Delete?").unwrap_err();
         assert_eq!((e.code.as_str(), e.exit), ("usage", 1));
-        assert_eq!(e.hint.as_deref(), Some("pass --yes to delete without asking"));
+        assert!(e.message.contains("nothing was changed"), "{}", e.message);
+        assert_eq!(
+            e.hint.as_deref(),
+            Some("Nothing was changed. Try: confirm with the user and pass --yes to delete")
+        );
     }
 
     #[test]

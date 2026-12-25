@@ -202,7 +202,7 @@ pub struct ListArgs {
     #[arg(long, short = 'f', value_enum, default_value_t = Folder::Inbox)]
     pub mailbox: Folder,
     /// Maximum number of threads a page
-    #[arg(long, short = 'n', default_value_t = 25)]
+    #[arg(long, short = 'n', default_value_t = 20)]
     pub limit: u32,
     /// Only threads with mail before this time (Unix ms)
     #[arg(long)]
@@ -301,7 +301,7 @@ pub struct SearchArgs {
     #[arg(long, value_enum, value_name = "KIND")]
     pub attachment: Option<AttachmentKind>,
     /// Maximum number of threads a page
-    #[arg(long, short = 'n', default_value_t = 25)]
+    #[arg(long, short = 'n', default_value_t = 20)]
     pub limit: u32,
     #[command(flatten)]
     pub paging: Paging,
@@ -359,7 +359,7 @@ impl AttachmentKind {
 #[derive(ClapArgs, Debug, Clone, Default)]
 pub struct BodyArgs {
     /// Message body (plain text); use - to read it from stdin
-    #[arg(long, short = 'm')]
+    #[arg(long, short = 'm', alias = "body")]
     pub message: Option<String>,
     /// Read the message body from a file (- for stdin)
     #[arg(long, conflicts_with = "message")]
@@ -469,7 +469,7 @@ pub enum DraftCommand {
     /// List the drafts in iCloud Mail's Drafts mailbox, newest first
     List {
         /// Maximum number of drafts a page
-        #[arg(long, short = 'n', default_value_t = 50)]
+        #[arg(long, short = 'n', default_value_t = 20)]
         limit: usize,
         #[command(flatten)]
         paging: Paging,

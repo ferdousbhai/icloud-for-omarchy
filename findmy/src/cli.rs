@@ -238,7 +238,7 @@ enum Command {
 }
 
 /// The page `list` prints when no --limit says.
-const PAGE: usize = 200;
+const PAGE: usize = 50;
 
 /// A failure: the contract's error object; its process exits 1.
 type Failure = CliError;
@@ -407,16 +407,24 @@ impl<T: Transport> Ctx<T> {
             rfc3339(seen.at),
             models::last_seen(now, seen.at * 1000)
         );
-        let human = if seen.devices.is_empty() {
+        let mut human = if seen.devices.is_empty() {
             format!("No devices, {as_of}.")
         } else {
             let mut lines: Vec<String> = seen.devices.iter().map(seen_text).collect();
             lines.push(as_of.clone());
             lines.join("\n")
         };
-        let summary = match total {
-            1 => format!("1 device, {as_of}"),
-            n => format!("{n} devices, {as_of}"),
+        let summary = if let Some(next) = &page.next {
+            human.push_str(&format!(
+                "\nShowing {} of {total} devices (pass --page-token {next} for more)",
+                seen.devices.len()
+            ));
+            format!("showing {} of {total} devices, {as_of}", seen.devices.len())
+        } else {
+            match total {
+                1 => format!("1 device, {as_of}"),
+                n => format!("{n} devices, {as_of}"),
+            }
         };
         let response = Response::new(data, summary).human(human).ids(ids);
         Ok(icloud_app::page::next_meta(response, page.next.as_deref()))
@@ -491,7 +499,7 @@ impl<T: Transport> Ctx<T> {
         let now = icloud_session::time::now_ms();
         let data: Vec<Value> = devices.iter().map(|d| device_json(d, coords, now)).collect();
         let ids: Vec<String> = devices.iter().map(|d| d.id.clone()).collect();
-        let human = if devices.is_empty() {
+        let mut human = if devices.is_empty() {
             "No devices.".to_string()
         } else {
             devices
@@ -500,9 +508,17 @@ impl<T: Transport> Ctx<T> {
                 .collect::<Vec<_>>()
                 .join("\n\n")
         };
-        let summary = match total {
-            1 => "1 device".to_string(),
-            n => format!("{n} devices"),
+        let summary = if let Some(next) = &page.next {
+            human.push_str(&format!(
+                "\nShowing {} of {total} devices (pass --page-token {next} for more)",
+                devices.len()
+            ));
+            format!("showing {} of {total} devices", devices.len())
+        } else {
+            match total {
+                1 => "1 device".to_string(),
+                n => format!("{n} devices"),
+            }
         };
         let response = Response::new(data, summary).human(human).ids(ids);
         Ok(icloud_app::page::next_meta(response, page.next.as_deref()))

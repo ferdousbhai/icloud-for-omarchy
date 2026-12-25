@@ -530,9 +530,12 @@ fn delete_moves_a_note_to_the_trash_when_told_to() {
     let (message, hint) = w.json(["delete", "alpha"]).fails("usage");
     assert_eq!(
         message,
-        "icloud notes delete asks before it deletes, and nobody can be asked here"
+        "icloud notes delete asks before it deletes, and nobody can be asked here; nothing was deleted"
     );
-    assert_eq!(hint, "pass --yes to icloud notes delete when the person asked for it");
+    assert_eq!(
+        hint,
+        "Nothing was deleted. Try: `icloud notes delete ... --dry-run` to preview, or confirm with the user and pass `--yes`"
+    );
     // Text mode with no terminal cannot ask either.
     w.text(["delete", "alpha"]).fails_in_text(&message, &hint);
     assert_eq!(w.read("Notes/Alpha.md"), ALPHA);
@@ -855,11 +858,11 @@ fn detach_takes_the_link_out_and_leaves_the_file() {
     let (message, hint) = w.json(["attachment", "delete", "pics", "pic.png"]).fails("usage");
     assert_eq!(
         message,
-        "icloud notes attachment delete asks before it deletes, and nobody can be asked here"
+        "icloud notes attachment delete asks before it deletes, and nobody can be asked here; nothing was deleted"
     );
     assert_eq!(
         hint,
-        "pass --yes to icloud notes attachment delete when the person asked for it"
+        "Nothing was deleted. Try: `icloud notes attachment delete ... --dry-run` to preview, or confirm with the user and pass `--yes`"
     );
     let (message, hint) = w
         .json(["attachment", "delete", "pics", "nope.png", "--yes"])
@@ -1105,11 +1108,11 @@ fn delete_folder_moves_it_to_the_trash_when_told_to() {
     let (message, hint) = w.json(["folder", "delete", "Work"]).fails("usage");
     assert_eq!(
         message,
-        "icloud notes folder delete asks before it deletes, and nobody can be asked here"
+        "icloud notes folder delete asks before it deletes, and nobody can be asked here; nothing was deleted"
     );
     assert_eq!(
         hint,
-        "pass --yes to icloud notes folder delete when the person asked for it"
+        "Nothing was deleted. Try: `icloud notes folder delete ... --dry-run` to preview, or confirm with the user and pass `--yes`"
     );
     // The root is refused before anything is asked.
     for args in [

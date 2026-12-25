@@ -378,7 +378,7 @@ fn list_stops_at_a_limit() {
     let Some(w) = World::seeded() else { return };
     let recent = w.json(["list", "--limit", "3"]);
     assert_eq!(column(&recent.ok(), "path"), &World::SEEDED[..3]);
-    assert_eq!(recent.summary(), "3 notes");
+    assert_eq!(recent.summary(), "showing 3 of 7 notes");
     // The rest are a page token away.
     assert_eq!(recent.doc()["meta"]["next_page_token"], "o3");
     let rest = w.json(["list", "--limit", "3", "--page-token", "o3"]);
@@ -854,12 +854,11 @@ fn search_stops_at_a_hundred_notes() {
     for i in 0..105 {
         w.write(&format!("N{i}.md"), "# Same\nhaystack\n");
     }
-    assert_eq!(w.run(["search", "haystack", "--count"]).out, "100\n");
-    assert_eq!(
-        w.json(["search", "haystack"]).summary(),
-        "100 notes matching \"haystack\""
-    );
-    assert_eq!(w.run(["list", "--count"]).out, "105\n");
+    assert_eq!(w.run(["search", "haystack", "--count"]).out, "25\n");
+    let res = w.json(["search", "haystack"]);
+    assert_eq!(res.summary(), "showing 25 notes matching \"haystack\" (more available)");
+    assert_eq!(w.run(["list", "--count"]).out, "50\n");
+    assert_eq!(w.run(["list", "--all", "--count"]).out, "105\n");
 }
 
 // ---- the files --------------------------------------------------------------

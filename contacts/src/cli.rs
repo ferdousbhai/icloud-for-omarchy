@@ -127,7 +127,7 @@ enum Command {
         #[arg(value_name = "QUERY")]
         query: Option<String>,
         /// How many contacts a page.
-        #[arg(long, short = 'n', default_value_t = 500)]
+        #[arg(long, short = 'n', default_value_t = 50)]
         limit: usize,
         #[command(flatten)]
         paging: Paging,
@@ -138,7 +138,7 @@ enum Command {
         #[arg(value_name = "QUERY")]
         query: String,
         /// How many contacts a page.
-        #[arg(long, short = 'n', default_value_t = 50)]
+        #[arg(long, short = 'n', default_value_t = 25)]
         limit: usize,
         #[command(flatten)]
         paging: Paging,
@@ -406,17 +406,23 @@ impl Ctx<'_> {
         let rows = &page.items;
         let data: Vec<Value> = rows.iter().map(|c| contact_json(c, cache.is_me(c))).collect();
         let ids: Vec<String> = rows.iter().map(|c| c.id().to_owned()).collect();
-        let human = if rows.is_empty() {
+        let mut human = if rows.is_empty() {
             "No contacts.".to_string()
         } else {
-            rows.iter().map(|c| line(c)).collect::<String>()
+            rows.iter().map(|c| line(c)).collect::<String>().trim_end().to_string()
+        };
+        let summary = if let Some(next) = &page.next {
+            human.push_str(&format!(
+                "\nShowing {} of {} (pass --page-token {next} for more)",
+                rows.len(),
+                contacts(page.total)
+            ));
+            format!("showing {} of {}", rows.len(), contacts(page.total))
+        } else {
+            contacts(rows.len())
         };
         sources::say(NAME, How::Listed, rows.iter().map(|c| source(c)));
-        Ok(page.meta(
-            Response::new(data, contacts(rows.len()))
-                .human(human.trim_end())
-                .ids(ids),
-        ))
+        Ok(page.meta(Response::new(data, summary).human(human).ids(ids)))
     }
 
     fn show(&self, query: &str) -> Outcome {

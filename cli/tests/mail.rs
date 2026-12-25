@@ -1005,8 +1005,8 @@ fn list_and_search_page_past_200_threads() {
 
     // --any pages past 200 too.
     let v = h.json(&["search", "--any", "clean rareword", "--in", "inbox"]);
-    assert_eq!(ids(&v).len(), 25);
-    assert_eq!(v["meta"]["next_page_token"], "o25");
+    assert_eq!(ids(&v).len(), 20);
+    assert_eq!(v["meta"]["next_page_token"], "o20");
     let v = h.json(&["search", "--any", "invoice rareword", "--in", "inbox", "--all"]);
     assert_eq!(ids(&v).len(), 260);
 }
@@ -2224,4 +2224,57 @@ Two for the 9:10 ferry.
         ],
         "usage",
     );
+}
+
+#[test]
+fn e2b_empathy_empty_search_body_alias_yes_hint_and_non_tty_errors() {
+    let h = home();
+
+    // Empty search returns [] in JSON, explicit No matches (0) in summary & styled text, zero ANSI.
+    let empty_json = h.json(&["search", "zzzz-never-matches"]);
+    assert_eq!(empty_json["data"], json!([]));
+    assert!(
+        empty_json["summary"].as_str().unwrap().starts_with("No matches (0)"),
+        "{empty_json}"
+    );
+    let styled_out = h.run(&["search", "zzzz-never-matches", "--styled"]);
+    assert_eq!(code(&styled_out), 0);
+    let styled_text = stdout(&styled_out);
+    assert!(styled_text.starts_with("No matches (0)"), "{styled_text:?}");
+    assert!(
+        !styled_text.contains('\x1b'),
+        "no ANSI escapes off TTY: {styled_text:?}"
+    );
+
+    // Cross-OS --body alias works on mail draft add.
+    let draft = h.json(&[
+        "draft",
+        "add",
+        "--to",
+        "bob@example.com",
+        "--subject",
+        "Parity",
+        "--body",
+        "Hello via --body",
+    ]);
+    assert!(draft["data"]["id"].as_str().unwrap().starts_with("draft:"), "{draft}");
+
+    // Missing --yes states clearly that nothing was deleted and suggests --dry-run / --yes.
+    let id = h.json(&["list"])["data"][0]["id"].as_str().unwrap().to_string();
+    let e = h.fails(&["delete", &id], "usage");
+    assert!(e["message"].as_str().unwrap().contains("nothing was deleted"), "{e}");
+    assert!(
+        e["hint"].as_str().unwrap().contains("Nothing was deleted")
+            && e["hint"].as_str().unwrap().contains("--dry-run")
+            && e["hint"].as_str().unwrap().contains("--yes"),
+        "{e}"
+    );
+
+    // Non-TTY styled error on wrong verb emits Try: hint with zero ANSI escapes.
+    let bad = h.run(&["read", &id, "--styled"]);
+    assert_eq!(code(&bad), 1);
+    assert!(stdout(&bad).is_empty());
+    let err = stderr(&bad);
+    assert!(err.contains("hint: Try: icloud mail show <id>"), "{err:?}");
+    assert!(!err.contains('\x1b'), "no ANSI escapes off TTY: {err:?}");
 }

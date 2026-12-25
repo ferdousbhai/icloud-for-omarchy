@@ -124,9 +124,12 @@ fn restore_asks_first_and_keeps_the_yes_to_itself() {
     let (message, hint) = w.run(["revert", "alpha"]).fails("usage");
     assert_eq!(
         message,
-        "icloud notes revert asks before it deletes, and nobody can be asked here"
+        "icloud notes revert asks before it deletes, and nobody can be asked here; nothing was deleted"
     );
-    assert_eq!(hint, "pass --yes to icloud notes revert when the person asked for it");
+    assert_eq!(
+        hint,
+        "Nothing was deleted. Try: `icloud notes revert ... --dry-run` to preview, or confirm with the user and pass `--yes`"
+    );
     assert!(!w.read("Notes/Alpha.md").contains("restored"));
     let (restored, ran) = recorded(&w, &["revert", "alpha", "--yes"]);
     assert_eq!(ran, argv(&w.vault, "--json restore -- Notes/Alpha.md"));

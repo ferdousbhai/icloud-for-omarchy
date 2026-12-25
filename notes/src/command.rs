@@ -76,7 +76,11 @@ enum Command {
     /// Make a note: TITLE is its first line, and --body, --file or --stdin the text below it
     Add {
         /// The note's title
-        title: String,
+        #[arg(required_unless_present = "title_flag", conflicts_with = "title_flag")]
+        title: Option<String>,
+        /// The note's title (alias for positional TITLE)
+        #[arg(long = "title", id = "title_flag", value_name = "TITLE", hide = true)]
+        title_flag: Option<String>,
         /// The folder to make it in (unless given the account's default folder, Notes: the top of the vault)
         #[arg(long)]
         folder: Option<String>,
@@ -495,6 +499,7 @@ fn argv(cli: &Cli, mode: Mode) -> Vec<String> {
         }
         Command::Add {
             title,
+            title_flag,
             folder,
             text,
             push,
@@ -506,7 +511,10 @@ fn argv(cli: &Cli, mode: Mode) -> Vec<String> {
             }
             text.argv(&mut v);
             switch(&mut v, *push, "--push");
-            v.extend([s("--"), title.clone()]);
+            v.extend([
+                s("--"),
+                title.clone().or_else(|| title_flag.clone()).unwrap_or_default(),
+            ]);
         }
         Command::Edit {
             note,
@@ -787,7 +795,7 @@ mod tests {
             ),
             (
                 &["list", "--vault", "/v", "--all"],
-                &["list", "--limit", "500", "--every", "--json", "--vault", "/v"],
+                &["list", "--limit", "50", "--every", "--json", "--vault", "/v"],
             ),
         ];
         for (new, old) in cases {

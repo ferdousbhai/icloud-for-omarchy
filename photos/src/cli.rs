@@ -191,7 +191,7 @@ enum Command {
         /// Only the items whose preview looks most like these words, the best first (asks Recall).
         #[arg(long, value_name = "WORDS", value_parser = parse_like)]
         like: Option<String>,
-        /// At most N items on this page (20 with --like, else 500).
+        /// At most N items on this page (20 with --like, else 50).
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
         #[command(flatten)]
@@ -399,7 +399,7 @@ enum AlbumCommand {
 }
 
 /// The page `list`, `search` and `album list` print when no --limit says.
-const PAGE: usize = 500;
+const PAGE: usize = 50;
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum KindFilter {
@@ -1026,7 +1026,17 @@ fn list(
     };
     let page = paging.page(cat.search(&find, |_| true, paging.want(limit)?)?, limit)?;
     let rows = page.items;
-    let human = rows.iter().map(row_line).collect::<Vec<_>>().join("\n");
+    let mut human = if rows.is_empty() {
+        "No items (0).".to_string()
+    } else {
+        rows.iter().map(row_line).collect::<Vec<_>>().join("\n")
+    };
+    if let Some(next) = &page.next {
+        human.push_str(&format!(
+            "\nShowing {} (more available; pass --page-token {next})",
+            plural(rows.len(), "item", "items")
+        ));
+    }
     let data: Vec<Value> = rows.iter().map(row_json).collect();
     let name = album.and_then(|id| cat.albums().ok()?.into_iter().find(|a| a.id == id).map(|a| a.name));
     sources::say(NAME, How::Listed, rows.iter().map(|r| source(r, name.as_deref())));
@@ -1121,20 +1131,29 @@ fn search(
         near.zip(r.details.place)
             .map(|((point, _), place)| distance_km(point, place))
     };
-    let human = rows
-        .iter()
-        .map(|r| {
-            let mut line = row_line(r);
-            if let Some(km) = away(r) {
-                line.push_str(&format!("\t{km:.1} km"));
-            }
-            if let Some(score) = score(r) {
-                line.push_str(&format!("\t{score:.3}"));
-            }
-            line
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let mut human = if rows.is_empty() {
+        "No matches (0).".to_string()
+    } else {
+        rows.iter()
+            .map(|r| {
+                let mut line = row_line(r);
+                if let Some(km) = away(r) {
+                    line.push_str(&format!("\t{km:.1} km"));
+                }
+                if let Some(score) = score(r) {
+                    line.push_str(&format!("\t{score:.3}"));
+                }
+                line
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    if let Some(next) = &page.next {
+        human.push_str(&format!(
+            "\nShowing {} (more available; pass --page-token {next})",
+            plural(rows.len(), "item", "items")
+        ));
+    }
     let data: Vec<Value> = rows
         .iter()
         .map(|r| {

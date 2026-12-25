@@ -1842,7 +1842,11 @@ fn usage_is_coded() {
         assert!(!stderr(&out).is_empty(), "{args:?}");
     }
     let (_, err) = env.fails(&["frobnicate"]);
-    assert_eq!(err["hint"], "run `icloud reminders --help`");
+    assert!(
+        err["hint"].as_str().unwrap().starts_with("Try: icloud reminders <")
+            && err["hint"].as_str().unwrap().contains("run `icloud reminders --help`"),
+        "{err}"
+    );
     assert!(env.sent("records/modify").is_empty());
 }
 
@@ -3922,7 +3926,7 @@ fn add_edit_and_delete_change_one_reminder_in_icloud() {
     assert_eq!(error["code"], "usage");
     assert_eq!(
         error["hint"],
-        "pass --yes to icloud reminders delete when the person asked for it"
+        "Nothing was deleted. Try: `icloud reminders delete ... --dry-run` to preview, or confirm with the user and pass `--yes`"
     );
     let writes = modifies(&env);
     assert_eq!(env.json(&["delete", &id, "--dry-run"])["dry_run"], true);
@@ -4006,6 +4010,33 @@ fn list_pages() {
     let status = env.json(&["status"]);
     assert_eq!((&status["lists"], &status["left_icloud"]), (&json!(2), &json!(false)));
     assert!(status["synced_at"].is_i64());
+}
+
+#[test]
+fn e2b_empathy_title_flag_numeric_priority_and_empty_search() {
+    let env = start();
+    env.json(&["sync"]);
+
+    // Cross-OS --title flag and numeric priority alias (1 = high) work on reminders add.
+    let added = env.json(&[
+        "add",
+        "--title",
+        "Buy oat milk",
+        "--list",
+        "Groceries",
+        "--priority",
+        "1",
+    ]);
+    assert_eq!(added["title"], "Buy oat milk");
+    assert_eq!(added["changed"], true);
+
+    // Empty search prints explicit No matches (0). in styled text and [] in JSON.
+    let empty_json = run_envelope(&env, &["search", "zzzz-never-matches"]);
+    assert_eq!(empty_json["data"], json!([]));
+    let styled = env.run(&["search", "zzzz-never-matches", "--styled"]);
+    assert_eq!(code(&styled), 0);
+    assert_eq!(stdout(&styled), "No matches (0).\n");
+    assert!(!stdout(&styled).contains('\x1b'));
 }
 
 /// The whole envelope of a run that worked.

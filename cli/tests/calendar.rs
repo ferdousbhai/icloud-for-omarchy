@@ -1520,3 +1520,24 @@ fn sync_mirrors_events_to_monthly_markdown_and_prunes_stale_months() {
     env.fake.signed_out.store(true, Ordering::SeqCst);
     assert_eq!(env.fails(&["sync"])["code"], "sign_in_required");
 }
+
+#[test]
+fn add_defaults_to_first_writable_calendar_and_accepts_name() {
+    let env = start();
+    // Omitting --calendar picks the first writable calendar ("home").
+    let v = env.json(&["add", "--title", "Coffee", "--start", "2026-10-16 10:00"]);
+    let id = v["data"]["id"].as_str().unwrap();
+    assert!(id.starts_with("home/"), "{id}");
+    // Passing --calendar by name ("Home", case-insensitive) resolves to its ID.
+    let v = env.json(&[
+        "add",
+        "--calendar",
+        "Home",
+        "--title",
+        "Dinner",
+        "--start",
+        "2026-10-16 19:00",
+    ]);
+    let id = v["data"]["id"].as_str().unwrap();
+    assert!(id.starts_with("home/"), "{id}");
+}
