@@ -65,7 +65,7 @@ App-specific verbs exist only where no shared verb fits (`mail send|reply|forwar
 
 `mail send`, `reply`, `forward`, and `draft send` enforce the same `--yes` rule as deletes. Agents should create drafts (`mail draft add`) unless the user explicitly asked to send.
 
-**IDs and schema:** every id printed by `list`/`search`/`show` is accepted by `show`, `open`, and write commands. `icloud open <app>:<id>` splits on the first colon (so `mail:draft:77` routes to `mail` with `draft:77`). `icloud schema [PATH]` exports every command's args, effect, output shape, and error codes from the clap parser + `cli/src/records/`.
+Every id printed by `list`/`search`/`show` is accepted by `show`, `open`, and write commands. `icloud open <app>:<id>` splits on the first colon (so `mail:draft:77` routes to `mail` with `draft:77`). `icloud schema [PATH]` exports every command's args, effect, output shape, and error codes from the clap parser and `cli/src/records/`.
 
 ## Output modes and errors
 
@@ -184,7 +184,7 @@ Background processes write two atomic JSON files in `$XDG_RUNTIME_DIR/icloud/` (
 | `session.json` | `icloud-sessiond` (start + state change) | `{signed_in, signing_in, expires_at, signed_out, at}` (`signed_out`: true only on unexpected/Apple sign-out, false after explicit `sign-out`) |
 | `reminders.json` | `icloud reminders background` (1 min) + `add`/`edit`/`delete` on default data dir | `{due, titles, items, open, at}` (`titles`: first 5 due today/overdue <=80 chars; `items`: `[{id, title}]`; stale after 5 min; after `leave`, omits `id` and `open`) |
 
-On card open, the widget runs read-only local commands (`icloud auth|drive|photos|notes --quiet status`, `findmy list --cached`, `notes list --limit 3`, `photos list --limit 5`). It keeps its own `$XDG_RUNTIME_DIR/icloud/widget-thumbs.json` (`{at, tried}`, <=500 ids) to rate-limit missing photo preview fetches (`icloud photos export --thumb`) to once per 10 minutes across shell restarts.
+On card open, the widget runs `icloud bar --quiet` (a single parallel local snapshot of Drive, Photos, Notes, and cached Find My state, plus `icloud auth --quiet status` when no `session.json` exists yet). It keeps its own `$XDG_RUNTIME_DIR/icloud/widget-thumbs.json` (`{at, tried}`, <=500 ids) to rate-limit missing photo preview fetches (`icloud photos export --thumb`) to once per 10 minutes across shell restarts.
 
 ## Recipes
 

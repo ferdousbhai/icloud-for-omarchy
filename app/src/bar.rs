@@ -9,9 +9,9 @@
 //! each file's shape. Writing one is never worth failing for: a session
 //! without a runtime directory (a package build, a test) simply has none.
 
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -104,9 +104,7 @@ pub fn write_in_if_changed(
 /// [`write`] into `dir`.
 pub fn write_in(dir: &Path, name: &str, mut fields: Map<String, Value>) -> io::Result<()> {
     fields.insert("at".into(), icloud_session::time::now_secs().into());
-    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    // A folder that was there already is made the owner's alone as well.
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    crate::store::ensure_private_dir(dir)?;
     let tmp = dir.join(format!(
         ".{name}-{}.part",
         icloud_session::uuid::Uuid::new_v4().simple()
@@ -126,6 +124,7 @@ pub fn write_in(dir: &Path, name: &str, mut fields: Map<String, Value>) -> io::R
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn a_line_is_one_short_line() {

@@ -463,10 +463,7 @@ impl Window {
             .build();
         let (title_row, title) = omui::entry_row(&tr("Title"), &draft.title);
         let due_text = self.due_text(&r);
-        let (due_row, due) = omui::entry_row(
-            &tr("Due (2026-10-10 09:00, tomorrow 9:00, +2h; empty for none)"),
-            &draft.due,
-        );
+        let (due_row, due) = omui::entry_row(&tr("Due (tomorrow 9:00, 2026-10-10, +2h)"), &draft.due);
         fields.append(&title_row.widget);
         fields.append(&due_row.widget);
         let notes = gtk::TextView::builder()
@@ -509,7 +506,7 @@ impl Window {
             body.append(&alerts);
         }
         title_row.set_title_translated("Title");
-        due_row.set_title_translated("Due (2026-10-10 09:00, tomorrow 9:00, +2h; empty for none)");
+        due_row.set_title_translated("Due (tomorrow 9:00, 2026-10-10, +2h)");
         dialog.set_extra_child(Some(body.upcast_ref()));
         dialog.set_content_size(360, -1);
         for id in ["cancel", "delete", "save"] {

@@ -30,6 +30,8 @@ unsafe extern "C" {
 
 // Stable ABI constants from <curl/curl.h>.
 const GLOBAL_DEFAULT: c_long = 3;
+const OPT_SSL_VERIFYPEER: c_int = 64;
+const OPT_SSL_VERIFYHOST: c_int = 81;
 const OPT_HTTP_VERSION: c_int = 84;
 const OPT_NOSIGNAL: c_int = 99;
 const OPT_CONNECT_ONLY: c_int = 141;
@@ -135,6 +137,13 @@ pub fn connect(host: &str, port: u16, timeouts: Timeouts) -> Result<Stream, Conn
         timeouts: Mutex::new(timeouts),
     };
 
+    if host.is_empty()
+        || host
+            .bytes()
+            .any(|b| b <= b' ' || b == 0x7f || matches!(b, b'/' | b'@' | b'?' | b'#' | b'\\'))
+    {
+        return Err(ConnectError::Other("invalid TLS host".into()));
+    }
     let url_text = if host.contains(':') && !host.starts_with('[') {
         format!("https://[{host}]:{port}/")
     } else {
@@ -149,14 +158,23 @@ pub fn connect(host: &str, port: u16, timeouts: Timeouts) -> Result<Stream, Conn
 
     // SAFETY: Option IDs and argument types match <curl/curl.h>; `stream.said` is heap-allocated
     // and outlives `easy`; `url` and `c""` are copied by libcurl.
-    unsafe {
+    let setopt_failed = unsafe {
         curl_easy_setopt(easy, OPT_ERRORBUFFER, stream.said.as_mut_ptr());
-        curl_easy_setopt(easy, OPT_URL, url.as_ptr());
-        curl_easy_setopt(easy, OPT_CONNECT_ONLY, 1 as c_long);
         curl_easy_setopt(easy, OPT_HTTP_VERSION, HTTP_VERSION_1_1);
         curl_easy_setopt(easy, OPT_NOSIGNAL, 1 as c_long);
         curl_easy_setopt(easy, OPT_CONNECTTIMEOUT_MS, timeout_ms);
-        curl_easy_setopt(easy, OPT_PROXY, c"".as_ptr());
+        [
+            curl_easy_setopt(easy, OPT_URL, url.as_ptr()),
+            curl_easy_setopt(easy, OPT_CONNECT_ONLY, 1 as c_long),
+            curl_easy_setopt(easy, OPT_SSL_VERIFYPEER, 1 as c_long),
+            curl_easy_setopt(easy, OPT_SSL_VERIFYHOST, 2 as c_long),
+            curl_easy_setopt(easy, OPT_PROXY, c"".as_ptr()),
+        ]
+        .into_iter()
+        .find(|&rc| rc != E_OK)
+    };
+    if let Some(rc) = setopt_failed {
+        return Err(ConnectError::Other(stream.message(rc)));
     }
 
     // SAFETY: `easy` is fully configured.
@@ -302,5 +320,18 @@ impl Write for Stream {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connect_rejects_invalid_hosts_before_dialing() {
+        for bad in ["", "a/b", "user@host", "host?q=1", "host#frag", "bad host", "a\nb"] {
+            let err = connect(bad, 443, Timeouts::default()).err().unwrap();
+            assert!(matches!(err, ConnectError::Other(_)), "{bad:?}: {err}");
+        }
     }
 }

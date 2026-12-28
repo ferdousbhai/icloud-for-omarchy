@@ -7,12 +7,12 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use icloud_app::store::{ensure_private_dir, write_private_if_changed};
 use serde::Serialize;
 
 use crate::model::{self, Contact, Field, Multi};
@@ -38,38 +38,6 @@ pub fn default_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|h| !h.is_empty())
         .map(|h| PathBuf::from(h).join("Contacts").join("iCloud"))
-}
-
-fn ensure_private_dir(dir: &Path) -> io::Result<()> {
-    if !dir.exists() {
-        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    }
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-}
-
-fn write_private_if_changed(path: &Path, bytes: &[u8]) -> io::Result<bool> {
-    if let Ok(meta) = fs::metadata(path)
-        && meta.is_file()
-        && (meta.permissions().mode() & 0o777) == 0o600
-        && fs::read(path).ok().as_deref() == Some(bytes)
-    {
-        return Ok(false);
-    }
-    let dir = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let tmp = dir.join(format!(".tmp-{}", icloud_session::uuid::Uuid::new_v4().simple()));
-    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
-    let res = (|| {
-        f.write_all(bytes)?;
-        drop(f);
-        fs::rename(&tmp, path)
-    })();
-    if res.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    res.map(|()| true)
 }
 
 /// Deterministic 10-hex-char ID hash so similarly prefixed IDs (e.g. `BULK-0001`, `BULK-0002`) never collide.

@@ -11,7 +11,7 @@
   "Completed \"{}\"": "Completed \"{}\"",
   "Delete": "Delete",
   "Deleted \"{}\"": "Deleted \"{}\"",
-  "Due (2026-10-10 09:00, tomorrow 9:00, +2h; empty for none)": "Due (2026-10-10 09:00, tomorrow 9:00, +2h; empty for none)",
+  "Due (tomorrow 9:00, 2026-10-10, +2h)": "Due (tomorrow 9:00, 2026-10-10, +2h)",
   "Due: tomorrow 9:00": "Due: tomorrow 9:00",
   "Edit Reminder": "Edit Reminder",
   "Edit the reminder in focus": "Edit the reminder in focus",

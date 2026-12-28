@@ -611,10 +611,7 @@ impl Window {
                 tr("Nothing in Inbox, Archive or Sent has those words."),
             )
         } else if view == View::Drafts {
-            (
-                tr("No Drafts"),
-                tr("Drafts you save here or on your other devices are listed here."),
-            )
+            (tr("No Drafts"), String::new())
         } else {
             (tr("No Mail"), String::new())
         };

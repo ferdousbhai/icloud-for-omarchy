@@ -66,6 +66,6 @@ icloud calendar open home/1F2E3D4C-0000-4000-8000-000000000000
 - **No calendar management:** cannot create, rename, recolor, share, subscribe to, or delete calendars, nor move events between calendars.
 - **Timezone:** writes always use the local machine timezone.
 - **Search:** fetches the entire date window (default +/-1 year, max 10 years) and filters locally; does not search attendees.
-- **Window & notifications:** no time-grid drag/drop, no year view, no offline cache, no snooze, no custom sound/email alerts; alerts >7 days ahead or modified <1 hour before firing may be missed; notifier polls every 10 minutes.
+- **Window & notifications:** lacks time-grid drag/drop, year view, offline cache, snooze, and custom sound/email alerts; alerts >7 days ahead or modified <1 hour before firing may be missed; notifier polls every 10 minutes.
 - **Local state:** `~/.local/share/icloud-calendar/notify.json` (notifier), `~/.config/icloud-calendar/window.json` (view + hidden calendars), and optional 1-way Markdown mirror in `~/Calendar/iCloud` (written by `icloud calendar sync`).
 - **Undocumented Apple API:** event updates are the least established request (`src/icloud.rs` header); unreadable server shapes fail with `bad_response` instead of guessing.

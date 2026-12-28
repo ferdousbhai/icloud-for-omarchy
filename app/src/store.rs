@@ -4,9 +4,9 @@
 //! whole (a temp file, then rename). A file that does not parse is an error
 //! naming it, never silently reset.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -25,17 +25,50 @@ pub fn data_dir(app: &str) -> Option<PathBuf> {
 /// Held while it lives; dropping it unlocks.
 pub struct Lock(#[allow(dead_code)] File);
 
-/// Takes the exclusive `flock` on `<dir>/<name>`, making `dir` if needed;
+/// Takes the exclusive `flock` on `<dir>/<name>`, making `dir` (mode `0700`) if needed;
 /// waits while another process holds it.
 pub fn lock(dir: &Path, name: &str) -> io::Result<Lock> {
-    fs::create_dir_all(dir)?;
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let f = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
+        .mode(0o600)
         .open(dir.join(name))?;
     f.lock()?;
     Ok(Lock(f))
+}
+
+/// Ensures `dir` exists as a real owner-only directory (`0700`), refusing symlinks.
+pub fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(io::Error::other(format!("{} is a symlink", dir.display())));
+        }
+        Ok(meta) if !meta.is_dir() => {
+            return Err(io::Error::other(format!("{} is not a directory", dir.display())));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        }
+        Err(e) => return Err(e),
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+/// Writes `bytes` atomically with mode `0600` if `path` is missing, a symlink, not mode `0600`,
+/// or differs in content. Returns `Ok(true)` if written, `Ok(false)` if unchanged.
+pub fn write_private_if_changed(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_file()
+        && (meta.permissions().mode() & 0o777) == 0o600
+        && fs::read(path).ok().as_deref() == Some(bytes)
+    {
+        return Ok(false);
+    }
+    write_atomic(path, bytes)?;
+    Ok(true)
 }
 
 /// The error for a file of the app's that does not read as what it wrote.
@@ -214,7 +247,7 @@ pub fn write_json<T: Serialize>(path: &Path, v: &T) -> io::Result<()> {
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => {
-            fs::create_dir_all(p)?;
+            DirBuilder::new().recursive(true).mode(0o700).create(p)?;
             p
         }
         Some(_) => Path::new("."),
@@ -330,6 +363,37 @@ mod tests {
         let data = dir.path().join("data");
         let _lock = lock(&data, "lock").unwrap();
         assert!(data.join("lock").is_file());
+        assert_eq!(fs::metadata(&data).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            fs::metadata(data.join("lock")).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn private_dir_and_file_helpers_refuse_and_replace_symlinks() {
+        let dir = icloud_session::temp::tempdir().unwrap();
+        let target_dir = dir.path().join("real");
+        fs::create_dir(&target_dir).unwrap();
+        let dir_link = dir.path().join("dir-link");
+        std::os::unix::fs::symlink(&target_dir, &dir_link).unwrap();
+        assert!(ensure_private_dir(&dir_link).is_err());
+
+        let private_dir = dir.path().join("mirror");
+        ensure_private_dir(&private_dir).unwrap();
+        assert_eq!(fs::metadata(&private_dir).unwrap().permissions().mode() & 0o777, 0o700);
+
+        let target_file = dir.path().join("outside.md");
+        write_atomic(&target_file, b"same").unwrap();
+        let link_file = private_dir.join("note.md");
+        std::os::unix::fs::symlink(&target_file, &link_file).unwrap();
+        // Even with identical contents and 0600 target, a symlink is replaced by a real 0600 file.
+        assert!(write_private_if_changed(&link_file, b"same").unwrap());
+        let meta = fs::symlink_metadata(&link_file).unwrap();
+        assert!(meta.file_type().is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        // Second identical write is skipped.
+        assert!(!write_private_if_changed(&link_file, b"same").unwrap());
     }
 
     #[test]

@@ -131,7 +131,7 @@ sudo pacman -Syu icloud-notes icloud-photos icloud-findmy icloud-drive icloud-re
 
 To uninstall: `omarchy pkg drop <packages>`, then remove `/etc/pacman.d/icloud-for-omarchy*.conf`, its `Include` line in `/etc/pacman.conf`, and `~/.config/omarchy/hooks/pre-refresh-pacman.d/icloud-for-omarchy*`.
 
-**Signing key:** `52130299581DAD685226900CA89CA1A6A1E74251` ("Omacloud (package signing)"). Machines still trusting the retired pre-October 2026 key (`35C47A06567940B6796B4D0F9B3C7BDF85268B31`) fix "unknown trust" by re-running the installer once.
+Machines still trusting the retired pre-October 2026 signing key (`35C47A06567940B6796B4D0F9B3C7BDF85268B31`) instead of `52130299581DAD685226900CA89CA1A6A1E74251` ("Omacloud (package signing)") fix "unknown trust" by re-running the installer once.
 
 ## Optional Recall search
 

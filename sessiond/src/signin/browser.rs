@@ -147,9 +147,12 @@ fn find_program(path: &OsStr, program: &Path) -> Option<PathBuf> {
 
 /// Removes the private directories of windows that no longer run.
 fn sweep(runtime: &Path) {
+    use std::os::unix::fs::MetadataExt;
     let Ok(entries) = std::fs::read_dir(runtime) else {
         return;
     };
+    // SAFETY: `geteuid` has no preconditions and never fails.
+    let euid = unsafe { libc::geteuid() };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(pid) = name
@@ -159,8 +162,12 @@ fn sweep(runtime: &Path) {
         else {
             continue;
         };
-        if pid != std::process::id() && !Path::new(&format!("/proc/{pid}")).exists() {
-            let _ = std::fs::remove_dir_all(entry.path());
+        if pid == std::process::id() || Path::new(&format!("/proc/{pid}")).exists() {
+            continue;
+        }
+        let path = entry.path();
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_dir() && m.uid() == euid) {
+            let _ = std::fs::remove_dir_all(path);
         }
     }
 }
@@ -169,8 +176,12 @@ fn sweep(runtime: &Path) {
 fn private_dir(runtime: &Path, first_parties: &[String]) -> std::io::Result<PathBuf> {
     sweep(runtime);
     let mut made = None;
-    for n in 0..16 {
-        let dir = runtime.join(format!("{DIR_PREFIX}{}-{n}", std::process::id()));
+    for _ in 0..16 {
+        let dir = runtime.join(format!(
+            "{DIR_PREFIX}{}-{}",
+            std::process::id(),
+            icloud_session::uuid::Uuid::new_v4().simple()
+        ));
         // Never an existing one: it would be somebody else's, or hold what is not ours.
         match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => {
@@ -517,9 +528,15 @@ mod tests {
         for dir in [&dead, &living, &other] {
             std::fs::create_dir_all(dir.join("profile")).unwrap();
         }
+        // A symlink with a dead PID name must never be followed or deleted.
+        let target = runtime.path().join("keep-target");
+        std::fs::create_dir_all(&target).unwrap();
+        let link = runtime.path().join(format!("{DIR_PREFIX}4194998-0"));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
         sweep(runtime.path());
         assert!(!dead.exists());
         assert!(living.exists() && other.exists());
+        assert!(target.exists() && link.symlink_metadata().is_ok());
     }
 
     #[test]
