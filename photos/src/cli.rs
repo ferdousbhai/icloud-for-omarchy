@@ -899,7 +899,7 @@ fn kind_of(r: &Row) -> &'static str {
 
 /// A video's length in seconds; none for a photo.
 fn seconds(r: &Row) -> Option<f64> {
-    (r.details.duration_ms > 0).then(|| r.details.duration_ms as f64 / 1000.0)
+    (r.details.duration_ms > 0).then_some(r.details.duration_ms as f64 / 1000.0)
 }
 
 fn existing(p: &Option<PathBuf>) -> Option<&PathBuf> {
