@@ -155,7 +155,7 @@ package_icloud() {
   # provide no name in common, so none is required: requiring chromium would install it again for an owner
   # who took Chrome and removed it. With none, the sign-in says which to install. xdg-utils opens a link off
   # Apple's pages in the default browser.
-  depends=('sqlite' 'curl' 'gcc-libs' 'glibc' 'org.freedesktop.secrets' 'xdg-utils')
+  depends=('sqlite' 'curl' 'libgcc' 'glibc' 'org.freedesktop.secrets' 'xdg-utils')
   optdepends=('chromium: the sign-in window, in any one of these five'
               'google-chrome: the sign-in window'
               'brave-bin: the sign-in window'
