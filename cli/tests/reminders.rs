@@ -3335,7 +3335,7 @@ fn leave_refuses_until_omacloud_can_take_the_folder() {
     let (exit, e) = env.fails(&["leave", "--yes"]);
     assert_eq!((exit, e["code"].as_str().unwrap()), (1, "omacloud_folder_off"));
     assert!(
-        e["hint"].as_str().unwrap().contains("omacloud folders add ~/Documents"),
+        e["hint"].as_str().unwrap().contains("omacloud choose ~/Documents sync"),
         "{e}"
     );
     // ready, but nobody to ask and no --yes

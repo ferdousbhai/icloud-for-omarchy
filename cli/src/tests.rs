@@ -177,8 +177,20 @@ fn usage_errors_give_self_healing_try_hints() {
             "Try: icloud notes search",
         ),
         (
+            &["icloud", "contacts", "list", "acme"][..],
+            "Try: icloud contacts search",
+        ),
+        (
+            &["icloud", "contacts", "list", "--query", "acme"][..],
+            "Try: icloud contacts search",
+        ),
+        (
             &["icloud", "photos", "list", "--kind", "painting"][..],
             "Try: --kind photo|video|live|screenshot",
+        ),
+        (
+            &["icloud", "photos", "search", "--favourite"][..],
+            "Try: icloud photos search --favorite",
         ),
         (
             &["icloud", "findmy", "locate"][..],

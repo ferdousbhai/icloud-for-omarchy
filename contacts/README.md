@@ -39,8 +39,8 @@ See the root [README](../README.md#install) for installer details and uninstalli
 ## Command line
 
 ```sh
-icloud contacts list [QUERY]               # fetch and list by last name (filter by name/company/email/phone digits)
-icloud contacts search QUERY               # paged search
+icloud contacts list                       # fetch and list by last name
+icloud contacts search QUERY               # search by name, company, email or phone digits
 icloud contacts show "Ann Lee"             # by ID, exact name, unique substring, email, phone digits, or `me`
 icloud contacts add --first Dee --last Park --phone work=+15550100 --email dee@example.com
 icloud contacts edit "Dee Park" --company Acme --remove-phone +15550100 --phone +15550111

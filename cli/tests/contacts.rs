@@ -129,9 +129,9 @@ fn lists_sorted_by_last_name_and_searches() {
         names(&env.json(&["list"])),
         ["Acme Hardware", "Bob Berg", "Ann Lee", "Mock User"]
     );
-    assert_eq!(names(&env.json(&["list", "acme"])), ["Acme Hardware", "Ann Lee"]);
+    assert_eq!(names(&env.json(&["search", "acme"])), ["Acme Hardware", "Ann Lee"]);
     // Digits match phone numbers whatever their punctuation.
-    assert_eq!(names(&env.json(&["list", "010 0100"])), ["Ann Lee"]);
+    assert_eq!(names(&env.json(&["search", "010 0100"])), ["Ann Lee"]);
     let text = env.styled(&["list", "--cached"]);
     assert!(
         text.contains("Ann Lee  (Acme, +1 (555) 010-0100, ann@acme.example)"),
@@ -144,10 +144,10 @@ fn lists_sorted_by_last_name_and_searches() {
 #[test]
 fn a_command_says_the_contacts_it_showed_where_it_is_asked() {
     let env = start();
-    let plain = env.ok(&["list", "acme"]);
+    let plain = env.ok(&["search", "acme"]);
     assert!(!env.dir.path().join("sources.jsonl").exists());
 
-    let (asked, said) = env.said(&["list", "acme", "--cached"]);
+    let (asked, said) = env.said(&["search", "acme", "--cached"]);
     assert_eq!(asked, plain);
     assert_eq!(
         said,
@@ -179,7 +179,7 @@ fn a_command_says_the_contacts_it_showed_where_it_is_asked() {
     }
 }
 
-/// `status` and `--cached list -- WORDS` read what this computer holds and send nothing; the words are one
+/// `status` and `--cached search -- WORDS` read what this computer holds and send nothing; the words are one
 /// argument whatever they look like, and each contact has its name, phones and emails.
 #[test]
 fn status_and_cached_reads_send_nothing() {
@@ -189,7 +189,7 @@ fn status_and_cached_reads_send_nothing() {
     let status = envelope(env.ok(&["status", "--json"]));
     assert_eq!(status["ok"], true, "{status}");
     assert_eq!(status["data"], json!({ "signed_in": true, "contacts": 4 }), "{status}");
-    let found = envelope(env.ok(&["--cached", "list", "--json", "--", "ann lee"]));
+    let found = envelope(env.ok(&["--cached", "search", "--json", "--", "ann lee"]));
     assert_eq!(found["ok"], true, "{found}");
     assert_eq!(names(&found["data"]), ["Ann Lee"]);
     assert_eq!(
@@ -205,7 +205,7 @@ fn status_and_cached_reads_send_nothing() {
     );
     // Words shaped like an option are words after `--`, and match nobody.
     for words in ["--help", "-x'; $(id)"] {
-        let none = envelope(env.ok(&["--cached", "list", "--json", "--", words]));
+        let none = envelope(env.ok(&["--cached", "search", "--json", "--", words]));
         assert_eq!(none["data"], json!([]), "{words}");
     }
     assert!(
@@ -301,14 +301,14 @@ fn the_envelope_ids_and_counts() {
         "ACME-CO\nBOB-BERG\nANN-LEE\nME-CARD\n"
     );
     assert_eq!(
-        env.ok(&["list", "acme", "--cached", "--ids-only"]),
+        env.ok(&["search", "acme", "--cached", "--ids-only"]),
         "ACME-CO\nANN-LEE\n"
     );
     assert_eq!(env.ok(&["list", "--cached", "--count"]), "4\n");
-    assert_eq!(env.ok(&["list", "acme", "--cached", "--count"]), "2\n");
-    assert_eq!(env.ok(&["list", "nobody", "--cached", "--count"]), "0\n");
-    assert_eq!(env.ok(&["list", "nobody", "--cached", "--ids-only"]), "");
-    assert_eq!(env.styled(&["list", "nobody", "--cached"]), "No contacts.\n");
+    assert_eq!(env.ok(&["search", "acme", "--cached", "--count"]), "2\n");
+    assert_eq!(env.ok(&["search", "nobody", "--cached", "--count"]), "0\n");
+    assert_eq!(env.ok(&["search", "nobody", "--cached", "--ids-only"]), "");
+    assert_eq!(env.styled(&["search", "nobody", "--cached"]), "No contacts.\n");
     // ids-only wins over count, quiet and json.
     assert_eq!(
         env.ok(&["show", "ann", "--cached", "--json", "--count", "--ids-only"]),
@@ -719,16 +719,22 @@ fn refresh_counts_changes() {
     assert_eq!(env.ok(&["sync", "--count"]), "1\n");
 }
 
-/// `search QUERY` is `list QUERY`.
+/// `search QUERY` searches contacts; passing a query to `list` fails with a hint to `search`.
 #[test]
-fn search_is_list_with_a_query() {
+fn search_takes_query_and_list_rejects_one() {
     let env = start();
-    assert_eq!(env.json(&["search", "acme"]), env.json(&["list", "acme", "--cached"]));
+    assert_eq!(names(&env.json(&["search", "acme"])), ["Acme Hardware", "Ann Lee"]);
     assert_eq!(
         env.ok(&["search", "acme", "--cached", "--ids-only"]),
         "ACME-CO\nANN-LEE\n"
     );
     assert_eq!(env.error(&["search"]), (1, "usage".into()));
+    let (exit, e) = env.fails(&["list", "acme"]);
+    assert_eq!((exit, e["code"].as_str()), (1, Some("usage")));
+    assert!(
+        e["hint"].as_str().unwrap().contains("Try: icloud contacts search"),
+        "{e}"
+    );
 }
 
 /// `open` runs the window's binary (the one `$ICLOUD_CONTACTS_APP` names here) in its place: with no ID, with no
@@ -763,7 +769,7 @@ fn open_runs_the_window_at_a_listed_id_and_opens_nothing_for_any_other() {
     assert_eq!(icloud_app::testing::failure_code(&out), "not_found");
     env.ok(&["list"]);
     let sent = env.state.request_count();
-    let (_, said) = env.said(&["list", "ann", "--cached"]);
+    let (_, said) = env.said(&["search", "ann", "--cached"]);
     let said_id = said[0]["id"].as_str().unwrap();
     let id = said_id.strip_prefix("contacts:").unwrap();
     let out = open(&["open", id]);

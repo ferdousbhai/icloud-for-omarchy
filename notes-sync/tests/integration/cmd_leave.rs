@@ -131,7 +131,7 @@ fn leave_refuses_without_omacloud_and_changes_nothing() {
         json["error"]["hint"]
             .as_str()
             .unwrap()
-            .contains("omacloud folders add ~/vault")
+            .contains("omacloud choose ~/vault sync")
     );
     assert_eq!(requests(out), 0, "nothing reached iCloud");
 }

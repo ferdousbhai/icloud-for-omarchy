@@ -669,13 +669,23 @@ fn search_finds_items_by_what_icloud_says_of_them() {
     assert_eq!(found(&env, &[]), all);
     assert_eq!(found(&env, &["--limit", "3"]), at(&[0, 1, 2]));
 
-    // The kinds told apart, and favourites (either spelling).
+    // The kinds told apart, and favourites.
     assert_eq!(found(&env, &["--kind", "screenshot"]), at(&[4, 14, 24]));
     assert_eq!(found(&env, &["--kind", "video"]), at(&[7, 17, 27]));
     assert_eq!(found(&env, &["--kind", "live"]), at(&[2, 12, 22]));
     assert_eq!(found(&env, &["--kind", "photo"]).len(), 21);
     assert_eq!(found(&env, &["--favorite"]), at(&[0, 6, 12, 18, 24]));
-    assert_eq!(found(&env, &["--favourite", "--kind", "screenshot"]), at(&[24]));
+    assert_eq!(found(&env, &["--favorite", "--kind", "screenshot"]), at(&[24]));
+    let fav_err = env.run(&["--json", "search", "--favourite"]);
+    let fav_e = &error_doc(&fav_err)["error"];
+    assert_eq!(fav_e["code"], "usage");
+    assert!(
+        fav_e["hint"]
+            .as_str()
+            .unwrap()
+            .contains("Try: icloud photos search --favorite"),
+        "{fav_e}"
+    );
 
     // Dates: --since takes the moment in, --before leaves it out.
     assert_eq!(found(&env, &["--since", "2026-09-10"]), at(&[0, 1, 2, 3, 4, 5]));

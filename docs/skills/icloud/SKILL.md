@@ -16,7 +16,7 @@ Grammar: `icloud <app> <verb>` (`list`, `search`, `show`, `add`, `edit`, `delete
 | Calendar | `icloud calendar list [--range today\|week] [--days N]` · `add --title "<t>" --start "<when>" [--end "<when>"] [--calendar "<name\|id>"]` |
 | Reminders | `icloud reminders list [--list "<name>"] [--done\|--include-done]` · `add "<title>" [--list "<name>"] [--due "<when>"]` · `edit <id> --done\|--undone` |
 | Notes | `icloud notes list [--folder "<f>"]` · `search "<q>"` · `show "<note>"` · `add "<title>" --body "<b>"` · `commit [NOTE...] -m "WHY"` |
-| Contacts | `icloud contacts list [query]` · `search "<q>"` · `show "<name\|id>"` · `add --first "<f>" --last "<l>"` |
+| Contacts | `icloud contacts list` · `search "<q>"` · `show "<name\|id>"` · `add --first "<f>" --last "<l>"` |
 | Other | `icloud photos search "<q>" [--near PLACE] [--like "<q>"]` · `icloud drive list\|search` · `icloud findmy list [--cached] [--coords]` · `icloud open <app>:<id>` |
 
 Refs (load only when needed): `references/notes-reminders.md` · `references/mail-calendar-contacts.md` · `references/photos-drive-findmy.md`.

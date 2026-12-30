@@ -362,6 +362,9 @@ fn suggest_flag(words: &[String], bad_arg: &str) -> Option<String> {
         (&["notes", "list"], "--query" | "-q") => Some("icloud notes search \"<words>\"".into()),
         (&["calendar", "list"], "--query" | "-q") => Some("icloud calendar search \"<words>\"".into()),
         (&["mail", "list"], "--query" | "-q") => Some("icloud mail search \"<words>\"".into()),
+        (&["contacts", "list"], "--query" | "-q") => Some("icloud contacts search \"<query>\"".into()),
+        (&["contacts", "list"], arg) if !arg.starts_with('-') => Some("icloud contacts search \"<query>\"".into()),
+        (&["photos", "search"], "--favourite") => Some("icloud photos search --favorite".into()),
         _ => None,
     }
 }

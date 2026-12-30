@@ -32,7 +32,7 @@ Limits: repeating events are `read_only`; cannot invite, RSVP, set alarms, manag
 
 `CONTACT` = id, `me`, exact name, email, phone (by digits), or unique name substring (`ambiguous` -> use id).
 
-- Read: `list [QUERY]`, `search QUERY`, `show CONTACT` (fetches all contacts first; `--cached` for offline re-reads), `sync [--dir PATH] [--no-mirror]` (mirrors into `~/Contacts/iCloud`), `status`.
+- Read: `list`, `search QUERY`, `show CONTACT` (fetches all contacts first; `--cached` for offline re-reads), `sync [--dir PATH] [--no-mirror]` (mirrors into `~/Contacts/iCloud`), `status`.
 - Write (immediate in iCloud): `add --first N --last N [--company C] [--phone work=+1...] [--email E] [--url U] [--birthday YYYY-MM-DD] [--notes T]`, `edit CONTACT ...` (empty string clears; `--remove-phone|--remove-email|--remove-url`; repeatable `--address [LABEL=]STREET;CITY;STATE;POSTAL;COUNTRY`; `--no-address` clears), `delete CONTACT --yes`. Show the card first if matched by partial name.
 - `export [CONTACT...] [-o FILE]` (vCard 3.0). `open CONTACT_ID` (only when asked).
 

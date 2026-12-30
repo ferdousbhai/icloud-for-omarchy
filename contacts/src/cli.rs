@@ -118,14 +118,8 @@ enum Command {
     ///
     /// Signed out, it prints the same data and exits 1.
     Status,
-    /// Every contact, or those matching QUERY, sorted by last name
-    ///
-    /// QUERY matches a name, nickname, company or email, or (digits only)
-    /// a phone number.
+    /// Every contact, sorted by last name
     List {
-        /// Only the contacts matching this (a name, nickname, company or email; digits match phone numbers).
-        #[arg(value_name = "QUERY")]
-        query: Option<String>,
         /// How many contacts a page.
         #[arg(long, short = 'n', default_value_t = 50)]
         limit: usize,
@@ -322,7 +316,7 @@ impl Ctx<'_> {
     fn dispatch(&self, command: Command) -> Outcome {
         match command {
             Command::Status => self.status(),
-            Command::List { query, limit, paging } => self.list(query.as_deref(), limit, &paging),
+            Command::List { limit, paging } => self.list(None, limit, &paging),
             Command::Search { query, limit, paging } => self.list(Some(&query), limit, &paging),
             Command::Show { contact } => self.show(&contact),
             Command::Add { fields, is_company, .. } => self.add(fields, is_company),

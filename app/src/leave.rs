@@ -250,7 +250,7 @@ pub fn omacloud_ready(folder: &Path) -> Result<(), CliError> {
                 format!("Omacloud doesn't sync ~/{top} on this computer"),
             )
             .hint(format!(
-                "turn it on with `omacloud folders add {cmd_path}`, then leave again"
+                "turn it on with `omacloud choose {cmd_path} sync`, then leave again"
             )))
         }
     }
@@ -309,7 +309,7 @@ mod tests {
         assert!(ready_with(st, "/h/Documents/Notes").is_ok());
         let e = ready_with(st, "/h/iCloud Drive").unwrap_err();
         assert_eq!(e.code, "omacloud_folder_off");
-        assert!(e.hint.unwrap().contains("omacloud folders add ~/'iCloud Drive'"));
+        assert!(e.hint.unwrap().contains("omacloud choose ~/'iCloud Drive' sync"));
     }
 
     #[test]

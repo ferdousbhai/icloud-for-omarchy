@@ -58,7 +58,7 @@ App folders (Pages, Shortcuts), packages and hidden names are not synced.
 `leave` hands ~/iCloud Drive to Omacloud for good on this computer: a last
 sync, then the folder syncs through Omacloud and nothing here talks to iCloud
 Drive again (iCloud keeps its copy as it was). Omacloud must be installed, set
-up and syncing the folder (`omacloud folders add ~/'iCloud Drive'`); `--to DIR`
+up and syncing the folder (`omacloud choose ~/'iCloud Drive' sync`); `--to DIR`
 moves the folder into one Omacloud already syncs instead.
 
 Output: text on a terminal, a JSON envelope {\"ok\":true,\"data\",\"summary\"}
@@ -801,7 +801,7 @@ fn leave_icloud(
                 ),
             )
             .hint(format!(
-                "move it yourself, or have Omacloud sync it: `omacloud folders add '{}'`",
+                "move it yourself, or have Omacloud sync it: `omacloud choose '{}' sync`",
                 folder.display().to_string().replace('\'', "'\\''")
             ))
         })?;
@@ -1472,7 +1472,7 @@ mod tests {
         let home = Home::new("Work");
         let e = home.leave(None, 0).unwrap_err();
         assert_eq!(e.code, "omacloud_folder_off");
-        assert!(e.hint.unwrap().contains("omacloud folders add ~/'iCloud Drive'"));
+        assert!(e.hint.unwrap().contains("omacloud choose ~/'iCloud Drive' sync"));
         assert!(left_here().is_none());
     }
 

@@ -179,7 +179,7 @@ enum Command {
         #[arg(long, value_enum)]
         kind: Option<KindFilter>,
         /// Only favourites.
-        #[arg(long, visible_alias = "favourite")]
+        #[arg(long)]
         favorite: bool,
         /// Only items taken within --radius of this point, in degrees (38.72,-9.14), or of the place of this
         /// name ("Ubud, Bali"), which Lastbook looks up.
