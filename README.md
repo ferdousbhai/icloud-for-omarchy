@@ -2,6 +2,8 @@
 
 Native GTK4 desktop apps and one scriptable `icloud` CLI for Apple Notes, Photos, Find My, Reminders, Mail, Calendar, Contacts, and iCloud Drive on [Omarchy](https://omarchy.org) (and Arch Linux). Every app shares one D-Bus Apple web session (`icloud-sessiond`) and ships from one signed pacman repository.
 
+> Want an encrypted, open-source **iCloud alternative for Omarchy** instead of Apple's servers (sync home folders, dotfiles, settings, 30-day Time Machine versions, and machine migration on your own storage or hosted R2)? Use **[Omacloud](https://omacloud.computer/)** ([GitHub](https://github.com/ferdousbhai/omacloud)).
+
 ![Photos, Notes and Find My, one after another](docs/screenshots/tour.webp)
 
 <sub>Screenshots use demo data.</sub>
@@ -164,7 +166,7 @@ MIT ([LICENSE](LICENSE)). Third-party notices (icloud-md, node-diff3, mdast/micr
 
 All native Linux and Omarchy apps live at [ferdousbhai.com](https://ferdousbhai.com):
 
-- [Omacloud](https://github.com/ferdousbhai/omacloud): encrypted backup, sync, and machine migration for Linux files, dotfiles, settings, and packages.
+- [Omacloud](https://omacloud.computer/) ([GitHub](https://github.com/ferdousbhai/omacloud)): encrypted iCloud alternative, backup, sync, and machine migration for Omarchy files, dotfiles, settings, and keys.
 - [Messages](https://github.com/ferdousbhai/messages-for-omarchy): WhatsApp, Telegram, and Signal in one GTK4 app with a Screener, local plaintext folders, and CLIs.
 - [Recall](https://github.com/ferdousbhai/recall-for-omarchy): offline Spotlight and semantic search for photos, screenshots, PDFs, audio, video, and code.
 - [Cloudmail](https://github.com/ferdousbhai/cloudmail): private custom-domain email with a Screener, native desktop app, web PWA, and CLI on Cloudflare.
