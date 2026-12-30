@@ -33,7 +33,7 @@ icloud-app = { path = "app" }
 icloud-app-ui = { path = "app/ui" }
 # The look, the Omarchy theme, the icons and the widgets of the windows, and
 # the runner of their QA scripts (bin/qa). None of them loads libadwaita.
-omui = { git = "https://github.com/ferdousbhai/omui", rev = "cb2ee3edab959e51fff0de90a6cb2ad0e46a012e" }
+omui = { git = "https://github.com/ferdousbhai/omui", rev = "75c341681266df13ba35486f88aeed7ba1e88788" }
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_22"] }
@@ -42,7 +42,7 @@ icu_properties = "2.3"
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tz-fat", "perf-inline"] }
 libc = "0.2"
 # The system SQLite (the sqlite package), linked through pkg-config.
-rusqlite = "0.43"
+rusqlite = "0.44"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
