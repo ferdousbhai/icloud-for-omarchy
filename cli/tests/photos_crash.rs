@@ -144,7 +144,7 @@ impl Env {
     }
 
     fn rows(&self) -> Vec<Value> {
-        self.run(&["list"]).ok().as_array().unwrap().clone()
+        self.run(&["search", "--all"]).ok().as_array().unwrap().clone()
     }
 
     fn ids(&self) -> Vec<String> {
@@ -456,7 +456,7 @@ fn a_library_move_killed_at_any_point_keeps_every_file_and_its_record() {
         env.exec(false, &["status"], None).ok();
         assert_eq!(files(&pictures), before, "{point}: every file, moved");
         assert!(!old.exists(), "{point}");
-        let rows = env.exec(false, &["list"], None).ok();
+        let rows = env.exec(false, &["search", "--all"], None).ok();
         for r in rows.as_array().unwrap() {
             for key in ["local_path", "live_path"] {
                 if r["kind"] == "live" || key == "local_path" {

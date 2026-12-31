@@ -1832,7 +1832,7 @@ fn usage_is_coded() {
         &["sync", "--bogus"],
         &["list", "--done", "--include-done"],
         &["list", "--due-before", "someday"],
-        &["show"],
+        &["delete"],
     ] {
         let (exit, err) = env.fails(args);
         assert_eq!((exit, &err["code"]), (1, &json!("usage")), "{args:?}: {err}");
@@ -1902,6 +1902,12 @@ fn help_and_version_work_without_a_display() {
         help.lines().any(|l| l.trim_start().starts_with("open ")),
         "open is not listed:\n{help}"
     );
+    for absent in ["list ", "search ", "show "] {
+        assert!(
+            !help.lines().any(|l| l.trim_start().starts_with(absent)),
+            "{absent} must not appear in --help:\n{help}"
+        );
+    }
 }
 
 /// The folder of a test, written by a first background run:
@@ -3442,10 +3448,11 @@ fn said(file: &Path) -> Vec<Value> {
 }
 
 /// `list` and `show` print the reminders the cache holds, each with the id
-/// `show` and `open` take, and say them where `GHOST_SOURCES` names a file.
-/// They read only: nothing is asked of iCloud and no file is written.
+/// `list` prints the reminders the cache holds, each with the id
+/// `open` takes, and says them where `GHOST_SOURCES` names a file.
+/// It reads only: nothing is asked of iCloud and no file is written.
 #[test]
-fn list_and_show_read_what_is_held_and_say_what_they_showed() {
+fn list_reads_what_is_held_and_says_what_it_showed() {
     let env = start();
     let now = now_ms();
     let mut flagged = fake::reminder(
@@ -3499,8 +3506,6 @@ fn list_and_show_read_what_is_held_and_say_what_they_showed() {
         ["REM-MILK", "REM-TEA", "REM-EGGS", "REM-BAGS"]
     );
     assert_eq!(ids(&["list", "--flagged"]), ["REM-TEA"]);
-    assert_eq!(ids(&["search", "LOOSE green"]), ["REM-TEA"]);
-    assert_eq!(ids(&["search", "passport photos"]), ["REM-PASSPORT"]);
     assert_eq!(ids(&["list", "--limit", "2"]), ["REM-MILK", "REM-CALL"]);
     // Due before a time, and at or after one; what has no due date is in neither.
     assert_eq!(ids(&["list", "--due-before", "+1h"]), ["REM-MILK"]);
@@ -3525,8 +3530,16 @@ fn list_and_show_read_what_is_held_and_say_what_they_showed() {
     let (_, e) = env.fails(&["list", "--list", "Nowhere"]);
     assert_eq!(e["code"], "not_found", "{e}");
 
-    // One reminder in full.
-    let tea = env.json(&["show", "REM-TEA"]);
+    // Full reminder fields in list output.
+    let all = env.json(&["list", "--include-done"]);
+    let by_id = |id: &str| {
+        all.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("no {id} in {all}"))
+    };
+    let tea = by_id("REM-TEA");
     for (field, value) in [
         ("id", json!("REM-TEA")),
         ("title", json!("Tea")),
@@ -3548,37 +3561,16 @@ fn list_and_show_read_what_is_held_and_say_what_they_showed() {
     let due_at = tea["due_at"].as_i64().unwrap();
     assert!((due_at - (now + 2 * 24 * 60 * MINUTE)).abs() < MINUTE, "{tea}");
     assert_eq!(tea["due"].as_str().unwrap().len(), "2026-10-10 17:30".len(), "{tea}");
-    assert_eq!(env.json(&["show", "REM-BAGS"])["parent"], "REM-TEA");
-    assert_eq!(env.json(&["show", "REM-PAINT"])["done"], true);
-    assert_eq!(env.ok(&["show", "REM-TEA", "--ids-only"]), "REM-TEA\n");
-    let text = env.ok(&["show", "REM-TEA", "--styled"]);
-    assert!(
-        text.starts_with("[ ] Tea\n  list:      Groceries\n  id:        REM-TEA\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains("  [ ] Bags  (REM-BAGS)") && text.contains("\n  Green, loose"),
-        "{text}"
-    );
-    let (_, e) = env.fails(&["show", "REM-NONE"]);
-    assert_eq!(
-        (&e["code"], &e["hint"]),
-        (&json!("not_found"), &json!("run `icloud reminders list` for the ids"))
-    );
-    for id in ["Reminder/REM-TEA", "two words", ""] {
-        let (_, e) = env.fails(&["show", id]);
-        assert_eq!(e["code"], "usage", "{id:?}: {e}");
-    }
+    assert_eq!(by_id("REM-BAGS")["parent"], "REM-TEA");
+    assert_eq!(by_id("REM-PAINT")["done"], true);
 
-    // Where a harness asked: a line an item, the id the one `show` and `open` take.
+    // Where a harness asked: a line an item, the id the one `open` takes.
     let file = env.dir.path().join("sources.jsonl");
     let sources = [("GHOST_SOURCES", file.to_str().unwrap())];
     let out = env.run_with(&["list", "--list", "Groceries", "--limit", "2"], &sources);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    let out = env.run_with(&["show", "REM-MILK", "--ids-only"], &sources);
-    assert_eq!(code(&out), 0, "{}", stderr(&out));
     // A failure shows nothing, and a command that shows no reminder says nothing.
-    env.run_with(&["show", "REM-NONE"], &sources);
+    env.run_with(&["list", "--list", "Nowhere"], &sources);
     // Read only, all of it: iCloud was asked nothing since the sync, and the folder is as it was.
     assert_eq!(env.ops().len(), asked, "{:?}", env.ops());
     assert_eq!(
@@ -3587,7 +3579,7 @@ fn list_and_show_read_what_is_held_and_say_what_they_showed() {
     );
     env.run_with(&["sync"], &sources);
     let lines = said(&file);
-    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines.len(), 2, "{lines:?}");
     assert_eq!(
         lines[0],
         json!({
@@ -3603,24 +3595,17 @@ fn list_and_show_read_what_is_held_and_say_what_they_showed() {
         (&lines[1]["id"], &lines[1]["how"], &lines[1]["at"]),
         (&json!("reminders:REM-TEA"), &json!("listed"), &json!(due_at))
     );
-    assert_eq!(
-        (&lines[2]["id"], &lines[2]["how"]),
-        (&json!("reminders:REM-MILK"), &json!("read"))
-    );
-    // Every id a line records is one `show` takes.
     for line in &lines {
-        assert_eq!(
-            env.json(&["show", line["id"].as_str().unwrap().strip_prefix("reminders:").unwrap()])["title"],
-            line["title"]
-        );
+        let id = line["id"].as_str().unwrap().strip_prefix("reminders:").unwrap();
+        assert_eq!(by_id(id)["title"], line["title"]);
     }
 }
 
-/// Once the reminders left iCloud the files are what `list` and `show`
-/// read: a reminder's id is its list and title, and `open` with one opens
+/// Once the reminders left iCloud the files are what `list`
+/// reads: a reminder's id is its list and title, and `open` with one opens
 /// the window as it is then (where the files are), with no id.
 #[test]
-fn after_leaving_list_and_show_read_the_files() {
+fn after_leaving_list_and_open_read_the_files() {
     let env = start();
     let dir = folder(&env);
     fake_omacloud(&env, &["Documents"]);
@@ -3639,9 +3624,8 @@ fn after_leaving_list_and_show_read_the_files() {
         .map(|r| r["id"].as_str().unwrap())
         .collect();
     assert_eq!(ids, ["Work/Send the quote", "Work/Find the PO"]);
-    let quote = env.json(&["show", "Work/Send the quote"]);
     assert_eq!(
-        quote,
+        work[0],
         json!({
             "id": "Work/Send the quote", "title": "Send the quote", "list": "Work",
             "due": "2030-01-02 09:00", "due_at": 1_893_574_800_000i64, "all_day": false,
@@ -3657,10 +3641,6 @@ fn after_leaving_list_and_show_read_the_files() {
             .iter()
             .any(|r| r["id"] == "Groceries/Eggs")
     );
-    let (_, e) = env.fails(&["show", "Work/Nothing"]);
-    assert_eq!(e["code"], "not_found");
-    let (_, e) = env.fails(&["show", "REM-MILK"]);
-    assert_eq!(e["code"], "usage");
     assert_eq!(env.ops().len(), asked, "{:?}", env.ops());
 
     let app = env.dir.path().join("icloud-reminders-app");
@@ -3677,6 +3657,10 @@ fn after_leaving_list_and_show_read_the_files() {
     assert_eq!(
         failure(&env.run_with(&["open", "Work/Nothing"], &vars))["error"]["code"],
         "not_found"
+    );
+    assert_eq!(
+        failure(&env.run_with(&["open", "REM-MILK"], &vars))["error"]["code"],
+        "usage"
     );
     assert!(!marker.exists());
 }
@@ -3880,9 +3864,15 @@ fn add_edit_and_delete_change_one_reminder_in_icloud() {
     assert_eq!((bread.notes.as_str(), bread.priority, bread.flagged), ("Rye", 1, true));
     assert_eq!(bread.list_id, "List/LIST-GROCERIES");
     assert!(bread.due.is_some());
-    // The cache has it at once: show and search find it, by the id add printed.
-    assert_eq!(env.json(&["show", &id])["tags"], json!(["bakery"]));
-    assert_eq!(env.ok(&["search", "rye", "--ids-only"]).trim(), id);
+    // The cache has it at once: list finds it, by the id add printed.
+    let listed = env.json(&["list", "--list", "Groceries"]);
+    let shown = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .expect("cached");
+    assert_eq!((&shown["tags"], &shown["notes"]), (&json!(["bakery"]), &json!("Rye")));
 
     // A subtask is in its parent's list.
     let sub = env.json(&["add", "Slice it", "--list", "Groceries", "--parent", &id]);
@@ -3915,7 +3905,14 @@ fn add_edit_and_delete_change_one_reminder_in_icloud() {
         ("Sourdough", "Rye", 1)
     );
     assert!(!bread.flagged && bread.due.is_none());
-    assert_eq!(env.json(&["show", &id])["tags"], json!([]));
+    let listed = env.json(&["list", "--list", "Groceries"]);
+    let shown = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .expect("cached");
+    assert_eq!(shown["tags"], json!([]));
     let (_, error) = env.fails(&["edit", &id]);
     assert_eq!(error["code"], "usage", "nothing to change");
     let (_, error) = env.fails(&["edit", &id, "--tags", "two words"]);
@@ -3937,7 +3934,14 @@ fn add_edit_and_delete_change_one_reminder_in_icloud() {
         (&json!(true), &json!("Groceries"))
     );
     assert!(in_icloud(&env).1.iter().all(|r| r.uuid() != id));
-    assert_eq!(env.fails(&["show", &id]).1["code"], "not_found");
+    assert!(
+        env.json(&["list", "--include-done"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["id"] != id)
+    );
+    assert_eq!(env.fails(&["edit", &id, "--done"]).1["code"], "not_found");
     // The timer writes the file as iCloud has it.
     env.json(&["background", "--sync"]);
     let groceries = std::fs::read_to_string(env.dir.path().join("home/Documents/Reminders/Groceries.md")).unwrap();
@@ -3991,7 +3995,7 @@ fn lists_are_listed_made_renamed_and_deleted() {
     assert!(reminders.iter().all(|r| r.title != "Nails"));
 }
 
-/// `list` and `search` page: --limit, --page-token from meta.next_page_token, and --all.
+/// `list` pages: --limit, --page-token from meta.next_page_token, and --all.
 #[test]
 fn list_pages() {
     let env = start();
@@ -4013,7 +4017,7 @@ fn list_pages() {
 }
 
 #[test]
-fn e2b_empathy_title_flag_numeric_priority_and_empty_search() {
+fn e2b_empathy_title_flag_numeric_priority_and_empty_list() {
     let env = start();
     env.json(&["sync"]);
 
@@ -4030,12 +4034,12 @@ fn e2b_empathy_title_flag_numeric_priority_and_empty_search() {
     assert_eq!(added["title"], "Buy oat milk");
     assert_eq!(added["changed"], true);
 
-    // Empty search prints explicit No matches (0). in styled text and [] in JSON.
-    let empty_json = run_envelope(&env, &["search", "zzzz-never-matches"]);
+    // Empty list prints explicit No reminders (0). in styled text and [] in JSON.
+    let empty_json = run_envelope(&env, &["list", "--flagged"]);
     assert_eq!(empty_json["data"], json!([]));
-    let styled = env.run(&["search", "zzzz-never-matches", "--styled"]);
+    let styled = env.run(&["list", "--flagged", "--styled"]);
     assert_eq!(code(&styled), 0);
-    assert_eq!(stdout(&styled), "No matches (0).\n");
+    assert_eq!(stdout(&styled), "No reminders (0).\n");
     assert!(!stdout(&styled).contains('\x1b'));
 }
 

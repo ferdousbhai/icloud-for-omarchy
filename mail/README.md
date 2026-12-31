@@ -48,42 +48,36 @@ The window (`src/bin/app/`) calls the library in-process (`Mail`) and is tested 
 
 ## Command line
 
-**Safety:** `send`, `reply`, `forward`, and `draft send` send immediately (prompt on a TTY, require `--yes` elsewhere; use `--dry-run` to inspect). Agents draft by default (`draft add`) and send only when explicitly asked.
+**Reading & drafting via local Markdown (`~/Mail/iCloud`):** threads are mirrored as read-only Markdown files in `~/Mail/iCloud/<mailbox>/<YYYY-MM-DD>-<slug>-<tid>.md` (kept fresh by `icloud mail sync` and `icloud mail watch`) for reading and searching with `rg`/`fd`. Outgoing drafts are plain Markdown files with YAML frontmatter in `~/Mail/iCloud/Drafts/*.md`.
+
+**Safety:** `send`, `reply`, and `forward` send immediately (prompt on a TTY, require `--yes` elsewhere; use `--dry-run` to inspect). Agents draft by default as Markdown files in `~/Mail/iCloud/Drafts/*.md` and run `icloud mail send --draft-file <file.md>` only when explicitly asked to send.
 
 ```sh
-icloud mail list [--mailbox inbox|archive|sent|all] [--unread] [--limit 25]
-icloud mail search ferry --from ann@example.com --date last_30_days --attachment pdfs --in archive
-icloud mail show THREAD [--html]                    # never marks read
+icloud mail sync [--dir ~/Mail/iCloud] [--mailbox inbox|archive|sent|all] [--limit 100] [--follow]
+icloud mail watch [--since UNIX_MS] [--thread ID] [--exit-on-first] [--timeout DURATION] [--interval 30]
 icloud mail edit THREAD... --read|--unread|--mailbox archive|inbox
 icloud mail delete THREAD... --yes                  # to Trash (30 days)
-icloud mail draft add --to ann@example.com --subject "Ferry" -m "Two for 9:10."
-icloud mail draft add --reply-to THREAD -m "Friday works."
-icloud mail draft list | show draft:77 | edit draft:77 --attach plan.pdf | send draft:78 --yes | delete draft:78 --yes
-icloud mail send --to ann@example.com --subject "Ferry" -m "Two for 9:10." --dry-run
 icloud mail send --draft-file ~/Mail/iCloud/Drafts/ferry.md --dry-run
+icloud mail send --to ann@example.com --subject "Ferry" -m "Two for 9:10." --dry-run
 icloud mail reply THREAD [-a] [-m TEXT] [--no-quote] --yes
 icloud mail forward THREAD --to sam@example.com [-m TEXT] [--no-attachments] --yes
 icloud mail attachment list THREAD
 icloud mail attachment export ATTACHMENT -o ~/Downloads/
 icloud mail export MESSAGE -o message.eml
 icloud mail address list
-icloud mail sync [--dir ~/Mail/iCloud] [--mailbox inbox|archive|sent|all] [--limit 100] [--follow]
-icloud mail watch [--since UNIX_MS] [--thread ID] [--exit-on-first] [--timeout DURATION] [--interval 30]
 icloud mail open [THREAD|DRAFT]
 ```
 
-- **IDs:** thread `t...` (mailbox-specific; archiving gives a new ID), message `t.../m...`, attachment `a...`, draft `draft:<N>` (`draft edit` returns a new ID; newly attached files get an empty attachment `id` until `draft show`).
-- **Body input & Markdown drafts:** `-m TEXT`, `--message-file FILE`, piped stdin (`-m -`), `$VISUAL`/`$EDITOR` on a TTY, or `send --draft-file FILE` (Markdown with `---` YAML frontmatter: `to:`, optional `cc:`, `bcc:`, `from:`, `subject:`, `reply_to:`, `reply_all:`, `attach:`, plus body after `---`; deletes `FILE` on confirmed send unless `--keep`). Plain text only.
-- **`sync`:** 1-way read-only Markdown mirror under `~/Mail/iCloud` (or `--dir`, dirs `0700`, files `0600`, atomic writes): `<mailbox>/<YYYY-MM-DD>-<slug>-<tid>.md`, empty `Drafts/`, and `_status.json`. Prunes stale thread files in synced mailbox folders without touching `Drafts/`. With `--follow`, tracks Inbox changes via push/watch. Does not write `GHOST_SOURCES`.
-- **`search`:** iCloud Mail accepts one term/field per request, so multi-term and refined searches run separate queries and intersect locally across pages; server caveats appear in `meta.notes` (e.g. `--exact` matches words in any order).
-- **`watch`:** streams raw JSONL for incoming Inbox threads (`{source:"mail", id, at, from, subject, text, unread}`) and Inbox removals (`change:"deleted"`). Woken by Apple's push WebSocket (`websocket.push.apple.com`) plus 15-min safety poll (falls back to `--interval 30` s without push). `--thread ID` scopes to one conversation (Inbox, Archive, or Sent ID), `--exit-on-first` ignores removals and exits `0` after the first matching incoming event, and `--timeout DURATION` (e.g. `90s`, `30m`, `2h`) bounds the wait.
-- **`GHOST_SOURCES`:** `list`, `search`, `draft list`, `show`, and `draft show` emit `mail:<id>` lines.
+- **IDs:** thread `t...` (mailbox-specific; archiving gives a new ID, stored in each mirrored `.md` file's `id:` frontmatter), message `t.../m...`, attachment `a...`, window draft `draft:<N>`.
+- **Body input & Markdown drafts:** `-m TEXT`, `--message-file FILE`, piped stdin (`-m -`), `$VISUAL`/`$EDITOR` on a TTY, or `send --draft-file FILE` (Markdown in `~/Mail/iCloud/Drafts/*.md` with `---` YAML frontmatter: `to:`, optional `cc:`, `bcc:`, `from:`, `subject:`, `reply_to:`, `reply_all:`, `no_quote:`, `attach:`, plus body after `---`; deletes `FILE` on confirmed send unless `--keep`). Plain text only.
+- **`sync`:** 1-way read-only Markdown mirror under `~/Mail/iCloud` (or `--dir`, dirs `0700`, files `0600`, atomic writes): `<mailbox>/<YYYY-MM-DD>-<slug>-<tid>.md`, `Drafts/`, and `_status.json`. Prunes stale thread files in synced mailbox folders without touching `Drafts/`. With `--follow`, tracks Inbox changes via push/watch. Does not write `GHOST_SOURCES`.
+- **`watch`:** streams raw JSONL for incoming Inbox threads (`{source:"mail", id, at, from, subject, text, unread}`) and Inbox removals (`change:"deleted"`), and refreshes `~/Mail/iCloud` when present. Woken by Apple's push WebSocket (`websocket.push.apple.com`) plus 15-min safety poll (falls back to `--interval 30` s without push). `--thread ID` scopes to one conversation (Inbox, Archive, or Sent ID), `--exit-on-first` ignores removals and exits `0` after the first matching incoming event, and `--timeout DURATION` (e.g. `90s`, `30m`, `2h`) bounds the wait.
 
 Full schema, output modes, and error codes: [docs/CLI.md](../docs/CLI.md).
 
 ## Local state
 
-Read/write commands and the window keep no offline cache. `icloud mail sync` writes a 1-way read-only Markdown mirror in `~/Mail/iCloud` (or `--dir`, mode `0700` dirs / `0600` files). Temporary files for `$EDITOR` and attachment staging use mode `0600` and are deleted immediately. Only explicit `sync`, `attachment export`, and `export -o` outputs remain.
+Write commands and the window keep no offline cache. `icloud mail sync` (and `icloud mail watch` when `~/Mail/iCloud` exists) writes a 1-way read-only Markdown mirror in `~/Mail/iCloud` (or `--dir`, mode `0700` dirs / `0600` files), leaving `~/Mail/iCloud/Drafts/*.md` untouched until sent via `icloud mail send --draft-file`. Temporary files for `$EDITOR` and attachment staging use mode `0600` and are deleted immediately. Only explicit `sync`, `Drafts/*.md`, `attachment export`, and `export -o` outputs remain.
 
 ## Limits
 

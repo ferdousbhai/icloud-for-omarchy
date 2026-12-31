@@ -111,7 +111,7 @@ fn the_schema_describes_every_command() {
         (Some("send"), Some("native"))
     );
     assert!(send["errors"].as_array().unwrap().contains(&json!("sign_in_required")));
-    let data_dir = commands.iter().find(|c| c["path"] == "contacts.list").unwrap()["arguments"]
+    let data_dir = commands.iter().find(|c| c["path"] == "contacts.status").unwrap()["arguments"]
         .as_array()
         .unwrap()
         .iter()
@@ -119,7 +119,14 @@ fn the_schema_describes_every_command() {
         .cloned()
         .unwrap();
     assert_eq!(data_dir["inherited"], true);
-    assert!(schema::select(&root, "mail.draft").unwrap().as_array().unwrap().len() >= 6);
+    assert_eq!(
+        schema::select(&root, "notes.attachment")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     assert!(schema::select(&root, "nothing").is_none());
 }
 
@@ -140,11 +147,11 @@ fn schema_markdown_renders_every_command() {
 
 #[test]
 fn a_usage_error_names_the_command_in_its_hint() {
-    let argv: Vec<OsString> = ["icloud", "--json", "mail", "draft", "add", "--nope"]
+    let argv: Vec<OsString> = ["icloud", "--json", "notes", "attachment", "add", "--nope"]
         .iter()
         .map(OsString::from)
         .collect();
-    assert_eq!(command_words(&argv), ["mail", "draft", "add"]);
+    assert_eq!(command_words(&argv), ["notes", "attachment", "add"]);
 }
 
 #[test]
@@ -156,41 +163,42 @@ fn usage_errors_give_self_healing_try_hints() {
         usage_hint_for(&err, &argv, &words)
     };
     let cases = [
-        (&["icloud", "inbox"][..], "Try: icloud mail list --mailbox inbox"),
-        (&["icloud", "mail", "read", "t1"][..], "Try: icloud mail show <id>"),
-        (&["icloud", "mail", "draft", "create"][..], "Try: icloud mail draft add"),
+        (&["icloud", "inbox"][..], "Try: rg in ~/Mail/iCloud/inbox/"),
+        (&["icloud", "mail", "read", "t1"][..], "Try: read/rg ~/Mail/iCloud/"),
+        (&["icloud", "mail", "draft"][..], "Try: write ~/Mail/iCloud/Drafts/"),
         (
             &["icloud", "mail", "list", "--folder", "inbox"][..],
             "Try: icloud mail list --mailbox",
         ),
         (
             &["icloud", "calendar", "today"][..],
-            "Try: icloud calendar list --range today",
+            "Try: read/rg ~/Calendar/iCloud/YYYY-MM.md",
         ),
         (
             &["icloud", "reminders", "done", "r1"][..],
             "Try: icloud reminders edit <id> --done",
         ),
-        (&["icloud", "notes", "create", "Hi"][..], "Try: icloud notes add"),
+        (&["icloud", "notes", "list"][..], "Try: read/rg ~/Documents/Notes/*.md"),
         (
-            &["icloud", "notes", "list", "--query", "hi"][..],
-            "Try: icloud notes search",
+            &["icloud", "notes", "commit"][..],
+            "Try: git -C ~/Documents/Notes commit",
         ),
         (
-            &["icloud", "contacts", "list", "acme"][..],
-            "Try: icloud contacts search",
+            &["icloud", "contacts", "search", "acme"][..],
+            "Try: rg in ~/Contacts/iCloud/contacts.jsonl",
         ),
+        (&["icloud", "drive", "list"][..], "Try: ls/fd/rg in \"~/iCloud Drive\""),
         (
-            &["icloud", "contacts", "list", "--query", "acme"][..],
-            "Try: icloud contacts search",
-        ),
-        (
-            &["icloud", "photos", "list", "--kind", "painting"][..],
+            &["icloud", "photos", "search", "--kind", "painting"][..],
             "Try: --kind photo|video|live|screenshot",
         ),
         (
             &["icloud", "photos", "search", "--favourite"][..],
             "Try: icloud photos search --favorite",
+        ),
+        (
+            &["icloud", "findmy", "history"][..],
+            "Try: sqlite3 -readonly -json ~/.local/share/icloud-findmy/history.db",
         ),
         (
             &["icloud", "findmy", "locate"][..],
@@ -210,14 +218,14 @@ fn cross_os_parity_flags_parse_cleanly() {
         &[
             "icloud",
             "mail",
-            "draft",
-            "add",
+            "send",
             "--to",
             "a@b.com",
             "--subject",
             "Hi",
             "--body",
             "Hello",
+            "--dry-run",
         ],
         &[
             "icloud",
@@ -229,7 +237,16 @@ fn cross_os_parity_flags_parse_cleanly() {
             "2026-10-15 12:30",
         ],
         &["icloud", "reminders", "add", "--title", "Buy milk", "--priority", "1"],
-        &["icloud", "notes", "add", "--title", "Idea", "--body", "Draft"],
+        &[
+            "icloud",
+            "contacts",
+            "add",
+            "--first",
+            "Ada",
+            "--last",
+            "Lovelace",
+            "--dry-run",
+        ],
     ];
     for args in cases {
         let res = Args::command().try_get_matches_from(*args);

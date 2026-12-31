@@ -1,7 +1,6 @@
 //! `icloud reminders <verb>`: the command line of Reminders, as the `icloud` binary (`cli/`) mounts it.
 //! `sync` syncs with iCloud and applies the edits made to the Markdown files in `~/Documents/Reminders` at once (the
-//! folder's code is [`folder`]); `list`, `search` and `show` print the reminders this computer holds, each with the
-//! id `open` takes ([`crate::shown`]; they read only, and sync nothing); `add`, `edit` and `delete` change one
+//! folder's code is [`folder`]); `add`, `edit` and `delete` change one
 //! reminder in iCloud at once, and `lists` the lists, as the window does (the timer brings the files in step);
 //! `background` is what the systemd timer runs; `leave` hands the folder to Omacloud for good (after which `sync`
 //! and the writes refuse and `background` notifies from the files alone, [`crate::files`]). Output follows the
@@ -61,14 +60,12 @@ you): ticks, new lines and edits are sent, as far as its owner lets you,
 but a removed line, or the file removed or renamed, changes nothing of
 theirs and is written back (mark a line [-] to delete its reminder).
 The timer applies a changed file within a minute; sync applies it now and
-reports what it did.
+reports what it did (and commits checklist changes into `.git` when
+`~/Documents/Reminders/.git` exists).
 
-list, search and show print the reminders this computer holds (as last
-synced; a file changed in the last minute may not be in yet), each with an
-id, and change nothing: for finding one without reading every file, and for
-`icloud reminders open ID`, which shows that reminder in the window. add,
-edit (--done completes, --undone reopens) and delete change one reminder in
-iCloud at once, and `icloud reminders lists add|edit|delete` the lists,
+`icloud reminders open [ID]` opens the Reminders window; `add`, `edit`
+(--done completes, --undone reopens) and `delete` change one reminder in
+iCloud at once, and `icloud reminders lists list|add|edit|delete` the lists,
 without a file being edited; the timer brings the files in step.
 
 A record this version cannot read is skipped, named on stderr (and as
@@ -78,10 +75,10 @@ rest syncs.
 Output: human-readable text on a terminal, a JSON envelope
 {\"ok\":true,\"data\",\"summary\",\"meta\"?} when piped. --json forces the
 envelope, --styled text, --quiet prints only the data, --ids-only the ids
-(background: the notified reminders'; list, search, show, add, edit,
-delete: the reminders'; lists list: the lists'), --count the number of
-results (changed records for sync; notified for background; reminders for
-list and search; 1 or 0 changed for add, edit and delete). Flags combine:
+(background: the notified reminders'; add, edit, delete: the reminder's;
+lists list: the lists'), --count the number of
+results (changed records for sync; notified for background; 1 or 0 changed
+for add, edit and delete). Flags combine:
 ids-only > count > quiet > json > styled. A failure prints nothing on stdout: it is
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
 stderr, or error:/hint: lines on stderr in text mode.
@@ -115,7 +112,7 @@ pub struct Cli {
     command: Command,
 }
 
-/// What `list` and `search` choose from, besides the words.
+/// What `list` chooses from.
 #[derive(clap::Args)]
 struct Filters {
     /// Only the reminders of this list (its name, case aside).
@@ -168,7 +165,7 @@ impl Priority {
     }
 }
 
-/// The page `list` and `search` print when no --limit says.
+/// The page `list` prints when no --limit says.
 const LIST_PAGE: usize = 50;
 
 #[derive(Subcommand)]
@@ -187,19 +184,19 @@ enum Command {
     /// reminder's notification run this. Prints nothing; fails, exit 1, only
     /// when the window cannot be started.
     ///
-    /// With ID (as list and show give it) the window opens, or the one
-    /// already open comes forward, on that reminder's list with the
-    /// reminder focused (Show Completed turned on for a completed one). An
-    /// ID not written as one is refused (usage) and one no reminder has is
-    /// not_found: neither opens a window. Once the reminders left iCloud
-    /// the window only says where the files are, and opens as that.
+    /// With ID the window opens, or the one already open comes forward, on
+    /// that reminder's list with the reminder focused (Show Completed turned
+    /// on for a completed one). An ID not written as one is refused (usage)
+    /// and one no reminder has is not_found: neither opens a window. Once
+    /// the reminders left iCloud the window only says where the files are,
+    /// and opens as that.
     ///
     /// Examples:
     ///   icloud reminders open
     ///   icloud reminders open 1F2E3D4C-0000-4000-8000-000000000000
     #[command(verbatim_doc_comment)]
     Open {
-        /// The reminder to show, by the id list and show give.
+        /// The reminder to show, by its UUID.
         #[arg(value_name = "ID")]
         id: Option<String>,
     },
@@ -221,42 +218,10 @@ enum Command {
     ///   icloud reminders list
     ///   icloud reminders list --list Groceries --include-done
     ///   icloud reminders list --due-after today --due-before tomorrow
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
+    #[command(hide = true, after_help = AFTER_HELP, verbatim_doc_comment)]
     List {
         #[command(flatten)]
         filters: Filters,
-    },
-    /// The reminders with each of these words in the title, the notes or a tag
-    ///
-    /// As list, with its options, of the reminders whose title, notes or
-    /// tags hold every word (case aside).
-    ///
-    /// JSON: as list.
-    ///
-    /// Examples:
-    ///   icloud reminders search "dentist call"
-    ///   icloud reminders search milk --list Groceries --include-done
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
-    Search {
-        /// The words.
-        #[arg(value_name = "WORDS")]
-        query: String,
-        #[command(flatten)]
-        filters: Filters,
-    },
-    /// One reminder in full, by the id list gives
-    ///
-    /// Read as list reads: no sync, nothing changed.
-    ///
-    /// JSON: the reminder, as in list.
-    ///
-    /// Examples:
-    ///   icloud reminders show 1F2E3D4C-0000-4000-8000-000000000000
-    #[command(after_help = AFTER_HELP, verbatim_doc_comment)]
-    Show {
-        /// The reminder, by the id list gives.
-        #[arg(value_name = "ID")]
-        id: String,
     },
     /// Add a reminder to a list, in iCloud at once
     ///
@@ -615,9 +580,7 @@ impl Ctx<'_> {
             Command::Open { id: None } => Err(icloud_app::cli::open_app(NAME)),
             Command::Open { id: Some(id) } => self.open(&id, left.as_ref()),
             Command::Status => self.status(left.as_ref()),
-            Command::List { filters } => self.list(filters, None, left.as_ref()),
-            Command::Search { query, filters } => self.list(filters, Some(query), left.as_ref()),
-            Command::Show { id } => self.show(&id, left.as_ref()),
+            Command::List { filters } => self.list(filters, left.as_ref()),
             Command::Add { .. }
             | Command::Edit { .. }
             | Command::Delete { .. }
@@ -727,13 +690,12 @@ impl Ctx<'_> {
             .ok_or_else(|| CliError::new("not_found", EXIT_ERROR, format!("no reminder {id}")).hint(ID_HINT))
     }
 
-    /// `list` and `search`: see [`Command::List`].
-    fn list(&self, f: Filters, query: Option<String>, left: Option<&Left>) -> Outcome {
+    /// `list`: see [`Command::List`].
+    fn list(&self, f: Filters, left: Option<&Left>) -> Outcome {
         let when = |flag: &str, text: Option<String>| {
             text.map(|text| self.when(flag, &text).map(|d| d.instant(&self.local).as_millisecond()))
                 .transpose()
         };
-        let is_search = query.is_some();
         let filter = Filter {
             which: match (f.done, f.include_done) {
                 (_, true) => Which::All,
@@ -744,7 +706,7 @@ impl Ctx<'_> {
             due_before: when("due-before", f.due_before)?,
             due_after: when("due-after", f.due_after)?,
             flagged: f.flagged,
-            query,
+            query: None,
         };
         let all = self.held(left)?;
         if let Some(name) = &filter.list
@@ -771,11 +733,7 @@ impl Ctx<'_> {
             format!("{total} reminders")
         };
         let mut human = if rows.is_empty() {
-            if is_search {
-                "No matches (0).".to_owned()
-            } else {
-                "No reminders (0).".to_owned()
-            }
+            "No reminders (0).".to_owned()
         } else {
             rows.iter().map(|r| r.line()).collect::<Vec<_>>().join("\n")
         };
@@ -807,48 +765,6 @@ impl Ctx<'_> {
                     .any(|l| !l.group && icloud_app::cli::fold(&l.name) == name)
             }
         })
-    }
-
-    /// `show`: see [`Command::Show`].
-    fn show(&self, id: &str, left: Option<&Left>) -> Outcome {
-        let r = self.held_one(id, left)?;
-        sources::say(NAME, How::Read, [r.source()]);
-        let mut text = vec![
-            format!("{} {}", if r.done { "[x]" } else { "[ ]" }, r.title),
-            format!("  list:      {}", r.list),
-            format!("  id:        {}", r.id),
-        ];
-        if let Some(due) = &r.due {
-            text.push(format!("  due:       {due}"));
-        }
-        if let Some(priority) = r.priority {
-            text.push(format!("  priority:  {priority}"));
-        }
-        if r.flagged {
-            text.push("  flagged".to_owned());
-        }
-        if !r.tags.is_empty() {
-            let tags: Vec<String> = r.tags.iter().map(|t| format!("#{t}")).collect();
-            text.push(format!("  tags:      {}", tags.join(" ")));
-        }
-        if let Some(parent) = &r.parent {
-            text.push(format!("  under:     {parent}"));
-        }
-        for s in &r.subtasks {
-            text.push(format!(
-                "  {} {}  ({})",
-                if s.done { "[x]" } else { "[ ]" },
-                s.title,
-                s.id
-            ));
-        }
-        if !r.notes.is_empty() {
-            text.push(String::new());
-            text.extend(r.notes.lines().map(|l| format!("  {l}")));
-        }
-        Ok(Response::new(&r, format!("{} ({})", r.title, r.list))
-            .human(text.join("\n"))
-            .ids(vec![r.id.clone()]))
     }
 
     /// `open ID`: the window at that reminder, in this process's place
@@ -953,7 +869,11 @@ impl Ctx<'_> {
         if existing.as_ref() != Some(&state) || !result.as_ref().is_ok_and(folder::Report::quiet) {
             store.save_folder(&state).map_err(file)?;
         }
-        Ok(Some(result.map_err(cloud_error)?))
+        let report = result.map_err(cloud_error)?;
+        if (!report.written.is_empty() || !report.lists_deleted.is_empty()) && dir.join(".git").is_dir() {
+            commit_reminders_git(&dir, &report);
+        }
+        Ok(Some(report))
     }
 
     /// The folder step as the timer runs it: a run that failed is a run
@@ -1872,6 +1792,87 @@ fn split_tags(text: &str) -> Vec<String> {
 /// `List/ABC` and `Reminder/ABC` as `ABC`.
 fn bare(id: &str) -> &str {
     id.split_once('/').map_or(id, |(_, rest)| rest)
+}
+
+/// Commit iCloud-written checklist changes into `<dir>/.git` so completed and
+/// edited reminders remain in `git log` even after >7-day `.md` pruning.
+fn commit_reminders_git(dir: &std::path::Path, report: &folder::Report) {
+    let mut paths: Vec<String> = report.written.clone();
+    for d in &report.lists_deleted {
+        paths.push(d.file.clone());
+    }
+    for (from, to) in &report.lists_renamed {
+        paths.push(format!("{from}.md"));
+        paths.push(format!("{to}.md"));
+    }
+    paths.sort();
+    paths.dedup();
+    if paths.is_empty() {
+        return;
+    }
+    let make_cmd = || {
+        let mut cmd = std::process::Command::new("git");
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(name);
+            }
+        }
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("LC_ALL", "C.UTF-8")
+            .arg("-C")
+            .arg(dir)
+            .stdin(std::process::Stdio::null());
+        cmd
+    };
+    let mut add = make_cmd();
+    add.args(["add", "-A", "--"]);
+    for p in &paths {
+        add.arg(p);
+    }
+    if add.output().is_err() {
+        return;
+    }
+    let has_diff = make_cmd()
+        .args(["diff", "--cached", "--quiet"])
+        .status()
+        .is_ok_and(|s| !s.success());
+    if !has_diff {
+        return;
+    }
+    let msg = format!("Sync Reminders from iCloud: {}", paths.join(", "));
+    let ok = make_cmd()
+        .env("GIT_AUTHOR_NAME", "iCloud")
+        .env("GIT_AUTHOR_EMAIL", "icloud@localhost")
+        .env("GIT_COMMITTER_NAME", "iCloud")
+        .env("GIT_COMMITTER_EMAIL", "icloud@localhost")
+        .args(["commit", "--quiet", "--no-verify", "-m", &msg])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if ok && dir.join(".git-bundles").is_dir() {
+        let host = std::process::Command::new("uname")
+            .arg("-n")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "host".into());
+        let short_host = host.split('.').next().unwrap_or(&host);
+        let tmp = dir.join(format!(".git-bundles/.~tmp-{short_host}-{}.bundle", std::process::id()));
+        let dst = dir.join(format!(".git-bundles/{short_host}.bundle"));
+        let bundled = make_cmd()
+            .arg("bundle")
+            .arg("create")
+            .arg(&tmp)
+            .args(["--all", "--quiet"])
+            .status()
+            .is_ok_and(|s| s.success());
+        if bundled {
+            let _ = std::fs::rename(&tmp, &dst);
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
 }
 
 #[cfg(test)]

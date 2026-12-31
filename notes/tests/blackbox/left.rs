@@ -1,12 +1,12 @@
 //! A vault that left iCloud (the engine's `leave` handed it to Omacloud):
-//! its notes are plain files that still read and change, and nothing that
-//! would reach iCloud runs.
+//! its notes are plain files that still read and change locally, and nothing
+//! that would reach iCloud runs.
 
 use std::fs;
 
 use serde_json::json;
 
-use crate::world::{World, column, strings};
+use crate::world::{World, strings};
 
 /// The seeded vault after `leave`: the engine's state moved aside, and the
 /// record that names the vault.
@@ -26,10 +26,9 @@ fn left() -> Option<World> {
 #[test]
 fn its_notes_still_read_as_plain_files() {
     let Some(w) = left() else { return };
-    assert_eq!(column(&w.json(["list"]).ok(), "path"), World::SEEDED);
-    assert_eq!(w.json(["show", "alpha"]).ok()["id"], "id-a");
-    assert_eq!(column(&w.json(["search", "eggs"]).ok(), "path"), ["Notes/Alpha.md"]);
-    // Nothing tracks them any more.
+    for path in World::SEEDED {
+        assert!(w.exists(path), "{path}");
+    }
     let status = w.run(["status"]);
     let data = status.ok();
     assert_eq!(
@@ -59,16 +58,10 @@ fn status_needs_no_sign_in() {
 #[test]
 fn its_notes_still_change() {
     let Some(w) = left() else { return };
-    // No engine says which folder is the default: a new note goes to the root.
-    assert_eq!(w.json(["add", "Gamma", "--body", "hello"]).ok()["path"], "Gamma.md");
-    assert_eq!(w.read("Gamma.md"), "# Gamma\nhello\n");
-    w.json(["edit", "alpha", "--append", "--body", "more"]).ok();
-    w.json(["edit", "alpha", "--toggle", "2"]).ok();
-    w.json(["edit", "gamma", "--folder", "Work"]).ok();
-    w.json(["delete", "Work/Gamma.md", "--yes"]).ok();
-    w.json(["folder", "add", "Plain"]).ok();
-    // The notes iCloud held read-only are plain files too.
-    w.json(["edit", "grid", "--body", "# Grid\nmine now\n"]).ok();
+    w.json(["resolve", "beta", "--keep", "local"]).ok();
+    let pic = w.scratch().join("extra.png");
+    fs::write(&pic, b"png").unwrap();
+    w.json(["attachment", "add", "grid", pic.to_str().unwrap()]).ok();
     assert_eq!(w.stub_log(), [""; 0]);
 }
 
@@ -84,9 +77,7 @@ fn nothing_reaches_icloud() {
         vec!["sync", "--only", "push"],
         vec!["clone"],
         vec!["sync", "--dry-run"],
-        vec!["history", "alpha"],
-        vec!["diff", "alpha", "e9"],
-        vec!["revert", "alpha", "--yes"],
+        vec!["check"],
     ] {
         let said = w.run(&args).fails("left_icloud");
         assert_eq!(
@@ -97,18 +88,20 @@ fn nothing_reaches_icloud() {
     }
     w.text(["sync"]).fails_in_text(&message, &hint);
     // A change's --push: the change is made, and its sync says why it was not.
-    let pushed = w.run(["edit", "alpha", "--append", "--body", "again", "--push"]);
+    let pushed = w.run(["resolve", "beta", "--keep", "local", "--push"]);
     assert_eq!((pushed.code, pushed.err.as_str()), (1, ""));
     let data = pushed.data();
-    assert_eq!(data["changed"], true);
+    assert_eq!(data["action"], "resolve");
     assert_eq!(
         data["sync"],
-        json!({"ok": false, "error": {"code": "left_icloud", "message": format!("write done here, but not synced: {message}"), "hint": hint}})
+        json!({"ok": false, "error": {"code": "left_icloud", "message": format!("resolve done here, but not synced: {message}"), "hint": hint}})
     );
-    assert_eq!(pushed.summary(), "Wrote Notes/Alpha.md; not synced");
-    assert!(w.read("Notes/Alpha.md").ends_with("again\n"));
+    assert_eq!(
+        pushed.summary(),
+        "Resolved 2 conflict block(s) in Work/Beta.md; not synced"
+    );
+    assert!(!w.read("Work/Beta.md").contains("<<<<<<<"));
     assert_eq!(w.stub_log(), [""; 0]);
-    // The timer's sync has nothing to do: the vault is not cloned.
     let background = w.run(["background"]);
     assert_eq!(
         (background.code, background.out.as_str(), background.err.as_str()),
@@ -119,11 +112,9 @@ fn nothing_reaches_icloud() {
 #[test]
 fn the_record_names_one_vault() {
     let Some(w) = left() else { return };
-    // Another vault is not the one that left.
     let other = w.scratch().join("other");
-    w.run(["--vault".as_ref(), other.as_os_str(), "list".as_ref()])
+    w.run(["--vault".as_ref(), other.as_os_str(), "check".as_ref()])
         .fails("not_cloned");
-    // The same vault by another spelling of its path is.
     let record = w.scratch().join("data/icloud-notes/left-icloud.json");
     fs::write(
         &record,
@@ -131,9 +122,8 @@ fn the_record_names_one_vault() {
     )
     .unwrap();
     assert_eq!(w.json(["status"]).ok()["left_icloud"], true);
-    // A record that cannot be read, or names nothing, is no record.
     for broken in ["not json", "{}", r#"{"folder":""}"#] {
         fs::write(&record, broken).unwrap();
-        w.run(["list"]).fails("not_cloned");
+        assert_eq!(w.json(["status"]).ok()["left_icloud"], false);
     }
 }

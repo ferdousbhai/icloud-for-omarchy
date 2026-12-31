@@ -29,7 +29,7 @@ use icloud_session::time::rfc3339;
 use serde_json::{Value, json};
 
 use crate::findme::{self, FindMe, SessionTransport, Transport};
-use crate::history::{self, History, Point};
+use crate::history::{self, History};
 use crate::models::{self, Device, Fix};
 use crate::seen::{self, Seen, SeenDevice};
 
@@ -49,7 +49,7 @@ Output: human-readable text on a terminal, a JSON envelope
 {\"ok\":true,\"data\",\"summary\",\"meta\"?} when piped. --json forces the
 envelope, --styled text, --quiet prints only the data, --ids-only the device
 ids (list, show, locate, sound, lost-mode), --count the number of results
-(list; positions for history; deleted for prune). Flags combine:
+(list; deleted for prune). Flags combine:
 ids-only > count > quiet > json > styled. A failure is
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
 stderr, or error:/hint: lines on stderr in text mode; stdout holds only
@@ -67,7 +67,7 @@ Exit codes: 0 ok, 1 any failure. The error code tells failures apart:
   offline, network, session_service (icloud-sessiond unreachable),
     keyring_unavailable, bad_response";
 
-/// Apple Find My: the devices, where they are, a sound, Lost Mode, the history trail, and the window
+/// Apple Find My: the devices, where they are, a sound, Lost Mode, and the window
 #[derive(clap::Args)]
 #[command(after_help = AFTER_HELP)]
 pub struct Cli {
@@ -207,22 +207,6 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Stored positions of one device, oldest first.
-    ///
-    /// The stored positions of one device, oldest first: the app's map
-    /// trail. A device ID already in the history needs no network.
-    ///
-    /// JSON: {device: {id, name}, since, points: [{time, timestamp, lat,
-    /// lon, accuracy_m, battery_percent}]}
-    #[command(after_help = AFTER_HELP)]
-    History {
-        /// The device: a unique part of its name, or its id.
-        #[arg(value_name = "NAME|ID")]
-        device: String,
-        /// How far back: e.g. 90m, 24h (the map's), 7d, 1w2d.
-        #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "24h")]
-        since: i64,
-    },
     /// Delete positions older than 30 days.
     ///
     /// Deletes stored positions older than 30 days (opening the history
@@ -258,33 +242,6 @@ fn find_error(e: findme::Error) -> Failure {
         F::Parse(_) => CliError::new("bad_response", EXIT_ERROR, e.to_string()).hint(SERVICE_TROUBLE_HINT),
         F::Unsupported(m) => CliError::new("unsupported", EXIT_ERROR, m),
     }
-}
-
-/// "90m", "24h", "7d", "1w2d", "30s": whole units, summed. Seconds.
-fn parse_duration(s: &str) -> Result<i64, String> {
-    let bad = || format!("wants a duration like 30m, 24h or 7d, not \"{s}\"");
-    let (mut total, mut num) = (0i64, String::new());
-    for c in s.trim().chars() {
-        if c.is_ascii_digit() {
-            num.push(c);
-            continue;
-        }
-        let unit = match c {
-            's' => 1,
-            'm' => 60,
-            'h' => 3600,
-            'd' => 86_400,
-            'w' => 7 * 86_400,
-            _ => return Err(bad()),
-        };
-        let n: i64 = num.parse().map_err(|_| bad())?;
-        total = n.checked_mul(unit).and_then(|v| total.checked_add(v)).ok_or_else(bad)?;
-        num.clear();
-    }
-    if !num.is_empty() || total == 0 {
-        return Err(bad());
-    }
-    Ok(total)
 }
 
 /// Cached Find My devices (compact fields only) for `icloud bar`: reads
@@ -346,7 +303,6 @@ pub fn run(args: Cli, mode: Mode) -> u8 {
             yes,
             dry_run,
         } => cli.lost_mode(&device, &phone, &message, yes, dry_run),
-        Command::History { device, since } => cli.history(&device, since),
         Command::Prune { dry_run } => cli.prune_history(dry_run),
         // Only returns when the window could not be started.
         Command::Open { id: None } => return icloud_app::cli::open_app(NAME).report(mode),
@@ -652,46 +608,6 @@ impl<T: Transport> Ctx<T> {
             .ids(vec![d.id.clone()]))
     }
 
-    fn history(&mut self, query: &str, since_secs: i64) -> Outcome {
-        let since = icloud_session::time::now_ms() / 1000 - since_secs;
-        // A device ID already in the history needs no network; a NAME is
-        // resolved against the live list (which is recorded first).
-        let (id, name) = if self.open_history()?.last(query).map_err(db)?.is_some() {
-            (query.to_string(), None)
-        } else {
-            let devices = self.fetch(false)?;
-            let d = resolve(&devices, query)?;
-            (d.id.clone(), Some(d.name.clone()))
-        };
-        let points = self.open_history()?.trail(&id, since).map_err(db)?;
-        let rows: Vec<Value> = points.iter().map(point_json).collect();
-        let data = json!({
-            "device": {"id": id, "name": name},
-            "since": rfc3339(since),
-            "points": rows,
-        });
-        let who = name.as_deref().unwrap_or(&id);
-        let human = if points.is_empty() {
-            format!("No positions for {who} since {}.", rfc3339(since))
-        } else {
-            let mut lines = vec![format!("{who}: {} since {}", positions(points.len()), rfc3339(since))];
-            for p in &points {
-                let battery = p.battery.map(|b| format!("  {:.0}%", b * 100.0)).unwrap_or_default();
-                lines.push(format!(
-                    "{}  {:.6}, {:.6}  ±{:.0} m{battery}",
-                    rfc3339(p.ts),
-                    p.lat,
-                    p.lon,
-                    p.accuracy
-                ));
-            }
-            lines.join("\n")
-        };
-        Ok(Response::new(data, positions(points.len()))
-            .human(human)
-            .count(points.len()))
-    }
-
     fn prune_history(&mut self, dry_run: bool) -> Outcome {
         let days = history::RETENTION_SECS / 86_400;
         if dry_run {
@@ -894,17 +810,6 @@ fn device_text(d: &Device, coords: bool, now_ms: i64) -> String {
     out
 }
 
-fn point_json(p: &Point) -> Value {
-    json!({
-        "time": rfc3339(p.ts),
-        "timestamp": p.ts,
-        "lat": p.lat,
-        "lon": p.lon,
-        "accuracy_m": p.accuracy,
-        "battery_percent": p.battery.map(|b| (b * 100.0).round() as i64),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -940,16 +845,6 @@ mod tests {
         assert_eq!(code(F::NoService), ("find_my_unavailable".into(), true));
         assert_eq!(code(F::Parse("x".into())), ("bad_response".into(), true));
         assert_eq!(code(F::Unsupported("x")), ("unsupported".into(), false));
-    }
-
-    #[test]
-    fn durations() {
-        assert_eq!(parse_duration("90s").ok(), Some(90));
-        assert_eq!(parse_duration("24h").ok(), Some(86_400));
-        assert_eq!(parse_duration("1w2d").ok(), Some(9 * 86_400));
-        for bad in ["", "24", "h", "5y", "0m", "-1h"] {
-            assert!(parse_duration(bad).is_err(), "{bad}");
-        }
     }
 
     fn named(id: &str, name: &str) -> Device {

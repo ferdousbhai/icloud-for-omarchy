@@ -54,9 +54,9 @@ const AFTER_HELP: &str = "\
 Output: human-readable text on a terminal, a JSON envelope
 {\"ok\":true,\"data\",\"summary\"} when piped. --json forces the envelope,
 --styled text, --quiet prints only the data, --ids-only one id per line
-(album list: album ids; list, search, show, open, copy, wallpaper: item ids;
+(search, open, copy, wallpaper: item ids;
 export, delete, undelete: the items that succeeded; add: the new asset
-ids), --count the number of results (list, search, album list; the ids above;
+ids), --count the number of results (search; the ids above;
 prune: files removed; previews: previews fetched). Flags
 combine: ids-only > count > quiet > json > styled. A failure is
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
@@ -107,27 +107,6 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// The albums
-    #[command(subcommand, after_help = AFTER_HELP)]
-    Album(AlbumCommand),
-    /// Photos and videos in the catalog, newest first.
-    #[command(after_help = AFTER_HELP)]
-    List {
-        /// Only this album (an id from `album list`).
-        #[arg(long, value_name = "ID")]
-        album: Option<String>,
-        /// Only items taken at or after DATE (YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS[Z], UTC, or Unix seconds).
-        #[arg(long, value_name = "DATE", value_parser = parse_date)]
-        since: Option<i64>,
-        /// At most N items on this page.
-        #[arg(long, value_name = "N", default_value_t = PAGE)]
-        limit: usize,
-        #[command(flatten)]
-        paging: Paging,
-        /// Only this kind.
-        #[arg(long, value_enum)]
-        kind: Option<KindFilter>,
-    },
     /// Find photos and videos in the catalog by what iCloud says of them, newest first
     ///
     /// WORDS must all be in an item's file name, title, caption or keywords
@@ -147,7 +126,7 @@ enum Command {
     /// km)") and names the others of that name, to narrow ("Ubud, Bali").
     /// Without Lastbook, or for a name it does not know, give LAT,LON.
     ///
-    /// JSON: the items as `list` gives them: [{id, filename, created,
+    /// JSON: [{id, filename, created,
     /// created_unix, kind ("photo", "video", "live", "screenshot"), size,
     /// width, height, local_path, live_path, thumb_path, favorite, duration
     /// (a video's seconds) | null, title | null, caption | null, keywords:
@@ -166,7 +145,7 @@ enum Command {
     Search {
         /// Words to find in the file name, title, caption or keywords.
         words: Vec<String>,
-        /// Only this album: an id from `album list`, or its name.
+        /// Only this album: an album's id, or its name.
         #[arg(long, value_name = "ALBUM")]
         album: Option<String>,
         /// Only items taken at or after DATE (YYYY-MM-DD, YYYY-MM-DDTHH:MM:SS[Z], UTC, or Unix seconds).
@@ -218,12 +197,6 @@ enum Command {
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
     },
-    /// Everything the catalog knows about one item.
-    #[command(after_help = AFTER_HELP)]
-    Show {
-        /// The item, by the id list gives.
-        id: String,
-    },
     /// Download originals (and a Live Photo's video) into the library folder, or export them
     ///
     /// In text mode prints each saved path as it finishes (failures on
@@ -233,7 +206,7 @@ enum Command {
     /// into the cache, and its path: {id, path, cache_path}.
     #[command(after_help = AFTER_HELP)]
     Export {
-        /// The items, by the ids list gives.
+        /// The items, by the ids search gives.
         #[arg(required_unless_present = "every", conflicts_with = "every")]
         ids: Vec<String>,
         /// Every original, or Live Photo video, not in the library folder (never downloaded, or its file gone) (what "download all" does in the app).
@@ -270,7 +243,7 @@ enum Command {
     /// {id, path, type}.
     #[command(after_help = AFTER_HELP)]
     Copy {
-        /// The item, by the id list gives.
+        /// The item, by the id search gives.
         id: String,
     },
     /// Make a photo the Omarchy background (the viewer's Set as Wallpaper).
@@ -281,7 +254,7 @@ enum Command {
     /// {id, path}.
     #[command(after_help = AFTER_HELP)]
     Wallpaper {
-        /// The item, by the id list gives.
+        /// The item, by the id search gives.
         id: String,
         /// Say what would be done, and do nothing.
         #[arg(long)]
@@ -317,7 +290,7 @@ enum Command {
     /// item failed.
     #[command(after_help = AFTER_HELP)]
     Delete {
-        /// The items, by the ids list gives.
+        /// The items, by the ids search gives.
         #[arg(required = true)]
         ids: Vec<String>,
         /// Do not ask; required when nobody can be asked (not a terminal, or a machine output mode).
@@ -385,20 +358,7 @@ enum Command {
     },
 }
 
-#[derive(Subcommand)]
-enum AlbumCommand {
-    /// Albums in the catalog: id, name, photo count.
-    #[command(after_help = AFTER_HELP)]
-    List {
-        /// At most N albums on this page.
-        #[arg(long, value_name = "N", default_value_t = PAGE)]
-        limit: usize,
-        #[command(flatten)]
-        paging: Paging,
-    },
-}
-
-/// The page `list`, `search` and `album list` print when no --limit says.
+/// The page `search` prints when no --limit says.
 const PAGE: usize = 50;
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -622,10 +582,7 @@ fn dispatch(cli: Cli, mode: OutMode) -> Res<Response> {
     if let Some(left) = left_here(&ctx) {
         match &cli.command {
             Command::Status
-            | Command::Album(_)
-            | Command::List { .. }
             | Command::Search { .. }
-            | Command::Show { .. }
             | Command::Prune { .. }
             | Command::Config { .. }
             | Command::Leave { .. }
@@ -640,14 +597,6 @@ fn dispatch(cli: Cli, mode: OutMode) -> Res<Response> {
     match cli.command {
         Command::Status => status(&ctx),
         Command::Sync { full, .. } => sync_cmd(&ctx, full),
-        Command::Album(AlbumCommand::List { limit, paging }) => albums(&ctx, limit, &paging),
-        Command::List {
-            album,
-            since,
-            limit,
-            paging,
-            kind,
-        } => list(&ctx, album.as_deref(), since, limit, &paging, kind),
         Command::Search {
             words,
             album,
@@ -674,7 +623,6 @@ fn dispatch(cli: Cli, mode: OutMode) -> Res<Response> {
             search(&ctx, &words, find, near, like.as_deref(), limit, &paging)
         }
         Command::Previews { limit } => previews(&ctx, limit),
-        Command::Show { id } => info(&ctx, &id),
         Command::Export {
             ids, thumb: true, out, ..
         } => match ids.as_slice() {
@@ -930,7 +878,7 @@ fn row_json(r: &Row) -> Value {
     })
 }
 
-/// A row of `list` and `search` for a person: tab-separated, the path of a downloaded original last.
+/// A row of `search` for a person: tab-separated, the path of a downloaded original last.
 fn row_line(r: &Row) -> String {
     let local = existing(&r.local_path)
         .map(|p| p.display().to_string())
@@ -965,7 +913,7 @@ fn say_read(cat: &Catalog, id: &str) {
     }
 }
 
-/// `list` and `search` on a catalog made before it kept what a search goes
+/// `search` on a catalog made before it kept what a search goes
 /// by, not synced since: said on stderr and as the envelope's
 /// `meta.warning`, since an empty answer would read as "no such photo".
 fn with_stale_warning(cat: &Catalog, response: Response) -> Res<Response> {
@@ -978,75 +926,17 @@ fn with_stale_warning(cat: &Catalog, response: Response) -> Res<Response> {
     Ok(response.meta("warning", warning))
 }
 
-fn albums(ctx: &Ctx, limit: usize, paging: &Paging) -> Res<Response> {
-    let page = paging.page(ctx.catalog()?.albums()?, limit)?;
-    let (rows, next) = (page.items, page.next);
-    let v: Vec<Value> = rows
-        .iter()
-        .map(|a| json!({ "id": a.id, "name": a.name, "count": a.count }))
-        .collect();
-    let human = rows
-        .iter()
-        .map(|a| format!("{}\t{}\t{}", a.id, a.count, a.name))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let response = Response::new(v, plural(page.total, "album", "albums"))
-        .human(human)
-        .ids(rows.iter().map(|a| a.id.clone()).collect());
-    Ok(icloud_app::page::next_meta(response, next.as_deref()))
-}
-
 fn check_album(cat: &Catalog, album: &str) -> Res<()> {
     if cat.albums()?.iter().any(|x| x.id == album) {
         Ok(())
     } else {
         Err(not_found(format!("no album {album} in the catalog"))
-            .hint("see `icloud photos album list` (or run `icloud photos sync` first)")
+            .hint("query albums in ~/.local/share/icloud-photos/catalog.db (or run `icloud photos sync` first)")
             .into())
     }
 }
 
-fn list(
-    ctx: &Ctx,
-    album: Option<&str>,
-    since: Option<i64>,
-    limit: usize,
-    paging: &Paging,
-    kind: Option<KindFilter>,
-) -> Res<Response> {
-    let cat = ctx.catalog()?;
-    if let Some(a) = album {
-        check_album(&cat, a)?;
-    }
-    let find = Find {
-        album: album.map(str::to_owned),
-        since,
-        kind: kind.map(KindFilter::shown),
-        ..Find::default()
-    };
-    let page = paging.page(cat.search(&find, |_| true, paging.want(limit)?)?, limit)?;
-    let rows = page.items;
-    let mut human = if rows.is_empty() {
-        "No items (0).".to_string()
-    } else {
-        rows.iter().map(row_line).collect::<Vec<_>>().join("\n")
-    };
-    if let Some(next) = &page.next {
-        human.push_str(&format!(
-            "\nShowing {} (more available; pass --page-token {next})",
-            plural(rows.len(), "item", "items")
-        ));
-    }
-    let data: Vec<Value> = rows.iter().map(row_json).collect();
-    let name = album.and_then(|id| cat.albums().ok()?.into_iter().find(|a| a.id == id).map(|a| a.name));
-    sources::say(NAME, How::Listed, rows.iter().map(|r| source(r, name.as_deref())));
-    let response = Response::new(data, plural(rows.len(), "item", "items"))
-        .human(human)
-        .ids(rows.iter().map(|r| r.id.clone()).collect());
-    with_stale_warning(&cat, icloud_app::page::next_meta(response, page.next.as_deref()))
-}
-
-/// The album `--album` names: an id as `albums` prints it, or a name, its case ignored.
+/// The album `--album` names: an id, or a name, its case ignored.
 fn album_named(cat: &Catalog, album: &str) -> Res<(String, String)> {
     let albums = cat.albums()?;
     if let Some(a) = albums.iter().find(|a| a.id == album) {
@@ -1057,10 +947,10 @@ fn album_named(cat: &Catalog, album: &str) -> Res<(String, String)> {
     match (named.next(), named.next()) {
         (Some(a), None) => Ok((a.id.clone(), a.name.clone())),
         (Some(_), Some(_)) => Err(usage(format!("more than one album is named {album:?}"))
-            .hint("give the album's id, from `icloud photos album list`")
+            .hint("give the album's id from ~/.local/share/icloud-photos/catalog.db")
             .into()),
         _ => Err(not_found(format!("no album {album} in the catalog"))
-            .hint("see `icloud photos album list` (or run `icloud photos sync` first)")
+            .hint("query albums in ~/.local/share/icloud-photos/catalog.db (or run `icloud photos sync` first)")
             .into()),
     }
 }
@@ -1461,85 +1351,9 @@ fn distinct(ids: &[String]) -> Vec<&str> {
 fn row_or_fail(cat: &Catalog, id: &str) -> Res<Row> {
     cat.asset(id)?.ok_or_else(|| {
         not_found(format!("no item {id} in the catalog"))
-            .hint("run `icloud photos sync`, then `icloud photos list`")
+            .hint("run `icloud photos sync`, then `icloud photos search`")
             .into()
     })
-}
-
-fn info(ctx: &Ctx, id: &str) -> Res<Response> {
-    let cat = ctx.catalog()?;
-    let r = row_or_fail(&cat, id)?;
-    let albums = cat.albums_of(id)?;
-    let mut v = row_json(&r);
-    v["master_id"] = json!(r.master_id);
-    v["deleted"] = json!(r.deleted);
-    v["change_tag"] = json!(r.change_tag);
-    v["original_type"] = json!(r.orig_type);
-    v["live_type"] = json!(r.live_type);
-    v["medium_path"] = json!(existing(&r.medium_path));
-    v["albums"] = albums
-        .iter()
-        .map(|(id, name)| json!({ "id": id, "name": name }))
-        .collect();
-    let path = |p: &Option<PathBuf>| existing(p).map_or_else(|| "-".to_owned(), |p| p.display().to_string());
-    let human = [
-        format!("ID:        {}", r.id),
-        format!("File:      {}", r.filename),
-        format!("Taken:     {}", rfc3339(r.created)),
-        format!("Kind:      {}", kind_of(&r)),
-        format!("Size:      {} bytes, {}x{}", r.size, r.w, r.h),
-        format!(
-            "Length:    {}",
-            match seconds(&r) {
-                Some(s) => format!("{s:.1} seconds"),
-                None => "-".to_owned(),
-            }
-        ),
-        format!("Favourite: {}", if r.details.favorite { "yes" } else { "no" }),
-        format!(
-            "Place:     {}",
-            r.details
-                .place
-                .map_or_else(|| "-".to_owned(), |(lat, lon)| format!("{lat:.5},{lon:.5}"))
-        ),
-        format!("Title:     {}", r.details.title.as_deref().unwrap_or("-")),
-        format!("Caption:   {}", r.details.caption.as_deref().unwrap_or("-")),
-        format!(
-            "Keywords:  {}",
-            if r.details.keywords.is_empty() {
-                "-".to_owned()
-            } else {
-                r.details.keywords.join(", ")
-            }
-        ),
-        format!(
-            "Albums:    {}",
-            if albums.is_empty() {
-                "-".into()
-            } else {
-                albums.iter().map(|a| a.1.as_str()).collect::<Vec<_>>().join(", ")
-            }
-        ),
-        format!("Original:  {}", path(&r.local_path)),
-        format!("Live:      {}", path(&r.live_path)),
-        format!("Thumbnail: {}", path(&r.thumb_path)),
-        format!("Preview:   {}", path(&r.medium_path)),
-        format!(
-            "Deleted:   {}",
-            if r.deleted {
-                "yes (in Recently Deleted or gone)"
-            } else {
-                "no"
-            }
-        ),
-    ]
-    .join("\n");
-    sources::say(NAME, How::Read, [source(&r, None)]);
-    Ok(
-        Response::new(v, format!("{} ({}, {})", r.filename, kind_of(&r), rfc3339(r.created)))
-            .human(human)
-            .ids(vec![r.id]),
-    )
 }
 
 // ---- downloads ----------------------------------------------------------

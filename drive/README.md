@@ -8,13 +8,10 @@ icloud drive status                   # on/off, last sync, problems, excluded it
 icloud drive sync [--dry-run] [--yes] # one-shot sync
 icloud drive stop                     # stop service; local files stay intact
 icloud drive leave [--to DIR] [--yes] # permanently hand folder to Omacloud
-icloud drive list [FOLDER] [--recursive] [--limit N]
-icloud drive search WORDS [--in FOLDER] [--limit N]
-icloud drive show Docs/Plan.pdf       # metadata + downloaded state (no network)
 icloud drive open Docs/Plan.pdf       # open in default app (downloads that single file first if cloud-only)
 ```
 
-`list`, `search`, and `show` read the local folder plus the last cloud listing offline (capped at 1M entries -> `too_many_items`). First sync downloads all of iCloud Drive and uploads existing local files without duplicating identical content.
+Inspect, search, and edit files directly in `~/iCloud Drive` with standard tools (`ls`, `fd`, `rg`). First sync downloads all of iCloud Drive and uploads existing local files without duplicating identical content.
 
 ## Sync rules
 

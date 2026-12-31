@@ -298,8 +298,13 @@ elif [ "$1" = "status" ]; then
     "Would update A.md"
   echo "Checked 5 notes." >&2
   exit 0
+elif [ "$1" = "check" ]; then
+  stub_fail
+  result '{"checked":0,"problems":[],"notices":[]}' "Nothing found."
+  exit 0
 elif [ "$1" = "push" ] && [ -n "$dry" ]; then
   # What icloud notes sync --dry-run passes through.
+  stub_fail
   result '{"entries":[{"kind":"update","file":"Notes/Alpha.md","resolution":"ready"}],"unchanged":1,"notices":[],"dryRun":true}' \
     "Would update Notes/Alpha.md"
   exit 0

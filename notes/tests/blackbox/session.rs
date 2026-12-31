@@ -111,17 +111,6 @@ impl FakeSession {
         *self.state.dsid.lock().unwrap() = dsid.to_string();
     }
 
-    /// Sets when the session ends: `seconds` from now (before now, when negative).
-    pub fn set_expires_in(&self, seconds: i64) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        self.state
-            .expires_at
-            .store(now.checked_add_signed(seconds).unwrap(), Ordering::SeqCst);
-    }
-
     /// Makes `ReportSignInRequired` vouch for the sign-in (a retry follows).
     pub fn vouch(&self) {
         self.state.still_signed_in.store(true, Ordering::SeqCst);

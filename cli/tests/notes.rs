@@ -71,7 +71,7 @@ fn a_command_stays_here_and_the_app_is_not_run() {
     for args in [
         &["--help"][..],
         &["--json", "status"],
-        &["list", "--bogus"],
+        &["check", "--bogus"],
         &[],
         &["bogus"],
     ] {
@@ -112,27 +112,8 @@ fn open_with_a_note_s_id_runs_the_app_at_that_note() {
     .unwrap();
     fs::write(tmp.path().join("outside.md"), "# Outside\n").unwrap();
 
-    let sources = tmp.path().join("sources.jsonl");
-    let listed = scratch(Path::new(BIN), &["list", "--ids-only"], tmp.path())
-        .env("GHOST_SOURCES", &sources)
-        .output()
-        .unwrap();
-    let listed = String::from_utf8(listed.stdout).unwrap();
-    let mut ids: Vec<&str> = listed.lines().collect();
-    ids.sort_unstable();
-    assert_eq!(ids, ["Notes/Groceries.md", "Notes/Trips/Kyoto in spring.md", "Plan.md"]);
-    let said = fs::read_to_string(&sources).unwrap();
-    let mut recorded: Vec<String> = said
-        .lines()
-        .map(|line| {
-            let v: serde_json::Value = serde_json::from_str(line).unwrap();
-            assert_eq!(v["app"], "icloud");
-            v["id"].as_str().unwrap().to_owned()
-        })
-        .collect();
-    recorded.sort_unstable();
-    let prefixed: Vec<String> = ids.iter().map(|id| format!("notes:{id}")).collect();
-    assert_eq!(recorded, prefixed);
+    let ids = ["Notes/Groceries.md", "Notes/Trips/Kyoto in spring.md", "Plan.md"];
+    let recorded: Vec<String> = ids.iter().map(|id| format!("notes:{id}")).collect();
     for (id, said) in ids.iter().zip(&recorded) {
         let _ = fs::remove_file(&ran);
         let out = run(Path::new(BIN), &["open", id], tmp.path(), Some(&app));
@@ -242,8 +223,8 @@ fn a_failure_keeps_its_exit_code_when_nobody_reads_stderr() {
     // `icloud notes … 2>&1 | head -1`, once head has gone.
     let tmp = icloud_session::temp::tempdir().unwrap();
     for (args, code) in [
-        (&["--styled", "list", "--nope"][..], 1),
-        (&["--styled", "show", "no such note"], 1),
+        (&["--styled", "check", "--nope"][..], 1),
+        (&["--styled", "check", "no such note"], 1),
         (&["--ids-only", "status"], 0),
     ] {
         let (reader, writer) = std::io::pipe().unwrap();

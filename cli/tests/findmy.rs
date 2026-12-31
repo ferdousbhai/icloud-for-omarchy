@@ -251,40 +251,21 @@ fn lost_mode_sends_phone_and_message() {
 }
 
 #[test]
-fn history_shows_the_trail_by_name_or_offline_by_id() {
+fn list_and_locate_record_the_trail_in_history_db() {
     let env = start();
     env.json(&["list", "--json"]);
     // History keeps whole seconds and skips a fix no newer than the last.
     std::thread::sleep(std::time::Duration::from_millis(1100));
     env.json(&["list", "--json", "--locate"]);
-    let trail = env.json(&["history", "test's iphone", "--json"]);
-    assert_eq!(trail["device"]["id"], IPHONE);
-    let points = trail["points"].as_array().unwrap();
-    assert!(points.len() >= 2, "{trail}");
-    assert!(points[0]["lat"].is_f64() && points[0]["time"].is_string());
 
-    // A known ID needs no server at all.
-    let dead = "http://127.0.0.1:9";
-    let out = styled_at(dead, env.dir.path(), &["history", IPHONE, "--since", "1h"]);
-    assert_eq!(code(&out), 0, "{}", stderr(&out));
-    assert!(stdout(&out).contains("positions since"), "{}", stdout(&out));
-    // --count is the number of positions, not 1 for the one object.
-    let out = run_at(dead, env.dir.path(), &["history", IPHONE, "--count"]);
-    assert_eq!(code(&out), 0, "{}", stderr(&out));
-    assert_eq!(stdout(&out).trim(), points.len().to_string());
-    let out = run_at(dead, env.dir.path(), &["history", IPHONE]);
-    let summary = envelope(&out.stdout)["summary"].as_str().unwrap().to_string();
-    assert_eq!(summary, format!("{} positions", points.len()));
-    // History has no ids: --ids-only prints the data, with a note.
-    let out = run_at(dead, env.dir.path(), &["history", IPHONE, "--ids-only"]);
-    assert_eq!(code(&out), 0);
-    assert_eq!(envelope(&out.stdout)["device"]["id"], IPHONE);
-    assert!(stderr(&out).starts_with("note: "), "{}", stderr(&out));
-    // An unknown ID needs the server, which is gone: count 0 is not faked.
-    let out = run_at(dead, env.dir.path(), &["history", "nothing", "--count"]);
-    assert_eq!(failure_code(&out), "offline");
+    let h = History::open(&env.data().join("history.db")).unwrap();
+    let points = h.trail(IPHONE, 0).unwrap();
+    assert!(points.len() >= 2, "{points:?}");
+    assert!(points[0].lat.is_finite() && points[0].ts > 0);
+    assert_ne!(points[0].lat, points[1].lat);
 
-    let out = env.run(&["history", "iphone", "--since", "soon"]);
+    // The removed `history` CLI verb is rejected as usage; trails are read directly from SQLite.
+    let out = env.run(&["history", IPHONE]);
     assert_eq!(failure_code(&out), "usage");
 }
 
@@ -345,7 +326,7 @@ fn usage_errors_are_code_usage_and_exit_1() {
     assert!(stdout(&out).contains("sound"), "{}", stdout(&out));
     // Every command has its own --help (and `help COMMAND`), with its JSON
     // shape and the exit codes.
-    for cmd in ["list", "locate", "sound", "lost-mode", "history", "prune"] {
+    for cmd in ["list", "show", "locate", "sound", "lost-mode", "prune"] {
         for args in [&[cmd, "--help"][..], &["help", cmd]] {
             let out = help(args);
             assert_eq!(code(&out), 0, "{args:?}");

@@ -64,10 +64,11 @@ Optional, CLI-only (`icloud reminders leave [--yes]`). Needs [Omacloud](https://
 
 ## Command line and local files
 
+Read, search (`rg`), and edit reminders directly in `~/Documents/Reminders/*.md` (when `~/Documents/Reminders/.git` exists, `sync` and `background` auto-commit iCloud-written checklist changes so completed items remain in `git log` after >7-day `.md` pruning).
+
 ```sh
+icloud reminders status
 icloud reminders open [ID]
-icloud reminders list [--list NAME] [--done|--include-done] [--flagged] [--due-before WHEN] [--due-after WHEN]
-icloud reminders search WORDS | show ID
 icloud reminders add TITLE --list NAME [--due WHEN] [--notes T] [--priority P] [--flagged] [--tag T]
 icloud reminders edit ID --done|--undone|--title T|--due WHEN | delete ID --yes
 icloud reminders lists list | add NAME | edit LIST --name NEW | delete LIST --yes

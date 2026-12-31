@@ -3,8 +3,6 @@
 use crate::schema::Effect::{Read, Write};
 use crate::schema::{App, Record};
 
-const ITEM: &str = "[{path, name, kind (\"file\", \"folder\"), size (bytes) | null, modified (RFC 3339) | null, downloaded, local_path | null, reason?}]: path is the item's id, below the folder";
-
 pub const APP: App = App {
     name: "drive",
     base: &["left_icloud", "folder_missing", "io", "error"],
@@ -21,20 +19,6 @@ pub const APP: App = App {
         Record::new("drive.leave", Write)
             .data("{folder, left_at, already, omacloud_synced, ...}")
             .errors(&["omacloud_missing", "omacloud_not_set_up", "omacloud_folder_off", "cancelled"]),
-        Record::new("drive.list", Read)
-            .local()
-            .data(ITEM)
-            .meta("{next_page_token?}")
-            .errors(&["not_found", "too_many_items"]),
-        Record::new("drive.search", Read)
-            .local()
-            .data("[item], as drive.list gives them")
-            .meta("{next_page_token?}")
-            .errors(&["not_found", "too_many_items"]),
-        Record::new("drive.show", Read)
-            .local()
-            .data("the item, as in drive.list")
-            .errors(&["not_found"]),
         Record::new("drive.open", Read)
             .data("{path, local_path, opened: true}: a file only in iCloud is downloaded first, that one file")
             .errors(&["not_found", "not_downloaded"]),

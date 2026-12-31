@@ -16,19 +16,19 @@ use serde_json::json;
 
 use crate::error::Error;
 use crate::icloud::ICloud;
-use crate::types::{Event, EventChange, NewEvent, Range, check_span, soonest_first};
+use crate::types::{Event, EventChange, NewEvent, Range, check_span};
 use crate::{ids, mirror, notify, render, time, watch};
 use icloud_app::push::{Topic, Waiter};
 
 const AFTER_HELP: &str = "\
-Events are read from and written to iCloud at once, through the sign-in
-`icloud auth` keeps for every app (`icloud calendar sync` writes a one-way
-monthly Markdown mirror under ~/Calendar/iCloud), and there is no account
-to link.
+Events are mirrored as monthly read-only Markdown files in ~/Calendar/iCloud/YYYY-MM.md
+(`icloud calendar sync`, refreshed automatically by the background timer when ~/Calendar/iCloud
+exists) and written straight to iCloud via `add`, `edit` and `delete`, through the sign-in
+`icloud auth` keeps for every app.
 
 IDs: a calendar's is the one `icloud calendar calendar list` prints, an
-event's is <calendar>/<event>, as the listings print it. A repeating event
-is listed as its occurrences, each with an ID of its own that ends in
+event's is <calendar>/<event>, as ~/Calendar/iCloud/YYYY-MM.md records it. A repeating event
+is mirrored as its occurrences, each with an ID of its own that ends in
 ~<when it starts>; it is only read here (edit and delete refuse it:
 read_only). Dates are YYYY-MM-DD, today, tomorrow, yesterday, +N or -N
 (days from today); a time is a date and HH:MM (\"2026-10-09 14:00\",
@@ -39,8 +39,8 @@ in iCloud. `icloud open calendar:<id>` opens an event.";
 /// `icloud calendar`: iCloud Calendar.
 #[derive(ClapArgs)]
 #[command(
-    about = "iCloud Calendar: events, search, and what is coming up",
-    long_about = "iCloud Calendar: events, search, and what is coming up. An event is the main thing; the calendars are a noun of their own.",
+    about = "iCloud Calendar: sync events to ~/Calendar/iCloud, add, edit, delete and watch",
+    long_about = "iCloud Calendar: mirror monthly events to ~/Calendar/iCloud/YYYY-MM.md, and add, edit, delete, watch or open events.",
     after_help = AFTER_HELP
 )]
 pub struct Cli {
@@ -70,29 +70,8 @@ enum Command {
     ///   icloud calendar list --range today
     ///   icloud calendar list --range week --from 2026-10-12
     ///   icloud calendar list --from tomorrow --days 3
-    #[command(verbatim_doc_comment)]
+    #[command(hide = true, verbatim_doc_comment)]
     List(ListArgs),
-    /// Find events by the words in their title, location or notes
-    ///
-    /// Every word given must be in the event's title, location or notes, whatever its case (no words: every
-    /// event); a part of a word finds it too (`dent` finds "Dentist"). It looks from one year back to one year
-    /// ahead unless --since or --before says otherwise, and shows what is still ahead first, the soonest first,
-    /// then the past, the latest first.
-    ///
-    /// Examples:
-    ///   icloud calendar search dentist
-    ///   icloud calendar search lunch sam --since 2026-01-01 --before 2026-07-01
-    ///   icloud calendar search --calendar Work --since today --limit 50
-    #[command(verbatim_doc_comment)]
-    Search(SearchArgs),
-    /// Show one event in full: its calendar, times, repeat rule, location, notes, attendees and their answers, alarms and link
-    ///
-    /// By the ID a listing printed for it. The ID of one occurrence of a repeating event shows that occurrence's
-    /// own times, with the series' rule.
-    Show {
-        /// The event's ID, as the listings print it.
-        id: String,
-    },
     /// Add an event. A date alone (2026-10-09) makes it all-day; a time (2026-10-09 14:00) makes it timed
     Add(EventAddArgs),
     /// Change an event; only the options given change. A repeating event can't be changed here
@@ -155,7 +134,7 @@ enum Command {
     ///   icloud calendar open home/1F2E3D4C-0000-4000-8000-000000000000
     #[command(verbatim_doc_comment)]
     Open {
-        /// The event to show, by the ID `list` and `search` print.
+        /// The event to show, by its <calendar>/<event> ID.
         #[arg(value_name = "ID")]
         id: Option<String>,
     },
@@ -206,26 +185,6 @@ struct ListArgs {
     days: u32,
     /// How many events a page.
     #[arg(long, short = 'n', default_value_t = 50)]
-    limit: usize,
-    #[command(flatten)]
-    paging: Paging,
-}
-
-#[derive(ClapArgs)]
-struct SearchArgs {
-    /// Words that must all be in the title, the location or the notes.
-    words: Vec<String>,
-    /// Only this calendar: its ID or its name (see `icloud calendar calendar list`).
-    #[arg(long)]
-    calendar: Option<String>,
-    /// First day looked at (YYYY-MM-DD, today, tomorrow, +N, -N); default one year back.
-    #[arg(long, allow_hyphen_values = true)]
-    since: Option<String>,
-    /// The day after the last one looked at, in the same form; default one year ahead.
-    #[arg(long, allow_hyphen_values = true)]
-    before: Option<String>,
-    /// How many events a page.
-    #[arg(long, short = 'n', default_value_t = 20)]
     limit: usize,
     #[command(flatten)]
     paging: Paging,
@@ -309,7 +268,7 @@ const WEB: &str = "https://www.icloud.com/calendar/";
 /// The window's package and binary name (`icloud-calendar-app`), for `open`.
 const WINDOW: &str = "icloud-calendar";
 
-/// The longest window `list` or `search` reads, in days: ten years.
+/// The longest window `list` or `sync` reads, in days: ten years.
 const MAX_DAYS: u32 = 3660;
 
 type Outcome = Result<Response, CliError>;
@@ -373,8 +332,6 @@ impl Ctx {
         match command {
             Command::Calendar(CalendarCommand::List { limit, paging }) => self.calendars(limit, &paging),
             Command::List(a) => self.list(a),
-            Command::Search(a) => self.search(a),
-            Command::Show { id } => self.show(&id),
             Command::Add(a) => self.add(a),
             Command::Edit(a) => self.edit(a),
             Command::Delete { id, yes, dry_run: _ } => self.delete(&id, yes),
@@ -452,108 +409,6 @@ impl Ctx {
                 .human(render::calendars(list).trim_end())
                 .ids(list.iter().map(|c| c.id.clone()).collect()),
         ))
-    }
-
-    fn search(&self, a: SearchArgs) -> Outcome {
-        if a.limit == 0 {
-            return Err(usage("--limit must be at least 1, not 0"));
-        }
-        let words: Vec<String> = a
-            .words
-            .iter()
-            .flat_map(|w| w.split_whitespace())
-            .map(str::to_lowercase)
-            .collect();
-        let today = today();
-        let out_of_range = || usage("a year from today is out of range");
-        let since = match &a.since {
-            Some(day) => time::parse_date(day, today).map_err(failure)?,
-            None => today.checked_sub(12.months()).map_err(|_| out_of_range())?,
-        };
-        let before = match &a.before {
-            Some(day) => time::parse_date(day, today).map_err(failure)?,
-            None => today.checked_add(12.months()).map_err(|_| out_of_range())?,
-        };
-        let days = i64::from((before - since).get_days());
-        if days < 1 {
-            return Err(usage(format!(
-                "--since ({since}) must be before --before ({before}); give both to look outside the year back and the year ahead"
-            )));
-        }
-        if days > i64::from(MAX_DAYS) {
-            return Err(usage(format!(
-                "{since} to {before} is more than ten years; give a shorter --since and --before"
-            )));
-        }
-        let range = Range::days(since, days as u32).map_err(failure)?;
-        // The calendar asked for, by its ID or its name: named wrongly it is a mistake to say, not no events.
-        let (all_calendars, calendars) = match &a.calendar {
-            None => (None, None),
-            Some(wanted) => {
-                let all = self.icloud.calendars().map_err(failure)?;
-                let ids: Vec<String> = all
-                    .iter()
-                    .filter(|cal| cal.id == *wanted || cal.name.to_lowercase() == wanted.to_lowercase())
-                    .map(|cal| cal.id.clone())
-                    .collect();
-                if ids.is_empty() {
-                    return Err(failure(Error::NotFound(format!(
-                        "no calendar \"{wanted}\" (see `icloud calendar calendar list`)"
-                    ))));
-                }
-                (Some(all), Some(ids))
-            }
-        };
-        let mut events = match &all_calendars {
-            Some(all) => self.icloud.events_with_calendars(&range, all),
-            None => self.icloud.events(&range),
-        }
-        .map_err(failure)?;
-        events.retain(|e| e.has_words(&words) && calendars.as_ref().is_none_or(|ids| ids.contains(&e.calendar_id)));
-        soonest_first(&mut events, Timestamp::now());
-        let found = events.len();
-        let page = a.paging.page(events, a.limit)?;
-        let events = page.items.clone();
-        let mut summary = if found > events.len() {
-            format!("the first {} of {found} events", events.len())
-        } else {
-            format!("{found} events")
-        };
-        if !words.is_empty() {
-            summary.push_str(&format!(" with \"{}\"", words.join(" ")));
-        }
-        if let Some(wanted) = &a.calendar {
-            summary.push_str(&format!(" in calendar {wanted}"));
-        }
-        summary.push_str(&format!(" from {since} to {before}"));
-        if a.since.is_none() && a.before.is_none() {
-            summary.push_str(" (one year back to one year ahead)");
-        }
-        self.say(How::Listed, &events);
-        let mut human = format!("{}{summary}", render::found(&events));
-        if let Some(next) = &page.next {
-            human.push_str(&format!(
-                "\nShowing {} of {found} (pass --page-token {next} for more)",
-                events.len()
-            ));
-        }
-        Ok(page.meta(
-            Response::new(&events, summary)
-                .human(human)
-                .ids(events.iter().map(|e| e.id.clone()).collect()),
-        ))
-    }
-
-    fn show(&self, id: &str) -> Outcome {
-        let shown = self.icloud.event(id).map_err(failure)?;
-        self.say(How::Read, std::slice::from_ref(&shown.event));
-        let summary = format!(
-            "\"{}\" ({} – {})",
-            shown.event.title, shown.event.start, shown.event.end
-        );
-        Ok(Response::new(&shown, summary)
-            .human(render::event(&shown).trim_end())
-            .ids(vec![shown.event.id.clone()]))
     }
 
     fn add(&self, a: EventAddArgs) -> Outcome {
@@ -705,6 +560,9 @@ impl Ctx {
                 Ok(events) => {
                     notify::refreshed(&mut state, &events, now);
                     refreshed = true;
+                    if icloud_session::mock_url().is_none() && mirror::default_dir().is_ok_and(|d| d.is_dir()) {
+                        let _ = mirror::sync(&self.icloud, None, "today", 210, today(), MAX_DAYS, failure);
+                    }
                 }
                 Err(e) => {
                     let e = failure(e);
@@ -853,7 +711,7 @@ fn open(
         && !ids::is_event_id(id)
     {
         return Err(usage(format!("`open` takes an event's ID, and {id:?} is not one"))
-            .hint("event IDs are <calendar>/<event>, as `icloud calendar search --ids-only` prints them"));
+            .hint("event IDs are <calendar>/<event>, as shown in ~/Calendar/iCloud/YYYY-MM.md"));
     }
     if installed {
         return Err(window(id));

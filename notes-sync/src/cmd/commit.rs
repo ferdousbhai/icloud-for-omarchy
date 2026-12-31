@@ -134,3 +134,85 @@ pub fn uncommitted(target_dir: &Path) -> Result<Vec<LocalChange>, Error> {
     changes.retain(|c| !held.holds(&c.key, &c.version));
     Ok(changes)
 }
+
+/// When `<target_dir>/.git` is a working-tree Git repository, automatically adopt
+/// any note changes that have already been committed in Git (clean in `git status`)
+/// into `Committed` using the latest Git commit subject, so plain `git commit -m "WHY"`
+/// drives iCloud Notes sync without a separate `icloud notes commit` step.
+pub fn adopt_git_commits(target_dir: &Path) {
+    if !target_dir.join(".git").is_dir() {
+        return;
+    }
+    let Ok(pending) = uncommitted(target_dir) else {
+        return;
+    };
+    if pending.is_empty() {
+        return;
+    }
+    let run_git = |args: &[&str]| -> Option<Vec<u8>> {
+        let mut cmd = std::process::Command::new("git");
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(k);
+            }
+        }
+        let out = cmd
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("LC_ALL", "C.UTF-8")
+            .arg("-C")
+            .arg(target_dir)
+            .args(args)
+            .output()
+            .ok()?;
+        out.status.success().then_some(out.stdout)
+    };
+    // Verify HEAD exists (has at least one commit).
+    if run_git(&["rev-parse", "--verify", "--quiet", "HEAD"]).is_none() {
+        return;
+    }
+    let Some(status_bytes) = run_git(&["status", "--porcelain", "-z"]) else {
+        return;
+    };
+    let mut dirty = std::collections::HashSet::new();
+    let mut fields = status_bytes.split(|&b| b == 0).filter(|s| !s.is_empty());
+    while let Some(entry) = fields.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        let xy = &entry[..2];
+        let path = String::from_utf8_lossy(&entry[3..]).into_owned();
+        dirty.insert(path);
+        if (xy[0] == b'R' || xy[0] == b'C' || xy[1] == b'R' || xy[1] == b'C')
+            && let Some(orig) = fields.next()
+        {
+            dirty.insert(String::from_utf8_lossy(orig).into_owned());
+        }
+    }
+    let mut ready_files = Vec::new();
+    for change in &pending {
+        let file_clean = !dirty.contains(&change.file)
+            && !dirty
+                .iter()
+                .any(|d| d.ends_with('/') && change.file.starts_with(d.as_str()));
+        let prev_clean = change.previous_file.as_ref().is_none_or(|p| !dirty.contains(p));
+        if file_clean && prev_clean {
+            ready_files.push(change.file.clone());
+        }
+    }
+    if ready_files.is_empty() {
+        return;
+    }
+    let message = run_git(&["log", "-1", "--format=%s"])
+        .map(|b| String::from_utf8_lossy(&b).trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let _ = run_commit(
+        target_dir,
+        &CommitOptions {
+            message,
+            files: ready_files,
+            allow_deletes: false,
+            dry_run: false,
+        },
+    );
+}

@@ -156,7 +156,7 @@ impl Env {
     }
 
     fn ids(&self, args: &[&str]) -> Vec<String> {
-        let mut all = vec!["list"];
+        let mut all = vec!["search"];
         all.extend_from_slice(args);
         self.json(&all)
             .as_array()
@@ -164,6 +164,15 @@ impl Env {
             .iter()
             .map(|r| r["id"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    fn item(&self, id: &str) -> Option<Value> {
+        self.json(&["search", "--all"])
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .cloned()
     }
 }
 
@@ -209,15 +218,13 @@ fn leave_hands_the_library_to_omacloud() {
     assert_eq!(d["omacloud_synced"], true);
     assert_eq!(d["folder"], library.to_str().unwrap());
     assert_eq!(env.json(&["status"])["downloaded"], 4);
-    let albums = env.json(&["album", "list"]);
-    assert_eq!(d["albums"], albums.as_array().unwrap().len());
-    for a in albums.as_array().unwrap() {
-        let file = library
-            .join("Albums")
-            .join(format!("{}.txt", a["name"].as_str().unwrap()));
+    assert_eq!(d["albums"], env.json(&["status"])["albums"]);
+    for name in ["Trips", "Family", "Empty album"] {
+        let count = env.ids(&["--album", name]).len();
+        let file = library.join("Albums").join(format!("{name}.txt"));
         let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines.len() >= a["count"].as_u64().unwrap() as usize, "{text}");
+        assert!(lines.len() >= count, "{text}");
         for l in lines {
             assert!(library.join(l).is_file(), "{l} is a file in the library");
         }
@@ -236,7 +243,7 @@ fn leave_hands_the_library_to_omacloud() {
         assert_eq!(error_doc(&r)["error"]["code"], "left_icloud", "{args:?}");
     }
     assert!(env.json(&["status"])["left"]["folder"].is_string());
-    assert_eq!(env.json(&["list"]).as_array().unwrap().len(), 4);
+    assert_eq!(env.json(&["search"]).as_array().unwrap().len(), 4);
     let again = with(&["leave", "--yes"], &omacloud);
     assert_eq!(again.code, 0);
     assert_eq!(again.json()["already"], true);
@@ -254,10 +261,7 @@ fn usage_help_and_exit_codes() {
     for cmd in [
         "status",
         "sync",
-        "album",
-        "list",
         "search",
-        "show",
         "export",
         "add",
         "delete",
@@ -272,7 +276,7 @@ fn usage_help_and_exit_codes() {
     ] {
         assert!(help.stdout.contains(cmd), "--help lists {cmd}");
     }
-    for cmd in ["list", "export"] {
+    for cmd in ["search", "export"] {
         let own = env.bare(&[cmd, "--help"]);
         assert_eq!(own.code, 0, "{cmd} --help");
         assert!(
@@ -288,29 +292,29 @@ fn usage_help_and_exit_codes() {
         assert!(help.stdout.contains(part), "--help says {part}");
     }
     assert_eq!(env.bare(&["frobnicate"]).code, 1);
-    assert_eq!(env.run(&["list", "--kind", "painting"]).code, 1);
-    assert_eq!(env.run(&["list", "--since", "last tuesday"]).code, 1);
+    assert_eq!(env.run(&["search", "--kind", "painting"]).code, 1);
+    assert_eq!(env.run(&["search", "--since", "last tuesday"]).code, 1);
     assert_eq!(env.run(&["export"]).code, 1, "an id or --all is required");
     assert_eq!(env.run(&["add"]).code, 1);
 
     // Not found: exit 1, and with --json the error object on stderr.
-    let r = env.run(&["--json", "show", "NO-SUCH-ID"]);
+    let r = env.run(&["--json", "export", "NO-SUCH-ID"]);
     assert_eq!(r.code, 1);
     let err = error_doc(&r);
     assert_eq!(err["error"]["code"], "not_found");
     assert!(err["error"]["message"].as_str().unwrap().contains("NO-SUCH-ID"));
     assert!(err["error"]["hint"].as_str().unwrap().contains("icloud photos sync"));
     // A usage error with --json is JSON too, with a --help hint.
-    let r = env.run(&["--json", "list", "--kind", "painting"]);
+    let r = env.run(&["--json", "search", "--kind", "painting"]);
     assert_eq!(r.code, 1);
     let err = error_doc(&r);
     assert_eq!(err["error"]["code"], "usage");
     assert_eq!(
         err["error"]["hint"],
-        "Try: --kind photo|video|live|screenshot (run `icloud photos list --help`)"
+        "Try: --kind photo|video|live|screenshot (run `icloud photos search --help`)"
     );
     // In text mode clap's own message, on stderr.
-    let r = env.styled(&["list", "--kind", "painting"]);
+    let r = env.styled(&["search", "--kind", "painting"]);
     assert_eq!(r.code, 1);
     assert!(r.stdout.is_empty() && r.stderr.starts_with("error:"), "{}", r.stderr);
     // An unknown id is not found before delete asks anything.
@@ -419,82 +423,6 @@ fn status_and_sync() {
         "{}",
         human.stdout
     );
-}
-
-#[test]
-fn albums_list_and_info() {
-    let env = Env::synced("list", 30);
-    let albums = env.json(&["album", "list"]);
-    let names: Vec<(&str, i64)> = albums
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| (a["name"].as_str().unwrap(), a["count"].as_i64().unwrap()))
-        .collect();
-    assert_eq!(names, vec![("Trips", 10), ("Family", 6), ("Empty album", 0)]);
-    let human = env.styled(&["album", "list"]);
-    assert_eq!(human.stdout.lines().next(), Some("ALBUM-TRIPS\t10\tTrips"));
-
-    let all = env.json(&["list"]);
-    let all = all.as_array().unwrap();
-    assert_eq!(all.len(), 30);
-    let created: Vec<i64> = all.iter().map(|r| r["created_unix"].as_i64().unwrap()).collect();
-    assert!(created.windows(2).all(|w| w[0] >= w[1]), "newest first");
-    for key in [
-        "id",
-        "filename",
-        "created",
-        "kind",
-        "size",
-        "local_path",
-        "favorite",
-        "duration",
-        "title",
-        "caption",
-        "keywords",
-        "latitude",
-        "longitude",
-    ] {
-        assert!(all[0].get(key).is_some(), "list has {key}");
-    }
-
-    assert_eq!(env.ids(&["--album", "ALBUM-FAMILY"]).len(), 6);
-    assert_eq!(env.ids(&["--limit", "4"]).len(), 4);
-    // The fake library: every 10th item from #7 is a video, from #2 a Live Photo.
-    assert_eq!(env.ids(&["--kind", "video"]).len(), 3);
-    assert_eq!(env.ids(&["--kind", "live"]).len(), 3);
-    // And from #4 a screenshot, which is none of the other three.
-    assert_eq!(env.ids(&["--kind", "screenshot"]).len(), 3);
-    assert_eq!(env.ids(&["--kind", "photo"]).len(), 21);
-    let cutoff = all[9]["created"].as_str().unwrap();
-    assert_eq!(env.ids(&["--since", cutoff]).len(), 10);
-    let day = &cutoff[..10];
-    assert!(env.ids(&["--since", day]).len() >= 10);
-    assert_eq!(env.run(&["list", "--album", "NOPE"]).code, 1);
-
-    let human = env.styled(&["list", "--limit", "1"]);
-    let mut lines = human.stdout.lines();
-    let cols: Vec<&str> = lines.next().unwrap().split('\t').collect();
-    assert_eq!(cols.len(), 6, "{}", human.stdout);
-    assert_eq!(cols[0], all[0]["id"]);
-    assert_eq!(cols[5], "-", "not downloaded");
-    assert_eq!(
-        lines.next(),
-        Some("Showing 1 item (more available; pass --page-token o1)")
-    );
-
-    let id = all[0]["id"].as_str().unwrap();
-    let info = env.json(&["show", id]);
-    assert_eq!(info["id"], id);
-    assert_eq!(info["deleted"], false);
-    let in_albums: Vec<&str> = info["albums"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(in_albums, vec!["Trips", "Family"], "item #0 is in both albums");
-    assert!(env.styled(&["show", id]).stdout.contains("Albums:    Trips, Family"));
 }
 
 /// The ids `search` gives for these arguments, in its order.
@@ -748,30 +676,14 @@ fn search_finds_items_by_what_icloud_says_of_them() {
         (placed["latitude"].as_f64(), placed["longitude"].as_f64()),
         (Some(38.8029), Some(-9.3817))
     );
-    assert_eq!(placed, &env.json(&["list"])[3], "list gives the same item");
 
-    // `info` says the same of one item, to a person too.
-    let info = env.json(&["show", &all[12]]);
+    let info = env.item(&all[12]).unwrap();
     assert_eq!(
         (&info["favorite"], &info["kind"], &info["duration"]),
         (&serde_json::json!(true), &serde_json::json!("live"), &Value::Null)
     );
-    assert!(
-        env.styled(&["show", &all[17]])
-            .stdout
-            .contains("Length:    29.5 seconds")
-    );
-    let text = env.styled(&["show", &all[12]]).stdout;
-    for line in [
-        "Length:    -",
-        "Favourite: yes",
-        "Place:     38.80290,-9.38170",
-        "Keywords:  beach, été",
-    ] {
-        assert!(text.contains(line), "no {line:?} in:\n{text}");
-    }
 
-    // The output modes, as `list` has them.
+    // The output modes.
     let text = env.styled(&["search", "--near", lisbon, "--limit", "2"]).stdout;
     let cols: Vec<&str> = text.lines().next().unwrap().split('\t').collect();
     assert_eq!((cols.len(), cols[0], cols[6]), (7, all[0].as_str(), "0.0 km"), "{text}");
@@ -868,10 +780,6 @@ fn a_catalog_from_before_search_says_so_until_a_sync_has_filled_it() {
         "{}",
         r.stderr
     );
-    // `list` gives every item as before, with the same word about what it cannot say of them.
-    let r = env.run(&["--json", "list"]);
-    assert_eq!(r.json().as_array().unwrap().len(), 30);
-    assert!(r.stderr.starts_with("warning: "), "{}", r.stderr);
 
     assert_eq!(env.json(&["status"])["incremental_sync_ready"], false);
     assert_eq!(env.json(&["sync"])["mode"], "full");
@@ -940,14 +848,13 @@ fn the_items_a_command_showed_are_said_where_ghost_sources_names_a_file() {
         text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
     };
 
-    // Nothing asked, nothing written; albums and a status are no items.
-    env.json(&["list", "--limit", "2"]);
-    run(&["album", "list"]);
+    // Nothing asked, nothing written; a status is no item.
+    env.json(&["search", "--limit", "2"]);
     run(&["status"]);
     assert!(!file.exists());
 
-    // A list says each item: its id, its file name, when it was taken, and the album asked for.
-    let rows = run(&["list", "--album", "ALBUM-FAMILY", "--limit", "2"]);
+    // A search says each item: its id, its file name, when it was taken, and the album asked for.
+    let rows = run(&["search", "--album", "ALBUM-FAMILY", "--limit", "2"]);
     let first = &rows[0];
     let listed = said();
     assert_eq!(listed.len(), 2);
@@ -957,16 +864,15 @@ fn the_items_a_command_showed_are_said_where_ghost_sources_names_a_file() {
             "from": "Family", "at": first["created_unix"].as_i64().unwrap() * 1000})
     );
     // No album asked for, none said.
-    run(&["list", "--limit", "1"]);
+    run(&["search", "--limit", "1"]);
     assert!(said()[2].get("from").is_none());
 
-    // One item shown or fetched is read: info, thumb, download by id.
+    // One item fetched is read: thumb, download by id.
     let id = first["id"].as_str().unwrap();
-    run(&["show", id]);
     run(&["export", "--thumb", id]);
     run(&["export", id]);
     let all = said();
-    assert_eq!(all.len(), 6);
+    assert_eq!(all.len(), 5);
     for line in &all[3..] {
         assert_eq!(
             (&line["how"], &line["id"], &line["title"]),
@@ -979,7 +885,7 @@ fn the_items_a_command_showed_are_said_where_ghost_sources_names_a_file() {
     }
     // `download --all` fills the library folder: nothing is said of it.
     run(&["export", "--all"]);
-    assert_eq!(said().len(), 6);
+    assert_eq!(said().len(), 5);
 
     // Every id a line records is the one `open` takes, as one argument that is no option: the original, handed
     // to the desktop's program for it (a stand-in for xdg-open here). Opening an item is no look at it: no line.
@@ -999,12 +905,12 @@ fn the_items_a_command_showed_are_said_where_ghost_sources_names_a_file() {
         );
     }
     assert_eq!(std::fs::read_to_string(&opened).unwrap().lines().count(), ids.len());
-    assert_eq!(said().len(), 6);
+    assert_eq!(said().len(), 5);
 
-    // A search says what it found as a list does, with an item's caption as its first words.
+    // A search says what it found, with an item's caption as its first words.
     let found = run(&["search", "dinner", "--album", "Family", "--limit", "1"]);
     assert_eq!(
-        said()[6..],
+        said()[5..],
         [
             serde_json::json!({"app": "icloud", "id": format!("photos:{}", found[0]["id"].as_str().unwrap()), "how": "listed",
             "title": found[0]["filename"], "from": "Family", "at": found[0]["created_unix"].as_i64().unwrap() * 1000,
@@ -1021,22 +927,18 @@ fn thumb_and_download() {
     let live = env.ids(&["--kind", "live", "--limit", "1"]).remove(0);
     let photo = env.ids(&["--kind", "photo", "--limit", "1"]).remove(0);
 
-    // Before it is fetched a row has no preview to show, and `list` fetches none.
-    let row = |id: &str| {
-        let rows = env.json(&["list"]);
-        rows.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap().clone()
-    };
+    // Before it is fetched a row has no preview to show, and `search` fetches none.
+    let row = |id: &str| env.item(id).unwrap();
     assert!(row(&live)["thumb_path"].is_null());
     let t = env.json(&["export", "--thumb", &live]);
     let cached = PathBuf::from(t["path"].as_str().unwrap());
     assert!(cached.starts_with(env.data().join("cache/thumbs")) && is_jpeg(&cached));
-    // Now `list` names the cached preview, and only that item's: what the bar widget's card draws from.
+    // Now `search` names the cached preview, and only that item's: what the bar widget's card draws from.
     assert_eq!(
         row(&live)["thumb_path"].as_str().map(PathBuf::from),
         Some(cached.clone())
     );
     assert!(row(&photo)["thumb_path"].is_null());
-    assert_eq!(env.json(&["show", &live])["thumb_path"], row(&live)["thumb_path"]);
     let out = env.root.join("exports/t.jpg");
     let r = env.styled(&["export", "--thumb", &live, "--out", out.to_str().unwrap()]);
     assert_eq!((r.code, r.stdout.trim()), (0, out.to_str().unwrap()));
@@ -1054,7 +956,7 @@ fn thumb_and_download() {
             .all(|p| p.starts_with(env.data().join("library")) && p.exists())
     );
     assert!(paths[0].extension().is_some_and(|e| e == "HEIC") && paths[1].extension().is_some_and(|e| e == "MOV"));
-    let info = env.json(&["show", &live]);
+    let info = row(&live);
     assert_eq!(info["local_path"].as_str().map(PathBuf::from).as_ref(), Some(&paths[0]));
     assert_eq!(info["live_path"].as_str().map(PathBuf::from).as_ref(), Some(&paths[1]));
     // Again: already there, same paths, no second copy.
@@ -1068,7 +970,7 @@ fn thumb_and_download() {
     assert!(p.starts_with(&dir) && is_jpeg(&p), "{p:?}");
     assert_eq!(r[0]["live_path"], Value::Null);
     // An export is not the library's copy: the catalog does not record it.
-    assert_eq!(env.json(&["show", &photo])["local_path"], Value::Null);
+    assert_eq!(row(&photo)["local_path"], Value::Null);
     // One already in the library is copied out, video and all, and the
     // catalog keeps the library's paths. Again: the same files, no "(2)".
     let mut p = PathBuf::new();
@@ -1081,7 +983,7 @@ fn thumb_and_download() {
         assert_eq!(std::fs::read(&p).unwrap(), std::fs::read(&paths[0]).unwrap());
         assert_eq!(std::fs::read(&v).unwrap(), std::fs::read(&paths[1]).unwrap());
     }
-    let info = env.json(&["show", &live]);
+    let info = row(&live);
     assert_eq!(info["local_path"].as_str().map(PathBuf::from).as_ref(), Some(&paths[0]));
     assert_eq!(info["live_path"].as_str().map(PathBuf::from).as_ref(), Some(&paths[1]));
     // A file of that name the user put there is not replaced.
@@ -1135,7 +1037,7 @@ fn out_naming_the_library_folder_is_a_plain_download() {
     let r = env.json(&["export", &photo, "--out", &spelled]);
     let path = r[0]["path"].as_str().unwrap().to_owned();
     assert!(Path::new(&path).starts_with(&library), "{path}");
-    assert_eq!(env.json(&["show", &photo])["local_path"], path.as_str());
+    assert_eq!(env.item(&photo).unwrap()["local_path"], path.as_str());
     assert_eq!(env.json(&["export", &photo])[0]["path"], path.as_str());
     assert_eq!(env.json(&["status"])["downloaded"], 1);
 }
@@ -1163,7 +1065,7 @@ fn a_deleted_catalog_finds_the_originals_already_downloaded() {
     let before = files();
     assert_eq!(before.len(), 5, "four originals and a Live Photo's video: {before:?}");
     let paths = |env: &Env| -> Vec<(Value, Value, Value)> {
-        let rows = env.json(&["list"]);
+        let rows = env.json(&["search"]);
         let row = |r: &Value| (r["id"].clone(), r["local_path"].clone(), r["live_path"].clone());
         rows.as_array().unwrap().iter().map(row).collect()
     };
@@ -1184,7 +1086,7 @@ fn a_deleted_catalog_finds_the_originals_already_downloaded() {
     // A file of an original's name that is not its size is left alone, and
     // the download goes beside it under a numbered name.
     let photo = env.ids(&["--kind", "photo", "--limit", "1"]).remove(0);
-    let path = PathBuf::from(env.json(&["show", &photo])["local_path"].as_str().unwrap());
+    let path = PathBuf::from(env.item(&photo).unwrap()["local_path"].as_str().unwrap());
     for name in ["catalog.db", "catalog.db-wal", "catalog.db-shm"] {
         let _ = std::fs::remove_file(env.data().join("data").join(name));
     }
@@ -1236,7 +1138,7 @@ fn open_downloads_then_hands_the_file_to_the_default_app() {
     );
     assert_eq!(v["opened"], true);
     assert_eq!(std::fs::read_to_string(&opened).unwrap().trim(), path.to_str().unwrap());
-    assert_eq!(env.json(&["show", &photo])["local_path"], v["path"]);
+    assert_eq!(env.item(&photo).unwrap()["local_path"], v["path"]);
 
     // --medium opens the viewer's preview from the cache.
     let r = run(&["open", &photo, "--medium"]);
@@ -1339,8 +1241,8 @@ fn upload_then_sync_into_the_catalog() {
     assert!(r.stdout.contains("Incremental sync: 2 updated"), "{}", r.stdout);
 
     // Synced in: the catalog has them, in the album too.
-    assert_eq!(env.json(&["show", ids[0]])["filename"], "NEW_A.JPG");
-    assert_eq!(env.json(&["show", ids[1]])["kind"], "video");
+    assert_eq!(env.item(ids[0]).unwrap()["filename"], "NEW_A.JPG");
+    assert_eq!(env.item(ids[1]).unwrap()["kind"], "video");
     assert_eq!(env.ids(&[]).len(), 12);
     let mut in_album = env.ids(&["--album", "ALBUM-EMPTY"]);
     in_album.sort();
@@ -1421,7 +1323,7 @@ fn delete_asks_refuses_or_moves_to_recently_deleted() {
     assert_eq!(r.stdout.lines().count(), 2);
     assert!(!env.server.asset_ids().contains(one) && !env.server.asset_ids().contains(two));
     assert_eq!(env.ids(&[]).len(), 8, "gone from the catalog at once");
-    assert_eq!(env.json(&["show", one])["deleted"], true);
+    assert!(env.item(one).is_none());
     // Again (a delete cut off after iCloud answered, run again): done already.
     let r = env.styled(&["delete", one, "--yes"]);
     assert_eq!(
@@ -1445,7 +1347,7 @@ fn delete_asks_refuses_or_moves_to_recently_deleted() {
     env.server.delete_elsewhere(four);
     let v = env.json(&["delete", four, "--yes"]);
     assert_eq!(v, serde_json::json!([{ "id": four, "deleted": true, "already": true }]));
-    assert_eq!(env.json(&["show", four])["deleted"], true);
+    assert!(env.item(four).is_none());
 
     assert_eq!(env.run(&["delete", "NO-SUCH-ID", "--yes"]).code, 1);
     assert_eq!(env.json(&["sync"])["mode"], "incremental");
@@ -1474,7 +1376,7 @@ fn an_unclear_answer_on_an_item_deleted_already_fails_it_and_only_it() {
             serde_json::json!({ "id": two, "deleted": true, "already": false })
         );
         assert!(!env.server.asset_ids().contains(two), "{how:?}");
-        assert_eq!(env.json(&["show", one])["deleted"], true, "{how:?}");
+        assert!(env.item(one).is_none(), "{how:?}");
         // Restore never asks: it still brings both back.
         assert_eq!(env.run(&["undelete", one, two]).code, 0, "{how:?}");
         assert_eq!(env.server.asset_ids().len(), 4, "{how:?}");
@@ -1492,7 +1394,7 @@ fn restore_undoes_delete() {
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert_eq!(r.stdout.trim(), format!("{one}\trestored"));
     assert!(env.server.asset_ids().contains(one));
-    assert_eq!(env.json(&["show", one])["deleted"], false);
+    assert!(env.item(one).is_some());
     assert_eq!(env.ids(&[]).len(), 5, "back in the catalog at once");
 
     // Edited on another device since the delete: syncs and restores with the fresh tag.
@@ -1563,7 +1465,7 @@ fn delete_sends_many_in_one_call_and_reports_each() {
     );
     for id in [&ids[0], &ids[1], &ids[2], &ids[3]] {
         assert!(!env.server.asset_ids().contains(id));
-        assert_eq!(env.json(&["show", id])["deleted"], true);
+        assert!(env.item(id).is_none());
     }
     assert_eq!(env.ids(&[]).len(), 2);
 }
@@ -1585,7 +1487,7 @@ fn a_failed_resync_still_reports_what_was_deleted_or_restored() {
         "{v}"
     );
     assert!(v[1]["error"].as_str().unwrap().contains("re-sync failed"), "{v}");
-    assert_eq!(env.json(&["show", &ids[0]])["deleted"], true);
+    assert!(env.item(&ids[0]).is_none());
     assert!(!env.server.asset_ids().contains(&ids[0]) && env.server.asset_ids().contains(&ids[1]));
     let r = env.run(&["--ids-only", "delete", &ids[2], "--yes"]);
     assert_eq!((r.code, r.stdout.trim()), (0, ids[2].as_str()));
@@ -1620,8 +1522,8 @@ fn a_sign_in_that_lapses_part_way_keeps_the_report_and_exits_1() {
     let got: Vec<Option<bool>> = (0..3).map(|i| v[i]["restored"].as_bool()).collect();
     assert_eq!(got, [Some(true), Some(false), Some(false)], "{v}");
     assert!(v[1]["error"].as_str().unwrap().contains("sign in"), "{v}");
-    assert_eq!(env.json(&["show", &ids[0]])["deleted"], false);
-    assert_eq!(env.json(&["show", &ids[1]])["deleted"], true);
+    assert!(env.item(&ids[0]).is_some());
+    assert!(env.item(&ids[1]).is_none());
     // Text mode: the line for what was done, then the sign-in error and its hint.
     env.sign_in();
     env.server.sign_out_after_modifies(1);
@@ -1719,7 +1621,7 @@ fn signed_out_is_sign_in_required_until_sign_in() {
     assert_eq!(env.run(&["add", f.to_str().unwrap()]).code, 1);
     // Local-only commands still work, and so do content downloads (signed
     // URLs on Apple's content hosts carry no session).
-    assert_eq!(env.run(&["list"]).code, 0);
+    assert_eq!(env.run(&["search"]).code, 0);
     assert_eq!(env.run(&["export", "--thumb", &id]).code, 0);
     assert_eq!(env.run(&["prune"]).code, 0);
 
@@ -1790,7 +1692,7 @@ fn no_network_is_offline() {
     );
     // Local commands need no network.
     assert_eq!(
-        env.bare_at(dead, &["--data-dir", data.to_str().unwrap(), "list"], &[])
+        env.bare_at(dead, &["--data-dir", data.to_str().unwrap(), "search"], &[])
             .code,
         0
     );
@@ -1835,7 +1737,7 @@ fn without_data_dir_it_uses_the_xdg_directories() {
         s["cache_dir"].as_str().map(PathBuf::from),
         Some(home.join("xdg-cache/icloud-photos"))
     );
-    let id = env.bare(&["--json", "list", "--limit", "1"]).json()[0]["id"]
+    let id = env.bare(&["--json", "search", "--limit", "1"]).json()[0]["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1887,7 +1789,7 @@ fn a_library_in_the_old_default_folder_moves_into_pictures() {
 #[test]
 fn output_modes() {
     let env = Env::synced("modes", 6);
-    let r = env.run(&["list"]);
+    let r = env.run(&["search"]);
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert!(r.stderr.is_empty(), "{}", r.stderr);
     assert!(
@@ -1907,25 +1809,21 @@ fn output_modes() {
         .map(|r| r["id"].as_str().unwrap().to_owned())
         .collect();
 
-    assert_eq!(env.run(&["list", "--quiet"]).doc(), data);
-    assert_eq!(env.run(&["list", "--ids-only"]).stdout.lines().collect::<Vec<_>>(), ids);
-    assert_eq!(env.run(&["list", "--count"]).stdout.trim(), "6");
-    assert_eq!(env.run(&["list", "--kind", "video", "--count"]).stdout.trim(), "0");
-    let albums = env.run(&["album", "list", "--ids-only"]);
+    assert_eq!(env.run(&["search", "--quiet"]).doc(), data);
     assert_eq!(
-        albums.stdout.lines().collect::<Vec<_>>(),
-        ["ALBUM-TRIPS", "ALBUM-FAMILY", "ALBUM-EMPTY"]
+        env.run(&["search", "--ids-only"]).stdout.lines().collect::<Vec<_>>(),
+        ids
     );
-    assert_eq!(env.run(&["--count", "album", "list"]).stdout.trim(), "3");
-    assert_eq!(env.run(&["show", &ids[0], "--ids-only"]).stdout.trim(), ids[0]);
+    assert_eq!(env.run(&["search", "--count"]).stdout.trim(), "6");
+    assert_eq!(env.run(&["search", "--kind", "video", "--count"]).stdout.trim(), "0");
 
     // Combinations are not usage errors: ids-only > count > quiet > json > styled.
     for (args, want) in [
-        (&["--json", "list", "--quiet"][..], "quiet"),
-        (&["list", "--ids-only", "--count"], "ids"),
-        (&["--styled", "--json", "list"], "json"),
-        (&["list", "--quiet", "--quiet"], "quiet"),
-        (&["--count", "list", "--json", "--styled"], "count"),
+        (&["--json", "search", "--quiet"][..], "quiet"),
+        (&["search", "--ids-only", "--count"], "ids"),
+        (&["--styled", "--json", "search"], "json"),
+        (&["search", "--quiet", "--quiet"], "quiet"),
+        (&["--count", "search", "--json", "--styled"], "count"),
     ] {
         let r = env.run(args);
         assert_eq!(r.code, 0, "{args:?}: {}", r.stdout);
@@ -1977,12 +1875,12 @@ fn output_modes() {
 fn errors_go_where_the_mode_says() {
     let env = Env::synced("errors", 2);
     for args in [
-        &["show", "NOPE"][..],
-        &["show", "NOPE", "--json"],
-        &["show", "NOPE", "--quiet"],
-        &["show", "NOPE", "--ids-only"],
-        &["show", "NOPE", "--count"],
-        &["list", "--album", "NOPE"],
+        &["export", "NOPE"][..],
+        &["export", "NOPE", "--json"],
+        &["export", "NOPE", "--quiet"],
+        &["export", "NOPE", "--ids-only"],
+        &["export", "NOPE", "--count"],
+        &["search", "--album", "NOPE"],
     ] {
         let r = env.run(args);
         assert_eq!(r.code, 1, "{args:?}");
@@ -1990,7 +1888,7 @@ fn errors_go_where_the_mode_says() {
         assert_eq!(err["error"]["code"], "not_found", "{args:?}");
         assert!(err["error"]["hint"].is_string(), "{args:?}");
     }
-    let r = env.styled(&["show", "NOPE"]);
+    let r = env.styled(&["export", "NOPE"]);
     assert_eq!(r.code, 1);
     assert!(r.stdout.is_empty(), "{}", r.stdout);
     assert!(
@@ -2158,7 +2056,7 @@ fn search_like_asks_recall_about_the_cached_previews_and_previews_fetches_the_re
     ]);
     assert_eq!(r.stdout.trim(), all[2]);
     let before = recall.asked().len();
-    let kind_of = |id: &str| env.json(&["show", id])["kind"].as_str().unwrap().to_owned();
+    let kind_of = |id: &str| env.item(id).unwrap()["kind"].as_str().unwrap().to_owned();
     let kind = kind_of(&all[1]);
     let r = env.run(&["--json", "search", "--like", "red bicycle", "--kind", &kind]);
     let doc = r.doc();
@@ -2192,7 +2090,7 @@ fn search_like_asks_recall_about_the_cached_previews_and_previews_fetches_the_re
         some,
         json!({"fetched": 5, "failed": 0, "missing": 37, "remaining": 32, "covered": 8, "total": 40})
     );
-    let cached = |id: &str| !env.json(&["show", id])["thumb_path"].is_null();
+    let cached = |id: &str| !env.item(id).unwrap()["thumb_path"].is_null();
     assert!(all[..8].iter().all(|id| cached(id)) && !cached(&all[8]));
     let r = env.styled(&["previews"]);
     assert_eq!(r.code, 0, "{}", r.stderr);
@@ -2264,7 +2162,7 @@ fn previews_stops_when_signed_out() {
     let r = env.run(&["--json", "previews"]);
     assert_eq!(error_doc(&r)["error"]["code"], "sign_in_required");
     assert!(
-        env.json(&["list"])
+        env.json(&["search"])
             .as_array()
             .unwrap()
             .iter()
@@ -2272,13 +2170,13 @@ fn previews_stops_when_signed_out() {
     );
 }
 
-/// `list`, `search` and `album list` page: --limit, --page-token from meta.next_page_token, and --all.
+/// `search` pages: --limit, --page-token from meta.next_page_token, and --all.
 #[test]
 fn lists_page() {
     let env = Env::synced("paging", 7);
     let all = env.ids(&[]);
     assert_eq!(all.len(), 7);
-    let first = env.run(&["--json", "list", "--limit", "3"]);
+    let first = env.run(&["--json", "search", "--limit", "3"]);
     let doc: Value = serde_json::from_str(&first.stdout).unwrap();
     assert_eq!(doc["meta"]["next_page_token"], "o3");
     assert_eq!(env.ids(&["--limit", "3", "--page-token", "o3"]), all[3..6]);
@@ -2286,9 +2184,5 @@ fn lists_page() {
     assert_eq!(env.ids(&["--limit", "3", "--all"]), all);
     let found = env.json(&["search", "--limit", "2", "--page-token", "o2"]);
     assert_eq!(found.as_array().unwrap().len(), 2);
-    assert_eq!(env.run(&["list", "--page-token", "nope"]).code, 1);
-    let albums = env.run(&["--json", "album", "list", "--limit", "1"]);
-    let doc: Value = serde_json::from_str(&albums.stdout).unwrap();
-    assert_eq!(doc["data"].as_array().unwrap().len(), 1);
-    assert_eq!(doc["meta"]["next_page_token"], "o1");
+    assert_eq!(env.run(&["search", "--page-token", "nope"]).code, 1);
 }

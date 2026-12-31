@@ -23,10 +23,13 @@ use schema::DryRun;
 
 const AFTER_HELP: &str = "\
 Grammar: icloud <app> <verb> for the app's main thing, icloud <app> <noun>
-<verb> for its others. The verbs mean the same in every app: list, search,
-show, add, edit, delete, open, watch, status, sync, export. Every list and
-search pages with --limit, --page-token (meta.next_page_token) and --all;
-every command that changes something takes --dry-run; one that deletes or
+<verb> for its others. Local files, mirrors, Git and SQLite handle reading,
+searching and drafting (~/Documents/Notes, ~/Documents/Reminders,
+~/iCloud Drive, ~/Mail/iCloud, ~/Calendar/iCloud,
+~/Contacts/iCloud/contacts.jsonl, ~/.local/share/icloud-photos/catalog.db,
+~/.local/share/icloud-findmy/history.db); `icloud` handles remote writes,
+sync, watch, semantic/place photo search, device actions, open and auth.
+Every command that changes something takes --dry-run; one that deletes or
 sends takes --yes, without which only a terminal is asked.
 
 Output: human-readable text on a terminal, the JSON envelope
@@ -39,7 +42,7 @@ stderr, or error:/hint: lines in text mode. Exit codes: 0 ok, 1 any
 failure; error.code says which.
 
 `icloud schema` prints every command, its options, output and error codes
-as JSON; `icloud schema mail.list` one of them.";
+as JSON; `icloud schema mail.send` one of them.";
 
 #[derive(Parser)]
 #[command(
@@ -60,7 +63,7 @@ enum App {
     Auth(icloud_sessiond::cli::Cli),
     Mail(icloud_mail::cli::Cli),
     Calendar(icloud_calendar::cli::Cli),
-    Contacts(icloud_contacts::cli::Cli),
+    Contacts(Box<icloud_contacts::cli::Cli>),
     Notes(icloud_notes::command::Cli),
     Reminders(icloud_reminders::cli::Cli),
     Drive(icloud_drive::cli::Cli),
@@ -69,7 +72,7 @@ enum App {
     /// Open any item by one argument: the app's name, a colon, and the id as a command printed it
     ///
     /// Examples:
-    ///   icloud open mail:draft:77
+    ///   icloud open mail:t101
     ///   icloud open calendar:home/1F2E3D4C-0000-4000-8000-000000000000
     #[command(verbatim_doc_comment)]
     Open {
@@ -261,68 +264,86 @@ fn suggest_subcommand(words: &[String], bad: &str, root: &clap::Command) -> Opti
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
     let specific: Option<&str> = match (w.as_slice(), low.as_str()) {
         // Top-level app guesses
-        (&[], "inbox") => Some("icloud mail list --mailbox inbox"),
-        (&[], "archive") => Some("icloud mail list --mailbox archive"),
-        (&[], "sent") => Some("icloud mail list --mailbox sent"),
-        (&[], "email" | "emails") => Some("icloud mail list"),
-        (&[], "note") => Some("icloud notes list"),
-        (&[], "reminder" | "task" | "tasks" | "todo" | "todos") => Some("icloud reminders list"),
-        (&[], "contact") => Some("icloud contacts list"),
-        (&[], "photo" | "pictures") => Some("icloud photos list"),
-        (&[], "event" | "events" | "agenda" | "cal") => Some("icloud calendar list"),
-        (&[], "file" | "files") => Some("icloud drive list"),
+        (&[], "inbox" | "email" | "emails") => Some("rg in ~/Mail/iCloud/inbox/ (refresh with `icloud mail sync`)"),
+        (&[], "archive") => Some("rg in ~/Mail/iCloud/archive/ (refresh with `icloud mail sync`)"),
+        (&[], "sent") => Some("rg in ~/Mail/iCloud/sent/ (refresh with `icloud mail sync`)"),
+        (&[], "note") => Some("read/edit ~/Documents/Notes/*.md (`icloud notes status`)"),
+        (&[], "reminder" | "task" | "tasks" | "todo" | "todos") => {
+            Some("read/edit ~/Documents/Reminders/*.md (`icloud reminders status`)")
+        }
+        (&[], "contact") => Some("rg in ~/Contacts/iCloud/contacts.jsonl (`icloud contacts sync`)"),
+        (&[], "photo" | "pictures") => Some("icloud photos search"),
+        (&[], "event" | "events" | "agenda" | "cal") => {
+            Some("read ~/Calendar/iCloud/YYYY-MM.md (`icloud calendar sync`)")
+        }
+        (&[], "file" | "files") => Some("ls \"~/iCloud Drive\" (`icloud drive status`)"),
         (&[], "device" | "devices" | "locate") => Some("icloud findmy list"),
         (&[], "login" | "signin" | "sign-in") => Some("icloud auth sign-in"),
         (&[], "logout" | "signout" | "sign-out") => Some("icloud auth sign-out"),
         (&[], "status" | "doctor") => Some("icloud auth status"),
-        (&[], "messages" | "imessage") => Some("icloud mail list (Linux has no iMessage; use wacli, tgcli, or sigcli)"),
+        (&[], "messages" | "imessage") => Some("Linux has no iMessage; use wacli, tgcli, or sigcli"),
         // Mail guesses
-        (&["mail"], "inbox") => Some("icloud mail list --mailbox inbox"),
-        (&["mail"], "archive") => {
-            Some("icloud mail edit <id> --mailbox archive (or icloud mail list --mailbox archive)")
+        (&["mail"], "inbox" | "threads" | "thread" | "ls" | "search" | "find" | "show" | "read" | "get" | "view") => {
+            Some("read/rg ~/Mail/iCloud/<mailbox>/*.md (refresh with `icloud mail sync`)")
         }
-        (&["mail"], "sent") => Some("icloud mail list --mailbox sent"),
-        (&["mail"], "compose") => Some("icloud mail draft add --to <addr> --subject \"<subject>\" -m \"<text>\""),
-        (&["mail"], "threads") => Some("icloud mail list"),
-        (&["mail"], "thread") => Some("icloud mail show <id>"),
+        (&["mail"], "archive") => Some("icloud mail edit <id> --mailbox archive (or read ~/Mail/iCloud/archive/)"),
+        (&["mail"], "sent") => Some("read ~/Mail/iCloud/sent/ (refresh with `icloud mail sync`)"),
+        (&["mail"], "compose" | "draft") => Some(
+            "write ~/Mail/iCloud/Drafts/<slug>.md (YAML frontmatter to:/subject:), then `icloud mail send --draft-file <file> --yes`",
+        ),
         (&["mail"], "markread" | "mark-read" | "mark_read") => Some("icloud mail edit <id> --read"),
         (&["mail"], "unread") => Some("icloud mail edit <id> --unread"),
         (&["mail"], "addresses") => Some("icloud mail address list"),
         (&["mail"], "raw") => Some("icloud mail export <message-id>"),
-        (&["mail", "draft"], "create" | "new") => {
-            Some("icloud mail draft add --to <addr> --subject \"<subject>\" -m \"<text>\"")
-        }
-        (&["mail", "draft"], "read" | "get" | "view") => Some("icloud mail draft show <draft-id>"),
-        (&["mail", "draft"], "remove" | "rm") => Some("icloud mail draft delete <draft-id> --yes"),
         // Calendar guesses
-        (&["calendar"], "today") => Some("icloud calendar list --range today"),
-        (&["calendar"], "tomorrow") => Some("icloud calendar list --range tomorrow"),
-        (&["calendar"], "week") => Some("icloud calendar list --range week"),
-        (&["calendar"], "agenda") => Some("icloud calendar list"),
+        (
+            &["calendar"],
+            "today" | "tomorrow" | "week" | "agenda" | "ls" | "search" | "find" | "show" | "event" | "read",
+        ) => Some("read/rg ~/Calendar/iCloud/YYYY-MM.md (refresh with `icloud calendar sync`)"),
         (&["calendar"], "calendars") => Some("icloud calendar calendar list"),
-        (&["calendar"], "event") => Some("icloud calendar show <id>"),
         // Reminders guesses
+        (&["reminders"], "ls" | "search" | "find" | "show" | "read" | "list-all") => {
+            Some("read/rg ~/Documents/Reminders/*.md")
+        }
         (&["reminders"], "done" | "complete" | "check") => Some("icloud reminders edit <id> --done"),
         (&["reminders"], "undone" | "uncomplete" | "reopen") => Some("icloud reminders edit <id> --undone"),
-        (&["reminders"], "list-all") => Some("icloud reminders list --include-done"),
         // Notes guesses
-        (&["notes"], "write") => Some("icloud notes edit <note> --body \"<text>\""),
-        (&["notes"], "toggle") => Some("icloud notes edit <note> --toggle <line>"),
-        (&["notes"], "folders") => Some("icloud notes folder list"),
-        (&["notes"], "new-folder") => Some("icloud notes folder add <name>"),
+        (&["notes"], "list" | "ls" | "search" | "find" | "show" | "read" | "cat" | "view") => {
+            Some("read/rg ~/Documents/Notes/*.md directly")
+        }
+        (
+            &["notes"],
+            "add" | "new" | "create" | "edit" | "write" | "toggle" | "delete" | "rm" | "folder" | "folders"
+            | "new-folder",
+        ) => Some(
+            "edit files/folders in ~/Documents/Notes directly, then `git -C ~/Documents/Notes commit -am \"WHY\" && icloud notes sync`",
+        ),
+        (&["notes"], "commit") => Some("git -C ~/Documents/Notes commit -am \"WHY\" && icloud notes sync"),
+        (&["notes"], "history" | "diff") => Some("git -C ~/Documents/Notes log -p -- <note>"),
+        (&["notes"], "revert" | "restore") => Some("git -C ~/Documents/Notes checkout -- <note>"),
         (&["notes"], "pull") => Some("icloud notes sync --only pull"),
         (&["notes"], "push") => Some("icloud notes sync --only push"),
-        (&["notes"], "restore") => Some("icloud notes revert <note> --yes"),
         (&["notes"], "attach") => Some("icloud notes attachment add <note> <file>"),
         (&["notes"], "detach") => Some("icloud notes attachment delete <note> <file> --yes"),
         (&["notes"], "export-pdf") => Some("icloud notes export <note>"),
-        // Contacts, Photos, Find My, Auth guesses
+        // Contacts, Drive, Photos, Find My, Auth guesses
+        (&["contacts"], "list" | "ls" | "search" | "find" | "show" | "read") => {
+            Some("rg in ~/Contacts/iCloud/contacts.jsonl (refresh with `icloud contacts sync`)")
+        }
         (&["contacts"], "refresh") => Some("icloud contacts sync"),
-        (&["photos"], "albums") => Some("icloud photos album list"),
+        (&["drive"], "list" | "ls" | "search" | "find" | "show" | "read") => {
+            Some("ls/fd/rg in \"~/iCloud Drive\" directly")
+        }
+        (&["photos"], "list" | "ls" | "show" | "read" | "album" | "albums") => Some(
+            "icloud photos search (or `sqlite3 -readonly -json ~/.local/share/icloud-photos/catalog.db \"SELECT ...\"`)",
+        ),
         (&["photos"], "download" | "thumb") => Some("icloud photos export <id>"),
         (&["photos"], "upload") => Some("icloud photos add <file>"),
         (&["photos"], "restore") => Some("icloud photos undelete <id>"),
         (&["photos"], "prune-cache") => Some("icloud photos prune"),
+        (&["findmy"], "history") => Some(
+            "sqlite3 -readonly -json ~/.local/share/icloud-findmy/history.db \"SELECT * FROM history ORDER BY ts DESC LIMIT 50\"",
+        ),
         (&["findmy"], "devices") => Some("icloud findmy list"),
         (&["findmy"], "play-sound" | "ring" | "ping") => Some("icloud findmy sound <name> --yes"),
         (&["auth"], "login" | "signin") => Some("icloud auth sign-in"),
@@ -335,7 +356,7 @@ fn suggest_subcommand(words: &[String], bad: &str, root: &clap::Command) -> Opti
     if let Some(cmd) = specific {
         return Some(cmd.to_string());
     }
-    // Generic verb mapping when the target app actually owns the canonical verb.
+    // Generic verb mapping when the target app actually owns a visible canonical verb.
     let [app] = w.as_slice() else { return None };
     let (canonical, suffix) = match low.as_str() {
         "read" | "get" | "view" | "cat" | "info" => ("show", " <id>"),
@@ -346,24 +367,21 @@ fn suggest_subcommand(words: &[String], bad: &str, root: &clap::Command) -> Opti
         "find" | "query" | "grep" => ("search", " \"<words>\""),
         _ => return None,
     };
-    find(root, &format!("{app}.{canonical}")).map(|_| format!("icloud {app} {canonical}{suffix}"))
+    find(root, &format!("{app}.{canonical}"))
+        .filter(|c| !c.is_hide_set())
+        .map(|_| format!("icloud {app} {canonical}{suffix}"))
 }
 
 fn suggest_flag(words: &[String], bad_arg: &str) -> Option<String> {
     let w: Vec<&str> = words.iter().map(String::as_str).collect();
     match (w.as_slice(), bad_arg) {
         (&["mail", "list"], "--folder") => Some("icloud mail list --mailbox inbox|archive|sent|all".into()),
-        (&["mail", "search"], "--mailbox" | "--folder") => Some("icloud mail search --in inbox|archive|sent".into()),
-        (&["mail", "draft", "add"] | &["mail", "send"] | &["mail", "reply"] | &["mail", "forward"], "--text") => {
+        (&["mail", "send"] | &["mail", "reply"] | &["mail", "forward"], "--text") => {
             Some("pass -m \"<text>\" (or --message / --body)".into())
         }
-        (&["reminders", "list"], "--query" | "-q") => Some("icloud reminders search \"<words>\"".into()),
-        (&["drive", "list"], "--query" | "-q") => Some("icloud drive search \"<words>\"".into()),
-        (&["notes", "list"], "--query" | "-q") => Some("icloud notes search \"<words>\"".into()),
-        (&["calendar", "list"], "--query" | "-q") => Some("icloud calendar search \"<words>\"".into()),
-        (&["mail", "list"], "--query" | "-q") => Some("icloud mail search \"<words>\"".into()),
-        (&["contacts", "list"], "--query" | "-q") => Some("icloud contacts search \"<query>\"".into()),
-        (&["contacts", "list"], arg) if !arg.starts_with('-') => Some("icloud contacts search \"<query>\"".into()),
+        (&["mail", "list"], "--query" | "-q") => Some("rg \"<words>\" ~/Mail/iCloud/".into()),
+        (&["calendar", "list"], "--query" | "-q") => Some("rg \"<words>\" ~/Calendar/iCloud/".into()),
+        (&["reminders", "list"], "--query" | "-q") => Some("rg \"<words>\" ~/Documents/Reminders/".into()),
         (&["photos", "search"], "--favourite") => Some("icloud photos search --favorite".into()),
         _ => None,
     }
@@ -484,7 +502,7 @@ fn run(argv: Vec<OsString>) -> u8 {
         App::Leave(args) => finish(icloud_sessiond::cli::leave(args, mode)),
         App::Mail(cli) => icloud_mail::cli::run(cli, mode),
         App::Calendar(cli) => icloud_calendar::cli::run(cli, mode),
-        App::Contacts(cli) => icloud_contacts::cli::run(cli, mode),
+        App::Contacts(cli) => icloud_contacts::cli::run(*cli, mode),
         App::Notes(cli) => icloud_notes::command::run(cli, mode),
         App::Reminders(cli) => icloud_reminders::cli::run(cli, mode),
         App::Drive(cli) => icloud_drive::cli::run(cli, mode),

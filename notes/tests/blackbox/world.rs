@@ -6,7 +6,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -263,11 +263,6 @@ impl World {
         self.dir.path()
     }
 
-    /// The trash a deleted note or folder goes to.
-    pub fn trash(&self) -> PathBuf {
-        self.scratch().join("data/Trash")
-    }
-
     /// Writes the engine's state file (layout 4), which `vault-info` reads.
     pub fn state(&self, title_mode: &str, notes: Tracked, default_folder: Option<&str>) {
         let entries: Vec<String> = notes
@@ -394,7 +389,6 @@ impl World {
             args: args.into_iter().map(|a| a.as_ref().to_os_string()).collect(),
             env: Vec::new(),
             default_vault: false,
-            stdin: None,
         }
     }
 
@@ -562,7 +556,6 @@ pub struct Cmd<'w> {
     args: Vec<OsString>,
     env: Vec<(OsString, OsString)>,
     default_vault: bool,
-    stdin: Option<Vec<u8>>,
 }
 
 impl Cmd<'_> {
@@ -587,11 +580,6 @@ impl Cmd<'_> {
             .env("ICLOUD_NOTES_SYNC_DETERMINISTIC", "1")
     }
 
-    pub fn stdin(mut self, text: impl AsRef<[u8]>) -> Self {
-        self.stdin = Some(text.as_ref().to_vec());
-        self
-    }
-
     pub fn json(mut self) -> Self {
         self.args.insert(0, "--json".into());
         self
@@ -610,21 +598,11 @@ impl Cmd<'_> {
         command
             .args(&self.args)
             .envs(self.env)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        command.stdin(if self.stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        });
         let started = Instant::now();
         let mut child = command.spawn().expect("the binary starts");
-        if let Some(text) = self.stdin
-            && let Err(err) = child.stdin.take().unwrap().write_all(&text)
-            && err.kind() != ErrorKind::BrokenPipe
-        {
-            panic!("writing stdin to child failed: {err}");
-        }
         let drain = |mut pipe: Box<dyn Read + Send>| {
             thread::spawn(move || {
                 let mut bytes = Vec::new();
@@ -764,36 +742,4 @@ pub fn strings(value: &Value) -> Vec<String> {
         .iter()
         .map(|v| v.as_str().unwrap().to_string())
         .collect()
-}
-
-/// The `key` of each object in a JSON array.
-pub fn column(value: &Value, key: &str) -> Vec<String> {
-    value
-        .as_array()
-        .unwrap_or_else(|| panic!("not an array: {value}"))
-        .iter()
-        .map(|v| v[key].as_str().unwrap_or_else(|| panic!("no {key} in {v}")).to_string())
-        .collect()
-}
-
-/// Milliseconds since the epoch as the binary prints a time: UTC, ISO 8601,
-/// to the second.
-pub fn iso(ms: i64) -> String {
-    let seconds = ms.div_euclid(1000);
-    let (days, clock) = (seconds.div_euclid(86400), seconds.rem_euclid(86400));
-    // Days to a civil date (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        clock / 3600,
-        clock % 3600 / 60,
-        clock % 60
-    )
 }

@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use icloud_app::cli::{confirm, no_data_dir, other, usage, warn};
-use icloud_app::page::Paging;
 use icloud_app::sources::{self, How, Item};
 use icloud_session::cli::EXIT_ERROR;
 use icloud_session::output::{CliError, Mode, Response};
@@ -36,24 +35,27 @@ const NAME: &str = "contacts";
 const APP: &str = "icloud-contacts";
 
 const AFTER_HELP: &str = "\
-CONTACT is a contact's ID (as list --ids-only and every command's JSON give
-it), `me` (your own card), its exact name (ignoring case), a unique part of
-it, an email address, or a phone number (matched by its digits). An
-ambiguous CONTACT lists the matches; use the ID then.
+Reads use the live Markdown and JSONL mirror in ~/Contacts/iCloud/
+(<slug>-<shortid>.md and contacts.jsonl), populated by `icloud contacts sync`
+and refreshed after writes.
+
+CONTACT is a contact's ID, `me` (your own card), its exact name (ignoring
+case), a unique part of it, an email address, or a phone number (matched by
+its digits). An ambiguous CONTACT lists the matches; use the ID then.
 
 PHONE, EMAIL and URL take an optional label first: work=+1 555 0100,
 home=ann@example.com, WhatsApp=+62 812. Without one, a phone is mobile, an
 email home and a URL homepage.
 
-Reading commands fetch every contact from iCloud first; --cached reads what
-the last fetch left on this computer instead (no network). A change goes
-straight to iCloud, and so to every device. `icloud contacts open` opens
-the Contacts window; `icloud open contacts:<id>` opens it at a contact.";
+Commands that look up a contact fetch every contact from iCloud first;
+--cached reads what the last fetch left on this computer instead (no network).
+A change goes straight to iCloud, and so to every device. `icloud contacts open`
+opens the Contacts window; `icloud open contacts:<id>` opens it at a contact.";
 
 /// `icloud contacts`: iCloud Contacts.
 #[derive(clap::Args)]
 #[command(
-    about = "iCloud Contacts: list, search, show, add, edit, delete and export contacts",
+    about = "iCloud Contacts: sync to ~/Contacts/iCloud, add, edit, delete and export contacts",
     after_help = AFTER_HELP
 )]
 pub struct Cli {
@@ -118,31 +120,6 @@ enum Command {
     ///
     /// Signed out, it prints the same data and exits 1.
     Status,
-    /// Every contact, sorted by last name
-    List {
-        /// How many contacts a page.
-        #[arg(long, short = 'n', default_value_t = 50)]
-        limit: usize,
-        #[command(flatten)]
-        paging: Paging,
-    },
-    /// The contacts matching QUERY (a name, nickname, company or email; digits match phone numbers)
-    Search {
-        /// What to look for: a name, nickname, company or email; digits match phone numbers.
-        #[arg(value_name = "QUERY")]
-        query: String,
-        /// How many contacts a page.
-        #[arg(long, short = 'n', default_value_t = 25)]
-        limit: usize,
-        #[command(flatten)]
-        paging: Paging,
-    },
-    /// One contact, with everything it holds
-    Show {
-        /// The contact: its ID, `me`, a name or a unique part of one, an email, or a phone number.
-        #[arg(value_name = "CONTACT")]
-        contact: String,
-    },
     /// Add a contact
     ///
     /// It needs a name, a company, a phone or an email.
@@ -208,7 +185,7 @@ enum Command {
     /// (--styled when piped), inside the JSON otherwise. Photos are not
     /// included.
     Export {
-        /// The contacts to export (as for show); none: every one.
+        /// The contacts to export (ID, `me`, name, email, or phone); none: every one.
         #[arg(value_name = "CONTACT")]
         contacts: Vec<String>,
         /// Write to this file instead of stdout.
@@ -237,7 +214,7 @@ enum Command {
     /// A name or a number is not taken. The window runs in this command's
     /// place.
     Open {
-        /// The contact's ID, as list --ids-only prints it.
+        /// The contact's ID (from ~/Contacts/iCloud/contacts.jsonl or export --ids-only).
         #[arg(value_name = "CONTACT_ID")]
         id: Option<String>,
     },
@@ -316,9 +293,6 @@ impl Ctx<'_> {
     fn dispatch(&self, command: Command) -> Outcome {
         match command {
             Command::Status => self.status(),
-            Command::List { limit, paging } => self.list(None, limit, &paging),
-            Command::Search { query, limit, paging } => self.list(Some(&query), limit, &paging),
-            Command::Show { contact } => self.show(&contact),
             Command::Add { fields, is_company, .. } => self.add(fields, is_company),
             Command::Edit {
                 contact,
@@ -388,47 +362,6 @@ impl Ctx<'_> {
         Ok(if status.signed_in { resp } else { resp.exit(EXIT_ERROR) })
     }
 
-    fn list(&self, query: Option<&str>, limit: usize, paging: &Paging) -> Outcome {
-        let cache = self.fresh()?;
-        let parsed = query.map(crate::model::ContactQuery::new);
-        let matching: Vec<&Contact> = cache
-            .contacts
-            .iter()
-            .filter(|c| parsed.as_ref().is_none_or(|q| q.matches(c)))
-            .collect();
-        let page = paging.page(matching, limit)?;
-        let rows = &page.items;
-        let data: Vec<Value> = rows.iter().map(|c| contact_json(c, cache.is_me(c))).collect();
-        let ids: Vec<String> = rows.iter().map(|c| c.id().to_owned()).collect();
-        let mut human = if rows.is_empty() {
-            "No contacts.".to_string()
-        } else {
-            rows.iter().map(|c| line(c)).collect::<String>().trim_end().to_string()
-        };
-        let summary = if let Some(next) = &page.next {
-            human.push_str(&format!(
-                "\nShowing {} of {} (pass --page-token {next} for more)",
-                rows.len(),
-                contacts(page.total)
-            ));
-            format!("showing {} of {}", rows.len(), contacts(page.total))
-        } else {
-            contacts(rows.len())
-        };
-        sources::say(NAME, How::Listed, rows.iter().map(|c| source(c)));
-        Ok(page.meta(Response::new(data, summary).human(human).ids(ids)))
-    }
-
-    fn show(&self, query: &str) -> Outcome {
-        let cache = self.fresh()?;
-        let c = resolve(&cache, query)?;
-        sources::say(NAME, How::Read, [source(c)]);
-        let me = cache.is_me(c);
-        Ok(Response::new(contact_json(c, me), c.display_name())
-            .human(detail(c, me).trim_end())
-            .ids(vec![c.id().to_owned()]))
-    }
-
     fn add(&self, fields: Fields, is_company: bool) -> Outcome {
         let mut changes = changes(fields)?;
         // Empty values mean "remove", which a new card has nothing to.
@@ -442,6 +375,7 @@ impl Ctx<'_> {
             return Err(usage("--is-company needs --company"));
         }
         let saved = self.svc.add(&changes, is_company).map_err(failed)?;
+        self.refresh_default_mirror();
         Ok(done(
             "add",
             &saved.value,
@@ -461,6 +395,7 @@ impl Ctx<'_> {
         let c = resolve(&cache, query)?;
         let me = cache.is_me(c);
         let saved = self.svc.update(c, &changes).map_err(failed)?;
+        self.refresh_default_mirror();
         Ok(done(
             "edit",
             &saved.value,
@@ -481,6 +416,7 @@ impl Ctx<'_> {
             &format!("Delete {name} from iCloud, on every device?"),
         )?;
         let warning = self.svc.delete(c).map_err(failed)?;
+        self.refresh_default_mirror();
         let mut data = json!({ "action": "delete", "contact": { "id": c.id(), "name": name } });
         warn(&mut data, warning);
         Ok(Response::new(data, format!("Deleted {name}")).ids(vec![c.id().to_owned()]))
@@ -528,6 +464,18 @@ impl Ctx<'_> {
         Ok(resp.ids(ids))
     }
 
+    fn refresh_default_mirror(&self) {
+        if icloud_session::mock_url().is_some() {
+            return;
+        }
+        let Some(target) = mirror::default_dir().filter(|d| d.is_dir()) else {
+            return;
+        };
+        if let Ok(cache) = self.svc.store.cache() {
+            let _ = mirror::sync_dir(&target, &cache);
+        }
+    }
+
     fn refresh(&self, dir: Option<PathBuf>, no_mirror: bool) -> Outcome {
         let (report, cache) = self.svc.sync().map_err(failed)?;
         let mirror = if no_mirror {
@@ -566,12 +514,12 @@ impl Ctx<'_> {
     fn open(&self, id: &str) -> Outcome {
         if !valid_id(id) {
             return Err(usage(format!("`open` takes a contact's ID, and {id:?} is not one"))
-                .hint("IDs are as `icloud contacts list --ids-only` prints them"));
+                .hint("IDs are in ~/Contacts/iCloud/contacts.jsonl (run `icloud contacts sync` first)"));
         }
         if self.svc.cache().map_err(failed)?.get(id).is_none() {
             return Err(
                 CliError::new("not_found", EXIT_ERROR, format!("no contact has the ID {id}"))
-                    .hint("`icloud contacts list` fetches the contacts and prints their IDs"),
+                    .hint("run `icloud contacts sync` to fetch contacts and write ~/Contacts/iCloud/contacts.jsonl"),
             );
         }
         Err(icloud_app::cli::open_app_at(APP, id))
@@ -762,7 +710,7 @@ fn resolve<'c>(cache: &'c Cache, query: &str) -> Result<&'c Contact, Failure> {
         [c] => Ok(c),
         [] => Err(
             CliError::new("not_found", EXIT_ERROR, format!("no contact matches \"{query}\""))
-                .hint("`icloud contacts search QUERY` searches names, companies, emails and phone numbers"),
+                .hint("run `icloud contacts sync` and search ~/Contacts/iCloud/contacts.jsonl"),
         ),
         many => Err(CliError::new(
             "ambiguous",
@@ -791,7 +739,7 @@ fn opt(s: &str) -> Value {
     if s.is_empty() { Value::Null } else { json!(s) }
 }
 
-/// A contact as `list` and `show` give it.
+/// A contact as `add` and `edit` give it.
 fn contact_json(c: &Contact, me: bool) -> Value {
     let addresses: Vec<Value> = c
         .addresses()
@@ -829,69 +777,6 @@ fn contact_json(c: &Contact, me: bool) -> Value {
         "notes": opt(c.field(Field::Notes)),
         "has_photo": c.has_photo(),
     })
-}
-
-/// One line of `list`.
-fn line(c: &Contact) -> String {
-    let mut extra = Vec::new();
-    let company = c.field(Field::Company);
-    if !company.is_empty() && !c.is_company() {
-        extra.push(company.to_owned());
-    }
-    if let Some(p) = c.values(Multi::Phone).into_iter().next() {
-        extra.push(p.value);
-    }
-    if let Some(e) = c.values(Multi::Email).into_iter().next() {
-        extra.push(e.value);
-    }
-    if extra.is_empty() {
-        format!("{}\n", c.display_name())
-    } else {
-        format!("{}  ({})\n", c.display_name(), extra.join(", "))
-    }
-}
-
-fn detail(c: &Contact, me: bool) -> String {
-    let mut out = format!("{}{}\n", c.display_name(), if me { "  (me)" } else { "" });
-    let row = |out: &mut String, label: &str, value: &str| {
-        if !value.is_empty() {
-            *out += &format!("  {:<11}{value}\n", format!("{label}:"));
-        }
-    };
-    let job = c.work(", ");
-    row(&mut out, "nickname", c.field(Field::Nickname));
-    row(&mut out, "work", &job);
-    for (m, noun) in [(Multi::Phone, "phone"), (Multi::Email, "email"), (Multi::Url, "url")] {
-        for l in c.values(m) {
-            row(
-                &mut out,
-                noun,
-                &format!("{}  ({})", l.value, model::label_display(&l.label)),
-            );
-        }
-    }
-    for a in c.addresses() {
-        let place = [a.street.replace('\n', ", "), a.city, a.state, a.postal_code, a.country]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(", ");
-        row(
-            &mut out,
-            "address",
-            &format!("{place}  ({})", model::label_display(&a.label)),
-        );
-    }
-    row(&mut out, "birthday", &model::birthday_display(c.field(Field::Birthday)));
-    row(&mut out, "id", c.id());
-    let notes = c.field(Field::Notes);
-    if !notes.is_empty() {
-        out += "\n";
-        for l in notes.lines() {
-            out += &format!("  {l}\n");
-        }
-    }
-    out
 }
 
 #[cfg(test)]

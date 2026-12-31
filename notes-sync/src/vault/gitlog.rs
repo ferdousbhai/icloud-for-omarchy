@@ -61,6 +61,90 @@ impl Author {
             Author::Saved => "saved version <saved-version@localhost>",
         }
     }
+
+    fn name_email(self) -> (&'static str, &'static str) {
+        match self {
+            Author::Here => ("this computer", "this-computer@localhost"),
+            Author::ICloud => ("iCloud", "icloud@localhost"),
+            Author::Saved => ("saved version", "saved-version@localhost"),
+        }
+    }
+}
+
+/// When `<target_dir>/.git` is a real working-tree Git repository, commit
+/// `paths` directly into `<target_dir>/.git` (`--no-verify`) and skip creating
+/// `.icloud-notes/history.git`.
+fn commit_worktree_git(target_dir: &Path, author: Author, message: &str, paths: &[String]) -> bool {
+    if !target_dir.join(".git").is_dir() {
+        return false;
+    }
+    if paths.is_empty() {
+        return true;
+    }
+    let make_cmd = || {
+        let mut cmd = Command::new("git");
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                cmd.env_remove(name);
+            }
+        }
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("LC_ALL", "C.UTF-8")
+            .arg("-C")
+            .arg(target_dir)
+            .stdin(Stdio::null());
+        cmd
+    };
+    let mut add = make_cmd();
+    add.args(["add", "-A", "--"]);
+    for p in paths {
+        add.arg(p);
+    }
+    if add.output().is_err_and(|_| true) {
+        return true;
+    }
+    let has_diff = make_cmd()
+        .args(["diff", "--cached", "--quiet"])
+        .status()
+        .is_ok_and(|s| !s.success());
+    if !has_diff {
+        return true;
+    }
+    let (name, email) = author.name_email();
+    let mut commit = make_cmd();
+    commit
+        .env("GIT_AUTHOR_NAME", name)
+        .env("GIT_AUTHOR_EMAIL", email)
+        .env("GIT_COMMITTER_NAME", name)
+        .env("GIT_COMMITTER_EMAIL", email)
+        .env("ICLOUD_NOTES_FROM_SYNC", "1")
+        .args(["commit", "--quiet", "--no-verify", "-m", message]);
+    if commit.output().is_ok_and(|o| o.status.success()) && target_dir.join(".git-bundles").is_dir() {
+        let host = Command::new("uname")
+            .arg("-n")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "host".into());
+        let short_host = host.split('.').next().unwrap_or(&host);
+        let tmp = target_dir.join(format!(".git-bundles/.~tmp-{short_host}-{}.bundle", std::process::id()));
+        let dst = target_dir.join(format!(".git-bundles/{short_host}.bundle"));
+        let ok = make_cmd()
+            .arg("bundle")
+            .arg("create")
+            .arg(&tmp)
+            .args(["--all", "--quiet"])
+            .status()
+            .is_ok_and(|s| s.success());
+        if ok {
+            let _ = std::fs::rename(&tmp, &dst);
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    true
 }
 
 struct Entry {
@@ -306,6 +390,19 @@ pub fn record(
     message: &str,
     at_ms: i64,
 ) -> Result<(), Error> {
+    if target_dir.join(".git").is_dir() {
+        let mut paths: Vec<String> = gone.to_vec();
+        for c in changes.iter().filter(|c| !c.is_folder()) {
+            if let Some(from) = &c.previous_file {
+                paths.push(from.clone());
+            }
+            paths.push(c.file.clone());
+        }
+        paths.sort();
+        paths.dedup();
+        commit_worktree_git(target_dir, Author::Here, message, &paths);
+        return Ok(());
+    }
     let mut log = Log::open(target_dir)?;
     if log.new {
         start(&mut log, target_dir, state)?;
@@ -338,6 +435,27 @@ pub enum Source {
 /// they differ in, dated when it was changed. What is committed here and not
 /// sent yet is ahead of them, and is left alone.
 pub fn follow(target_dir: &Path, state: &CloneState, source: Source) -> Result<(), Error> {
+    if target_dir.join(".git").is_dir() {
+        let author = match source {
+            Source::Here => Author::Here,
+            Source::ICloud => Author::ICloud,
+        };
+        let unsent = Committed::read(target_dir);
+        let mut paths: Vec<String> = state
+            .notes
+            .iter()
+            .filter(|(rn, _)| !unsent.changes.contains_key(*rn))
+            .map(|(_, e)| e.file.clone())
+            .collect();
+        paths.sort();
+        paths.dedup();
+        let msg = match source {
+            Source::ICloud => "Sync notes from iCloud",
+            Source::Here => "Sync local notes",
+        };
+        commit_worktree_git(target_dir, author, msg, &paths);
+        return Ok(());
+    }
     let mut log = Log::open(target_dir)?;
     if log.new {
         return start(&mut log, target_dir, state);

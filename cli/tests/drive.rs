@@ -1,6 +1,6 @@
-//! `icloud drive` on a scratch home: `list`, `show` and `open` read
-//! the folder and the state the sync keeps, with no iCloud, no session bus
-//! and a stand-in `xdg-open` that records what it was asked to open.
+//! `icloud drive` on a scratch home: `status` and `open` inspect the folder
+//! and the state the sync keeps, with no iCloud, no session bus and a
+//! stand-in `xdg-open` that records what it was asked to open.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -147,195 +147,72 @@ impl Home {
     }
 }
 
-fn paths(data: &Value) -> Vec<&str> {
-    data.as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["path"].as_str().unwrap())
-        .collect()
-}
-
-/// `list` and `show` name the files by their paths below the folder, say
-/// which are here and which are still only in iCloud, and change nothing:
-/// not the folder, and not the state, which they do not make either.
+/// `status` reports the local Drive folder and sync state, while `open` hands
+/// a local file or folder to the desktop's program for it and refuses invalid,
+/// missing, or unsyncable paths without mutating state.
 #[test]
-fn list_and_show_read_the_folder_and_the_last_listing_of_icloud() {
+fn status_and_open_read_the_folder_and_state_without_changing_them() {
     let home = Home::new();
     let state_before = fs::read(home.state_dir().join("state.db")).unwrap();
 
-    let top = home.json(&["list"]);
-    assert_eq!(paths(&top), ["Budget.numbers", "Deck.key", "Docs"]);
+    // Synced files live directly under ~/iCloud Drive on disk.
+    assert_eq!(fs::read_to_string(home.folder().join("Docs/Plan.pdf")).unwrap(), "plan");
     assert_eq!(
-        top[0],
-        json!({
-            "path": "Budget.numbers", "name": "Budget.numbers", "kind": "file", "size": 5,
-            "modified": top[0]["modified"], "downloaded": true,
-            "local_path": home.folder().join("Budget.numbers")
-        })
+        fs::read_to_string(home.folder().join("Budget.numbers")).unwrap(),
+        "12345"
     );
-    assert!(top[0]["modified"].as_str().is_some_and(|m| m.ends_with('Z')), "{top}");
-    assert_eq!(
-        top[1],
-        json!({
-            "path": "Deck.key", "name": "Deck.key", "kind": "file", "size": 7,
-            "modified": "2025-10-09T08:53:20Z", "downloaded": false, "local_path": null,
-            "reason": "it is a package"
-        })
-    );
-    assert_eq!((&top[2]["kind"], &top[2]["size"]), (&json!("folder"), &Value::Null));
 
-    assert_eq!(
-        paths(&home.json(&["list", "Docs"])),
-        ["Docs/Plan.pdf", "Docs/Taxes.pdf"]
-    );
-    assert_eq!(
-        paths(&home.json(&["list", "Docs/"])),
-        ["Docs/Plan.pdf", "Docs/Taxes.pdf"]
-    );
-    let all = ["Budget.numbers", "Deck.key", "Docs", "Docs/Plan.pdf", "Docs/Taxes.pdf"];
-    assert_eq!(paths(&home.json(&["list", "--recursive"])), all);
-    assert_eq!(paths(&home.json(&["search", "PDF plan"])), ["Docs/Plan.pdf"]);
-    assert_eq!(paths(&home.json(&["list", "--recursive", "--limit", "2"])), all[..2]);
-    let page: Value = serde_json::from_str(&home.text(&["list", "--recursive", "--limit", "2", "--json"])).unwrap();
-    assert_eq!(page["meta"]["next_page_token"], "o2");
-    assert_eq!(
-        paths(&home.json(&["list", "--recursive", "--limit", "2", "--page-token", "o2"])),
-        all[2..4]
-    );
-    assert_eq!(
-        paths(&home.json(&["list", "--recursive", "--limit", "2", "--all"])),
-        all
-    );
-    assert_eq!(
-        home.text(&["list", "Docs", "--ids-only"]),
-        "Docs/Plan.pdf\nDocs/Taxes.pdf\n"
-    );
-    assert_eq!(home.text(&["list", "--recursive", "--count"]).trim(), "5");
-    let quiet: Value = serde_json::from_str(&home.text(&["list", "--quiet"])).unwrap();
-    assert_eq!(quiet, top);
-    let lines = home.text(&["list", "Docs", "--styled"]);
-    let rows: Vec<Vec<&str>> = lines.lines().map(|l| l.split('\t').collect()).collect();
-    assert_eq!(
-        (rows[0][0], rows[0][1], rows[0][2], rows[0][4]),
-        ("Docs/Plan.pdf", "file", "4", "downloaded")
-    );
-    assert_eq!((rows[1][0], rows[1][4]), ("Docs/Taxes.pdf", "in iCloud only"));
+    let st = home.json(&["status"]);
+    assert_eq!(st["sync"], "off");
+    assert_eq!(st["folder"], json!(home.folder()));
+    let styled = home.text(&["status", "--styled"]);
+    assert!(styled.contains("Sync: off"), "{styled}");
 
-    let taxes = home.json(&["show", "Docs/Taxes.pdf"]);
-    assert_eq!(
-        taxes,
-        json!({
-            "path": "Docs/Taxes.pdf", "name": "Taxes.pdf", "kind": "file", "size": 7,
-            "modified": "2025-10-09T08:53:20Z", "downloaded": false, "local_path": null
-        })
-    );
-    let plan = home.json(&["show", "Docs/Plan.pdf"]);
-    assert_eq!((&plan["downloaded"], &plan["size"]), (&json!(true), &json!(4)));
-    assert_eq!(plan["local_path"], json!(home.folder().join("Docs/Plan.pdf")));
-    assert_eq!(home.text(&["show", "Docs/Plan.pdf", "--ids-only"]), "Docs/Plan.pdf\n");
-    let text = home.text(&["show", "Deck.key", "--styled"]);
-    assert!(
-        text.starts_with("Deck.key\n  kind:      file\n  size:      7 bytes\n"),
-        "{text}"
-    );
-    assert!(text.ends_with("  in iCloud only: it is a package\n"), "{text}");
-
-    for (args, code) in [
-        (&["list", "Nowhere"][..], "not_found"),
-        (&["list", "Budget.numbers"], "not_found"),
-        (&["list", "../home"], "usage"),
-        (&["list", "/etc"], "usage"),
-        (&["show", "Docs/Nothing.pdf"], "not_found"),
-        (&["show", ".nosync"], "usage"),
-        (&["show", ""], "usage"),
-        (&["show"], "usage"),
-        (&["open"], "usage"),
-    ] {
-        assert_eq!(home.fails(args), code, "{args:?}");
-    }
-    assert_eq!(fs::read(home.state_dir().join("state.db")).unwrap(), state_before);
-    assert!(home.opened().is_empty());
-
-    // Before the first sync there is no state: the folder alone, and none is made.
-    fs::remove_dir_all(home.state_dir()).unwrap();
-    assert_eq!(
-        paths(&home.json(&["list", "--recursive"])),
-        ["Budget.numbers", "Docs", "Docs/Plan.pdf"]
-    );
-    assert!(!home.state_dir().exists());
-    // Without the folder there is nothing to list: said as the sync says it.
-    fs::remove_dir_all(home.folder()).unwrap();
-    assert_eq!(home.fails(&["list"]), "folder_missing");
-}
-
-/// What a command showed is said where `GHOST_SOURCES` names a file, with
-/// the path `show` and `open` take as the id, and `open PATH` hands that
-/// file to the desktop's program for it.
-#[test]
-fn a_listed_path_is_said_and_is_what_open_takes() {
-    let home = Home::new();
     let file = home.path().join("sources.jsonl");
-    let said = || -> Vec<Value> {
-        fs::read_to_string(&file)
-            .unwrap_or_default()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
-    };
-    let run = |args: &[&str]| home.command(args).env("GHOST_SOURCES", &file).output().unwrap();
-    assert!(run(&["search", "plan budget"]).status.success());
-    assert!(said().is_empty(), "nothing shown, nothing said");
-    assert!(run(&["list", "--limit", "1"]).status.success());
-    assert!(run(&["show", "Docs/Plan.pdf", "--count"]).status.success());
-    // A failure shows nothing, and neither a status nor an open is a look at an item.
-    run(&["show", "Docs/Nothing.pdf"]);
-    run(&["status"]);
-    assert!(run(&["open", "Docs/Plan.pdf"]).status.success());
-    let lines = said();
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert_eq!(
-        lines[0],
-        json!({
-            "app": "icloud", "id": "drive:Budget.numbers", "how": "listed", "title": "Budget.numbers",
-            "from": "iCloud Drive", "at": lines[0]["at"]
-        })
+    assert!(
+        home.command(&["status"])
+            .env("GHOST_SOURCES", &file)
+            .output()
+            .unwrap()
+            .status
+            .success()
     );
     assert!(
-        lines[0]["at"].as_i64().is_some_and(|at| at > 1_700_000_000_000),
-        "{lines:?}"
+        home.command(&["open", "Docs/Plan.pdf"])
+            .env("GHOST_SOURCES", &file)
+            .output()
+            .unwrap()
+            .status
+            .success()
     );
-    assert_eq!(
-        (&lines[1]["id"], &lines[1]["how"], &lines[1]["title"], &lines[1]["from"]),
-        (
-            &json!("drive:Docs/Plan.pdf"),
-            &json!("read"),
-            &json!("Plan.pdf"),
-            &json!("Docs")
-        )
-    );
+    assert!(!file.exists(), "neither status nor open emits GHOST_SOURCES");
     assert_eq!(
         home.opened(),
         [home.folder().join("Docs/Plan.pdf").display().to_string()]
     );
 
-    // Every id a line records is one `show` takes and `open` opens, as one argument.
     fs::remove_file(home.opened_log()).unwrap();
-    for line in &lines {
-        let id = line["id"].as_str().unwrap().strip_prefix("drive:").unwrap();
-        assert_eq!(home.json(&["show", id])["path"], id);
+    for id in ["Budget.numbers", "Docs/Plan.pdf", "Docs/"] {
+        let clean = id.trim_end_matches('/');
         let opened = home.json(&["open", id]);
         assert_eq!(
             opened,
-            json!({ "path": id, "local_path": home.folder().join(id), "opened": true })
+            json!({ "path": clean, "local_path": home.folder().join(clean), "opened": true })
         );
     }
-    assert_eq!(home.opened().len(), 2);
+    assert_eq!(home.text(&["open", "Docs/Plan.pdf", "--ids-only"]), "Docs/Plan.pdf\n");
+    assert_eq!(home.opened().len(), 4);
 
-    // What is no path of the folder's, and a path nothing is at, opens nothing.
+    // Invalid paths, removed read commands, missing paths, and cloud-only packages open nothing.
     fs::remove_file(home.opened_log()).unwrap();
     fs::write(home.path().join("home/outside.txt"), "secret").unwrap();
     for (args, code) in [
-        (&["open", "../outside.txt"][..], "usage"),
+        (&["list"][..], "usage"),
+        (&["search", "plan"], "usage"),
+        (&["show", "Docs/Plan.pdf"], "usage"),
+        (&["open"][..], "usage"),
+        (&["open", ".nosync"], "usage"),
+        (&["open", "../outside.txt"], "usage"),
         (&["open", "/etc/passwd"], "usage"),
         (&["open", "Docs/../../outside.txt"], "usage"),
         (&["open", ""], "usage"),
@@ -347,7 +224,17 @@ fn a_listed_path_is_said_and_is_what_open_takes() {
     ] {
         assert_eq!(home.fails(args), code, "{args:?}");
     }
+    assert_eq!(fs::read(home.state_dir().join("state.db")).unwrap(), state_before);
     assert!(home.opened().is_empty(), "{:?}", home.opened());
+
+    // Before the first sync there is no state: open reads the folder alone, and makes no state.
+    fs::remove_dir_all(home.state_dir()).unwrap();
+    assert_eq!(home.json(&["open", "Docs/Plan.pdf"])["opened"], true);
+    assert!(!home.state_dir().exists());
+
+    // Without the folder there is nothing to open: said as the sync says it.
+    fs::remove_dir_all(home.folder()).unwrap();
+    assert_eq!(home.fails(&["open", "Docs/Plan.pdf"]), "folder_missing");
 }
 
 /// A stand-in `systemctl` that notes how it was called and says `answer`
@@ -392,13 +279,17 @@ fn open_fetches_one_file_and_leaves_the_background_sync_alone() {
         icloud_session::output::error_line(&out.stderr).unwrap()["error"].clone()
     };
 
+    assert_eq!(
+        home.json(&["status"])["not_synced"],
+        json!([{ "path": "Pages", "reason": "an app's own folder" }])
+    );
+
     for answer in [3, 0] {
         let log = systemctl(&home, answer);
         // Not yet downloaded: the fetch is tried, and with no session to ask iCloud with nothing is opened.
         let tried = error(&["open", "Docs/Taxes.pdf"]);
         assert_eq!(tried["code"], "session_service", "{tried}");
-        // An app's own folder says why it is not here, as `show` does, and nothing is tried for it.
-        assert_eq!(home.json(&["show", "Pages"])["reason"], "an app's own folder");
+        // An app's own folder says why it is not here, as `status` does, and nothing is tried for it.
         let refused = error(&["open", "Pages"]);
         assert_eq!(refused["code"], "not_downloaded", "{refused}");
         assert!(
@@ -419,10 +310,10 @@ fn open_fetches_one_file_and_leaves_the_background_sync_alone() {
     }
 }
 
-/// A folder that is a link leads outside iCloud Drive: nothing is listed,
-/// shown or said through it.
+/// A folder that is a link leads outside iCloud Drive: nothing is opened
+/// through it.
 #[test]
-fn nothing_is_listed_or_shown_through_a_linked_folder() {
+fn nothing_is_opened_through_a_linked_folder() {
     let home = Home::new();
     let out = home.path().join("home/out");
     fs::create_dir_all(out.join("secret dir")).unwrap();
@@ -430,10 +321,8 @@ fn nothing_is_listed_or_shown_through_a_linked_folder() {
     std::os::unix::fs::symlink(&out, home.folder().join("Up")).unwrap();
     let file = home.path().join("sources.jsonl");
     for args in [
-        &["list", "Up"][..],
-        &["list", "Up/secret dir"],
-        &["show", "Up/secret dir"],
-        &["show", "Up/secret dir/private.txt"],
+        &["open", "Up"][..],
+        &["open", "Up/secret dir"],
         &["open", "Up/secret dir/private.txt"],
     ] {
         let out = home.command(args).env("GHOST_SOURCES", &file).output().unwrap();
@@ -441,8 +330,6 @@ fn nothing_is_listed_or_shown_through_a_linked_folder() {
         let error = icloud_session::output::error_line(&out.stderr).unwrap();
         assert_eq!(error["error"]["code"], "not_found", "{args:?}");
     }
-    let all = home.json(&["list", "--recursive"]);
-    assert!(!paths(&all).iter().any(|p| p.starts_with("Up")), "{all}");
     assert!(!file.exists(), "{:?}", fs::read_to_string(&file));
     assert!(home.opened().is_empty());
 }

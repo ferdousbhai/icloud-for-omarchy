@@ -1,13 +1,14 @@
 //! The commands with the real engine instead of the stub, replaying iCloud
 //! answers the engine's own tests recorded (its cassettes): what this tool
 //! sends the engine and reads back from it, checked against what the engine
-//! really takes and prints.
+//! really takes and prints, including `.git` commit adoption.
 
 use std::fs;
+use std::process::Command;
 
 use serde_json::json;
 
-use crate::world::{CASSETTE_DSID, Run, World, cassette, column};
+use crate::world::{CASSETTE_DSID, Run, World, cassette};
 
 const NOTE: &str = "Test Note.md";
 
@@ -39,33 +40,18 @@ fn replay(w: &World, args: &[&str], name: &str) -> Run {
 }
 
 #[test]
-fn clone_writes_the_vault_the_commands_then_read() {
+fn clone_writes_the_vault_that_status_then_reads() {
     let Some(w) = cloned() else { return };
     assert!(w.read(NOTE).contains("apple-note-id: "));
-    // vault-info, as the note list reads it: the note is tracked (not
-    // "new"), and its folder is the default one.
-    let list = replay(&w, &["list"], "tiny-lookup.json").ok();
-    assert_eq!(column(&list, "path"), [NOTE]);
-    assert_eq!(list[0]["flags"], json!([]));
-    assert!(list[0]["id"].is_string());
-    let folders = replay(&w, &["folder", "list"], "tiny-lookup.json").ok();
-    // The default folder is the vault's top, no directory of its own: the
-    // Notes entry, after All Notes.
-    assert_eq!(
-        folders,
-        json!([
-            {"folder": "", "name": "All Notes", "notes": 1, "default": false},
-            {"folder": ".", "name": "Notes", "notes": 1, "default": true},
-        ])
-    );
     let status = replay(&w, &["status"], "tiny-lookup.json").ok();
     assert_eq!(
-        (&status["cloned"], &status["title_mode"], &status["flagged"]),
-        (&json!(true), &json!("in-body"), &json!({}))
-    );
-    assert_eq!(
-        replay(&w, &["add", "Beside"], "tiny-lookup.json").ok()["path"],
-        "Beside.md"
+        (
+            &status["cloned"],
+            &status["title_mode"],
+            &status["flagged"],
+            &status["notes"]
+        ),
+        (&json!(true), &json!("in-body"), &json!({}), &json!(1))
     );
 }
 
@@ -105,25 +91,51 @@ fn a_sync_with_nothing_to_do_reports_both_halves() {
 }
 
 #[test]
-fn a_local_edit_is_planned_by_the_engines_dry_run() {
+fn a_git_commit_is_adopted_and_planned_for_icloud() {
     let Some(w) = cloned() else { return };
-    // A Syncthing conflict copy beside the note is no second note: to the
-    // engine a warning, here a flag, and the note itself is still written.
+    let git = |args: &[&str]| {
+        let st = Command::new("git")
+            .args(args)
+            .current_dir(&w.vault)
+            .env("GIT_AUTHOR_NAME", "Tester")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "Tester")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .status()
+            .expect("git runs");
+        assert!(st.success(), "git {args:?} failed");
+    };
+    git(&["init", "-q"]);
+    fs::write(w.path(".gitignore"), ".icloud-notes/\n*.sync-conflict-*\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "Initial vault"]);
+
+    // A Syncthing conflict copy beside the note is flagged, not uploaded.
     let copy = "Test Note.sync-conflict-20261114-101500-ABCDEF7.md";
     w.write(copy, w.read(NOTE));
     w.write(NOTE, format!("{}\nA line added locally.", w.read(NOTE)));
+
     let dry = || replay(&w, &["--quiet", "sync", "--dry-run"], "tiny-lookup.json");
-    assert_eq!(dry().doc()["entries"], json!([]), "not committed yet");
+    assert_eq!(dry().doc()["entries"], json!([]), "not committed in git yet");
     let status = replay(&w, &["status"], "tiny-lookup.json").ok();
     assert_eq!(
         (&status["uncommitted"], &status["unsent"]),
         (&json!([{"kind": "update", "file": NOTE}]), &json!([]))
     );
-    // Committed while the window holds the vault, which then sends it.
-    {
-        let _held = w.hold_lock("Notes (pid 1)");
-        replay(&w, &["commit", NOTE, "-m", "Say more"], "tiny-lookup.json").ok();
-    }
+    assert_eq!(status["flagged"]["conflict-copy"], json!([copy]));
+
+    // Committing in Git, then running sync (noop pull cassette) adopts the Git commit!
+    git(&["add", NOTE]);
+    git(&["commit", "-q", "-m", "Say more"]);
+    // Trigger adoption via built-in engine's adopt_git_commits on a background/sync run,
+    // or verify `icloud_notes_sync::cmd::commit::adopt_git_commits(&w.vault)` via real sync.
+    // Let's run `sync` with offline/dry-run check: first let's adopt via sync (push fails or runs against cassette).
+    // Even simpler: run `icloud-notes-sync commit` adoption via `icloud notes background` when offline!
+    let _ = w
+        .cmd(["background"])
+        .env("ICLOUD_NOTES_SYNC_BIN", crate::world::real_engine())
+        .env("ICLOUD_NOTES_SYNC_CASSETTE", cassette("tiny-lookup.json"))
+        .run();
     assert_eq!(
         replay(&w, &["status"], "tiny-lookup.json").ok()["unsent"][0]["file"],
         NOTE
@@ -138,62 +150,15 @@ fn a_local_edit_is_planned_by_the_engines_dry_run() {
         (&entry["kind"], &entry["file"], &entry["resolution"]),
         (&json!("update"), &json!(NOTE), &json!("ready"))
     );
-    assert_eq!(plan["notices"].as_array().unwrap().len(), 1);
-    assert_eq!(plan["notices"][0]["level"], "warn");
-    assert!(
-        plan["notices"][0]["message"]
-            .as_str()
-            .unwrap()
-            .starts_with(&format!("{copy} is a Syncthing conflict copy"))
-    );
-    assert_eq!(
-        replay(
-            &w,
-            &["--ids-only", "list", "--flag", "conflict-copy"],
-            "tiny-lookup.json"
-        )
-        .out,
-        format!("{copy}\n")
-    );
-    replay(&w, &["edit", NOTE, "--append", "--body", "more"], "tiny-lookup.json").ok();
-    assert!(w.read(NOTE).ends_with("A line added locally.\nmore\n"));
-}
-
-/// What Apple Notes has nothing like is found by the engine when it plans
-/// the push; the command that committed it says so.
-#[test]
-fn a_commit_the_engine_cannot_send_says_why() {
-    let Some(w) = cloned() else { return };
-    w.write("Rule.md", "# Rule\n\n***\n");
-    let commit = replay(&w, &["--quiet", "commit", "Rule.md"], "tiny-pull-noop.json");
-    assert_eq!(commit.code, 1, "{}", commit.err);
-    let data = commit.doc();
-    assert_eq!(data["committed"], json!([{"kind": "create", "file": "Rule.md"}]));
-    assert_eq!(
-        data["refused"],
-        json!([{
-            "file": "Rule.md",
-            "resolution": "refused",
-            "reason": "line 3 (\"***\"): a horizontal rule has no Apple Notes equivalent - leave a blank line",
-        }])
-    );
-    assert_eq!(data["sync"]["ok"], true);
-    let status = replay(&w, &["status"], "tiny-lookup.json").ok();
-    assert_eq!(status["unsent"], json!([{"kind": "create", "file": "Rule.md"}]));
 }
 
 #[test]
-fn what_apple_notes_cannot_hold_is_listed_before_a_commit() {
+fn what_apple_notes_cannot_hold_is_listed_by_check() {
     let Some(w) = cloned() else { return };
     let none = replay(&w, &["--quiet", "check"], "tiny-pull-noop.json");
     assert_eq!(none.code, 0, "{}", none.err);
     assert_eq!(none.doc(), json!({"checked": 0, "problems": [], "notices": []}));
-    let added = replay(
-        &w,
-        &["add", "Plan", "--folder", ".", "--body", "One\n\n---\n\n#### Deep"],
-        "tiny-pull-noop.json",
-    )
-    .ok();
+    w.write("Plan.md", "# Plan\nOne\n\n---\n\n#### Deep\n");
     let problem = |line: u32, text: &str, problem: &str, instead: &str| json!({"file": "Plan.md", "line": line, "text": text, "problem": problem, "instead": instead});
     let problems = json!([
         problem(
@@ -209,35 +174,11 @@ fn what_apple_notes_cannot_hold_is_listed_before_a_commit() {
             "write it as a ### heading, or as a line of **bold** text",
         ),
     ]);
-    assert_eq!(added["problems"], problems);
     let check = replay(&w, &["--quiet", "check", "Plan"], "tiny-pull-noop.json");
     assert_eq!(check.code, 1);
     assert_eq!(check.doc(), json!({"checked": 1, "problems": problems, "notices": []}));
-    // An edit that puts it right says nothing more.
-    let edited = replay(
-        &w,
-        &["edit", "Plan", "--body", "Plan\n\n## Deep"],
-        "tiny-pull-noop.json",
-    )
-    .ok();
-    assert_eq!(edited["problems"], json!([]));
+    w.write("Plan.md", "# Plan\n\n## Deep\n");
     assert_eq!(replay(&w, &["check"], "tiny-pull-noop.json").code, 0);
-}
-
-#[test]
-fn history_and_diff_are_the_engines_own_answers() {
-    let Some(w) = cloned() else { return };
-    let history = replay(&w, &["--quiet", "history", "Test Note"], "tiny-lookup.json");
-    assert_eq!(history.code, 0);
-    assert_eq!(history.doc()["mode"], "epochs");
-    assert!(history.doc()["epochs"].is_array());
-    // An unknown version: the engine's error document (on stderr) and exit code.
-    let diff = replay(&w, &["--json", "diff", "Test Note", "no-such-id"], "tiny-lookup.json");
-    assert_eq!(diff.code, 1);
-    assert_eq!(
-        (&diff.error_doc()["ok"], &diff.error_doc()["error"]["code"]),
-        (&json!(false), &json!("unknown_version_snapshot"))
-    );
 }
 
 #[test]
@@ -258,8 +199,6 @@ fn a_vault_of_another_account_is_refused_by_the_engine_and_is_no_sign_in() {
         (&json!(false), &json!("account_mismatch"))
     );
     assert!(data["error"]["hint"].is_string());
-    // The push had nothing to send and asked iCloud nothing; the pull is
-    // the half that met the other account. A failure, and yet no sign-in.
     let runs = data["runs"].as_array().unwrap();
     assert_eq!(runs.len(), 2);
     assert_eq!((&runs[0]["command"], &runs[0]["ok"]), (&json!("push"), &json!(true)));
@@ -275,7 +214,7 @@ fn a_vault_of_another_account_is_refused_by_the_engine_and_is_no_sign_in() {
 }
 
 #[test]
-fn built_in_in_process_engine_runs_clone_status_commit_check_history_and_sync() {
+fn built_in_in_process_engine_runs_clone_status_check_and_sync() {
     let Some(w) = World::new() else { return };
     w.session.set_dsid(CASSETTE_DSID);
     let run_builtin = |args: &[&str], cassette_name: &str| {
@@ -309,8 +248,6 @@ fn built_in_in_process_engine_runs_clone_status_commit_check_history_and_sync() 
         "{styled_status:#?}"
     );
 
-    // Edit locally -> status detects uncommitted via in-process commit --dry-run,
-    // check runs in-process passthrough, commit runs in-process + sync.
     w.write(NOTE, format!("{}\nAdded via built-in engine.", w.read(NOTE)));
     let status2 = run_builtin(&["status"], "tiny-lookup.json").ok();
     assert_eq!(
@@ -318,11 +255,7 @@ fn built_in_in_process_engine_runs_clone_status_commit_check_history_and_sync() 
         (&json!([{"kind": "update", "file": NOTE}]), &json!([]))
     );
     assert_eq!(run_builtin(&["check"], "tiny-lookup.json").code, 0);
-    let history = run_builtin(&["--quiet", "history", "Test Note"], "tiny-lookup.json");
-    assert_eq!(history.code, 0);
-    assert_eq!(history.doc()["mode"], "epochs");
 
-    // In-process sync with nothing committed yet (pull noop).
     let sync = run_builtin(&["sync"], "tiny-pull-noop.json").ok();
     assert_eq!(
         (

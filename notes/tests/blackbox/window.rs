@@ -34,8 +34,8 @@ fn open_opens_the_app_once() {
     let mut app = w.spawn(["open"]);
     assert!(opens_the_window(&w, &mut app));
     // While it is open the command line reads, and leaves changes to it.
-    w.run(["list"]).ok();
-    let (message, _) = w.json(["add", "While open"]).fails("vault_busy");
+    w.run(["status"]).ok();
+    let (message, _) = w.json(["resolve", "beta", "--keep", "local"]).fails("vault_busy");
     assert!(
         message.ends_with(" is open and owns the notes vault while it is open."),
         "{message}"

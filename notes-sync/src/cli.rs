@@ -1021,6 +1021,7 @@ fn run(
             let target = resolve_target_dir(directory, base_dir)?;
             leave::refuse_if_left(&target)?;
             let _lock = lock_vault_if_needed(&target, wait, already_locked)?;
+            commit::adopt_git_commits(&target);
             let committed = committed || !commit.is_empty();
             let first = commit_first(&target, mode, commit, message, yes, stderr);
             let (mut data, summary, text, exit) =
@@ -1044,6 +1045,7 @@ fn run(
                     Response::new(data, "Not synced (left)")
                 });
             }
+            commit::adopt_git_commits(&target);
             let first = commit_first(&target, mode, commit, message, false, stderr);
             let now = crate::vault::rt::now_ms();
             let every_ms = i64::try_from(every.saturating_mul(1000)).unwrap_or(i64::MAX);

@@ -32,7 +32,7 @@ See the root [README](../README.md#install) for installer details and uninstalli
 
 ## Local history
 
-Stored only locally in `~/.local/share/icloud-findmy/history.db` (dir `0700`, DB `0600`, table `history(device_id, ts, lat, lon, accuracy, battery)`). Writes a new point only when a device moves >25 m AND farther than the larger fix accuracy radius. Auto-prunes rows older than 30 days on open and write. Cached device metadata (without coordinates) lives beside it in `devices.json`. Delete `history.db` to clear history.
+Stored only locally in `~/.local/share/icloud-findmy/history.db` (dir `0700`, DB `0600`, table `history(device_id, ts, lat, lon, accuracy, battery)`). Writes a new point only when a device moves >25 m AND farther than the larger fix accuracy radius. Auto-prunes rows older than 30 days on open and write (`icloud findmy prune` runs a manual pass); query stored trails directly with `sqlite3 -readonly -json ~/.local/share/icloud-findmy/history.db`. Cached device metadata (without coordinates) lives beside it in `devices.json`. Delete `history.db` to clear history.
 
 ## Command line
 
@@ -44,7 +44,6 @@ icloud findmy show iphone --cached
 icloud findmy locate "iPhone" --wait 60  # wake devices and wait for a fresh fix
 icloud findmy sound iphone --yes
 icloud findmy lost-mode ipad --phone "+358 40 123 4567" --message "Please call" --yes
-icloud findmy history iphone --since 7d
 icloud findmy prune
 ```
 

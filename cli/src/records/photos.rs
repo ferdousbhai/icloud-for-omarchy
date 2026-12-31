@@ -3,8 +3,6 @@
 use crate::schema::Effect::{Delete, Read, Write};
 use crate::schema::{App, Record};
 
-const ITEM: &str = "[{id, filename, created, created_unix, kind (\"photo\", \"video\", \"live\", \"screenshot\"), size, width, height, local_path, live_path, thumb_path, favorite, duration | null, title | null, caption | null, keywords: [word], latitude | null, longitude | null}]";
-
 pub const APP: App = App {
     name: "photos",
     base: &["left_icloud", "photos_unavailable", "io", "error"],
@@ -13,25 +11,12 @@ pub const APP: App = App {
             .local()
             .data("{signed_in, sign_in_error, mock, catalog, catalog_exists, assets, albums, downloaded, last_sync, last_sync_unix, incremental_sync_ready, library_dir, cache_dir, settings, download_mode, left}; signed out, the same and exit 1"),
         Record::new("photos.sync", Write).data("{mode (\"full\", \"incremental\"), assets, removed, albums, fell_back}"),
-        Record::new("photos.album.list", Read)
-            .local()
-            .data("[{id, name, count}]")
-            .meta("{next_page_token?}"),
-        Record::new("photos.list", Read)
-            .local()
-            .data(ITEM)
-            .meta("{next_page_token?, warning?}")
-            .errors(&["not_found"]),
         Record::new("photos.search", Read)
             .local()
-            .data("[item], as photos.list gives them, with distance_km (--near) and score (--like)")
+            .data("[{id, filename, created, created_unix, kind (\"photo\", \"video\", \"live\", \"screenshot\"), size, width, height, local_path, live_path, thumb_path, favorite, duration | null, title | null, caption | null, keywords: [word], latitude | null, longitude | null, distance_km?, score?}]")
             .meta("{next_page_token?, warning?}")
             .errors(&["not_found", "place_names_unavailable", "recall_unavailable"]),
         Record::new("photos.previews", Read).data("{fetched, failed, missing, remaining, covered, total}; exit 1 with the data when some failed"),
-        Record::new("photos.show", Read)
-            .local()
-            .data("everything the catalog knows of the item: as in photos.list, and more")
-            .errors(&["not_found"]),
         Record::new("photos.export", Read)
             .data("[{id, path, live_path, live_error} | {id, error}], one per id asked for; --thumb: {id, path, cache_path}; exit 1 if any failed")
             .errors(&["not_found"]),

@@ -555,8 +555,8 @@ fn record_version_prunes_the_record_but_keeps_what_kept_epochs_point_at() {
     assert_eq!(kept.last().unwrap().value_base64, "NEW");
     assert!(kept_ids.contains(&ids[0].as_str()), "pinned by a kept epoch");
     assert!(!kept_ids.contains(&ids[1].as_str()), "only pruned epochs pointed at it");
-    // Days 1..=30 (one a day), the pinned one and the new one.
-    assert_eq!(kept.len(), 30 + 1 + 1, "{kept_ids:?}");
+    // Days 1..=HISTORY_RETENTION_DAYS (one a day), the pinned one and the new one.
+    assert_eq!(kept.len(), HISTORY_RETENTION_DAYS as usize + 1 + 1, "{kept_ids:?}");
     assert_eq!(file_names(&history.join("REC-1/epochs")).len(), HISTORY_KEEP_RECENT);
     assert_eq!(file_names(&history.join("ATT-1")).len(), 31);
 
@@ -583,14 +583,12 @@ fn record_epoch_prunes_epochs_and_every_kept_epoch_still_resolves() {
     }
     record_epoch(dir.path(), "REC-1", &names(&["REC-1"])).unwrap();
     let epochs = list_epochs(dir.path(), "REC-1").unwrap();
-    // The newest 20 epochs: the new one and days 6..=24; then days 25..=30.
-    assert_eq!(epochs.len(), 20 + 6);
+    assert_eq!(epochs.len(), HISTORY_KEEP_RECENT);
     for epoch in &epochs {
         let id = epoch.snapshots["REC-1"].as_deref().unwrap();
         assert!(find_version(dir.path(), "REC-1", id).unwrap().is_some(), "{id} is gone");
     }
-    // The newest 20 snapshots (days 6..=25), then days 26..=30.
-    assert_eq!(list_versions(dir.path(), "REC-1").unwrap().len(), 20 + 5);
+    assert_eq!(list_versions(dir.path(), "REC-1").unwrap().len(), HISTORY_KEEP_RECENT);
     assert_eq!(
         find_epoch_by_id(dir.path(), "REC-1", &epochs[0].id).unwrap().as_ref(),
         Some(&epochs[0])

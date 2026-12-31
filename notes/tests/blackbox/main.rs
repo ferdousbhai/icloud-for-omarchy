@@ -28,7 +28,6 @@ mod location;
 mod lock;
 mod output;
 mod passthrough;
-mod reading;
 mod real_engine;
 mod sync;
 mod terminal;

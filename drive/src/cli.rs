@@ -1,9 +1,8 @@
 //! `icloud drive <verb>`, as the `icloud` binary (`cli/`) mounts it. iCloud Drive is a folder, so there is nothing here for
 //! reading or writing files: `status`, a sync on demand, turning the
-//! background service on and off, and `list`, `search`, `show` and `open`, which name
-//! the files by their paths below the folder ([`crate::shown`]), say what
-//! is here and what is still only in iCloud, and open one in the desktop's
-//! program for it. Output follows the shared product
+//! background service on and off, `leave`, and `open`, which opens a file or
+//! folder below `~/iCloud Drive` in the desktop's program for it (fetching
+//! that single file first if it is still only in iCloud). Output follows the shared product
 //! contract ([`icloud_session::output`]): text on a terminal, the JSON
 //! envelope when piped. Exit codes are Omarchy's, shared by every iCloud
 //! tool (docs/CLI.md): 0 ok and 1 any failure, the JSON `code` naming the
@@ -17,8 +16,6 @@ use std::time::{Duration, Instant};
 
 use clap::Subcommand;
 use icloud_app::leave::{self, Left};
-use icloud_app::page::Paging;
-use icloud_app::sources::{self, How};
 use icloud_session::cli::EXIT_ERROR;
 use icloud_session::output::{self, CliError, Mode, Response};
 use icloud_session::time::rfc3339;
@@ -43,12 +40,10 @@ const WATCH_SETTLE: Duration = Duration::from_millis(2_100);
 const SYNC_WAIT: Duration = Duration::from_secs(120);
 
 const AFTER_HELP: &str = "\
-iCloud Drive is the folder ~/iCloud Drive: read and write files there with
-anything. This command reports on the sync and turns it on and off; list
-and show name the files by their paths below the folder and say which are
-here and which are still only in iCloud (from the folder and the last
-listing of iCloud the sync kept: no network, nothing changed), and open
-opens one in the desktop's program for it.
+iCloud Drive is the folder ~/iCloud Drive: inspect, read and write files there
+directly (ls, fd, rg, your editor). This command reports on the sync and turns
+it on and off, and `open` opens a file or folder in the desktop's program for
+it (downloading that one file first if it is still only in iCloud).
 
 Conflicts keep both files: yours is renamed `name (conflicted copy <host>
 <date>).ext` and iCloud's version takes the name. A file removed in iCloud
@@ -63,9 +58,8 @@ moves the folder into one Omacloud already syncs instead.
 
 Output: text on a terminal, a JSON envelope {\"ok\":true,\"data\",\"summary\"}
 when piped. --json forces the envelope, --styled text, --quiet prints only
-the data, --ids-only one line per change a sync made (list, search, show,
-open: the paths), --count their number. A
-failure prints nothing on stdout: it is
+the data, --ids-only one line per change a sync made (open: the path), --count
+their number. A failure prints nothing on stdout: it is
 {\"ok\":false,\"error\":{\"code\",\"message\",\"hint\"?}} on one line of
 stderr, or error:/hint: lines on stderr in text mode.
 
@@ -78,13 +72,13 @@ code says what failed:
   left_icloud (sync, start or leave after leaving); omacloud_missing,
     omacloud_not_set_up, omacloud_folder_off (leave: what Omacloud lacks)
   folder_missing
-  not_found (list, show, open: no such file or folder), not_downloaded
+  not_found (open: no such file or folder), not_downloaded
     (open: the file is still only in iCloud and stays there: the sync
     leaves it, or something is in its way here)
   offline, network, session_service, keyring_unavailable, bad_response, http
   io, error, busy";
 
-/// iCloud Drive: keeps ~/iCloud Drive in sync with iCloud, and names and opens its files
+/// iCloud Drive: keeps ~/iCloud Drive in sync with iCloud, and opens its files
 #[derive(clap::Args)]
 #[command(after_help = AFTER_HELP)]
 pub struct Cli {
@@ -142,75 +136,6 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// The files and folders in iCloud Drive's folder, or in FOLDER of it
-    ///
-    /// Read from ~/iCloud Drive and the last listing of iCloud the sync
-    /// kept: no network, nothing changed. What is in iCloud and not here
-    /// (not yet downloaded, or left out by the sync, as a package is) is
-    /// listed with downloaded false. Hidden names and links are not listed,
-    /// and nothing is listed through a folder that is a link.
-    ///
-    /// JSON: [{path, name, kind ("file", "folder"), size (bytes) | null,
-    /// modified (RFC 3339) | null, downloaded, local_path | null, reason?
-    /// (why the sync leaves it in iCloud)}]; path is the item's id, below
-    /// the folder (Docs/Plan.pdf)
-    ///
-    /// Examples:
-    ///   icloud drive list
-    ///   icloud drive list Docs --recursive
-    #[command(verbatim_doc_comment)]
-    List {
-        /// A folder's path below ~/iCloud Drive (default: the folder itself).
-        #[arg(value_name = "FOLDER")]
-        folder: Option<String>,
-        /// Also what is in the folders below it.
-        #[arg(long)]
-        recursive: bool,
-        /// At most this many on this page.
-        #[arg(long, value_name = "N", default_value_t = PAGE)]
-        limit: usize,
-        #[command(flatten)]
-        paging: Paging,
-    },
-    /// The files and folders with each of these words in the name, in every folder (or below --in FOLDER)
-    ///
-    /// As list --recursive reads: no network, nothing changed.
-    ///
-    /// JSON: as list.
-    ///
-    /// Examples:
-    ///   icloud drive search "plan pdf"
-    ///   icloud drive search invoice --in Docs --limit 10
-    #[command(verbatim_doc_comment)]
-    Search {
-        /// The words (case aside).
-        #[arg(value_name = "WORDS")]
-        query: String,
-        /// Only below this folder (its path below ~/iCloud Drive).
-        #[arg(long = "in", value_name = "FOLDER")]
-        folder: Option<String>,
-        /// At most this many on this page.
-        #[arg(long, value_name = "N", default_value_t = PAGE)]
-        limit: usize,
-        #[command(flatten)]
-        paging: Paging,
-    },
-    /// One file's or folder's facts, by its path below the folder
-    ///
-    /// Its size, kind, when it was last changed, whether its content is on
-    /// this computer or still only in iCloud, and where it is here. Read as
-    /// list reads: no network, nothing changed, and never the content.
-    ///
-    /// JSON: the item, as in list.
-    ///
-    /// Examples:
-    ///   icloud drive show Docs/Plan.pdf
-    #[command(verbatim_doc_comment)]
-    Show {
-        /// Its path below ~/iCloud Drive, as list gives it (Docs/Plan.pdf).
-        #[arg(value_name = "PATH")]
-        path: String,
-    },
     /// Open a file or a folder in the desktop's program for it
     ///
     /// A file that is still only in iCloud is downloaded first: that one
@@ -229,7 +154,7 @@ enum Cmd {
     ///   icloud drive open Docs/Plan.pdf
     #[command(verbatim_doc_comment)]
     Open {
-        /// Its path below ~/iCloud Drive, as list gives it (Docs/Plan.pdf).
+        /// Its path below ~/iCloud Drive (Docs/Plan.pdf).
         #[arg(value_name = "PATH")]
         path: String,
     },
@@ -241,9 +166,6 @@ enum Cmd {
         dry_run: bool,
     },
 }
-
-/// The page `list` and `search` print when no --limit says.
-const PAGE: usize = 50;
 
 struct Paths {
     folder: PathBuf,
@@ -275,33 +197,6 @@ pub fn run(args: Cli, mode: Mode) -> u8 {
         )
         .hint("sync another folder by hand: `icloud drive --dir DIR --state-dir DIR sync`")),
         Cmd::Status => status(&paths),
-        Cmd::List {
-            folder,
-            recursive,
-            limit,
-            paging,
-        } => list(
-            &shown_paths(&paths, own_folder),
-            folder.as_deref(),
-            recursive,
-            None,
-            limit,
-            &paging,
-        ),
-        Cmd::Search {
-            query,
-            folder,
-            limit,
-            paging,
-        } => list(
-            &shown_paths(&paths, own_folder),
-            folder.as_deref(),
-            true,
-            Some(&query),
-            limit,
-            &paging,
-        ),
-        Cmd::Show { path } => show(&shown_paths(&paths, own_folder), &path),
         Cmd::Open { path } => {
             let paths = shown_paths(&paths, own_folder);
             open(
@@ -345,9 +240,9 @@ pub fn run(args: Cli, mode: Mode) -> u8 {
     }
 }
 
-/// Where `list`, `show` and `open` look: the folder the sync keeps, or,
-/// once iCloud Drive left iCloud here, the folder it left as (which `leave
-/// --to` may have moved), unless the command named its own.
+/// Where `open` looks: the folder the sync keeps, or, once iCloud Drive left
+/// iCloud here, the folder it left as (which `leave --to` may have moved),
+/// unless the command named its own.
 fn shown_paths(paths: &Paths, own_folder: bool) -> Paths {
     let folder = match left_here().filter(|_| !own_folder) {
         Some(left) => left.folder,
@@ -360,7 +255,7 @@ fn shown_paths(paths: &Paths, own_folder: bool) -> Paths {
     }
 }
 
-/// The sync's state, when there is one to read: `list` and `show` make none.
+/// The sync's state, when there is one to read: `open` makes none.
 fn state_there(paths: &Paths) -> Result<Option<State>, CliError> {
     if !paths.state_dir.join("state.db").is_file() {
         return Ok(None);
@@ -375,19 +270,20 @@ fn shown_failure(e: shown::Error) -> CliError {
         shown::Error::Io(e) => failure(&engine::Error::Io(e)),
         shown::Error::Db(e) => failure(&engine::Error::Db(e)),
         e @ shown::Error::TooMany(_) => CliError::new("too_many_items", EXIT_ERROR, format!("the folder holds {e}"))
-            .hint("list a folder within it, or without --recursive"),
+            .hint("inspect ~/iCloud Drive directly with ls or fd"),
     }
 }
 
 fn not_found(message: String) -> CliError {
-    CliError::new("not_found", EXIT_ERROR, message).hint("run `icloud drive list --recursive` for the paths")
+    CliError::new("not_found", EXIT_ERROR, message)
+        .hint("inspect ~/iCloud Drive directly (or run `icloud drive sync` first)")
 }
 
-/// A path as `list` gives one, or the usage error for what is none.
+/// A path below `~/iCloud Drive`, or the usage error for what is none.
 fn item_path(path: &str) -> Result<String, CliError> {
     shown::clean(path).ok_or_else(|| {
         icloud_app::cli::usage(format!("{path:?} is not a path below iCloud Drive's folder"))
-            .hint("give it as `icloud drive list` does: Docs/Plan.pdf")
+            .hint("give a relative path below ~/iCloud Drive: Docs/Plan.pdf")
     })
 }
 
@@ -399,63 +295,6 @@ fn folder_there(paths: &Paths) -> Result<(), CliError> {
     }
 }
 
-/// `list` and `search`: see [`Cmd::List`].
-fn list(
-    paths: &Paths,
-    folder: Option<&str>,
-    recursive: bool,
-    query: Option<&str>,
-    limit: usize,
-    paging: &Paging,
-) -> Result<Response, CliError> {
-    let folder = folder.map(item_path).transpose()?.unwrap_or_default();
-    folder_there(paths)?;
-    let state = state_there(paths)?;
-    // Only what the page needs is kept: its items and those before it.
-    let wanted = |item: &Shown| query.is_none_or(|words| shown::named(item.name(), words));
-    let listing = shown::list(
-        &paths.folder,
-        state.as_ref(),
-        &paths.top,
-        &folder,
-        recursive,
-        &wanted,
-        paging.want(limit)?,
-    )
-    .map_err(shown_failure)?
-    .ok_or_else(|| not_found(format!("no folder {folder} in iCloud Drive")))?;
-    let page = paging.page_of_first(listing.items, listing.total, limit)?;
-    let (total, rows) = (page.total, page.items);
-    sources::say(APP, How::Listed, rows.iter().map(|item| item.source(&paths.folder)));
-    let summary = if rows.len() < total {
-        format!("showing {} of {total} items", rows.len())
-    } else if total == 1 {
-        "1 item".to_string()
-    } else {
-        format!("{total} items")
-    };
-    let mut human = if rows.is_empty() {
-        if query.is_some() {
-            "No matches (0).".to_string()
-        } else {
-            "No items (0).".to_string()
-        }
-    } else {
-        rows.iter().map(|item| item.line()).collect::<Vec<_>>().join("\n")
-    };
-    if let Some(next) = &page.next {
-        human.push_str(&format!(
-            "\nShowing {} of {total} items (pass --page-token {next} for more)",
-            rows.len()
-        ));
-    }
-    let data: Vec<_> = rows.iter().map(|item| item.json()).collect();
-    let response = Response::new(data, summary)
-        .human(human)
-        .ids(rows.iter().map(|item| item.path.clone()).collect());
-    Ok(icloud_app::page::next_meta(response, page.next.as_deref()))
-}
-
 /// The item at `path`, or why none.
 fn item(paths: &Paths, path: &str) -> Result<Shown, CliError> {
     let path = item_path(path)?;
@@ -464,36 +303,6 @@ fn item(paths: &Paths, path: &str) -> Result<Shown, CliError> {
     shown::one(&paths.folder, state.as_ref(), &paths.top, &path)
         .map_err(shown_failure)?
         .ok_or_else(|| not_found(format!("no {path} in iCloud Drive")))
-}
-
-/// `show`: see [`Cmd::Show`].
-fn show(paths: &Paths, path: &str) -> Result<Response, CliError> {
-    let item = item(paths, path)?;
-    sources::say(APP, How::Read, [item.source(&paths.folder)]);
-    let mut text = vec![item.path.clone(), format!("  kind:      {}", item.kind())];
-    if let Some(size) = item.size {
-        text.push(format!("  size:      {size} bytes"));
-    }
-    if let Some(ms) = item.modified_ms {
-        text.push(format!("  modified:  {}", rfc3339(ms.div_euclid(1000))));
-    }
-    match (&item.local_path, &item.reason) {
-        (Some(local), _) => text.push(format!("  here:      {}", local.display())),
-        (None, Some(reason)) => text.push(format!("  in iCloud only: {reason}")),
-        (None, None) => text.push("  in iCloud only: not downloaded yet".to_string()),
-    }
-    let summary = format!(
-        "{} ({})",
-        item.path,
-        if item.downloaded {
-            "downloaded"
-        } else {
-            "in iCloud only"
-        }
-    );
-    Ok(Response::new(item.json(), summary)
-        .human(text.join("\n"))
-        .ids(vec![item.path.clone()]))
 }
 
 /// The desktop's program for `path` (`xdg-open`).

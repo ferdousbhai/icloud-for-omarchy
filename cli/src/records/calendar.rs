@@ -10,13 +10,6 @@ pub const APP: App = App {
     base: &["error"],
     records: &[
         Record::new("calendar.list", Read).data(EVENTS).meta("{next_page_token?}"),
-        Record::new("calendar.search", Read)
-            .data("events as calendar.list gives them: what is still ahead first, the soonest first, then the past, the latest first")
-            .meta("{next_page_token?}")
-            .errors(&["not_found"]),
-        Record::new("calendar.show", Read)
-            .data("the event as calendar.list gives it, and {repeat?, attendees: [{name?, email?, answer, organizer}], alarms: [{minutes_before, how?}], link?}")
-            .errors(&["not_found"]),
         Record::new("calendar.add", Write).data("{id}").errors(&["not_found", "read_only"]),
         Record::new("calendar.edit", Write)
             .data("{id}")

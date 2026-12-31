@@ -1192,6 +1192,28 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
     let mut waiter = Waiter::new(&[Topic::Mail], interval);
     let mut polls = 0u64;
     let mut failures = 0u32;
+    let mut last_mirror: Option<Instant> = None;
+    let maybe_refresh_mirror = |last_mirror: &mut Option<Instant>| {
+        if icloud_session::mock_url().is_some() {
+            return;
+        }
+        if last_mirror.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        if crate::mirror::default_dir().ok().is_some_and(|d| d.is_dir()) {
+            let args = crate::cli::SyncArgs {
+                dir: None,
+                mailbox: crate::cli::Folder::All,
+                limit: 100,
+                follow: false,
+                interval: 30,
+                max_polls: None,
+                dry_run: false,
+            };
+            let _ = crate::mirror::sync(ctx, &args);
+            *last_mirror = Some(Instant::now());
+        }
+    };
     loop {
         let step = if polls == 0 && a.since.is_some() {
             watch::changes_since(since, fetch).map(|threads| (None, threads))
@@ -1201,6 +1223,7 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
         match step {
             Ok((top, threads)) => {
                 failures = 0;
+                let mut saw_change = polls == 0 || !threads.is_empty();
                 for t in &threads {
                     since = since.max(t.last_at);
                     if thread_filter.as_ref().is_some_and(|f| !f.matches(&t.id)) {
@@ -1234,6 +1257,7 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
                     if let Some(prev) = &known {
                         let at = now_ms();
                         for id in watch::removed_ids(prev, &top, full_page) {
+                            saw_change = true;
                             if thread_filter.as_ref().is_some_and(|f| !f.matches(&id)) {
                                 continue;
                             }
@@ -1249,6 +1273,9 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
                         }
                     }
                     known = Some(watch::snapshot_map(&top));
+                }
+                if saw_change {
+                    maybe_refresh_mirror(&mut last_mirror);
                 }
             }
             // Nothing a later look would mend by itself: signed out, or asked wrongly.

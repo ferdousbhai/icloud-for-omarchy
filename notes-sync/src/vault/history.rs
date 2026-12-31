@@ -84,10 +84,11 @@ fn record_history_dir(target_dir: &Path, record_name: &str) -> Result<PathBuf, E
 }
 
 /// Versions a record keeps whatever their age (and epochs a note keeps).
-pub const HISTORY_KEEP_RECENT: usize = 20;
+/// Markdown history lives in `<vault>/.git`; only recent CRDT base records are retained here.
+pub const HISTORY_KEEP_RECENT: usize = 3;
 /// Beyond the newest [`HISTORY_KEEP_RECENT`], the newest version of each
 /// day this many days back is kept; everything older goes.
-pub const HISTORY_RETENTION_DAYS: i64 = 30;
+pub const HISTORY_RETENTION_DAYS: i64 = 3;
 const DAY_MS: i64 = 86_400_000;
 
 thread_local! {

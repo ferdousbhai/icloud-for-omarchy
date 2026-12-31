@@ -114,99 +114,66 @@ impl Env {
     }
 }
 
-fn names(v: &Value) -> Vec<String> {
-    v.as_array()
-        .unwrap()
-        .iter()
-        .map(|c| c["name"].as_str().unwrap().to_owned())
-        .collect()
-}
-
-#[test]
-fn lists_sorted_by_last_name_and_searches() {
-    let env = start();
-    assert_eq!(
-        names(&env.json(&["list"])),
-        ["Acme Hardware", "Bob Berg", "Ann Lee", "Mock User"]
-    );
-    assert_eq!(names(&env.json(&["search", "acme"])), ["Acme Hardware", "Ann Lee"]);
-    // Digits match phone numbers whatever their punctuation.
-    assert_eq!(names(&env.json(&["search", "010 0100"])), ["Ann Lee"]);
-    let text = env.styled(&["list", "--cached"]);
-    assert!(
-        text.contains("Ann Lee  (Acme, +1 (555) 010-0100, ann@acme.example)"),
-        "{text}"
-    );
-}
-
 /// Where `GHOST_SOURCES` names a file, a command that shows contacts adds a line a contact to it (Ghost's
 /// CONTRACTS.md, "Sources"), prints what it prints without it, and one that changes or only reports adds none.
 #[test]
 fn a_command_says_the_contacts_it_showed_where_it_is_asked() {
     let env = start();
-    let plain = env.ok(&["search", "acme"]);
+    let plain = env.ok(&["export", "ann lee"]);
     assert!(!env.dir.path().join("sources.jsonl").exists());
 
-    let (asked, said) = env.said(&["search", "acme", "--cached"]);
+    let (asked, said) = env.said(&["export", "ann lee", "--cached"]);
     assert_eq!(asked, plain);
     assert_eq!(
         said,
         [
-            json!({ "app": "icloud", "id": "contacts:ACME-CO", "how": "listed", "title": "Acme Hardware", "text": "+1 555 010 0000" }),
-            json!({ "app": "icloud", "id": "contacts:ANN-LEE", "how": "listed", "title": "Ann Lee", "from": "Acme", "text": "+1 (555) 010-0100, +1 555 010 0199, ann@acme.example" }),
+            json!({ "app": "icloud", "id": "contacts:ANN-LEE", "how": "read", "title": "Ann Lee", "from": "Acme", "text": "+1 (555) 010-0100, +1 555 010 0199, ann@acme.example" }),
         ]
     );
     // Added to, in every output mode; a command that shows no contact adds nothing.
-    let (_, said) = env.said(&["show", "ann lee", "--cached", "--styled"]);
-    assert_eq!(said.len(), 3);
+    let (_, said) = env.said(&["export", "bob", "--cached", "--styled"]);
     assert_eq!(
-        (said[2]["how"].as_str(), said[2]["id"].as_str()),
-        (Some("read"), Some("contacts:ANN-LEE"))
+        (said.len(), said[1]["how"].as_str(), said[1]["title"].as_str()),
+        (2, Some("read"), Some("Bob Berg"))
     );
-    let (_, said) = env.said(&["export", "bob", "--cached"]);
-    assert_eq!(
-        (said.len(), said[3]["how"].as_str(), said[3]["title"].as_str()),
-        (4, Some("read"), Some("Bob Berg"))
-    );
+    let file = env.dir.path().join("out.vcf");
     for quiet in [
         &["status"][..],
         &["export", "--cached"],
+        &["export", "bob", "--cached", "-o", file.to_str().unwrap()],
         &["sync"],
-        &["show", "nobody at all", "--cached"],
+        &["export", "nobody at all", "--cached"],
         &["edit", "bob", "--nickname", "Bobby"],
     ] {
-        assert_eq!(env.said(quiet).1.len(), 4, "{quiet:?}");
+        assert_eq!(env.said(quiet).1.len(), 2, "{quiet:?}");
     }
 }
 
-/// `status` and `--cached search -- WORDS` read what this computer holds and send nothing; the words are one
-/// argument whatever they look like, and each contact has its name, phones and emails.
+/// `status` and `--cached export` read what this computer holds and send nothing; contacts resolve by name,
+/// phone digits, email address, or `me`.
 #[test]
 fn status_and_cached_reads_send_nothing() {
     let env = start();
-    env.ok(&["list"]);
+    env.ok(&["sync"]);
     let sent = env.state.request_count();
     let status = envelope(env.ok(&["status", "--json"]));
     assert_eq!(status["ok"], true, "{status}");
     assert_eq!(status["data"], json!({ "signed_in": true, "contacts": 4 }), "{status}");
-    let found = envelope(env.ok(&["--cached", "search", "--json", "--", "ann lee"]));
-    assert_eq!(found["ok"], true, "{found}");
-    assert_eq!(names(&found["data"]), ["Ann Lee"]);
-    assert_eq!(
-        found["data"][0]["phones"],
-        json!([
-            { "label": "mobile", "value": "+1 (555) 010-0100" },
-            { "label": "work", "value": "+1 555 010 0199" }
-        ])
-    );
-    assert_eq!(
-        found["data"][0]["emails"],
-        json!([{ "label": "work", "value": "ann@acme.example" }])
-    );
+    for query in ["ann lee", "5550100100", "ANN@acme.example"] {
+        assert_eq!(
+            env.ok(&["--cached", "export", "--ids-only", "--", query]),
+            "ANN-LEE\n",
+            "{query}"
+        );
+    }
+    assert_eq!(env.ok(&["--cached", "export", "--ids-only", "me"]), "ME-CARD\n");
     // Words shaped like an option are words after `--`, and match nobody.
     for words in ["--help", "-x'; $(id)"] {
-        let none = envelope(env.ok(&["--cached", "search", "--json", "--", words]));
-        assert_eq!(none["data"], json!([]), "{words}");
+        assert_eq!(
+            env.error(&["--cached", "export", "--json", "--", words]),
+            (1, "not_found".into()),
+            "{words}"
+        );
     }
     assert!(
         env.state.requests_since(sent).is_empty(),
@@ -216,36 +183,13 @@ fn status_and_cached_reads_send_nothing() {
 }
 
 #[test]
-fn shows_a_contact_by_name_phone_email_or_me() {
-    let env = start();
-    let ann = env.json(&["show", "ann lee"]);
-    assert_eq!(ann["id"], "ANN-LEE");
-    assert_eq!(
-        ann["phones"][0],
-        json!({ "label": "mobile", "value": "+1 (555) 010-0100" })
-    );
-    assert_eq!(ann["addresses"][0]["city"], "Springfield");
-    assert_eq!(ann["birthday"], "1990-05-01");
-    assert_eq!(ann["has_photo"], true);
-    assert_eq!(env.json(&["show", "5550100100", "--cached"])["id"], "ANN-LEE");
-    assert_eq!(env.json(&["show", "ANN@acme.example", "--cached"])["id"], "ANN-LEE");
-    let me = env.json(&["show", "me", "--cached"]);
-    assert_eq!((me["id"].as_str(), me["me"].as_bool()), (Some("ME-CARD"), Some(true)));
-    let text = env.styled(&["show", "bob", "--cached"]);
-    assert!(
-        text.contains("phone:     +47 555 01 234  (iPhone)") && text.contains("Met at the conference"),
-        "{text}"
-    );
-}
-
-#[test]
 fn not_found_and_ambiguous() {
     let env = start();
-    let (exit, e) = env.fails(&["show", "zed"]);
+    let (exit, e) = env.fails(&["export", "zed"]);
     assert_eq!((exit, e["code"].as_str()), (1, Some("not_found")));
-    assert!(e["hint"].as_str().unwrap().contains("icloud contacts search"), "{e}");
+    assert!(e["hint"].as_str().unwrap().contains("contacts.jsonl"), "{e}");
     // "a" is in several names: the hint lists them with their IDs.
-    let (exit, e) = env.fails(&["show", "a", "--cached"]);
+    let (exit, e) = env.fails(&["export", "a", "--cached"]);
     assert_eq!((exit, e["code"].as_str()), (1, Some("ambiguous")));
     let hint = e["hint"].as_str().unwrap();
     assert!(
@@ -263,12 +207,12 @@ fn not_found_and_ambiguous() {
 #[test]
 fn errors_go_to_stderr_as_text_or_json_and_exit_1() {
     let env = start();
-    let out = env.run(&["show", "zed", "--styled"]);
+    let out = env.run(&["export", "zed", "--styled"]);
     assert_eq!((code(&out), stdout(&out).as_str()), (1, ""));
     let err = stderr(&out);
     assert!(err.starts_with("error: no contact matches \"zed\"\nhint: "), "{err}");
     for flag in ["--json", "--quiet", "--ids-only", "--count"] {
-        let out = env.run(&["show", "zed", "--cached", flag]);
+        let out = env.run(&["export", "zed", "--cached", flag]);
         let v = envelope(&out.stderr);
         assert_eq!((code(&out), v["ok"].as_bool()), (1, Some(false)), "{flag}");
         assert_eq!(v["error"]["code"], "not_found", "{flag}");
@@ -279,42 +223,34 @@ fn errors_go_to_stderr_as_text_or_json_and_exit_1() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(stdout(&out).contains("icloud contacts"));
     // A usage error clap finds reads the same way, and its hint gives a Try: recovery command.
-    let (exit, e) = env.fails(&["list", "--no-such-flag"]);
+    let (exit, e) = env.fails(&["sync", "--no-such-flag"]);
     assert_eq!((exit, e["code"].as_str()), (1, Some("usage")));
-    assert_eq!(e["hint"], "Try: icloud contacts list --help");
+    assert_eq!(e["hint"], "Try: icloud contacts sync --help");
 }
 
 #[test]
 fn the_envelope_ids_and_counts() {
     let env = start();
-    let v = envelope(env.ok(&["list"]));
+    let v = envelope(env.ok(&["export"]));
     assert_eq!(
         (v["ok"].as_bool(), v["summary"].as_str()),
-        (Some(true), Some("4 contacts"))
+        (Some(true), Some("Exported 4 contacts"))
     );
-    assert_eq!(v["data"].as_array().unwrap().len(), 4);
+    assert_eq!(v["data"]["count"], 4);
     // `--json` is the same when piped; `--quiet` is only the data.
-    assert_eq!(envelope(env.ok(&["list", "--cached", "--json"])), v);
-    assert_eq!(envelope(env.ok(&["list", "--cached", "--quiet"])), v["data"]);
+    assert_eq!(envelope(env.ok(&["export", "--cached", "--json"])), v);
+    assert_eq!(envelope(env.ok(&["export", "--cached", "--quiet"])), v["data"]);
     assert_eq!(
-        env.ok(&["list", "--cached", "--ids-only"]),
+        env.ok(&["export", "--cached", "--ids-only"]),
         "ACME-CO\nBOB-BERG\nANN-LEE\nME-CARD\n"
     );
-    assert_eq!(
-        env.ok(&["search", "acme", "--cached", "--ids-only"]),
-        "ACME-CO\nANN-LEE\n"
-    );
-    assert_eq!(env.ok(&["list", "--cached", "--count"]), "4\n");
-    assert_eq!(env.ok(&["search", "acme", "--cached", "--count"]), "2\n");
-    assert_eq!(env.ok(&["search", "nobody", "--cached", "--count"]), "0\n");
-    assert_eq!(env.ok(&["search", "nobody", "--cached", "--ids-only"]), "");
-    assert_eq!(env.styled(&["search", "nobody", "--cached"]), "No contacts.\n");
+    assert_eq!(env.ok(&["export", "--cached", "--count"]), "4\n");
     // ids-only wins over count, quiet and json.
     assert_eq!(
-        env.ok(&["show", "ann", "--cached", "--json", "--count", "--ids-only"]),
+        env.ok(&["export", "ann", "--cached", "--json", "--count", "--ids-only"]),
         "ANN-LEE\n"
     );
-    assert_eq!(env.ok(&["show", "ann", "--cached", "--count"]), "1\n");
+    assert_eq!(env.ok(&["export", "ann", "--cached", "--count"]), "1\n");
     assert_eq!(env.ok(&["export", "ann", "bob", "--cached", "--count"]), "2\n");
     assert_eq!(
         env.ok(&["export", "ann", "bob", "--cached", "--ids-only"]),
@@ -330,7 +266,8 @@ fn the_envelope_ids_and_counts() {
         "BOB-BERG\n"
     );
     let id = env.ok(&["add", "--first", "Dee", "--ids-only"]);
-    assert_eq!(env.json(&["show", id.trim()])["name"], "Dee");
+    let exported = env.json(&["export", id.trim(), "--cached"]);
+    assert!(exported["vcard"].as_str().unwrap().contains("FN:Dee\r\n"));
 }
 
 #[test]
@@ -368,8 +305,13 @@ fn add_finds_its_card_by_id_in_a_changeset_of_others() {
     assert_eq!(env.writes().len(), 1);
     assert_eq!(env.state.card("BOB-BERG").unwrap(), bob_before);
     // The cache has the new card, and Bob was not overwritten with it.
-    assert_eq!(env.json(&["show", "cleo", "--cached"])["id"], id);
-    assert_eq!(env.json(&["show", "bob", "--cached"])["name"], "Bob Berg");
+    assert_eq!(env.ok(&["export", "cleo", "--cached", "--ids-only"]).trim(), id);
+    assert!(
+        env.json(&["export", "bob", "--cached"])["vcard"]
+            .as_str()
+            .unwrap()
+            .contains("FN:Bob Berg\r\n")
+    );
 }
 
 #[test]
@@ -582,7 +524,7 @@ fn delete_asks_or_needs_yes() {
     assert_eq!(out["contact"], json!({ "id": "BOB-BERG", "name": "Bob Berg" }));
     assert!(env.state.card("BOB-BERG").is_none());
     assert_eq!(env.state.count(), 3);
-    assert_eq!(env.error(&["show", "bob", "--cached"]), (1, "not_found".into()));
+    assert_eq!(env.error(&["export", "bob", "--cached"]), (1, "not_found".into()));
 }
 
 #[test]
@@ -689,13 +631,18 @@ fn signed_out_fails_with_its_sign_in_hint() {
     let env = start();
     env.ok(&["sync"]);
     *env.state.signed_out.lock().unwrap() = true;
-    for args in [&["list"][..], &["show", "ann"], &["export"], &["sync"]] {
+    for args in [
+        &["add", "--first", "X"][..],
+        &["edit", "ann", "--last", "Y"],
+        &["export"],
+        &["sync"],
+    ] {
         let (exit, e) = env.fails(args);
         assert_eq!((exit, e["code"].as_str()), (1, Some("sign_in_required")), "{args:?}");
         let hint = e["hint"].as_str().unwrap();
         assert!(hint.starts_with("run `icloud auth sign-in`"), "{hint}");
     }
-    let out = env.run(&["list", "--styled"]);
+    let out = env.run(&["sync", "--styled"]);
     assert_eq!((code(&out), stdout(&out).as_str()), (1, ""));
     assert!(
         stderr(&out).starts_with("error: sign in to iCloud required"),
@@ -703,7 +650,7 @@ fn signed_out_fails_with_its_sign_in_hint() {
         stderr(&out)
     );
     // What the last sync left is still readable.
-    assert_eq!(env.ok(&["list", "--cached", "--count"]), "4\n");
+    assert_eq!(env.ok(&["export", "--cached", "--count"]), "4\n");
 }
 
 #[test]
@@ -717,24 +664,6 @@ fn refresh_counts_changes() {
     // `--count` is how many changed.
     env.state.put(json!({ "contactId": "NEWER", "firstName": "Eve" }));
     assert_eq!(env.ok(&["sync", "--count"]), "1\n");
-}
-
-/// `search QUERY` searches contacts; passing a query to `list` fails with a hint to `search`.
-#[test]
-fn search_takes_query_and_list_rejects_one() {
-    let env = start();
-    assert_eq!(names(&env.json(&["search", "acme"])), ["Acme Hardware", "Ann Lee"]);
-    assert_eq!(
-        env.ok(&["search", "acme", "--cached", "--ids-only"]),
-        "ACME-CO\nANN-LEE\n"
-    );
-    assert_eq!(env.error(&["search"]), (1, "usage".into()));
-    let (exit, e) = env.fails(&["list", "acme"]);
-    assert_eq!((exit, e["code"].as_str()), (1, Some("usage")));
-    assert!(
-        e["hint"].as_str().unwrap().contains("Try: icloud contacts search"),
-        "{e}"
-    );
 }
 
 /// `open` runs the window's binary (the one `$ICLOUD_CONTACTS_APP` names here) in its place: with no ID, with no
@@ -767,9 +696,9 @@ fn open_runs_the_window_at_a_listed_id_and_opens_nothing_for_any_other() {
     // Nothing fetched yet: no contact has the id.
     let out = open(&["open", "ANN-LEE"]);
     assert_eq!(icloud_app::testing::failure_code(&out), "not_found");
-    env.ok(&["list"]);
+    env.ok(&["sync"]);
     let sent = env.state.request_count();
-    let (_, said) = env.said(&["search", "ann", "--cached"]);
+    let (_, said) = env.said(&["export", "ann", "--cached"]);
     let said_id = said[0]["id"].as_str().unwrap();
     let id = said_id.strip_prefix("contacts:").unwrap();
     let out = open(&["open", id]);
@@ -800,7 +729,7 @@ fn open_runs_the_window_at_a_listed_id_and_opens_nothing_for_any_other() {
         .unwrap();
     assert_eq!(icloud_app::testing::failure_code(&out), "error");
     assert!(stderr(&out).contains("cannot open the app"), "{}", stderr(&out));
-    // Opening is no look at a contact: the one line is `list`'s.
+    // Opening is no look at a contact: the one line is `export`'s.
     assert_eq!(
         std::fs::read_to_string(env.dir.path().join("sources.jsonl"))
             .unwrap()
@@ -857,13 +786,11 @@ fn every_command_has_help_and_is_in_the_readme() {
     let env = start();
     let readme = include_str!("../../contacts/README.md");
     let top = env.ok(&["--help"]);
-    for command in [
-        "status", "list", "search", "show", "add", "edit", "delete", "export", "sync", "open",
-    ] {
+    for command in ["status", "add", "edit", "delete", "export", "sync", "open"] {
         assert!(top.contains(&format!("\n  {command} ")), "{command}");
         assert!(readme.contains(&format!("icloud contacts {command}")), "{command}");
     }
-    let help = env.ok(&["list", "--help"]);
+    let help = env.ok(&["sync", "--help"]);
     assert!(help.contains("Usage: icloud contacts"), "{help}");
 }
 
@@ -896,6 +823,8 @@ fn sync_mirrors_contacts_to_markdown_and_prunes_deleted() {
     );
     let status: Value = serde_json::from_str(&std::fs::read_to_string(&status_path).unwrap()).unwrap();
     assert_eq!(status["contacts"], 4);
+    let jsonl_path = mirror.join("contacts.jsonl");
+    assert_eq!(std::fs::read_to_string(&jsonl_path).unwrap().lines().count(), 4);
 
     let md_files: Vec<_> = std::fs::read_dir(&mirror)
         .unwrap()

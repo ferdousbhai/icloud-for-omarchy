@@ -17,27 +17,27 @@ use icloud_session::output::{self, CliError, Mode, Response};
 
 use crate::error::Error;
 use crate::service::Mail;
-use crate::{drafts, mail, mirror, search};
+use crate::{mail, mirror, search};
 
 const AFTER_HELP: &str = "\
-IDs: a thread is t…, a message t…/m… (in `icloud mail show`), an attachment
-a…, a draft draft:<number>. They are what the commands print; a changed
-draft gets a new ID, which `icloud mail draft edit` prints. `icloud open
-mail:<id>` opens any of them.
+Threads are mirrored as read-only Markdown files in ~/Mail/iCloud/<mailbox>/*.md
+(`icloud mail sync` and `icloud mail watch` keep the mirror up to date).
+Outgoing drafts are plain Markdown files with YAML frontmatter in
+~/Mail/iCloud/Drafts/*.md, sent via `icloud mail send --draft-file <file.md>`.
 
-Sending: send, reply and draft send ask first at a terminal and need --yes
-anywhere else, as a delete does. Write a draft (icloud mail draft add)
-unless the person asked for the message to be sent.
+IDs: a thread is t…, a message t…/m…, an attachment a…, a draft draft:<number>.
+`icloud open mail:<id>` opens a thread or draft in the Mail window.
 
-Read and write commands ask iCloud directly; `icloud mail sync` writes a
-one-way read-only Markdown mirror (default ~/Mail/iCloud). A file being
-attached passes through a private temporary file, removed at once.";
+Sending: send, reply and forward ask first at a terminal and need --yes
+anywhere else, as a delete does. Write a Markdown draft file in
+~/Mail/iCloud/Drafts/*.md unless the person asked for the message to be sent.
+A file being attached passes through a private temporary file, removed at once.";
 
 /// `icloud mail`: iCloud Mail.
 #[derive(ClapArgs)]
 #[command(
-    about = "iCloud Mail: read, search, reply, draft and send",
-    long_about = "iCloud Mail: read, search, reply, draft and send. A thread is the main thing; drafts, attachments and your addresses are nouns of their own.",
+    about = "iCloud Mail: sync threads to ~/Mail/iCloud, reply, forward and send",
+    long_about = "iCloud Mail: mirror threads to ~/Mail/iCloud/*.md, and send, reply, forward, edit or delete threads.",
     after_help = AFTER_HELP
 )]
 pub struct Cli {
@@ -52,38 +52,11 @@ enum Command {
     /// Examples:
     ///   icloud mail list
     ///   icloud mail list --mailbox archive --unread --limit 10
-    #[command(verbatim_doc_comment)]
+    #[command(hide = true, verbatim_doc_comment)]
     List(ListArgs),
-    /// Search the Inbox, the Archive and Sent, by words and refinements
-    ///
-    /// iCloud Mail finds one text in one field a request, so each of the words, --from, --to, --subject and
-    /// --exact is a request and a thread must be found by all; --any is a request a word; --none leaves out
-    /// what its words find. --from finds whole names and addresses, not parts of one, and the words of
-    /// --exact are found in any order (the summary and meta.notes say so).
-    ///
-    /// Examples:
-    ///   icloud mail search ferry tickets
-    ///   icloud mail search --from ann@example.com --date last_30_days
-    ///   icloud mail search invoice --attachment pdfs --in archive
-    #[command(verbatim_doc_comment)]
-    Search(SearchArgs),
-    /// Show every message in a thread (nothing is marked read: `icloud mail edit ID --read` does)
-    ///
-    /// A reply written and not yet sent is a draft, not a message of the thread.
-    ///
-    /// Examples:
-    ///   icloud mail show teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ
-    #[command(verbatim_doc_comment)]
-    Show {
-        /// Thread ID (t…)
-        id: String,
-        /// Output the original HTML bodies as well as the text
-        #[arg(long)]
-        html: bool,
-    },
     /// Mark threads read or unread, or move them to the Archive or back to the Inbox
     ///
-    /// A thread's ID changes with its mailbox: list the mailbox for the new one.
+    /// A thread's ID changes with its mailbox: sync the mailbox for the new one.
     ///
     /// Examples:
     ///   icloud mail edit teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ --read
@@ -107,8 +80,8 @@ enum Command {
     /// The text comes from -m, --message-file, or stdin when it is piped; at a terminal with none of them
     /// $VISUAL or $EDITOR opens. With --draft-file, recipients, subject, optional reply_to/attachments and body
     /// are read from a Markdown file with YAML frontmatter (and the file is deleted after a confirmed send unless
-    /// --keep is passed). It asks first at a terminal, and needs --yes anywhere else: use `icloud mail draft add`
-    /// unless the person asked for it to be sent, and --dry-run to see what would go.
+    /// --keep is passed). It asks first at a terminal, and needs --yes anywhere else: write a Markdown draft in
+    /// ~/Mail/iCloud/Drafts/*.md unless the person asked for it to be sent, and --dry-run to see what would go.
     ///
     /// Examples:
     ///   icloud mail send --to ann@example.com --subject "Ferry" -m "Two for the 9:10." --dry-run
@@ -120,8 +93,8 @@ enum Command {
     ///
     /// Addressed to who wrote it (its Reply-To when it has one), from the address of yours it came to, with
     /// the message quoted below your text and the reply headers that keep it in the conversation. It asks
-    /// first at a terminal, and needs --yes anywhere else: use `icloud mail draft add --reply-to` unless the
-    /// person asked for it to be sent.
+    /// first at a terminal, and needs --yes anywhere else: write a Markdown draft with `reply_to:` in
+    /// ~/Mail/iCloud/Drafts/*.md unless the person asked for it to be sent.
     ///
     /// Examples:
     ///   icloud mail reply teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ -m "Friday it is." --dry-run
@@ -131,8 +104,7 @@ enum Command {
     ///
     /// To whom --to names, with "Fwd:" before the subject, your text (if any) above the forwarded message's
     /// headers and text, and its attachments sent again (--no-attachments leaves them out). It asks first at a
-    /// terminal, and needs --yes anywhere else: use `icloud mail draft add --forward` unless the person asked
-    /// for it to be sent.
+    /// terminal, and needs --yes anywhere else; pass --dry-run to see what would go.
     ///
     /// Examples:
     ///   icloud mail forward teyJmIjoiSU5CT1giLCJ0IjoiNDEifQ --to sam@example.com -m "See below." --dry-run
@@ -181,13 +153,10 @@ enum Command {
     ///   icloud mail open draft:77
     #[command(verbatim_doc_comment)]
     Open {
-        /// The thread or the draft, by the ID the lists print.
+        /// The thread or the draft, by its ID (t… or draft:…).
         #[arg(value_name = "ID")]
         id: Option<String>,
     },
-    /// Messages written and not sent: list, show, add, edit, delete and send drafts
-    #[command(subcommand)]
-    Draft(DraftCommand),
     /// The files attached to mail: list and export them
     #[command(subcommand)]
     Attachment(AttachmentCommand),
@@ -619,7 +588,7 @@ pub enum AttachmentCommand {
     ///   icloud mail attachment export <attachment-id> -o ~/Downloads/
     #[command(verbatim_doc_comment)]
     Export {
-        /// Attachment ID (a…, from `icloud mail show`, `attachment list` or `draft show`)
+        /// Attachment ID (a…, from `icloud mail attachment list`)
         id: String,
         /// Output file or directory (- for stdout); defaults to the attachment's name in the current directory
         #[arg(long, short = 'o')]
@@ -641,7 +610,7 @@ pub enum AddressCommand {
 
 #[derive(ClapArgs, Debug)]
 pub struct RawArgs {
-    /// Message ID (t…/m…, from `icloud mail show`)
+    /// Message ID (t…/m…, from `icloud mail attachment list`)
     pub id: String,
     /// Write to a file instead of stdout
     #[arg(long, short = 'o')]
@@ -743,8 +712,6 @@ pub fn run(cli: Cli, mode: Mode) -> u8 {
 fn dispatch(ctx: &Ctx, command: Command) -> Outcome {
     match command {
         Command::List(a) => mail::list(ctx, &a),
-        Command::Search(a) => mail::search(ctx, &a),
-        Command::Show { id, html } => mail::show(ctx, &id, html),
         Command::Edit(a) => mail::edit_threads(ctx, &a),
         Command::Delete { ids, yes, dry_run: _ } => mail::delete_threads(ctx, &ids, yes),
         Command::Send(a) => mail::compose(ctx, &a),
@@ -754,7 +721,6 @@ fn dispatch(ctx: &Ctx, command: Command) -> Outcome {
         Command::Sync(a) => mirror::sync(ctx, &a),
         Command::Watch(a) => mail::watch(ctx, &a),
         Command::Open { id } => mail::open(id.as_deref()),
-        Command::Draft(d) => drafts::draft(ctx, d),
         Command::Attachment(a) => mail::attachment(ctx, a),
         Command::Address(AddressCommand::List { limit, paging }) => mail::own_addresses(ctx, limit, &paging),
     }

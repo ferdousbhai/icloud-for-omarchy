@@ -42,18 +42,17 @@ See the root [README](../README.md#install) for installer details and uninstalli
 
 ```sh
 icloud photos open [ID]
-icloud photos status | sync [--full] | album list
-icloud photos list [--album ID] [--since DATE] [--kind photo|video|live|screenshot] [--limit 20]
-icloud photos search [WORDS...] [--favorite] [--kind K] [--album ID|NAME] [--since D] [--before D]
+icloud photos status | sync [--full]
+icloud photos search [WORDS...] [--favorite] [--kind K] [--album ID|NAME] [--since D] [--before D] [--limit N]
 icloud photos search harbour --near "Ubud, Bali" --radius 25   # or --near 38.72,-9.14
 icloud photos search --like "red bicycle" --limit 10           # semantic search over cached thumbs (Recall)
 icloud photos previews [--limit N]                             # fetch missing thumbnails for --like
-icloud photos show ID | export ID... [--medium] [--out DIR] | export --thumb ID
+icloud photos export ID... [--medium] [--out DIR] | export --all | export --thumb ID
 icloud photos add IMG_0001.HEIC [--album ID] [--no-sync]
-icloud photos delete ID --yes | undelete ID | copy ID | wallpaper ID | prune | config
+icloud photos delete ID --yes | undelete ID | copy ID | wallpaper ID | prune | leave | config
 ```
 
-`search` queries the local SQLite catalog offline (`sync` first). `--near NAME` resolves place names offline via `lastbook place` (5 s timeout; check `summary` for disambiguation). `--like` queries [Recall](../README.md#optional-recall-search) over cached thumbnails only. Full reference: [docs/CLI.md](../docs/CLI.md).
+`search` queries the local SQLite catalog offline (`sync` first); `assets`, `albums`, and `album_assets` in `~/.local/share/icloud-photos/catalog.db` can also be queried directly via `sqlite3 -readonly -json`. `--near NAME` resolves place names offline via `lastbook place` (5 s timeout; check `summary` for disambiguation). `--like` queries [Recall](../README.md#optional-recall-search) over cached thumbnails only. Full reference: [docs/CLI.md](../docs/CLI.md).
 
 ## Your files
 

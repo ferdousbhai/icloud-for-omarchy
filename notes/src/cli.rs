@@ -26,15 +26,13 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use icloud_app::page::Paging;
-use icloud_app::sources::{self, How};
 use icloud_session::cli::{EXIT_ERROR, EXIT_OK};
 use icloud_session::output::{
     CliError, Flags, Mode, NETWORK_HINT, SESSION_SERVICE_HINT, SIGN_IN_HINT, interactive, sign_in_message,
@@ -46,18 +44,13 @@ use crate::backend::{Backend, Refusal, Role};
 use crate::commit::Uncommitted;
 use crate::engine::{self, SyncEngine};
 use crate::files::os_error_text;
-use crate::files::utf8;
 use crate::help::{self, Spec};
 use crate::lock::{Taken, VaultLock};
 use crate::notify;
 use crate::sync::{Kind, NotSent};
-use crate::syncmodel;
-use crate::text::{UNFILED, eq_ignoring_case, join_path, split_path, to_int, utf16_len};
+use crate::text::{eq_ignoring_case, join_path, split_path, to_int};
 use crate::vault::Vault;
 use crate::{files, json as layout};
-
-/// The command's name, as the lines of what it showed say it (`icloud_app::sources`).
-const NAME: &str = "notes";
 
 /// How long a command waits for the vault's lock when a background sync or
 /// another command holds it (the window holds it while open: no waiting
@@ -65,15 +58,9 @@ const NAME: &str = "notes";
 const DEFAULT_WAIT: Duration = Duration::from_secs(30);
 /// How often a command waiting for the lock looks again.
 const LOCK_POLL: Duration = Duration::from_millis(200);
-/// How many notes a `list` page holds, unless `--limit` says otherwise.
-pub const LIST_PAGE: usize = 50;
-/// How many hits a `search` page holds, unless `--limit` says otherwise.
-pub const SEARCH_PAGE: usize = 25;
-/// How many folders a `folder list` page holds.
-pub const FOLDER_PAGE: usize = 100;
 
 /// What text mode adds to a change made without `--push`.
-const NOT_COMMITTED: &str = "\nNot committed: `icloud notes commit -m WHY` sends it to iCloud.";
+const NOT_COMMITTED: &str = "\nNot committed: `git commit -m WHY && icloud notes sync` sends it to iCloud.";
 
 /// How often the background step syncs when nothing changed here.
 const BACKGROUND_EVERY_SECS: u32 = 900;
@@ -444,9 +431,7 @@ struct Note {
     folder: String,
     file: String,
     title: String,
-    snippet: String,
     id: String,
-    modified_ms: i64,
     flags: Vec<&'static str>,
 }
 
@@ -457,40 +442,6 @@ impl Note {
 
     fn stem(&self) -> &str {
         &self.file[..self.file.len().saturating_sub(3)]
-    }
-
-    /// The note as a line of what a command showed (`icloud_app::sources`): its path is what `read` takes.
-    fn source(&self) -> sources::Item {
-        sources::Item {
-            id: self.path(),
-            title: titled(&self.title, &self.file),
-            from: self.folder.clone(),
-            at: (self.modified_ms > 0).then_some(self.modified_ms),
-            text: self.snippet.clone(),
-        }
-    }
-
-    fn json(&self) -> Value {
-        json!({
-            "path": self.path(),
-            "folder": self.folder,
-            "file": self.file,
-            "title": self.title,
-            "snippet": self.snippet,
-            "modified": iso(self.modified_ms),
-            "modified_ms": self.modified_ms,
-            "id": or_null(&self.id),
-            "flags": self.flags,
-        })
-    }
-}
-
-/// The note's title, or its file's name where it has none.
-fn titled(title: &str, file: &str) -> String {
-    if title.trim().is_empty() {
-        file.strip_suffix(".md").unwrap_or(file).to_string()
-    } else {
-        title.to_string()
     }
 }
 
@@ -511,9 +462,7 @@ fn scan_notes(b: &mut Backend, folder: &str) -> Vec<Note> {
                 folder: folder.to_string(),
                 file: name.to_string(),
                 title: details.title,
-                snippet: details.snippet,
                 id: details.id,
-                modified_ms: details.modified_ms,
                 flags: b.note_flags(file).to_vec(),
             }
         })
@@ -557,7 +506,7 @@ fn resolve_note(b: &mut Backend, arg: &str) -> Result<Note, CliError> {
     match matches.as_slice() {
         [only] => Ok((*only).clone()),
         [] => Err(failure("not_found", EXIT_ERROR, format!("no note \"{arg}\""))
-            .hint("`icloud notes list` shows every note's path; a title must match exactly.")),
+            .hint("Name the note by its path in the vault (e.g. Groceries.md), or a unique title.")),
         several => {
             let paths: Vec<String> = several.iter().map(|n| n.path()).collect();
             Err(failure(
@@ -589,24 +538,6 @@ fn resolve_and_open(b: &mut Backend, arg: &str) -> Result<Note, CliError> {
     let note = resolve_note(b, arg)?;
     open_note(b, &note)?;
     Ok(note)
-}
-
-/// A folder path as given ("" and "/" are the vault root, `.` and, unless a
-/// folder has the name, `Notes` the notes outside any folder), if it exists.
-fn resolve_folder(b: &Backend, arg: &str) -> Result<String, CliError> {
-    let folder = arg.trim().trim_end_matches('/').trim_start_matches('/');
-    let found = b.folders().iter().find(|f| *f == folder);
-    let found = found.or_else(|| b.folders().iter().find(|f| eq_ignoring_case(f, folder)));
-    // "Notes", the default folder's name, when no folder of the owner's has it.
-    let found = found.or_else(|| {
-        eq_ignoring_case(folder, UNFILED_NAME)
-            .then(|| b.folders().iter().find(|f| *f == UNFILED))
-            .flatten()
-    });
-    found.cloned().ok_or_else(|| {
-        failure("not_found", EXIT_ERROR, format!("no folder \"{arg}\""))
-            .hint("`icloud notes folder list` lists them; `icloud notes folder add` makes one.")
-    })
 }
 
 // ---- the lock, the sign-in, syncing --------------------------------------------
@@ -938,40 +869,6 @@ fn exec_engine(b: &Backend, a: &Args, tool_args: &[&str]) -> u8 {
 
 // ---- input -------------------------------------------------------------------
 
-/// The text a command was given: --body, --file or --stdin, once. `None`
-/// when it was given none.
-fn read_body(a: &Args) -> Result<Option<String>, CliError> {
-    let sources = [
-        a.value("--body").is_some(),
-        a.value("--file").is_some(),
-        a.has("--stdin"),
-    ];
-    if sources.iter().filter(|given| **given).count() > 1 {
-        return Err(usage_error("give the text once: --body, --file or --stdin"));
-    }
-    if let Some(text) = a.value("--body") {
-        return Ok(Some(text.to_string()));
-    }
-    if let Some(path) = a.value("--file") {
-        let unreadable = |why: String| error(format!("cannot read {path}: {why}"));
-        if Path::new(path).is_dir() {
-            return Err(unreadable("file to open is a directory".into()));
-        }
-        return match std::fs::read(path) {
-            Ok(bytes) => Ok(Some(utf8(&bytes))),
-            Err(e) => Err(unreadable(os_error_text(&e))),
-        };
-    }
-    if a.has("--stdin") {
-        let mut bytes = Vec::new();
-        if io::stdin().lock().read_to_end(&mut bytes).is_err() {
-            return Err(error("cannot read stdin"));
-        }
-        return Ok(Some(utf8(&bytes)));
-    }
-    Ok(None)
-}
-
 /// Asks unless --yes, only in text mode with stdin and stdout a terminal;
 /// anywhere else it refuses (`usage`).
 fn confirm(a: &Args, question: &str) -> Result<(), CliError> {
@@ -993,18 +890,6 @@ fn confirm(a: &Args, question: &str) -> Result<(), CliError> {
         return Ok(());
     }
     Err(failure("cancelled", EXIT_ERROR, "cancelled"))
-}
-
-/// [`confirm`] for a write that costs something in iCloud: where it cannot
-/// ask, it says what the write would do, and how to go ahead.
-fn confirm_write(a: &Args, question: &str, message: String, hint: String) -> Result<(), CliError> {
-    confirm(a, question).map_err(|f| {
-        if f.code == "usage" {
-            failure("usage", EXIT_ERROR, message).hint(hint)
-        } else {
-            f
-        }
-    })
 }
 
 // ---- the commands --------------------------------------------------------------
@@ -1093,9 +978,6 @@ fn finish(b: &mut Backend, a: &Args, result: Result<Done, CliError>) -> u8 {
     } else if b.has_edits_to_commit() && b.vault().cloned() {
         done.summary.truncate(told);
         done.summary += "; not committed";
-        if matches!(a.command.as_str(), "new" | "write") {
-            say_problems(b, &mut done);
-        }
         done.text += NOT_COMMITTED;
     }
     print_result_with(&done, sync_failure.as_ref(), a.mode)
@@ -1234,454 +1116,6 @@ fn status(b: &mut Backend) -> Done {
     done
 }
 
-/// The page a `list`, `search` or `folder list` asks for (`--limit`, `--page-token`, `--all`), as every command of
-/// `icloud` pages: `default` items unless `--limit` says otherwise.
-fn paging(a: &Args, default: usize) -> Result<(Paging, usize), CliError> {
-    let limit = match a.value("--limit") {
-        Some(given) => to_int(given)
-            .and_then(|n| usize::try_from(n).ok())
-            .ok_or_else(|| usage_error(format!("--limit wants a whole number, not \"{given}\"")))?,
-        None => default,
-    };
-    let paging = Paging {
-        page_token: a.value("--page-token").map(str::to_string),
-        all: a.has("--every"),
-    };
-    paging.offset()?;
-    Ok((paging, limit))
-}
-
-/// `done` with `meta.next_page_token` when there is a page after it.
-fn paged(mut done: Done, next: Option<String>) -> Done {
-    done.meta = next.map(|next| json!({ "next_page_token": next }));
-    done
-}
-
-/// What Notes calls the default folder, the [`UNFILED`] entry.
-const UNFILED_NAME: &str = "Notes";
-
-/// A folder as Notes names it: its last part, All Notes for the vault root,
-/// Notes for the notes outside any folder.
-fn folder_name(folder: &str) -> &str {
-    match folder {
-        "" => "All Notes",
-        UNFILED => UNFILED_NAME,
-        folder => split_path(folder).1,
-    }
-}
-
-fn folders(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
-    let default = b.default_folder();
-    let mut list = Vec::new();
-    let mut lines = Vec::new();
-    let mut ids = Vec::new();
-    let (paging, limit) = paging(a, FOLDER_PAGE)?;
-    let page = paging.page(b.folders().to_vec(), limit)?;
-    for folder in &page.items {
-        if !folder.is_empty() {
-            ids.push(folder.clone());
-        }
-        let notes = b.folder_note_counts().get(folder).copied().unwrap_or(0);
-        list.push(json!({
-            "folder": folder,
-            "name": folder_name(folder),
-            "notes": notes,
-            // The default folder is Notes (`.`, the notes at the top) since
-            // 0.18; `Notes/` in a vault no pull has moved yet.
-            "default": *folder == default,
-        }));
-        lines.push(format!(
-            "{notes}\t{}",
-            match folder.as_str() {
-                "" => "(All Notes)",
-                UNFILED => "(Notes)",
-                folder => folder,
-            }
-        ));
-    }
-    // The ids and the count are the folders, Notes too, not the vault root
-    // (All Notes).
-    let mut done = Done::new(json!(list), lines.join("\n"), plural(ids.len(), "folder", "folders"));
-    done.ids = Some(ids);
-    Ok(paged(done, page.next))
-}
-
-fn list(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
-    let folder = match a.value("--folder") {
-        Some(folder) => resolve_folder(b, folder)?,
-        None => String::new(),
-    };
-    let flag = a.value("--flag");
-    let (paging, limit) = paging(a, LIST_PAGE)?;
-    let notes: Vec<Note> = scan_notes(b, &folder)
-        .into_iter()
-        .filter(|note| flag.is_none_or(|flag| note.flags.contains(&flag)))
-        .collect();
-    let page = paging.page(notes, limit)?;
-    let mut items = Vec::new();
-    let mut lines = Vec::new();
-    let mut ids = Vec::new();
-    for note in &page.items {
-        items.push(note.json());
-        ids.push(note.path());
-        lines.push(format!(
-            "{}\t{}\t{}\t{}",
-            note.path(),
-            note.title,
-            iso(note.modified_ms),
-            note.flags.join(",")
-        ));
-    }
-    sources::say(
-        NAME,
-        How::Listed,
-        page.items.iter().filter(|n| note_id(&n.path())).map(Note::source),
-    );
-    let summary = if page.next.is_some() {
-        format!("showing {} of {}", ids.len(), plural(page.total, "note", "notes"))
-    } else {
-        plural(ids.len(), "note", "notes")
-    };
-    let text = if lines.is_empty() {
-        "No notes (0).".to_string()
-    } else if let Some(next) = &page.next {
-        lines.push(format!(
-            "Showing {} of {} notes (pass --page-token {next} for more)",
-            ids.len(),
-            page.total
-        ));
-        lines.join("\n")
-    } else {
-        lines.join("\n")
-    };
-    let mut done = Done::new(json!(items), text, summary);
-    done.ids = Some(ids);
-    Ok(paged(done, page.next))
-}
-
-fn read(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
-    let note = resolve_and_open(b, &a.positional[0])?;
-    let attachments: Vec<Value> = b
-        .note_attachments()
-        .iter()
-        .map(|attachment| json!({"name": attachment.name, "path": attachment.path.display().to_string(), "image": attachment.image}))
-        .collect();
-    let conflicts: Vec<Value> = b
-        .note_conflicts()
-        .iter()
-        .map(|conflict| {
-            let lines =
-                |side: &[crate::backend::ConflictLine]| side.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
-            json!({
-                "local": lines(&conflict.local),
-                "remote": lines(&conflict.remote),
-                "before": conflict.before,
-                "after": conflict.after,
-            })
-        })
-        .collect();
-    let raw = a.has("--raw");
-    let mut data = note.json();
-    let fields = data.as_object_mut().expect("an object");
-    fields.remove("snippet");
-    fields.insert("read_only".into(), or_null(b.read_only_reason()));
-    fields.insert("body".into(), json!(b.note_body()));
-    if raw {
-        fields.insert("text".into(), json!(b.note_content()));
-    }
-    fields.insert("attachments".into(), json!(attachments));
-    fields.insert("conflicts".into(), json!(conflicts));
-    fields.insert("conflicts_unreadable".into(), json!(b.note_conflicts_unreadable()));
-    fields.insert("has_synced_copy".into(), json!(b.note_has_synced_copy()));
-    let text = if raw { b.note_content() } else { b.note_body() };
-    if note_id(&note.path()) {
-        sources::say(NAME, How::Read, [note.source()]);
-    }
-    let mut done = Done::new(data, text, format!("{} ({})", note.title, note.path()));
-    done.ids = Some(vec![note.path()]);
-    Ok(done)
-}
-
-fn search(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
-    let query = a.positional[0].trim();
-    if utf16_len(query) < 2 {
-        return Err(usage_error("search wants at least 2 characters"));
-    }
-    let (paging, limit) = paging(a, SEARCH_PAGE)?;
-    let page = paging.page(b.search_vault_upto(query, paging.want(limit)?), limit)?;
-    let mut items = Vec::new();
-    let mut lines = Vec::new();
-    let mut ids = Vec::new();
-    let mut shown = Vec::new();
-    for hit in page.items {
-        let path = join_path(&hit.folder, &hit.file);
-        if note_id(&path) {
-            shown.push(sources::Item {
-                id: path.clone(),
-                title: titled(&hit.title, &hit.file),
-                from: hit.folder.clone(),
-                at: None,
-                text: hit.snippet.clone(),
-            });
-        }
-        items.push(json!({
-            "path": path,
-            "folder": hit.folder,
-            "file": hit.file,
-            "title": hit.title,
-            "snippet": hit.snippet,
-        }));
-        lines.push(format!("{path}\t{}\t{}", hit.title, hit.snippet));
-        ids.push(path);
-    }
-    sources::say(NAME, How::Listed, shown);
-    let summary = if page.next.is_some() {
-        format!(
-            "showing {} matching \"{query}\" (more available)",
-            plural(ids.len(), "note", "notes")
-        )
-    } else {
-        format!("{} matching \"{query}\"", plural(ids.len(), "note", "notes"))
-    };
-    let text = if lines.is_empty() {
-        format!("No matches (0) for \"{query}\".")
-    } else if let Some(next) = &page.next {
-        lines.push(format!(
-            "Showing {} matching notes (more available; pass --page-token {next})",
-            ids.len()
-        ));
-        lines.join("\n")
-    } else {
-        lines.join("\n")
-    };
-    let mut done = Done::new(json!(items), text, summary);
-    done.ids = Some(ids);
-    Ok(paged(done, page.next))
-}
-
-/// `old`, then `text` on a line of its own.
-fn appended(old: &str, text: &str) -> String {
-    if old.is_empty() || old.ends_with('\n') {
-        format!("{old}{text}")
-    } else {
-        format!("{old}\n{text}")
-    }
-}
-
-fn new_note(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
-    let mut folder = b.default_folder();
-    if !b.folders().contains(&folder) {
-        folder.clear();
-    }
-    if let Some(given) = a.value("--folder") {
-        folder = resolve_folder(b, given)?;
-    }
-    let body = read_body(a)?;
-    let title = Backend::clean_name(&a.positional[0]);
-    if title.is_empty() {
-        return Err(usage_error("the title is empty"));
-    }
-    let reason = Backend::unsynced_name_reason(&title, false);
-    if !reason.is_empty() {
-        return Err(usage_error(reason));
-    }
-    let file = if title.to_lowercase().ends_with(".md") {
-        title.clone()
-    } else {
-        format!("{title}.md")
-    };
-    b.set_current_folder(&folder);
-    b.refresh();
-    if b.notes().contains(&file) || b.vault().folder(&folder).join(&file).exists() {
-        let place = match folder.as_str() {
-            "" => "the vault root",
-            UNFILED => UNFILED_NAME,
-            folder => folder,
-        };
-        return Err(failure(
-            "exists",
-            EXIT_ERROR,
-            format!("a note named \"{file}\" is already in {place}"),
-        )
-        .hint("Edit it with `icloud notes edit`, or pick another title."));
-    }
-    b.new_note(&title);
-    if b.current_note() != file {
-        return Err(error(format!("could not create {file}")));
-    }
-    if let Some(body) = body {
-        let mut text = appended(b.note_body(), &body);
-        if !text.ends_with('\n') {
-            text.push('\n');
-        }
-        if !b.save_note(&text, None) {
-            return Err(error(format!(
-                "created {} but could not write its text",
-                b.current_path()
-            )));
-        }
-    }
-    let path = b.current_path();
-    // Its directory, as `list` gives it ("" at the top, made in Notes too).
-    let folder = split_path(&path).0;
-    Ok(Done::change(
-        json!({"action": "new", "path": path, "folder": folder, "file": b.current_note(), "title": title}),
-        format!("Created {path}"),
-    ))
-}
-
-fn write(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
-    let Some(text) = read_body(a)? else {
-        return Err(usage_error("write needs the text: --body TEXT, --file PATH or --stdin"));
-    };
-    let note = resolve_and_open(b, &a.positional[0])?;
-    let path = note.path();
-    if !b.read_only_reason().is_empty() {
-        return Err(failure(
-            "read_only",
-            EXIT_ERROR,
-            format!("{path} is read-only here: this note {}", b.read_only_reason()),
-        )
-        .hint("Edit it in Apple Notes; the changes still sync here."));
-    }
-    let mut body = if a.has("--append") {
-        appended(b.note_body(), &text)
-    } else {
-        text
-    };
-    if !body.is_empty() && !body.ends_with('\n') {
-        body.push('\n');
-    }
-    // Notes discards a note left empty, and so does committing it: emptying
-    // one deletes it in iCloud, which is `delete`'s to do (or --yes). Blank
-    // lines are no text either: the engine drops them after the ID block.
-    if body.chars().all(|c| c == '\n') && b.vault_title_mode() != "filename" {
-        confirm_write(
-            a,
-            &format!("Empty {path}? Once committed, it goes to Recently Deleted in iCloud."),
-            format!("the text is empty, which once committed would delete {path} in iCloud"),
-            "To delete it, use `icloud notes delete NOTE --yes`; to empty it anyway, pass --yes.".into(),
-        )?;
-    }
-    // A link gone from the text removes its attachment in iCloud at the
-    // commit: never without --yes (or a yes on a terminal).
-    let removed = b.removed_attachments(&body);
-    if !removed.is_empty() {
-        let names = removed.join(", ");
-        let (what, it) = if removed.len() == 1 {
-            ("attachment", "it")
-        } else {
-            ("attachments", "them")
-        };
-        confirm_write(
-            a,
-            &format!("Remove the {what} {names} from {path}? Once committed, {it} will be gone on all your devices."),
-            format!(
-                "the text no longer links the {what} {names} of {path}, which once committed would remove {it} on all \
-                 your devices"
-            ),
-            format!("Keep the link(s) as `icloud notes show` shows them, or pass --yes to remove the {what}."),
-        )?;
-    }
-    let warning = b.guardrail_warning(&body);
-    if !warning.is_empty() && !a.has("--force") {
-        return Err(failure("guardrail", EXIT_ERROR, warning)
-            .hint("Nothing was written. Pass --force to write it anyway (as Ctrl+S does in Notes)."));
-    }
-    let before = b.note_content().to_string();
-    if !b.save_note(&body, None) {
-        return Err(error(format!("could not write {path}")));
-    }
-    let changed = b.note_content() != before;
-    let path = b.current_path();
-    Ok(Done::change(
-        json!({"action": "write", "path": path, "changed": changed}),
-        if changed {
-            format!("Wrote {path}")
-        } else {
-            format!("{path} unchanged")
-        },
-    ))
-}
-
-fn rename(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
-    let note = resolve_and_open(b, &a.positional[0])?;
-    b.rename_current_note(&a.positional[1]).map_err(refused)?;
-    let title = a.positional[1].trim();
-    Ok(Done::change(
-        json!({"action": "rename", "path": b.current_path(), "from": note.path(), "title": title}),
-        format!("Renamed {} to \"{title}\"", note.path()),
-    ))
-}
-
-fn move_note(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
-    let note = resolve_and_open(b, &a.positional[0])?;
-    let folder = resolve_folder(b, &a.positional[1])?;
-    b.move_current_note(&folder).map_err(refused)?;
-    let path = b.current_path();
-    Ok(Done::change(
-        json!({"action": "move", "path": path, "from": note.path()}),
-        format!("Moved {} to {path}", note.path()),
-    ))
-}
-
-fn delete_note(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
-    let note = resolve_note(b, &a.positional[0])?;
-    let path = note.path();
-    confirm(
-        a,
-        &format!("Move \"{path}\" to the trash? Once committed, it goes to Recently Deleted in iCloud."),
-    )?;
-    open_note(b, &note)?;
-    b.delete_current_note().map_err(refused)?;
-    Ok(Done::change(
-        json!({"action": "delete", "path": path}),
-        format!("Moved {path} to the trash"),
-    ))
-}
-
-fn toggle(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
-    let given = &a.positional[1];
-    let Some(line) = to_int(given).filter(|line| *line >= 1) else {
-        return Err(usage_error(format!(
-            "LINE is a line number, 1 or more, not \"{given}\""
-        )));
-    };
-    let note = resolve_and_open(b, &a.positional[0])?;
-    if !b.read_only_reason().is_empty() {
-        return Err(failure(
-            "read_only",
-            EXIT_ERROR,
-            format!("This note is read-only here: it {}", b.read_only_reason()),
-        ));
-    }
-    let body = b.note_body().to_string();
-    let toggled = syncmodel::toggle_checkbox(&body, i64::from(line) - 1);
-    if toggled == body {
-        return Err(failure(
-            "not_a_list_item",
-            EXIT_ERROR,
-            format!("line {line} of {} is not a list item", note.path()),
-        ));
-    }
-    if !b.save_note(&toggled, None) {
-        return Err(error(format!("could not write {}", note.path())));
-    }
-    let text = b
-        .note_body()
-        .split('\n')
-        .nth(line as usize - 1)
-        .unwrap_or_default()
-        .to_string();
-    let path = b.current_path();
-    let mut done = Done::change(
-        json!({"action": "toggle", "path": path, "line": line, "text": text}),
-        text.clone(),
-    );
-    done.summary = format!("Line {line} of {path}: {text}");
-    Ok(done)
-}
-
 /// The vault-relative path of an attachment of the open note's folder.
 fn attachment_path(b: &Backend, name: &str) -> String {
     join_path(b.current_folder(), &format!("attachments/{name}"))
@@ -1805,7 +1239,7 @@ fn resolve(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
                 picked.len()
             ),
         )
-        .hint("`icloud notes show NOTE --json` lists the blocks."));
+        .hint("Count the `<<<<<<< local` blocks in the note file, or pass `--keep local|remote|both`."));
     }
     b.resolve_conflicts(&picked).map_err(refused)?;
     let path = b.current_path();
@@ -1839,80 +1273,6 @@ fn export_pdf(b: &mut Backend, a: &Args, render: Render) -> Result<Done, CliErro
     let pdf = b.export_pdf(render).map_err(refused)?.display().to_string();
     let data = json!({"action": "export-pdf", "path": note.path(), "pdf": pdf});
     Ok(Done::new(data, pdf.clone(), pdf))
-}
-
-fn new_folder(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
-    let parent = match a.value("--in") {
-        Some(parent) => resolve_folder(b, parent)?,
-        None => String::new(),
-    };
-    if parent == UNFILED {
-        return Err(failure(
-            "default_folder",
-            EXIT_ERROR,
-            "no folder can be made inside Notes; leave out --in to make it at the top",
-        ));
-    }
-    let name = Backend::clean_name(&a.positional[0]);
-    if name.is_empty() {
-        return Err(usage_error("the folder name is empty"));
-    }
-    let reason = Backend::unsynced_name_reason(&name, true);
-    if !reason.is_empty() {
-        return Err(usage_error(reason));
-    }
-    let folder = join_path(&parent, &name);
-    if b.folders().contains(&folder) {
-        return Err(failure(
-            "exists",
-            EXIT_ERROR,
-            format!("folder \"{folder}\" already exists"),
-        ));
-    }
-    b.set_current_folder(&parent);
-    b.new_folder(&name);
-    if !b.folders().contains(&folder) {
-        return Err(error(format!("could not create folder \"{folder}\"")));
-    }
-    Ok(Done::change(
-        json!({"action": "new-folder", "folder": folder}),
-        format!("Created folder {folder}"),
-    ))
-}
-
-fn rename_folder(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
-    let folder = resolve_folder(b, &a.positional[0])?;
-    b.set_current_folder(&folder);
-    b.rename_current_folder(&a.positional[1]).map_err(refused)?;
-    let renamed = b.current_folder();
-    Ok(Done::change(
-        json!({"action": "rename-folder", "folder": renamed, "from": folder}),
-        format!("Renamed folder {folder} to {renamed}"),
-    ))
-}
-
-fn delete_folder(b: &mut Backend, a: &Args) -> Result<Done, CliError> {
-    let folder = resolve_folder(b, &a.positional[0])?;
-    if folder.is_empty() {
-        return Err(error("All Notes cannot be deleted."));
-    }
-    if folder == UNFILED {
-        return Err(failure("default_folder", EXIT_ERROR, "Notes cannot be deleted."));
-    }
-    let count = b.folder_note_counts().get(&folder).copied().unwrap_or(0);
-    confirm(
-        a,
-        &format!(
-            "Move \"{folder}\" and its {count} note(s) to the trash? Once committed, the notes go to Recently \
-             Deleted in iCloud."
-        ),
-    )?;
-    b.set_current_folder(&folder);
-    b.delete_current_folder().map_err(refused)?;
-    Ok(Done::change(
-        json!({"action": "delete-folder", "folder": folder}),
-        format!("Moved folder {folder} to the trash"),
-    ))
 }
 
 /// Runs the engine's `command` (`commit` or `check`), which takes no vault
@@ -2028,37 +1388,15 @@ fn say_refused(done: &mut Done, refused: &[NotSent]) {
     done.exit = EXIT_ERROR;
 }
 
-/// Says what of the text just written Apple Notes cannot hold, while it is
-/// still at hand.
-fn say_problems(b: &mut Backend, done: &mut Done) {
-    let Ok(mut found) = engine_answer(b, "check", file_args(vec![b.current_path()])) else {
-        return; // the commit says so
-    };
-    let problems = found.remove("problems").unwrap_or_else(|| json!([]));
-    let list = problems.as_array().map(Vec::as_slice).unwrap_or_default();
-    if !list.is_empty() {
-        done.text += "\nApple Notes cannot hold all of it:";
-        done.summary += &format!("; {} Apple Notes cannot hold", plural(list.len(), "thing", "things"));
-    }
-    for problem in list {
-        let said = |key: &str| problem.get(key).and_then(Value::as_str).unwrap_or_default();
-        let line = problem.get("line").and_then(Value::as_u64);
-        done.text += "\n  ";
-        done.text += &line.map_or_else(String::new, |line| format!("line {line} (\"{}\"): ", said("text")));
-        done.text += said("problem");
-        if !said("instead").is_empty() {
-            done.text += &format!(" - {}", said("instead"));
-        }
-    }
-    done.json["problems"] = problems;
-}
-
 fn not_committed(changes: &[Uncommitted]) -> String {
     let files: Vec<&str> = changes.iter().map(|c| c.file.as_str()).collect();
-    format!("Not committed (`icloud notes commit`): {}", files.join(", "))
+    format!(
+        "Not committed (`git commit -m WHY && icloud notes sync`): {}",
+        files.join(", ")
+    )
 }
 
-/// `commit`'s NOTE as the engine names it: a note, a folder, or either when
+/// `check`'s NOTE as the engine names it: a note, a folder, or either when
 /// it is gone from here and that is the change.
 fn changed_path(b: &mut Backend, arg: &str) -> Result<String, CliError> {
     if arg == "." {
@@ -2090,85 +1428,6 @@ fn check(b: &mut Backend, a: &Args) -> Result<u8, CliError> {
         .chain(args.iter().map(String::as_str))
         .collect();
     Ok(exec_engine(b, a, &args))
-}
-
-/// `commit`: what changed here is for iCloud, with the reason. The engine
-/// records it, also while the Notes window holds the vault's lock; then it is
-/// sent by a sync here, or by whoever holds the lock.
-fn commit(b: &mut Backend, a: &Args) -> Result<u8, CliError> {
-    let files: Result<Vec<String>, CliError> = a.positional.iter().map(|note| changed_path(b, note)).collect();
-    let mut args = file_args(files?);
-    if let Some(message) = a.value("--message") {
-        args.extend(["--message".into(), message.into()]);
-    }
-    for switch in ["--yes", "--dry-run"] {
-        if a.has(switch) {
-            args.push(switch.into());
-        }
-    }
-    if a.has("--dry-run") {
-        let args: Vec<&str> = std::iter::once("commit")
-            .chain(args.iter().map(String::as_str))
-            .collect();
-        return Ok(exec_engine(b, a, &args));
-    }
-    let mut data = engine_answer(b, "commit", args)?;
-    let committed = Uncommitted::list(data.get("committed"));
-    let mut summary = if committed.is_empty() {
-        "Nothing to commit".to_string()
-    } else {
-        let message = data.get("message").and_then(Value::as_str).unwrap_or_default();
-        format!("Committed {}: {message}", plural(committed.len(), "change", "changes"))
-    };
-    let mut text = vec![summary.clone()];
-    let mut not_sent = Vec::new();
-    let left = Uncommitted::list(data.get("uncommitted"));
-    if !left.is_empty() {
-        text.push(not_committed(&left));
-    }
-    let mut failed = None;
-    if !Uncommitted::list(data.get("unsent")).is_empty() {
-        match take_lock(b, a) {
-            Ok(()) => {
-                let sync = run_sync(b, "sync");
-                not_sent = sync.not_sent;
-                match sync.failure {
-                    None => {
-                        notify::clear(b.vault().path());
-                        summary += "; synced";
-                        data.insert("sync".into(), Value::Object(sync.json.unwrap_or_default()));
-                    }
-                    Some(mut f) => {
-                        f.message = format!("committed here, but not synced: {}", f.message);
-                        summary += "; not synced";
-                        data.insert("sync".into(), with_error(sync.json, &f));
-                        failed = Some(f);
-                    }
-                }
-                text.push(sync.text);
-            }
-            // Whoever holds the vault syncs it: the window, or another sync.
-            Err(f) if f.code == "vault_busy" => {
-                summary += "; the next sync sends it";
-                text.push(format!(
-                    "{} holds the notes, and its next sync sends this.",
-                    b.lock_holder()
-                ));
-            }
-            Err(f) => return Err(f),
-        }
-    }
-    let refused = cannot_go(&data, &not_sent);
-    data.insert("refused".into(), refused_json(&refused));
-    data.remove("unsent"); // as it was before the sync
-    let mut done = Done::new(Value::Object(data), text.join("\n"), summary);
-    done.count = Some(committed.len());
-    done.ids = Some(committed.into_iter().map(|c| c.file).collect());
-    say_refused(&mut done, &refused);
-    if let Some(f) = &failed {
-        done.exit = f.exit;
-    }
-    Ok(print_result_with(&done, failed.as_ref(), a.mode))
 }
 
 fn sync_command(b: &mut Backend, a: &Args, what: &str) -> Result<u8, CliError> {
@@ -2265,69 +1524,24 @@ fn run_vault_command(a: &Args, cmd: &str, named: Option<&str>, render: Render) -
         return exit(exec_engine(b, a, &[&["leave", &root], yes].concat()));
     }
     need_cloned(b.vault())?;
-    if matches!(cmd, "check" | "commit" | "push" | "history" | "diff" | "restore") {
+    if matches!(cmd, "check" | "push") {
         left_failure(b.vault())?;
     }
     if cmd == "check" {
         return exit(check(b, a)?);
     }
-    if cmd == "commit" {
-        return exit(commit(b, a)?);
-    }
-
-    // icloud-notes-sync's own commands, on a resolved note.
     if cmd == "push" {
         return exit(exec_engine(b, a, &["push", "--dry-run", "--committed"]));
-    }
-    if matches!(cmd, "history" | "diff" | "restore") {
-        let path = resolve_note(b, &a.positional[0])?.path();
-        if cmd == "restore" {
-            confirm(
-                a,
-                &format!("Throw away the local edits to \"{path}\" and go back to the last synced copy?"),
-            )?;
-        }
-        let mut args = vec![cmd];
-        if cmd == "history" && a.has("--records") {
-            args.push("--records");
-        }
-        args.push("--");
-        args.push(path.as_str());
-        if cmd == "diff" {
-            args.push(&a.positional[1]);
-        }
-        return exit(exec_engine(b, a, &args));
-    }
-
-    // Reading needs no lock.
-    let read_only = match cmd {
-        "folders" => Some(folders(b, a)),
-        "list" => Some(list(b, a)),
-        "read" => Some(read(b, a)),
-        "search" => Some(search(b, a)),
-        _ => None,
-    };
-    if let Some(result) = read_only {
-        return exit(print_result(&result?, a.mode));
     }
 
     // Changing the vault: under its lock, so no sync runs meanwhile.
     take_lock(b, a)?;
     b.refresh();
     let result = match cmd {
-        "new" => new_note(b, a),
-        "write" => write(b, a),
-        "rename" => rename(b, a),
-        "move" => move_note(b, a),
-        "delete" => delete_note(b, a),
-        "toggle" => toggle(b, a),
         "attach" => attach(b, a),
         "detach" => detach(b, a),
         "resolve" => resolve(b, a),
         "recover" => recover(b, a),
-        "new-folder" => new_folder(b, a),
-        "rename-folder" => rename_folder(b, a),
-        "delete-folder" => delete_folder(b, a),
         "export-pdf" => export_pdf(b, a, render),
         // A command of the table that nothing above runs.
         other => Err(usage_error(format!("unknown command \"{other}\""))),
@@ -2382,14 +1596,14 @@ pub fn open_request(argv: &[String], vault: Option<&str>) -> Result<Option<Strin
         [id] if note_id(id) => id.as_str(),
         [id] => {
             let f = failure("usage", EXIT_ERROR, format!("{id:?} is not a note's id"))
-                .hint("open takes a note's path in the vault as `icloud notes list` gives it: Groceries.md");
+                .hint("open takes a note's path in the vault, with `.md`: Groceries.md");
             return Err(report(&f, mode));
         }
         _ => return Err(report(&usage_error("open takes one note's id, or nothing"), mode)),
     };
     if !Vault::locate(vault).path().join(id).is_file() {
         let f = failure("not_found", EXIT_ERROR, format!("no note {id}"))
-            .hint("`icloud notes list` gives the notes' paths");
+            .hint("pass a note's path in the vault, with `.md`: Groceries.md");
         return Err(report(&f, mode));
     }
     Ok(Some(id.to_owned()))

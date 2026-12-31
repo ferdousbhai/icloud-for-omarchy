@@ -21,15 +21,6 @@ pub const APP: App = App {
             .data("[{id, title, list, due (\"2026-10-10\" or \"2026-10-10 17:30\") | null, due_at (Unix ms) | null, all_day, priority (\"high\", \"medium\", \"low\") | null, flagged, tags: [name], notes, subtasks: [{id, title, done}], parent (id) | null, done}]")
             .meta("{next_page_token?}")
             .errors(&["not_found"]),
-        Record::new("reminders.search", Read)
-            .local()
-            .data("[reminder], as reminders.list gives them")
-            .meta("{next_page_token?}")
-            .errors(&["not_found"]),
-        Record::new("reminders.show", Read)
-            .local()
-            .data("the reminder, as in reminders.list")
-            .errors(&["not_found"]),
         Record::new("reminders.add", Write)
             .data(WRITTEN)
             .errors(&["not_found", "ambiguous", "read_only"]),

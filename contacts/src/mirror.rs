@@ -297,6 +297,7 @@ pub fn sync_dir(dir: &Path, cache: &Cache) -> io::Result<MirrorReport> {
     let mut kept = HashSet::with_capacity(cache.contacts.len());
     let mut written = 0usize;
 
+    let mut jsonl = String::new();
     for c in &cache.contacts {
         let filename = contact_filename(c);
         let path = dir.join(&filename);
@@ -305,7 +306,24 @@ pub fn sync_dir(dir: &Path, cache: &Cache) -> io::Result<MirrorReport> {
             written += 1;
         }
         kept.insert(OsString::from(filename));
+        let phones: Vec<String> = c.values(Multi::Phone).into_iter().map(|p| p.value).collect();
+        let emails: Vec<String> = c.values(Multi::Email).into_iter().map(|e| e.value).collect();
+        if let Ok(line) = serde_json::to_string(&serde_json::json!({
+            "id": c.id(),
+            "name": c.display_name(),
+            "first": c.field(Field::First),
+            "last": c.field(Field::Last),
+            "company": c.field(Field::Company),
+            "phones": phones,
+            "emails": emails,
+            "birthday": c.field(Field::Birthday),
+            "notes": c.field(Field::Notes),
+        })) {
+            jsonl.push_str(&line);
+            jsonl.push('\n');
+        }
     }
+    let _ = write_private_if_changed(&dir.join("contacts.jsonl"), jsonl.as_bytes());
 
     let mut removed = 0usize;
     for entry in fs::read_dir(dir)? {

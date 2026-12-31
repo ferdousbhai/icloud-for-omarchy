@@ -25,7 +25,10 @@ fn resolve_takes_a_side_for_each_block() {
         w.read("Work/Beta.md"),
         format!("{BETA_HEAD}mine 1\nmiddle\nmine 2\ntheirs 2\n")
     );
-    assert_eq!(w.json(["show", "beta"]).ok()["flags"], json!([]));
+    assert_eq!(
+        w.json(["status"]).ok()["flagged"]["conflict"],
+        json!(["Work/Tangle.md"])
+    );
     let (message, hint) = w.json(["resolve", "beta", "--keep", "remote"]).fails("no_conflicts");
     assert_eq!(
         (message.as_str(), hint.as_str()),
@@ -92,7 +95,10 @@ fn resolve_wants_one_valid_choice_per_block() {
             message,
             format!("Work/Beta.md has 2 conflict blocks, and {given} choices were given")
         );
-        assert_eq!(hint, "`icloud notes show NOTE --json` lists the blocks.");
+        assert_eq!(
+            hint,
+            "Count the `<<<<<<< local` blocks in the note file, or pass `--keep local|remote|both`."
+        );
     }
     let (message, hint) = w
         .json(["resolve", "tangle", "--keep", "local"])
@@ -159,7 +165,7 @@ fn recover_strip_keeps_every_line_after_a_backup() {
         "---\napple-note-id: id-u\n---\n# Tangle\na\nb\nc\nd\n"
     );
     // The backup is no note.
-    assert_eq!(w.run(["list", "--count"]).out, "7\n");
+    assert_eq!(w.run(["status", "--count"]).out, "7\n");
     let (message, hint) = w.json(["recover", "tangle", "--strip"]).fails("no_conflicts");
     assert_eq!(
         (message.as_str(), hint.as_str()),

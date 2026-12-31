@@ -25,10 +25,6 @@ pub const APP: App = App {
             .data("{action: \"lost_mode\", device: {id, name}}; --dry-run: the same with dry_run: true")
             .errors(&["not_found", "ambiguous", "unsupported", "cancelled"])
             .native(),
-        Record::new("findmy.history", Read)
-            .local()
-            .data("{device: {id, name}, since, points: [{time, timestamp, lat, lon, accuracy_m, battery_percent}]}")
-            .errors(&["not_found", "ambiguous"]),
         Record::new("findmy.prune", Write)
             .local()
             .data("{deleted, remaining, retention_days}; --dry-run: the same with dry_run: true")

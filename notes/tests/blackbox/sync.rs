@@ -61,7 +61,6 @@ fn syncing_needs_a_cloned_vault_the_engine_and_a_sign_in_in_that_order() {
     w.state("in-body", &[], None);
     w.session.set_signed_in(false);
     for command in [SYNCS[0], SYNCS[1], SYNCS[2], &["clone"]] {
-        // The engine before the lock, the lock before the sign-in.
         if command != ["clone"] {
             w.cmd(command)
                 .env("ICLOUD_NOTES_SYNC_BIN", &nowhere)
@@ -97,7 +96,6 @@ fn syncing_needs_a_cloned_vault_the_engine_and_a_sign_in_in_that_order() {
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
         .run();
     no_bus.fails("session_service");
-    // The engine ran for none of it, and nobody was asked to sign in.
     assert_eq!(w.stub_log(), [""; 0]);
     assert_eq!((w.session.sign_ins(), w.session.reports()), (0, 0));
 }
@@ -119,7 +117,6 @@ fn sync_is_one_engine_run_reported_as_a_push_and_a_pull() {
     );
     assert_eq!(sync.summary(), "sync done");
     assert_eq!(w.stub_log(), ["sync"]);
-    // Text: the log.
     let text = w.text(["sync"]);
     assert_eq!((text.code, text.out, text.err.as_str()), (0, format!("{log}\n"), ""));
 }
@@ -128,7 +125,6 @@ fn sync_is_one_engine_run_reported_as_a_push_and_a_pull() {
 fn pull_and_push_are_runs_of_their_own() {
     let Some(w) = World::seeded() else { return };
     let pull = w.run(["sync", "--only", "pull"]);
-    // The engine's progress lines (one per page and note) are in nobody's log.
     assert_eq!(
         pull.ok(),
         json!({
@@ -203,13 +199,11 @@ fn no_network_is_said_in_this_tools_words() {
         json!({
             "ok": false,
             "error": {"code": "offline", "message": OFFLINE, "hint": NETWORK_HINT},
-            // The pull was left out: it is reported as failing the way the push did.
             "runs": [ran("push", 1, offline.clone()), ran("pull", 1, offline)],
             "log": format!("$ icloud-notes-sync --quiet sync --committed\n(exit 1)\npush: {OFFLINE}; the next sync tries again."),
         })
     );
     assert_eq!(sync.summary(), format!("sync failed: {OFFLINE}"));
-    // In text: the log on stdout, the failure on stderr.
     let text = stub(w.cmd(["sync"]).styled(), &[("OFFLINE", "1")]).run();
     assert_eq!(text.code, 1);
     assert_eq!(
@@ -219,7 +213,6 @@ fn no_network_is_said_in_this_tools_words() {
         )
     );
     assert_eq!(text.err, format!("error: {OFFLINE}\nhint: {NETWORK_HINT}\n"));
-    // A pull alone: the engine's error document, whatever its layout and key order.
     let pull = stub(w.cmd(["sync", "--only", "pull"]), &[("OFFLINE", "1")]).run();
     let data = failed(&pull, 1, "offline");
     assert_eq!(
@@ -247,8 +240,6 @@ fn the_engines_own_error_comes_through_with_its_exit() {
         ("HINT", "use its own vault"),
     ];
     let said = json!({"code": "account_mismatch", "message": "another account's vault", "hint": "use its own vault"});
-    // An engine that never started its halves: both runs fail with its
-    // error. Its stderr is in the log.
     let sync = stub(w.cmd(["sync"]), &mismatch).run();
     assert_eq!(
         failed(&sync, 1, "account_mismatch"),
@@ -279,7 +270,6 @@ fn the_engines_own_error_comes_through_with_its_exit() {
             .ends_with("(exit 1)\npush failed: another account's vault\nuse its own vault\n"),
         "{text:#?}"
     );
-    // Not a sign-in, whatever the exit code says.
     assert_eq!(w.session.reports(), 0);
     let unavailable = stub(
         w.cmd(["sync", "--only", "pull"]),
@@ -297,9 +287,6 @@ fn the_engines_own_error_comes_through_with_its_exit() {
 fn the_worse_half_of_a_sync_decides() {
     let Some(w) = World::seeded() else { return };
     let halves = |push: &str, pull: &str| stub(w.cmd(["sync"]), &[("PUSH_FAIL", push), ("PULL_FAIL", pull)]).run();
-    // Every failure exits 1, so the code decides: one a person must fix
-    // beats every other, a specific reason beats the generic error, and a
-    // tie goes to the pull.
     failed(&halves("cloudkit_request_failed", "bad_response"), 1, "bad_response");
     failed(
         &halves("bad_response", "cloudkit_request_failed"),
@@ -327,7 +314,6 @@ fn the_worse_half_of_a_sync_decides() {
         data["log"],
         "$ icloud-notes-sync --quiet sync --committed\n(exit 1)\npush failed: stub push failed with first\npull failed: stub pull failed with second"
     );
-    // One half failing fails the sync, with the other half's result kept.
     let one = stub(w.cmd(["sync"]), &[("PULL_FAIL", "bad_response")]).run();
     let data = failed(&one, 1, "bad_response");
     assert_eq!(data["runs"][0], ran("push", 0, json!({"stub": "push", "ok": true})));
@@ -336,7 +322,6 @@ fn the_worse_half_of_a_sync_decides() {
 #[test]
 fn a_failure_that_says_nothing_is_sync_failed() {
     let Some(w) = World::seeded() else { return };
-    // Exit 1 and plain text on stderr: no error document, no code.
     let silent = stub(
         w.cmd(["sync", "--only", "pull"]),
         &[("EXPIRED", "1"), ("SIGNIN", "marker")],
@@ -375,7 +360,6 @@ fn a_change_icloud_refused_fails_the_push_and_the_pull_still_runs() {
              push failed: {REFUSED}\npull:\nstub pull ok"
         )
     );
-    // A push alone exits 1 with a result that worked but for one entry.
     let push = stub(w.cmd(["sync", "--only", "push"]), &[("PUSH_REFUSED", "1")]).run();
     let data = failed(&push, 1, "push_rejected");
     assert_eq!(data["error"]["message"], REFUSED);
@@ -406,7 +390,6 @@ fn a_refused_sign_in_is_reported_to_icloud_session() {
         })
     );
     assert_eq!(w.session.reports(), 1);
-    // In a sync the pull is not run after it, and not reported.
     let sync = stub(w.cmd(["sync"]), &[("EXPIRED", "1")]).run();
     assert_eq!(
         failed(&sync, 1, "sign_in_required")["runs"],
@@ -414,9 +397,6 @@ fn a_refused_sign_in_is_reported_to_icloud_session() {
     );
     assert_eq!(sync.summary(), format!("sync failed: {message}"));
     assert_eq!(w.session.reports(), 2);
-    // A failure with no error document says nothing of a sign-in, whatever
-    // its text: every failure exits 1, so only the code could. It is a
-    // failed pull, and nobody is told.
     let bare = stub(
         w.cmd(["sync", "--only", "pull"]),
         &[("EXPIRED", "1"), ("SIGNIN", "code")],
@@ -447,8 +427,6 @@ fn a_session_apple_rejected_is_not_reported_again() {
         data["error"],
         json!({"code": "session_rejected", "message": rejected, "hint": SIGN_IN_HINT})
     );
-    // The push failed first (a CloudKit 4xx), then the pull was rejected:
-    // that is the failure, as the engine said it.
     let both = stub(
         w.cmd(["sync"]),
         &[
@@ -470,9 +448,6 @@ fn a_session_apple_rejected_is_not_reported_again() {
 fn a_sign_in_icloud_session_vouches_for_is_tried_once_more() {
     let Some(w) = World::seeded() else { return };
     w.session.vouch();
-    // The pull is refused; icloud-session says the sign-in is good; the
-    // retry (a whole sync) fails its pull for another reason, and that is
-    // the failure reported.
     let retried = stub(
         w.cmd(["sync", "--only", "pull"]),
         &[("EXPIRED", "pull"), ("PULL_FAIL", "cloudkit_transient")],
@@ -488,129 +463,26 @@ fn a_sign_in_icloud_session_vouches_for_is_tried_once_more() {
     assert_eq!(commands, ["pull", "push", "pull"]);
     assert_eq!(w.session.reports(), 1);
     assert_eq!(w.stub_log(), ["pull", "sync"]);
-    // Still refused after the retry: reported once more, and that is all.
     let again = stub(w.cmd(["sync"]), &[("EXPIRED", "1")]).run();
     failed(&again, 1, "sign_in_required");
     assert_eq!(w.stub_log(), ["pull", "sync", "sync", "sync"]);
     assert_eq!(w.session.reports(), 3);
 }
 
-// ---- commit -------------------------------------------------------------------------------
+// ---- uncommitted & refused changes ----------------------------------------------------------
 
 #[test]
-fn commit_takes_what_is_named_and_syncs_it() {
+fn a_push_icloud_cannot_take_says_why() {
     let Some(w) = World::seeded() else { return };
-    let commit = w.run(["commit", "alpha", "Work", "-m", "Why"]);
-    let data = commit.ok();
-    assert_eq!(
-        data["committed"],
-        json!([{"kind": "update", "file": "Notes/Alpha.md"}, {"kind": "update", "file": "Work"}])
-    );
-    assert_eq!((&data["message"], &data["sync"]["ok"]), (&json!("Why"), &json!(true)));
-    assert_eq!(data.get("unsent"), None, "it was sent: {data}");
-    assert_eq!(commit.summary(), "Committed 2 changes: Why; synced");
-    assert_eq!(
-        w.stub_log(),
-        ["commit --file Notes/Alpha.md --file Work --message Why", "sync"]
-    );
-    assert_eq!(w.run(["--count", "commit", "alpha"]).out, "1\n");
-    assert_eq!(w.run(["--ids-only", "commit", "alpha"]).out, "Notes/Alpha.md\n");
-    // Nothing to commit and nothing waiting: no sync.
-    let syncs = w.stub_log().len();
-    let nothing = w.run(["commit"]);
-    assert_eq!(nothing.ok()["committed"], json!([]));
-    assert_eq!(nothing.summary(), "Nothing to commit");
-    assert_eq!(w.stub_log()[syncs..], ["commit"]);
-}
-
-/// Only the sync finds out that Apple Notes has nothing like what was
-/// written: the command says so, and is not done.
-#[test]
-fn a_commit_icloud_cannot_take_says_why() {
-    let Some(w) = World::seeded() else { return };
-    let cannot = |args: &[&str]| stub(w.cmd(args), &[("PUSH_CANNOT", "Notes/Alpha.md")]).run();
+    let cannot = |args: &[&str]| stub(w.cmd(args), &[("PUSH_CANNOT", "Work/Beta.md")]).run();
     let reason = "line 3 (\"---\"): a horizontal rule has no Apple Notes equivalent - leave a blank line";
-    let refused = json!([{"file": "Notes/Alpha.md", "resolution": "refused", "reason": reason}]);
+    let refused = json!([{"file": "Work/Beta.md", "resolution": "refused", "reason": reason}]);
 
-    let commit = cannot(&["commit", "alpha", "-m", "Why"]);
-    assert_eq!(commit.code, 1, "{}", commit.err);
-    let envelope: Value = serde_json::from_str(&commit.out).unwrap();
-    assert_eq!(
-        (&envelope["ok"], &envelope["data"]["refused"]),
-        (&json!(true), &refused)
-    );
-    assert_eq!(
-        envelope["summary"],
-        "Committed 1 change: Why; synced; 1 change cannot go to iCloud"
-    );
-    let told = cannot(&["--styled", "commit", "alpha"]);
-    assert!(
-        told.out
-            .contains(&format!("Cannot go to iCloud: Notes/Alpha.md ({reason})")),
-        "{}",
-        told.out
-    );
-
-    let edit = cannot(&["edit", "alpha", "--append", "--body", "***", "--push"]);
-    assert_eq!(edit.code, 1, "{}", edit.err);
-    let envelope: Value = serde_json::from_str(&edit.out).unwrap();
+    let resolved = cannot(&["resolve", "beta", "--keep", "local", "--push"]);
+    assert_eq!(resolved.code, 1, "{}", resolved.err);
+    let envelope: Value = serde_json::from_str(&resolved.out).unwrap();
     assert_eq!(envelope["data"]["sync"]["refused"], refused);
-
-    // Another note's commit is done; the sync still lists this one.
-    let other = cannot(&["commit", "Work"]);
-    assert_eq!(
-        (&other.ok()["refused"], &other.ok()["sync"]["refused"]),
-        (&json!([]), &refused)
-    );
     assert_eq!(cannot(&["sync"]).ok()["refused"], refused);
-}
-
-#[test]
-fn commit_names_a_note_that_is_gone_and_no_note_there_never_was() {
-    let Some(w) = World::seeded() else { return };
-    let changes =
-        r#"[{"kind":"delete","file":"Work/Gone.md"},{"kind":"move","file":"Notes/Here.md","previousFile":"There.md"}]"#;
-    for (named, file) in [("Work/Gone", "Work/Gone.md"), ("./There.md", "There.md")] {
-        let commit = stub(w.cmd(["commit", named]), &[("UNCOMMITTED", changes)]).run();
-        assert_eq!(commit.ok()["committed"][0]["file"], file);
-    }
-    let (message, _) = stub(w.cmd(["commit", "Nowhere"]), &[("UNCOMMITTED", changes)])
-        .run()
-        .fails("not_found");
-    assert_eq!(message, "no note \"Nowhere\"");
-}
-
-#[test]
-fn a_commit_beside_the_window_is_left_for_it_to_send() {
-    let Some(w) = World::seeded() else { return };
-    let _held = w.hold_lock("Notes (pid 1)");
-    let commit = w.run(["commit", "alpha", "-m", "Why"]);
-    assert_eq!(commit.ok().get("sync"), None);
-    assert_eq!(commit.summary(), "Committed 1 change: Why; the next sync sends it");
-    assert_eq!(w.stub_log(), ["commit --file Notes/Alpha.md --message Why"]);
-    let text = w.text(["commit", "alpha"]);
-    assert_eq!(
-        text.out,
-        "Committed 1 change: stub\nNotes (pid 1) holds the notes, and its next sync sends this.\n"
-    );
-}
-
-#[test]
-fn a_commit_stays_when_its_sync_fails() {
-    let Some(w) = World::seeded() else { return };
-    let offline = stub(w.cmd(["commit", "alpha"]), &[("OFFLINE", "1")]).run();
-    assert_eq!((offline.code, offline.err.as_str()), (1, ""));
-    assert_eq!(
-        offline.data()["sync"]["error"],
-        json!({"code": "offline", "message": format!("committed here, but not synced: {OFFLINE}"), "hint": NETWORK_HINT})
-    );
-    assert_eq!(offline.summary(), "Committed 1 change: stub; not synced");
-    w.session.set_signed_in(false);
-    let signed_out = w.run(["commit", "alpha"]);
-    assert_eq!(
-        (signed_out.code, &signed_out.data()["sync"]["error"]["code"]),
-        (1, &json!("sign_in_required"))
-    );
 }
 
 #[test]
@@ -625,7 +497,7 @@ fn a_sync_says_what_nobody_committed() {
     let text = stub(w.cmd(["sync"]).styled(), &changes).run();
     assert!(
         text.out
-            .ends_with("\nNot committed (`icloud notes commit`): Work/Beta.md\n"),
+            .ends_with("\nNot committed (`git commit -m WHY && icloud notes sync`): Work/Beta.md\n"),
         "{text:#?}"
     );
     let status = stub(w.cmd(["status"]), &changes).run();
@@ -635,28 +507,15 @@ fn a_sync_says_what_nobody_committed() {
     );
 }
 
-// ---- a commit that would delete most of the vault -------------------------------------------
-
 #[test]
-fn only_a_yes_on_commit_confirms_mass_deletions() {
+fn mass_deletions_are_not_confirmed_by_push_or_timer() {
     let Some(w) = World::seeded() else { return };
     let too_many = [("TOO_MANY", "1")];
-    let message = "5 of the 6 notes tracked here have no file any more (or an empty one). Sending that would move them all to \
-                   Recently Deleted, so nothing was sent.";
-    let (said, hint) = stub(w.cmd(["commit"]), &too_many).run().fails("too_many_deletions");
-    // The engine's message and hint, whose commands are this tool's.
-    assert_eq!(said, message);
-    assert!(
-        hint.contains("\"icloud notes commit --dry-run\"") && hint.contains("\"icloud notes commit --yes\""),
-        "{hint}"
-    );
-    // A change's --push never confirms them.
-    let changed = stub(w.cmd(["edit", "alpha", "--toggle", "2", "--push"]), &too_many).run();
+    let changed = stub(w.cmd(["resolve", "beta", "--keep", "local", "--push"]), &too_many).run();
     assert_eq!(
         (changed.code, &changed.data()["sync"]["error"]["code"]),
         (1, &json!("too_many_deletions"))
     );
-    // Nor does the timer, for what a window that ended left: it says so once, and leaves it.
     w.write(".icloud-notes/edited-in-notes.json", r#"["Notes/Alpha.md"]"#);
     let background = stub(w.cmd(["background"]), &too_many).run();
     assert_eq!(background.code, 1, "{background:#?}");
@@ -665,14 +524,11 @@ fn only_a_yes_on_commit_confirms_mass_deletions() {
     assert_eq!(
         w.stub_log(),
         [
-            "commit",
-            "commit --file Notes/Alpha.md",
+            "commit --file Work/Beta.md",
             "background --commit Notes/Alpha.md",
             "background"
         ]
     );
-    stub(w.cmd(["commit", "--yes"]), &too_many).run().ok();
-    assert_eq!(w.stub_log()[4..], ["commit --yes"]);
 }
 
 #[test]
@@ -680,12 +536,10 @@ fn the_timer_commits_what_a_window_that_ended_left() {
     let Some(w) = World::seeded() else { return };
     let left = ".icloud-notes/edited-in-notes.json";
     w.write(left, r#"["Notes/Alpha.md","Work"]"#);
-    // Offline, the commit is made all the same.
     let offline = stub(w.cmd(["background"]), &[("OFFLINE", "1")]).run();
     assert_eq!(offline.code, 0, "{offline:#?}");
     assert_eq!(w.stub_log(), ["background --commit Notes/Alpha.md --commit Work"]);
     assert!(!w.exists(left));
-    // An engine that never answered made none: the next run tries again.
     w.write(left, r#"["Work"]"#);
     stub(w.cmd(["background"]), &[("EXIT", "1")]).run();
     assert!(w.exists(left));
@@ -696,103 +550,81 @@ fn the_timer_commits_what_a_window_that_ended_left() {
 #[test]
 fn a_change_with_push_syncs_after_it_under_the_same_lock() {
     let Some(w) = World::seeded() else { return };
-    let pushed = w.run(["add", "Pushed", "--push"]);
+    let pic = w.scratch().join("pic.png");
+    fs::write(&pic, b"png").unwrap();
+    let pushed = w.run(["attachment", "add", "alpha", pic.to_str().unwrap(), "--push"]);
     let data = pushed.ok();
-    assert_eq!(data["path"], "Notes/Pushed.md");
+    assert_eq!(data["path"], "Notes/Alpha.md");
     assert_eq!(data["sync"], w.run(["sync"]).ok());
-    assert_eq!(pushed.summary(), "Created Notes/Pushed.md; synced");
-    assert_eq!(w.stub_log(), ["commit --file Notes/Pushed.md", "sync", "sync"]);
-    // Text: the change's line, then the sync's log.
-    let text = w.text(["edit", "alpha", "--toggle", "2", "--push"]);
-    assert_eq!(
-        (text.code, text.out.as_str(), text.err.as_str()),
-        (
-            0,
-            "- [x] milk\n$ icloud-notes-sync --quiet sync --committed\nFetching changes from iCloud...\n(exit 0)\npush:\nstub push ok\npull:\nstub pull ok\n",
-            ""
-        )
-    );
-    // Every command that changes a note or a folder takes it.
+    assert_eq!(pushed.summary(), "Attached pic.png to Notes/Alpha.md; synced");
+    assert_eq!(w.stub_log(), ["commit --file Notes/Alpha.md", "sync", "sync"]);
     for args in [
-        vec!["edit", "alpha", "--append", "--body", "x", "--push"],
-        vec!["edit", "alpha", "--title", "Alpha 2", "--push"],
-        vec!["edit", "alpha", "--folder", "Work", "--push"],
         vec!["resolve", "beta", "--keep", "local", "--push"],
         vec!["recover", "tangle", "--strip", "--push"],
-        vec!["folder", "add", "Pushed folder", "--push"],
-        vec!["folder", "edit", "Pushed folder", "--name", "Renamed folder", "--push"],
-        vec!["folder", "delete", "Renamed folder", "--yes", "--push"],
-        vec!["delete", "Work/Alpha.md", "--yes", "--push"],
+        vec!["attachment", "delete", "alpha", "pic.png", "--yes", "--push"],
     ] {
         assert_eq!(w.run(&args).ok()["sync"]["ok"], true, "{args:?}");
     }
-    assert_eq!(w.stub_log().len(), 23);
-    // A change that was refused syncs nothing.
-    w.run(["edit", "beta", "--toggle", "1", "--push"])
-        .fails("not_a_list_item");
-    assert_eq!(w.stub_log().len(), 23);
+    assert_eq!(w.stub_log().len(), 9);
+    w.run(["resolve", "alpha", "--keep", "local", "--push"])
+        .fails("no_conflicts");
+    assert_eq!(w.stub_log().len(), 9);
 }
 
 #[test]
 fn a_change_stays_done_when_its_push_fails() {
     let Some(mut w) = World::seeded() else { return };
-    // The sync ran and failed: its result, with the failure in it.
-    let offline = stub(w.cmd(["add", "Offline", "--push"]), &[("OFFLINE", "1")]).run();
+    let offline = stub(
+        w.cmd(["resolve", "beta", "--keep", "local", "--push"]),
+        &[("OFFLINE", "1")],
+    )
+    .run();
     assert_eq!((offline.code, offline.err.as_str()), (1, ""));
     let data = offline.data();
     assert_eq!(
         data["sync"]["error"],
-        json!({"code": "offline", "message": format!("new done here, but not synced: {OFFLINE}"), "hint": NETWORK_HINT})
+        json!({"code": "offline", "message": format!("resolve done here, but not synced: {OFFLINE}"), "hint": NETWORK_HINT})
     );
     assert_eq!(
         (&data["sync"]["ok"], data["sync"]["runs"].as_array().unwrap().len()),
         (&json!(false), 2)
     );
-    assert_eq!(offline.summary(), "Created Notes/Offline.md; not synced");
-    assert_eq!(w.read("Notes/Offline.md"), "# Offline\n");
-    let text = stub(w.cmd(["add", "Offline 2", "--push"]).styled(), &[("OFFLINE", "1")]).run();
-    assert_eq!(text.code, 1);
-    assert!(
-        text.out
-            .starts_with("Created Notes/Offline 2.md\n$ icloud-notes-sync --quiet sync --committed\n(exit 1)\n"),
-        "{text:#?}"
-    );
     assert_eq!(
-        text.err,
-        format!("error: new done here, but not synced: {OFFLINE}\nhint: {NETWORK_HINT}\n")
+        offline.summary(),
+        "Resolved 2 conflict block(s) in Work/Beta.md; not synced"
     );
-    // The sync never started: only the failure.
+    assert!(!w.read("Work/Beta.md").contains("<<<<<<<"));
+
     w.session.set_signed_in(false);
-    let signed_out = w.run(["edit", "offline", "--body", "# Offline\nkept\n", "--push"]);
+    let signed_out = w.run(["recover", "tangle", "--strip", "--push"]);
     assert_eq!(signed_out.code, 1);
     let data = signed_out.data();
-    assert_eq!((&data["action"], &data["changed"]), (&json!("write"), &json!(true)));
+    assert_eq!(data["action"], "recover");
     assert_eq!(
         data["sync"],
         json!({"ok": false, "error": {
             "code": "sign_in_required",
-            "message": "write done here, but not synced: sign in to iCloud required",
+            "message": "recover done here, but not synced: sign in to iCloud required",
             "hint": SIGN_IN_HINT,
         }})
     );
-    assert_eq!(w.read("Notes/Offline.md"), "# Offline\nkept\n");
+
     w.session.stop();
-    let unknown = w.run(["edit", "alpha", "--toggle", "2", "--push"]);
+    let pic = w.scratch().join("pic.png");
+    fs::write(&pic, b"png").unwrap();
+    let unknown = w.run(["attachment", "add", "alpha", pic.to_str().unwrap(), "--push"]);
     assert_eq!(
         (unknown.code, &unknown.data()["sync"]["error"]["code"]),
         (1, &json!("session_service"))
     );
     let missing = w
-        .cmd(["edit", "alpha", "--toggle", "2", "--push"])
+        .cmd(["attachment", "delete", "alpha", "pic.png", "--yes", "--push"])
         .env("ICLOUD_NOTES_SYNC_BIN", w.scratch().join("no-engine"))
         .run();
     assert_eq!(
         (missing.code, &missing.data()["sync"]["error"]["code"]),
         (1, &json!("sync_tool_missing"))
     );
-    // Committed each time there was an engine, for a later sync to send.
-    let commits = w.stub_log().iter().filter(|run| run.starts_with("commit")).count();
-    assert_eq!((commits, w.stub_log().len()), (4, 6));
 }
 
 // ---- clone ---------------------------------------------------------------------------------------
@@ -824,7 +656,7 @@ fn clone_fills_a_new_vault_as_the_signed_in_account() {
         "{ran_engine}"
     );
     assert_eq!(w.read("Notes/Cloned.md"), "---\napple-note-id: id-c\n---\n# Cloned\n");
-    assert_eq!(w.run(["--ids-only", "list"]).out, "Notes/Cloned.md\n");
+    assert_eq!(w.json(["status"]).ok()["notes"], 1);
     let (message, hint) = w.run(["clone"]).fails("already_cloned");
     assert_eq!(message, format!("{vault} is already cloned"));
     assert_eq!(hint, "Run `icloud notes sync --only pull` to fetch what changed.");
@@ -849,7 +681,6 @@ fn a_clone_that_fails_reports_the_engines_error() {
         json!({"code": "cloudkit_request_failed", "message": "Attachment download failed: HTTP 410"})
     );
     assert_eq!(partial.summary(), "clone failed: Attachment download failed: HTTP 410");
-    // What it wrote is there, for a pull to finish.
     assert!(w.exists("Notes/Cloned.md"));
     w.run(["sync", "--only", "pull"]).ok();
 }
