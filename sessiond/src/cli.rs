@@ -167,9 +167,6 @@ const SKILL: crate::agent_skill::Skill = crate::agent_skill::Skill {
 /// The skill as Markdown.
 pub const SKILL_BODY: &str = SKILL.body;
 
-/// What the releases before `icloud` marked their copy of the skill with: a copy so marked is this command's.
-const OLD_MARKER: &str = ".managed-by-icloud-session";
-
 /// Distinct from `agent_skill`'s `.managed-by-icloud` marker, which pre-0.21.2
 /// releases installed automatically in `install.sh`. Automatic upgrade refreshes
 /// require this explicit opt-in marker so copies whose original consent cannot be
@@ -224,25 +221,6 @@ pub fn refresh_skill() {
         && skill_opted_in(&home)
     {
         crate::agent_skill::refresh(&home, &SKILL);
-    }
-}
-
-/// A copy the old `icloud-session` installed carries its marker: it becomes `icloud`'s.
-fn adopt_old_copy(home: &std::path::Path) {
-    let dir = skill_dir(home);
-    let old = dir.join(OLD_MARKER);
-    let new = dir.join(format!(".managed-by-{}", SKILL.cli));
-    let real_dir = std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir());
-    if real_dir && std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_file()) {
-        match std::fs::symlink_metadata(&new) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let _ = std::fs::rename(&old, &new);
-            }
-            Ok(m) if m.is_file() => {
-                let _ = std::fs::remove_file(&old);
-            }
-            _ => {}
-        }
     }
 }
 
@@ -366,7 +344,6 @@ pub fn skill(command: SkillCommand) -> Outcome {
             .ids(ids));
         }
         SkillCommand::Install { .. } => {
-            adopt_old_copy(&home);
             let res = crate::agent_skill::install(&home, &SKILL).and_then(|out| {
                 record_skill_opt_in(&home)?;
                 Ok(out)
@@ -374,7 +351,6 @@ pub fn skill(command: SkillCommand) -> Outcome {
             (res, "Installed")
         }
         SkillCommand::Remove { .. } => {
-            adopt_old_copy(&home);
             let res = clear_skill_opt_in(&home).and_then(|()| crate::agent_skill::remove(&home, &SKILL));
             (res, "Removed")
         }

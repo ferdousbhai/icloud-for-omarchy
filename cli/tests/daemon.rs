@@ -4498,14 +4498,20 @@ fn skill_prints_the_markdown_and_install_remove_report_paths() {
         "0.21.1"
     );
 
-    // Explicit `icloud skill install` adopts the old marker, records opt-in, and writes the skill.
+    // Explicit `icloud skill install` leaves the old command's copy alone and says so; moved aside, it writes
+    // the skill and records opt-in.
+    let out = run(&["skill", "install"]);
+    assert_eq!(out.status.code(), Some(1));
+    let said = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+    assert!(said.contains("skill_unmanaged"), "{said}");
+    assert_eq!(fs::read_to_string(old.join("SKILL.md")).unwrap(), "old");
+    fs::rename(&old, home.path().join("old-skill")).unwrap();
     let out = run(&["skill", "install"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let data = envelope_data(&out.stdout);
     let skill_md = home.path().join(".agents/skills/icloud/SKILL.md");
     assert_eq!(fs::read_to_string(&skill_md).unwrap(), body);
     assert!(old.join(".opted-in-by-icloud").is_file());
-    assert!(!old.join(".managed-by-icloud-session").exists());
     let skill_path = skill_md.to_str().unwrap();
     assert!(
         data["paths"].as_array().unwrap().iter().any(|p| p == skill_path),
