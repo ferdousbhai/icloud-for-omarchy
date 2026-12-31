@@ -72,13 +72,19 @@ fn unreadable(what: impl AsRef<str>) -> Error {
     Error::BadResponse(format!("iCloud: {}", what.as_ref()))
 }
 
-/// The events of a `/ca/events` answer. Whether iCloud leaves `Event` out of a range with none is not established, so
-/// an answer that is otherwise the calendar's own (it names a `Collection`, an `Alarm`, ...) counts as none.
+/// The events of a `/ca/events` answer. For a range with none iCloud answers `{}` (seen 2026-12-31); one that is
+/// otherwise the calendar's own (it names a `Collection`, an `Alarm`, ...) counts as none too.
 fn event_list(data: &Value) -> Result<Vec<Value>> {
     const BESIDE: [&str; 5] = ["Collection", "Alarm", "Invitee", "Recurrence", "ChangeSet"];
     match &data["Event"] {
         Value::Array(list) => Ok(list.clone()),
-        Value::Null if BESIDE.iter().any(|key| data.get(key).is_some()) => Ok(Vec::new()),
+        Value::Null
+            if data
+                .as_object()
+                .is_some_and(|o| o.is_empty() || BESIDE.iter().any(|key| o.contains_key(*key))) =>
+        {
+            Ok(Vec::new())
+        }
         _ => Err(unreadable("unexpected answer to /ca/events (no Event)")),
     }
 }
@@ -714,6 +720,14 @@ impl ICloud {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_empty_answer_is_no_events_and_a_strange_one_an_error() {
+        use serde_json::json;
+        assert_eq!(super::event_list(&json!({})).unwrap().len(), 0);
+        assert_eq!(super::event_list(&json!({"Event": [{}]})).unwrap().len(), 1);
+        assert!(super::event_list(&json!({"status": "maintenance"})).is_err());
+        assert!(super::event_list(&json!(null)).is_err());
+    }
 
     #[test]
     fn tz_values_resolve_like_the_c_library() {
