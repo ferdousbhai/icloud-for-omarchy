@@ -890,3 +890,23 @@ fn sync_mirrors_contacts_to_markdown_and_prunes_deleted() {
     assert!(v.get("meta").is_none() || v["meta"].get("mirror").is_none(), "{v}");
     assert!(!fresh_env.dir.path().join("home/Contacts/iCloud").exists());
 }
+
+/// With no cache to fold it into, a write fetches everything: one card must not pass for the whole address book.
+#[test]
+fn an_add_without_a_cache_leaves_a_whole_one() {
+    let env = start();
+    env.ok(&["add", "--first", "Dee"]);
+    assert_eq!(env.ok(&["export", "--cached", "--count"]), "5\n");
+
+    // One of another account's, or another version's, is no cache either.
+    let cache = env.dir.path().join("data/cache.json");
+    for (key, value) in [("account", json!("someone-else")), ("version", json!(0))] {
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&cache).unwrap()).unwrap();
+        v[key] = value;
+        v["contacts"] = json!([]);
+        std::fs::write(&cache, v.to_string()).unwrap();
+        env.ok(&["add", "--first", key]);
+        let count: usize = env.ok(&["export", "--cached", "--count"]).trim().parse().unwrap();
+        assert!(count >= 6, "{key}: {count}");
+    }
+}

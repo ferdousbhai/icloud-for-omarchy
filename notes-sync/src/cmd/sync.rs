@@ -171,7 +171,7 @@ pub fn run_pull_with(
     progress: &mut dyn SyncProgress,
     on_status: &mut dyn FnMut(&str),
 ) -> Result<PullSummary, Error> {
-    let committed = Committed::read(target_dir);
+    let committed = Committed::read(target_dir)?;
     let mut held: Vec<LocalChange> = Vec::new();
     if !committed.changes.is_empty()
         && let Ok(here) = push::local_changes(target_dir)
@@ -209,7 +209,7 @@ pub fn catch_up(target_dir: &Path, rewritten: &HashSet<String>, source: Option<S
 /// What still waits to be sent: not what iCloud has now; and the changes
 /// `rewritten` (by key) as the run left them.
 fn settle(target_dir: &Path, state: &CloneState, rewritten: &HashSet<String>) -> Result<(), Error> {
-    let mut committed = Committed::read(target_dir);
+    let mut committed = Committed::read(target_dir)?;
     if committed.changes.is_empty() {
         return Ok(());
     }

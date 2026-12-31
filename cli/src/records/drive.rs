@@ -13,7 +13,7 @@ pub const APP: App = App {
         Record::new("drive.sync", Write)
             .native()
             .data("what the sync did (or with --dry-run would do), and what it left out; a sync that left items for later exits 1")
-            .errors(&["too_many_deletions", "other_account", "other_folder", "other_top", "busy", "drive_unavailable"]),
+            .errors(&["too_many_deletions", "other_account", "other_folder", "other_top", "busy", "drive_unavailable", "still_changing"]),
         Record::new("drive.start", Write).local().data("{sync: \"on\", ...}"),
         Record::new("drive.stop", Write).local().data("{sync: \"off\", ...}"),
         Record::new("drive.leave", Write)

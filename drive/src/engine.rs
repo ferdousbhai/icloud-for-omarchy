@@ -45,6 +45,10 @@ pub enum Error {
     /// them all.
     #[error("the sync state belongs to the iCloud Drive folder {bound}, not {top}")]
     OtherTop { top: String, bound: String },
+    /// Changes kept arriving, so an item moved meanwhile may be in no
+    /// listing, and would read as removed.
+    #[error("iCloud Drive kept changing while it was listed")]
+    Unsettled,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -59,6 +63,10 @@ const FULL_LISTING_EVERY_MS: i64 = 6 * 3600 * 1000;
 /// Passes over the folders one listing takes at most while iCloud changes
 /// under it.
 const LISTING_TRIES: usize = 3;
+
+/// The meta key of what the last sync could not carry out
+/// ([`Outcome::problems`], as JSON), for `status`.
+pub const FAILED: &str = "failed";
 
 /// What a sync did.
 #[derive(Debug, Default, Clone, serde::Serialize)]
@@ -262,16 +270,12 @@ impl<R: Remote> Engine<'_, R> {
         let out = loop {
             tries += 1;
             let listed = self.list_below(&cached, &changes, dry_run)?;
-            if tries == LISTING_TRIES {
-                break listed;
-            }
-            // A feed that cannot say leaves the listing as it is (the next
-            // sync starts from the token kept below, or over).
-            let Ok(after) = self.remote.changes(Some(&changes.token)) else {
-                break listed;
-            };
+            let after = self.remote.changes(Some(&changes.token))?;
             if after.folders.is_empty() && after.files.is_empty() {
                 break listed;
+            }
+            if tries == LISTING_TRIES {
+                return Err(Error::Unsettled);
             }
             changes.folders.extend(after.folders);
             changes.files.extend(after.files);
@@ -512,6 +516,10 @@ impl<R: Remote> Engine<'_, R> {
         }
         unseen.extend(self.state.ignored()?.into_iter().map(|i| (i.path, i.reason)));
         self.state.set_not_synced(&unseen)?;
+        self.state.set_meta(
+            FAILED,
+            &serde_json::to_string(&outcome.problems).expect("strings serialize"),
+        )?;
         self.state.set_meta("last_sync_ms", &now_ms().to_string())?;
         Ok(outcome)
     }

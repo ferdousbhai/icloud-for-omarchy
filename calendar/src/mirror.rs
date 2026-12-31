@@ -16,7 +16,7 @@ use icloud_session::cli::EXIT_ERROR;
 use icloud_session::output::{CliError, Response};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Span, Timestamp, civil};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::icloud::ICloud;
@@ -34,10 +34,19 @@ struct StatusFile {
     from: String,
     to: String,
     days: u32,
+    /// How many days before the day of the sync `from` was ([`kept_window`]).
+    days_back: i64,
     events: usize,
     months: Vec<String>,
     written: usize,
     removed: usize,
+}
+
+/// The window of the last sync into a mirror.
+#[derive(Debug, Deserialize)]
+struct Window {
+    days_back: i64,
+    days: u32,
 }
 
 /// Default mirror directory: `~/Calendar/iCloud` via `$HOME`.
@@ -231,6 +240,21 @@ fn prune_stale_months(dir: &Path, kept: &HashSet<OsString>) -> Result<usize, Cli
     Ok(removed)
 }
 
+/// The `--from` and `--days` that give the window of the last sync into `dir`, moved to today; the defaults where none
+/// was kept.
+pub fn kept_window(dir: &Path) -> Result<(String, u32), CliError> {
+    let path = dir.join("_status.json");
+    let unreadable = |e: std::io::Error| io_err(format!("cannot read {}: {e}", path.display()));
+    let status: Option<serde_json::Value> = icloud_app::store::read_json(&path).map_err(unreadable)?;
+    match status.filter(|status| status.get("days_back").is_some()) {
+        Some(status) => {
+            let window: Window = serde_json::from_value(status).map_err(|e| unreadable(e.into()))?;
+            Ok((format!("{:+}", -window.days_back), window.days))
+        }
+        None => Ok((DEFAULT_DAYS_BACK.to_string(), DEFAULT_DAYS)),
+    }
+}
+
 /// `icloud calendar sync`: fetches events in `[from, from + days)` and mirrors them to `<dir>/<YYYY-MM>.md`.
 pub fn sync(
     icloud: &ICloud,
@@ -287,6 +311,7 @@ pub fn sync(
         from: from.to_string(),
         to: last_day.to_string(),
         days,
+        days_back: i64::from(from.until(today).map_or(0, |s| s.get_days())),
         events: events.len(),
         months: months.clone(),
         written,

@@ -26,6 +26,8 @@ pub struct Fake {
     pub signed_out: Arc<AtomicBool>,
     /// `/ca/eventdetail` hands out an etag the event no longer has, as when it changed elsewhere since.
     pub stale: Arc<AtomicBool>,
+    /// `/ca/events` answers 200 with a body that is no calendar's.
+    pub no_events: Arc<AtomicBool>,
 }
 
 fn decode(s: &str) -> String {
@@ -103,12 +105,14 @@ pub fn start() -> Fake {
         events: Arc::new(Mutex::new(seed_events())),
         signed_out: Arc::default(),
         stale: Arc::default(),
+        no_events: Arc::default(),
     };
-    let (log, events, signed_out, stale) = (
+    let (log, events, signed_out, stale, no_events) = (
         fake.log.clone(),
         fake.events.clone(),
         fake.signed_out.clone(),
         fake.stale.clone(),
+        fake.no_events.clone(),
     );
     std::thread::spawn(move || {
         for mut request in server.incoming_requests() {
@@ -129,6 +133,8 @@ pub fn start() -> Fake {
             log.lock().unwrap().push(req.clone());
             let (status, reply) = if signed_out.load(Ordering::SeqCst) {
                 (421, json!({}))
+            } else if path == "/ca/events" && no_events.load(Ordering::SeqCst) {
+                (200, json!({"status": "maintenance"}))
             } else {
                 handle(&req, &events, stale.load(Ordering::SeqCst))
             };

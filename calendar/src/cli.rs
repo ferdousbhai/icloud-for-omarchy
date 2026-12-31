@@ -560,8 +560,13 @@ impl Ctx {
                 Ok(events) => {
                     notify::refreshed(&mut state, &events, now);
                     refreshed = true;
-                    if icloud_session::mock_url().is_none() && mirror::default_dir().is_ok_and(|d| d.is_dir()) {
-                        let _ = mirror::sync(&self.icloud, None, "today", 210, today(), MAX_DAYS, failure);
+                    if icloud_session::mock_url().is_none()
+                        && let Some(dir) = mirror::default_dir().ok().filter(|d| d.is_dir())
+                        && let Err(e) = mirror::kept_window(&dir).and_then(|(from, days)| {
+                            mirror::sync(&self.icloud, Some(&dir), &from, days, today(), MAX_DAYS, failure)
+                        })
+                    {
+                        warning(&format!("the calendar mirror was not refreshed: {}", e.message));
                     }
                 }
                 Err(e) => {

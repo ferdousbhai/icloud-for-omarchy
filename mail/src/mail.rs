@@ -1200,17 +1200,22 @@ pub fn watch(ctx: &Ctx, a: &WatchArgs) -> Outcome {
         if last_mirror.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
             return;
         }
-        if crate::mirror::default_dir().ok().is_some_and(|d| d.is_dir()) {
-            let args = crate::cli::SyncArgs {
-                dir: None,
-                mailbox: crate::cli::Folder::All,
-                limit: 100,
-                follow: false,
-                interval: 30,
-                max_polls: None,
-                dry_run: false,
-            };
-            let _ = crate::mirror::sync(ctx, &args);
+        if let Some(dir) = crate::mirror::default_dir().ok().filter(|d| d.is_dir()) {
+            let mirrored = crate::mirror::kept_limit(&dir).and_then(|limit| {
+                let args = crate::cli::SyncArgs {
+                    dir: None,
+                    mailbox: crate::cli::Folder::All,
+                    limit,
+                    follow: false,
+                    interval: 30,
+                    max_polls: None,
+                    dry_run: false,
+                };
+                crate::mirror::sync(ctx, &args)
+            });
+            if let Err(e) = mirrored {
+                icloud_app::cli::warning(&format!("the mail mirror was not refreshed: {}", e.message));
+            }
             *last_mirror = Some(Instant::now());
         }
     };

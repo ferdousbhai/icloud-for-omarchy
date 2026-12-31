@@ -48,10 +48,15 @@ pub struct DraftFile {
 struct StatusFile {
     synced_at: String,
     mailboxes: Vec<String>,
+    /// The `--limit` it was made with, which `mail watch` keeps to.
+    limit: u32,
     threads: usize,
     written: usize,
     removed: usize,
 }
+
+/// Threads mirrored per mailbox when `--limit` is omitted.
+pub const DEFAULT_LIMIT: u32 = 100;
 
 /// Default mirror directory: `~/Mail/iCloud` via `$HOME`.
 pub fn default_dir() -> Result<PathBuf, CliError> {
@@ -59,6 +64,20 @@ pub fn default_dir() -> Result<PathBuf, CliError> {
         .filter(|h| !h.is_empty())
         .ok_or_else(|| other("no home directory (no $HOME)").hint("pass --dir PATH"))?;
     Ok(PathBuf::from(home).join("Mail").join("iCloud"))
+}
+
+/// The `--limit` of the last sync into `dir`; the default one where none was kept.
+pub fn kept_limit(dir: &Path) -> Result<u32, CliError> {
+    let path = dir.join("_status.json");
+    let status: Option<serde_json::Value> =
+        icloud_app::store::read_json(&path).map_err(|e| io_err(format!("cannot read {}: {e}", path.display())))?;
+    match status.as_ref().and_then(|s| s.get("limit")) {
+        None => Ok(DEFAULT_LIMIT),
+        Some(limit) => limit
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| io_err(format!("cannot read {}: limit is {limit}", path.display()))),
+    }
 }
 
 fn io_err(msg: impl Into<String>) -> CliError {
@@ -412,6 +431,7 @@ fn prune_stale_md(dir: &Path, kept: &HashSet<OsString>) -> Result<usize, CliErro
 fn write_status(
     root: &Path,
     mailboxes: &[&str],
+    limit: u32,
     threads: usize,
     written: usize,
     removed: usize,
@@ -419,6 +439,7 @@ fn write_status(
     let status = StatusFile {
         synced_at: now_rfc3339(),
         mailboxes: mailboxes.iter().map(|m| (*m).to_string()).collect(),
+        limit,
         threads,
         written,
         removed,
@@ -474,7 +495,7 @@ pub fn sync(ctx: &Ctx, a: &SyncArgs) -> crate::cli::Outcome {
     }
 
     let total_threads: usize = counts.values().sum();
-    write_status(&root, mailboxes, total_threads, total_written, total_removed)?;
+    write_status(&root, mailboxes, a.limit, total_threads, total_written, total_removed)?;
 
     if a.follow && a.max_polls != Some(0) {
         let mut since = inbox_summaries.iter().map(|t| t.last_at).max().unwrap_or(0);
@@ -574,7 +595,7 @@ pub fn sync(ctx: &Ctx, a: &SyncArgs) -> crate::cli::Outcome {
                     total_written += w;
                     total_removed += r;
                     let now_threads: usize = counts.values().sum();
-                    write_status(&root, mailboxes, now_threads, total_written, total_removed)?;
+                    write_status(&root, mailboxes, a.limit, now_threads, total_written, total_removed)?;
                 }
                 Err(e)
                     if matches!(

@@ -292,7 +292,13 @@ pub fn render_contact(c: &Contact, is_me: bool) -> String {
 }
 
 /// Writes per-contact Markdown files and `_status.json` into `dir`, pruning deleted/renamed contacts.
+/// A cache no sync filled is refused: it would read as every contact deleted.
 pub fn sync_dir(dir: &Path, cache: &Cache) -> io::Result<MirrorReport> {
+    if cache.tokens.is_none() {
+        return Err(io::Error::other(
+            "the contacts have not been fetched yet (run `icloud contacts sync`)",
+        ));
+    }
     ensure_private_dir(dir)?;
     let mut kept = HashSet::with_capacity(cache.contacts.len());
     let mut written = 0usize;
@@ -323,7 +329,7 @@ pub fn sync_dir(dir: &Path, cache: &Cache) -> io::Result<MirrorReport> {
             jsonl.push('\n');
         }
     }
-    let _ = write_private_if_changed(&dir.join("contacts.jsonl"), jsonl.as_bytes());
+    write_private_if_changed(&dir.join("contacts.jsonl"), jsonl.as_bytes())?;
 
     let mut removed = 0usize;
     for entry in fs::read_dir(dir)? {
@@ -367,6 +373,15 @@ mod tests {
         assert_eq!(format_utc_rfc3339(1_700_000_000), "2023-11-14T22:13:20Z");
         // Leap day: 2024-02-29T12:34:56Z = 1709210096
         assert_eq!(format_utc_rfc3339(1_709_210_096), "2024-02-29T12:34:56Z");
+    }
+
+    #[test]
+    fn a_cache_no_sync_filled_deletes_nothing() {
+        let dir = icloud_session::temp::tempdir().unwrap();
+        let kept = dir.path().join("ann.md");
+        fs::write(&kept, "Ann").unwrap();
+        assert!(sync_dir(dir.path(), &Cache::default()).is_err());
+        assert!(kept.is_file());
     }
 
     #[test]

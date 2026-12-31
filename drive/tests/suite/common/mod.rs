@@ -87,6 +87,10 @@ pub struct Cloud {
     pub during_download: Option<(String, i64)>,
     /// What `during_download` did: the text it replaced, if any.
     pub download_edited: Option<Option<String>>,
+    /// The feed fails, as with no network, at this many calls from now.
+    pub feed_fails_in: Option<usize>,
+    /// Every listing is followed by one more change in the feed.
+    pub never_quiet: bool,
     /// A replace of an item in Recently Deleted is taken (not refused).
     pub replaces_trashed: bool,
     /// What such replaces sent.
@@ -479,6 +483,17 @@ impl Remote for Fake {
         c.change_calls += 1;
         if c.signed_out {
             return Err(remote::Error::Session(icloud_session::Error::SignInRequired));
+        }
+        if let Some(n) = c.feed_fails_in {
+            c.feed_fails_in = n.checked_sub(1);
+            if n == 0 {
+                return Err(remote::Error::Session(icloud_session::Error::Offline(
+                    "no network".into(),
+                )));
+            }
+        }
+        if c.never_quiet {
+            c.feed.push((false, "elsewhere".into(), String::new()));
         }
         if token.is_some() && c.feed_expired {
             c.feed_expired = false;

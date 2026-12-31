@@ -270,6 +270,9 @@ fn open_fetches_one_file_and_leaves_the_background_sync_alone() {
     state
         .set_not_synced(&[("Pages".into(), "an app's own folder".into())])
         .unwrap();
+    state
+        .set_meta(icloud_drive::engine::FAILED, r#"["upload a.txt: refused"]"#)
+        .unwrap();
     drop(state);
     let state_before = fs::read(home.state_dir().join("state.db")).unwrap();
     let error = |args: &[&str]| {
@@ -283,6 +286,9 @@ fn open_fetches_one_file_and_leaves_the_background_sync_alone() {
         home.json(&["status"])["not_synced"],
         json!([{ "path": "Pages", "reason": "an app's own folder" }])
     );
+    // What the last sync could not carry out is said, though it went through.
+    assert_eq!(home.json(&["status"])["failed"], json!(["upload a.txt: refused"]));
+    assert!(home.text(&["status", "--styled"]).contains("upload a.txt: refused"));
 
     for answer in [3, 0] {
         let log = systemctl(&home, answer);

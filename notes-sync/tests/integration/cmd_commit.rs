@@ -78,7 +78,7 @@ impl Vault {
     }
 
     fn waiting(&self) -> usize {
-        Committed::read(&self.path).changes.len()
+        Committed::read(&self.path).unwrap().changes.len()
     }
 
     fn uncommitted(&self) -> Vec<String> {
@@ -563,4 +563,69 @@ fn deleting_most_of_the_notes_is_not_committed_unasked() {
     run_commit(&vault.path, &options).unwrap();
     vault.push();
     assert_eq!(server.operations().len(), before + 12);
+}
+
+/// A record that cannot be read is not an empty one: nothing is sent or
+/// overwritten by its loss.
+#[test]
+fn a_damaged_record_of_commits_is_an_error_and_is_kept() {
+    let (server, vault) = with_note();
+    append(&vault.path, NOTE_FILE, "\nMore\n");
+    vault.commit("Add more", &[]);
+    let record = vault.path.join(".icloud-notes/committed.json");
+    let whole = std::fs::read(&record).unwrap();
+    std::fs::write(&record, &whole[..whole.len() / 2]).unwrap();
+    let damaged = std::fs::read(&record).unwrap();
+
+    assert!(matches!(
+        vault.try_commit("Again", &[]),
+        Err(Error::CorruptStateFile(_))
+    ));
+    let options = PushOptions {
+        committed: true,
+        ..Default::default()
+    };
+    let pushed = run_push_with(&serve(&server), &vault.path, &mut |_| {}, &options);
+    assert!(matches!(pushed, Err(Error::CorruptStateFile(_))));
+    assert_eq!(std::fs::read(&record).unwrap(), damaged);
+
+    std::fs::write(&record, whole).unwrap();
+    vault.push();
+    assert_eq!(server.operations().len(), 1);
+}
+
+/// In a vault that is a Git repository of its own, a commit Git refuses is
+/// said, and one it can make leaves out what it does not know.
+#[test]
+fn a_git_vault_says_when_git_refuses() {
+    let (_, vault) = with_note();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&vault.path)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "--quiet"]);
+    let state = state(&vault.path);
+    let gone = ["Never there.md".to_owned()];
+    let record = || {
+        let changes = push::local_changes(&vault.path).unwrap().changes;
+        gitlog::record(&vault.path, &state, &changes, &gone, "Add more", 0)
+    };
+    append(&vault.path, NOTE_FILE, "\nMore\n");
+    std::fs::write(vault.path.join(".git/index.lock"), "").unwrap();
+    let refused = record().unwrap_err().to_string();
+    assert!(refused.contains("index.lock"), "{refused}");
+
+    std::fs::remove_file(vault.path.join(".git/index.lock")).unwrap();
+    record().unwrap();
+    assert_eq!(git(&["log", "--format=%s"]), "Add more\n");
 }

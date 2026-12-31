@@ -1912,3 +1912,35 @@ fn remote_trash_and_moves_are_batched() {
     // 1 listing for root during crawl + 1 coalesced parent listing for Docs before trash = 2.
     assert_eq!(bed.cloud.0.borrow().listings - before_listings, 2);
 }
+
+/// A moved item can be in neither folder's listing. Only the feed tells, so a listing it cannot confirm removes nothing.
+#[test]
+fn a_listing_the_feed_cannot_confirm_removes_nothing() {
+    for never_quiet in [false, true] {
+        let bed = Bed::new();
+        bed.write("Q/c.md", "kept");
+        bed.settle();
+        let q = bed.cloud.id_at("Q").unwrap();
+        bed.cloud.file(&q, "new.txt", "new", bed.time());
+        let at = bed.cloud.0.borrow().listings + 1;
+        let moved = MidOp::Move {
+            id: bed.cloud.id_at("Q/c.md").unwrap(),
+            parent: Some(ROOT_ID.into()),
+            name: "m.md".into(),
+        };
+        bed.cloud.0.borrow_mut().mid_listing = Some((at, moved));
+        if never_quiet {
+            bed.cloud.0.borrow_mut().never_quiet = true;
+        } else {
+            bed.cloud.0.borrow_mut().feed_fails_in = Some(1);
+        }
+        let result = bed.try_sync(false);
+        assert!(result.is_err(), "{result:?}");
+        assert!(bed.cloud.0.borrow().mid_fired.is_some());
+        assert!(bed.trashed_here().is_empty(), "{:?}", bed.trashed_here());
+        assert_eq!(bed.read("Q/c.md").as_deref(), Some("kept"));
+        bed.cloud.0.borrow_mut().never_quiet = false;
+        bed.settle();
+        assert_eq!(bed.read("m.md").as_deref(), Some("kept"));
+    }
+}

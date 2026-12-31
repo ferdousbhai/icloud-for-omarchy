@@ -471,8 +471,13 @@ impl Ctx<'_> {
         let Some(target) = mirror::default_dir().filter(|d| d.is_dir()) else {
             return;
         };
-        if let Ok(cache) = self.svc.store.cache() {
-            let _ = mirror::sync_dir(&target, &cache);
+        let mirrored = self
+            .svc
+            .store
+            .cache()
+            .and_then(|cache| mirror::sync_dir(&target, &cache));
+        if let Err(e) = mirrored {
+            icloud_app::cli::warning(&format!("{} was not updated: {e}", target.display()));
         }
     }
 

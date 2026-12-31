@@ -768,8 +768,10 @@ pub(super) fn untracked_in_folders(
 /// the note with one of them takes it at that file, rather than downloading
 /// it beside it as a second copy (`name 2.ext`) and merging its link into
 /// the note's file as a conflict.
-pub(super) fn announced_attachments(state: &CloneState) -> HashMap<String, Vec<(String, AttachmentEntry)>> {
-    pending_creates(state)
+pub(super) fn announced_attachments(
+    state: &CloneState,
+) -> Result<HashMap<String, Vec<(String, AttachmentEntry)>>, Error> {
+    Ok(pending_creates(state)?
         .into_iter()
         .filter(|(record_name, create)| state.notes.get(record_name).is_some_and(|e| e.file == create.file))
         .map(|(record_name, create)| {
@@ -780,16 +782,27 @@ pub(super) fn announced_attachments(state: &CloneState) -> HashMap<String, Vec<(
                 .collect();
             (record_name, attachments)
         })
-        .collect()
+        .collect())
 }
 
-/// The state's pending creates (anything unreadable there reads as none).
-fn pending_creates(state: &CloneState) -> IndexMap<String, PendingCreate> {
-    state
-        .extra
-        .get(PENDING_CREATES_KEY)
-        .and_then(|value| serde_json::from_value(value.clone()).ok())
-        .unwrap_or_default()
+/// The state's pending creates. Ones that cannot be read are an error: a
+/// create forgotten here could be made twice.
+fn pending_creates(state: &CloneState) -> Result<IndexMap<String, PendingCreate>, Error> {
+    read_extra(state, PENDING_CREATES_KEY)
+}
+
+/// The map state.json keeps under `key`, empty where it has none.
+pub(super) fn read_extra<T: serde::de::DeserializeOwned>(
+    state: &CloneState,
+    key: &str,
+) -> Result<IndexMap<String, T>, Error> {
+    state.extra.get(key).map_or_else(
+        || Ok(IndexMap::new()),
+        |value| {
+            serde_json::from_value(value.clone())
+                .map_err(|e| Error::CorruptStateFile(format!("state.json has a malformed {key}: {e}")))
+        },
+    )
 }
 
 /// Records, on disk, that `record_name` is about to be created.
@@ -799,7 +812,7 @@ fn mark_pending_create(
     record_name: &str,
     pending: PendingCreate,
 ) -> Result<(), Error> {
-    let mut all = pending_creates(state);
+    let mut all = pending_creates(state)?;
     all.insert(record_name.to_owned(), pending);
     state.extra.insert(
         PENDING_CREATES_KEY.to_owned(),
@@ -835,7 +848,7 @@ fn settle_pending_creates<T: Transport>(
     target_dir: &Path,
     state: &mut CloneState,
 ) -> Result<Vec<String>, Error> {
-    let mut pending = pending_creates(state);
+    let mut pending = pending_creates(state)?;
     // A create in a zone that is no longer shared with this account (a pull
     // since found the share gone): whatever iCloud made there is the
     // owner's, and asking would only fail, every push from then on. The
@@ -4653,7 +4666,7 @@ pub fn run_push_with(
     options: &PushOptions,
 ) -> Result<PushResult, Error> {
     let dry_run = options.dry_run;
-    let committed = options.committed.then(|| Committed::read(target_dir));
+    let committed = options.committed.then(|| Committed::read(target_dir)).transpose()?;
     let BuildPushPlanResult {
         mut state,
         entries,

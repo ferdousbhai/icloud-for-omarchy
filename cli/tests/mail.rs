@@ -1398,6 +1398,10 @@ fn sync_mirrors_threads_to_markdown_and_prunes_stale_files() {
     );
     let status: Value = serde_json::from_str(&std::fs::read_to_string(&status_path).unwrap()).unwrap();
     assert_eq!(status["threads"], 6);
+    // The limit is kept for `mail watch`, which mirrors again by it.
+    assert_eq!(icloud_mail::mirror::kept_limit(&mirror).ok(), Some(100));
+    h.json(&["sync", "--limit", "1000"]);
+    assert_eq!(icloud_mail::mirror::kept_limit(&mirror).ok(), Some(1000));
 
     // Inspect mirrored Lunch? and Security Alert thread files.
     let inbox_files: Vec<PathBuf> = std::fs::read_dir(mirror.join("inbox"))

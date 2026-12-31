@@ -626,7 +626,7 @@ pub struct SyncArgs {
     #[arg(long, short = 'f', value_enum, default_value_t = Folder::All)]
     pub mailbox: Folder,
     /// Maximum number of threads per mailbox to mirror
-    #[arg(long, short = 'n', default_value_t = 100)]
+    #[arg(long, short = 'n', default_value_t = crate::mirror::DEFAULT_LIMIT)]
     pub limit: u32,
     /// Keep running after the initial sync and update mirrored threads as mail arrives
     #[arg(long)]

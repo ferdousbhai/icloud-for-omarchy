@@ -39,6 +39,6 @@ Items excluded from sync (reported in `icloud drive status`):
 
 ## Internals and development
 
-Each pass polls CloudKit's `com.apple.clouddocs` change feed for changed IDs, re-lists only affected folders via the Drive web API (full listing every 6 hours or on token reset; up to 3 re-checks to catch mid-listing moves), and feeds three snapshots (last synced SQLite state in `~/.local/state/icloud-drive/`, cloud, local) into the pure planner `src/plan.rs`. Every operation checkpoints to SQLite as it finishes; move+rename records intent before issuing the two remote calls so crashes resume cleanly.
+Each pass polls CloudKit's `com.apple.clouddocs` change feed for changed IDs, re-lists only affected folders via the Drive web API (full listing every 6 hours or on token reset; up to 3 re-checks to catch mid-listing moves; still changing then, the pass stops and the next one tries again), and feeds three snapshots (last synced SQLite state in `~/.local/state/icloud-drive/`, cloud, local) into the pure planner `src/plan.rs`. Every operation checkpoints to SQLite as it finishes; move+rename records intent before issuing the two remote calls so crashes resume cleanly.
 
 Key files: `src/remote.rs` (measured Drive API notes at top), `src/plan.rs`, `src/engine.rs`, `src/state.rs`, `src/local.rs`, `src/shown.rs`, `src/cli.rs`. Tests live in `tests/suite/` (`sync.rs`, `crash.rs`, `model.rs`) against an in-memory Drive model. Use `cargo run -p icloud-drive --example scratch` to create an isolated remote test folder (`--top <id> --dir <dir> --state-dir <dir>`).

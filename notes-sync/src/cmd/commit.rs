@@ -49,7 +49,7 @@ pub struct CommitResult {
 pub fn run_commit(target_dir: &Path, options: &CommitOptions) -> Result<CommitResult, Error> {
     let state = read_vault(target_dir)?;
     let _lock = commits::lock(target_dir)?;
-    let mut held = Committed::read(target_dir);
+    let mut held = Committed::read(target_dir)?;
     let LocalChanges {
         changes,
         refused,
@@ -129,7 +129,7 @@ pub fn run_commit(target_dir: &Path, options: &CommitOptions) -> Result<CommitRe
 
 /// What changed here and is not committed.
 pub fn uncommitted(target_dir: &Path) -> Result<Vec<LocalChange>, Error> {
-    let held = Committed::read(target_dir);
+    let held = Committed::read(target_dir)?;
     let mut changes = local_changes(target_dir)?.changes;
     changes.retain(|c| !held.holds(&c.key, &c.version));
     Ok(changes)

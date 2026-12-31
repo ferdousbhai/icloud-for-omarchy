@@ -1049,7 +1049,7 @@ fn run(
             let first = commit_first(&target, mode, commit, message, false, stderr);
             let now = crate::vault::rt::now_ms();
             let every_ms = i64::try_from(every.saturating_mul(1000)).unwrap_or(i64::MAX);
-            let step = background::decide(now, background::last_run(&target), &Committed::read(&target), every_ms);
+            let step = background::decide(now, background::last_run(&target), &Committed::read(&target)?, every_ms);
             let skipped = |step: &str, first: Option<serde_json::Value>| {
                 let mut data = serde_json::json!({
                     "synced": false,

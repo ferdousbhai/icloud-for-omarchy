@@ -286,11 +286,7 @@ pub fn run_pull_with(
     // Announced before they are made, for a push after a pull killed before
     // it recorded them ([`PENDING_DIRS_KEY`]).
     let known_dirs: HashSet<String> = previous_layout_dirs(PreviousLayout::of(&state)).into_iter().collect();
-    let old_pending: IndexMap<String, String> = state
-        .extra
-        .get(PENDING_DIRS_KEY)
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
+    let old_pending: IndexMap<String, String> = super::push::read_extra(&state, PENDING_DIRS_KEY)?;
     // Each directory of the layout with what it is for: a folder's record
     // name, or a sharer's owner record name for their home.
     let dir_keys: IndexMap<&String, &String> = layout
@@ -397,7 +393,7 @@ pub fn run_pull_with(
     let mut retry_zones: HashSet<Option<String>> = HashSet::new();
     let mut left_anywhere: LeftAnywhere = None;
     let mut claimed_attachment_dirs: HashSet<String> = HashSet::new();
-    let mut announced = super::push::announced_attachments(&state);
+    let mut announced = super::push::announced_attachments(&state)?;
     let notes_at_start = tracked.notes.clone();
     let checkpoints = layout_moves_nothing(&state, &layout, &tracked.notes);
     let mut notes_seen = 0usize;

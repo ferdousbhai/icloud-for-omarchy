@@ -71,15 +71,12 @@ impl Author {
     }
 }
 
-/// When `<target_dir>/.git` is a real working-tree Git repository, commit
-/// `paths` directly into `<target_dir>/.git` (`--no-verify`) and skip creating
-/// `.icloud-notes/history.git`.
-fn commit_worktree_git(target_dir: &Path, author: Author, message: &str, paths: &[String]) -> bool {
-    if !target_dir.join(".git").is_dir() {
-        return false;
-    }
+/// When `<target_dir>/.git` is a real working-tree Git repository, `paths` are
+/// committed there (`--no-verify`) instead of in `.icloud-notes/history.git`.
+/// Those it cannot take (gone and never tracked, or ignored) are left out.
+fn commit_worktree_git(target_dir: &Path, author: Author, message: &str, paths: &[String]) -> Result<(), Error> {
     if paths.is_empty() {
-        return true;
+        return Ok(());
     }
     let make_cmd = || {
         let mut cmd = Command::new("git");
@@ -90,26 +87,28 @@ fn commit_worktree_git(target_dir: &Path, author: Author, message: &str, paths: 
         }
         cmd.env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            // a note's name is a name, whatever is in it
+            .env("GIT_LITERAL_PATHSPECS", "1")
             .env("LC_ALL", "C.UTF-8")
             .arg("-C")
-            .arg(target_dir)
-            .stdin(Stdio::null());
+            .arg(target_dir);
         cmd
     };
+    let mut list = make_cmd();
+    list.args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"])
+        .args(paths);
+    let listed = String::from_utf8_lossy(&run(list, b"")?.stdout).into_owned();
+    let known: Vec<&str> = listed.split('\0').filter(|p| !p.is_empty()).collect();
+    if known.is_empty() {
+        return Ok(());
+    }
     let mut add = make_cmd();
-    add.args(["add", "-A", "--"]);
-    for p in paths {
-        add.arg(p);
-    }
-    if add.output().is_err_and(|_| true) {
-        return true;
-    }
-    let has_diff = make_cmd()
-        .args(["diff", "--cached", "--quiet"])
-        .status()
-        .is_ok_and(|s| !s.success());
-    if !has_diff {
-        return true;
+    add.args(["add", "-A", "--"]).args(known);
+    run(add, b"")?;
+    let mut diff = make_cmd();
+    diff.args(["diff", "--cached", "--name-only"]);
+    if run(diff, b"")?.stdout.is_empty() {
+        return Ok(());
     }
     let (name, email) = author.name_email();
     let mut commit = make_cmd();
@@ -120,7 +119,8 @@ fn commit_worktree_git(target_dir: &Path, author: Author, message: &str, paths: 
         .env("GIT_COMMITTER_EMAIL", email)
         .env("ICLOUD_NOTES_FROM_SYNC", "1")
         .args(["commit", "--quiet", "--no-verify", "-m", message]);
-    if commit.output().is_ok_and(|o| o.status.success()) && target_dir.join(".git-bundles").is_dir() {
+    run(commit, b"")?;
+    if target_dir.join(".git-bundles").is_dir() {
         let host = Command::new("uname")
             .arg("-n")
             .output()
@@ -131,20 +131,15 @@ fn commit_worktree_git(target_dir: &Path, author: Author, message: &str, paths: 
         let short_host = host.split('.').next().unwrap_or(&host);
         let tmp = target_dir.join(format!(".git-bundles/.~tmp-{short_host}-{}.bundle", std::process::id()));
         let dst = target_dir.join(format!(".git-bundles/{short_host}.bundle"));
-        let ok = make_cmd()
-            .arg("bundle")
-            .arg("create")
-            .arg(&tmp)
-            .args(["--all", "--quiet"])
-            .status()
-            .is_ok_and(|s| s.success());
-        if ok {
-            let _ = std::fs::rename(&tmp, &dst);
-        } else {
+        let mut bundle = make_cmd();
+        bundle.args(["bundle", "create"]).arg(&tmp).args(["--all", "--quiet"]);
+        let bundled = run(bundle, b"").and_then(|_| Ok(std::fs::rename(&tmp, &dst)?));
+        if bundled.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
+        bundled?;
     }
-    true
+    Ok(())
 }
 
 struct Entry {
@@ -400,8 +395,7 @@ pub fn record(
         }
         paths.sort();
         paths.dedup();
-        commit_worktree_git(target_dir, Author::Here, message, &paths);
-        return Ok(());
+        return commit_worktree_git(target_dir, Author::Here, message, &paths);
     }
     let mut log = Log::open(target_dir)?;
     if log.new {
@@ -440,7 +434,7 @@ pub fn follow(target_dir: &Path, state: &CloneState, source: Source) -> Result<(
             Source::Here => Author::Here,
             Source::ICloud => Author::ICloud,
         };
-        let unsent = Committed::read(target_dir);
+        let unsent = Committed::read(target_dir)?;
         let mut paths: Vec<String> = state
             .notes
             .iter()
@@ -453,14 +447,13 @@ pub fn follow(target_dir: &Path, state: &CloneState, source: Source) -> Result<(
             Source::ICloud => "Sync notes from iCloud",
             Source::Here => "Sync local notes",
         };
-        commit_worktree_git(target_dir, author, msg, &paths);
-        return Ok(());
+        return commit_worktree_git(target_dir, author, msg, &paths);
     }
     let mut log = Log::open(target_dir)?;
     if log.new {
         return start(&mut log, target_dir, state);
     }
-    let unsent = Committed::read(target_dir);
+    let unsent = Committed::read(target_dir)?;
     let mut recorded = log.files()?;
     let mut notes = Vec::new();
     for (record_name, entry) in &state.notes {

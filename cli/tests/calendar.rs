@@ -1355,3 +1355,50 @@ fn add_defaults_to_first_writable_calendar_and_accepts_name() {
     let id = v["data"]["id"].as_str().unwrap();
     assert!(id.starts_with("home/"), "{id}");
 }
+
+/// The window the timer mirrors again (`kept_window`): the last sync's, past days and all, not one that starts today.
+#[test]
+fn a_refresh_keeps_the_past_days_and_the_window_of_the_last_sync() {
+    let env = start();
+    let dir = env.path("cal");
+    let old = utc_day(-50);
+    env.add("old-ev", "Fifty days ago", utc_at(old, 14), json!({}));
+    let month = dir.join(old.strftime("%Y-%m.md").to_string());
+    let sync = |from: &str, days: &str| {
+        env.json(&[
+            "sync",
+            "--dir",
+            dir.to_str().unwrap(),
+            &format!("--from={from}"),
+            "--days",
+            days,
+        ]);
+    };
+    let kept = || {
+        icloud_calendar::mirror::kept_window(&dir)
+            .map_err(|e| e.message)
+            .unwrap()
+    };
+
+    sync("-60", "100");
+    assert_eq!(kept(), ("-60".to_string(), 100));
+    let (from, days) = kept();
+    sync(&from, &days.to_string());
+    assert!(std::fs::read_to_string(&month).unwrap().contains("Fifty days ago"));
+
+    // Nothing kept (none yet, or an older version's status): the default window, 30 days back.
+    std::fs::write(dir.join("_status.json"), r#"{"from": "2026-01-01", "days": 210}"#).unwrap();
+    assert_eq!(kept(), ("-30".to_string(), 211));
+}
+
+#[test]
+fn an_answer_without_events_is_an_error_and_prunes_nothing() {
+    let env = start();
+    env.json(&["sync", "--from", "2026-10-01", "--days", "31"]);
+    let month = env.path("home/Calendar/iCloud/2026-10.md");
+    assert!(month.is_file());
+    env.fake.no_events.store(true, Ordering::SeqCst);
+    let e = env.fails(&["sync", "--from", "2026-10-01", "--days", "31"]);
+    assert!(e["message"].as_str().unwrap().contains("/ca/events"), "{e}");
+    assert!(month.is_file());
+}

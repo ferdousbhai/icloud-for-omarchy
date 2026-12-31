@@ -112,18 +112,22 @@ impl<'a> Service<'a> {
     /// again.
     fn record(&self, tokens: Tokens, change: impl FnOnce(&mut Cache)) -> Option<String> {
         let account = self.t.with(|s| Ok(s.dsid().to_owned())).ok().filter(|d| !d.is_empty());
-        let save = || -> std::io::Result<()> {
-            let _lock = self.store.lock()?;
-            let mut cache = self.store.cache()?;
-            if let Some(dsid) = account {
-                if cache.account.as_deref().is_some_and(|a| a != dsid) {
-                    cache = Cache::default();
-                }
-                cache.account = Some(dsid);
+        let save = || -> Result<()> {
+            // One card is not the address book: with no cache of this
+            // account's to fold it into, everything is fetched.
+            let cache = self.cache()?;
+            let other_account = account.is_some() && cache.account.is_some() && cache.account != account;
+            if cache.tokens.is_none() || other_account {
+                self.sync()?;
+            }
+            let _lock = self.store.lock().map_err(io)?;
+            let mut cache = self.cache()?;
+            if account.is_some() {
+                cache.account = account;
             }
             cache.tokens = Some(tokens);
             change(&mut cache);
-            self.store.save_cache(&mut cache)
+            self.store.save_cache(&mut cache).map_err(io)
         };
         save()
             .err()

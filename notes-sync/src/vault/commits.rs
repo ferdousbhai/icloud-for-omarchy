@@ -42,13 +42,21 @@ pub struct Committed {
 }
 
 impl Committed {
-    /// None when there is no record, or none that can be read: what it held
-    /// is then uncommitted, and stays here until it is committed again.
-    pub fn read(target_dir: &Path) -> Committed {
-        std::fs::read(state_dir(target_dir).join(FILE_NAME))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+    /// Nothing where there is no record. One that cannot be read is an error:
+    /// what it held would silently stop being sent.
+    pub fn read(target_dir: &Path) -> Result<Committed, Error> {
+        let path = state_dir(target_dir).join(FILE_NAME);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Committed::default()),
+            Err(e) => return Err(e.into()),
+        };
+        serde_json::from_slice(&bytes).map_err(|e| {
+            Error::CorruptStateFile(format!(
+                "{} is damaged ({e}); delete it, then commit the notes again",
+                path.display()
+            ))
+        })
     }
 
     pub fn write(&self, target_dir: &Path) -> Result<(), Error> {

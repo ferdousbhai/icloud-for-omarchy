@@ -363,6 +363,8 @@ fn failure(e: &engine::Error) -> CliError {
             CliError::new("bad_response", EXIT_ERROR, e.to_string())
                 .hint("iCloud gave an incomplete answer; nothing was changed. Try again later")
         }
+        E::Unsettled => CliError::new("still_changing", EXIT_ERROR, e.to_string())
+            .hint("nothing was changed; it syncs once iCloud Drive is quiet for a moment"),
         E::FolderMissing(folder) => CliError::new("folder_missing", EXIT_ERROR, e.to_string()).hint(format!(
             "put {} back (mount its disk, or move it back); nothing is removed in iCloud while it is missing",
             folder.display()
@@ -921,6 +923,13 @@ fn service(args: &[&str], now: &str, paths: &Paths) -> Result<Response, CliError
     }
 }
 
+/// What the last sync could not carry out.
+fn failed(state: &State) -> rusqlite::Result<Vec<String>> {
+    Ok(state
+        .meta(engine::FAILED)?
+        .map_or_else(Vec::new, |v| serde_json::from_str(&v).unwrap_or_else(|_| vec![v])))
+}
+
 fn status(paths: &Paths) -> Result<Response, CliError> {
     if let Some(left) = left_here() {
         let summary = format!("iCloud Drive left iCloud: Omacloud syncs {}", left.folder.display());
@@ -946,6 +955,7 @@ fn status(paths: &Paths) -> Result<Response, CliError> {
     let hint = state.meta("last_error_hint").map_err(db)?.filter(|h| !h.is_empty());
     let code = state.meta("last_error_code").map_err(db)?;
     let not_synced = state.not_synced().map_err(db)?;
+    let failed = failed(&state).map_err(db)?;
     let running = service_state("is-active");
     let enabled = service_state("is-enabled");
     // None: icloud-sessiond could not be asked, which is not the same as signed out.
@@ -961,6 +971,7 @@ fn status(paths: &Paths) -> Result<Response, CliError> {
         "last_sync": last_sync,
         "problem": last_error.as_ref().map(|message| json!({"code": code, "message": message, "hint": hint})),
         "not_synced": not_synced.iter().map(|(path, reason)| json!({"path": path, "reason": reason})).collect::<Vec<_>>(),
+        "failed": failed,
     });
     let mut text = vec![
         format!(
@@ -989,9 +1000,20 @@ fn status(paths: &Paths) -> Result<Response, CliError> {
     for (path, reason) in &not_synced {
         text.push(format!("Not synced: {path} ({reason})"));
     }
+    text.extend(
+        failed
+            .iter()
+            .map(|problem| format!("Failed, tried again next sync: {problem}")),
+    );
     let summary = match (&last_error, running, signed_in) {
         (_, _, Some(false)) => "Not signed in to iCloud".to_string(),
         (Some(message), _, _) => format!("iCloud Drive sync has a problem: {message}"),
+        (None, true, _) if !failed.is_empty() => {
+            format!(
+                "iCloud Drive sync is on, {files} files in sync, {} failed",
+                failed.len()
+            )
+        }
         (None, true, _) => format!("iCloud Drive sync is on, {files} files in sync"),
         (None, false, _) => "iCloud Drive sync is off".to_string(),
     };
@@ -1025,6 +1047,11 @@ pub fn bar_status() -> Value {
             .map(|ms| rfc3339(ms / 1000));
         let last_error = state.meta("last_error").ok().flatten();
         let code = state.meta("last_error_code").ok().flatten();
+        // A sync that went through but for some items: the first of them.
+        let (last_error, code) = match failed(&state).unwrap_or_default().into_iter().next() {
+            Some(problem) if last_error.is_none() => (Some(problem), Some("items_failed".to_string())),
+            _ => (last_error, code),
+        };
         (files, last_sync, last_error, code)
     } else {
         (0, None, None, None)

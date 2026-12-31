@@ -72,6 +72,17 @@ fn unreadable(what: impl AsRef<str>) -> Error {
     Error::BadResponse(format!("iCloud: {}", what.as_ref()))
 }
 
+/// The events of a `/ca/events` answer. Whether iCloud leaves `Event` out of a range with none is not established, so
+/// an answer that is otherwise the calendar's own (it names a `Collection`, an `Alarm`, ...) counts as none.
+fn event_list(data: &Value) -> Result<Vec<Value>> {
+    const BESIDE: [&str; 5] = ["Collection", "Alarm", "Invitee", "Recurrence", "ChangeSet"];
+    match &data["Event"] {
+        Value::Array(list) => Ok(list.clone()),
+        Value::Null if BESIDE.iter().any(|key| data.get(key).is_some()) => Ok(Vec::new()),
+        _ => Err(unreadable("unexpected answer to /ca/events (no Event)")),
+    }
+}
+
 /// Why a repeating event is not changed or deleted here.
 fn repeating(action: &str) -> Error {
     Error::ReadOnly(format!(
@@ -448,7 +459,7 @@ impl ICloud {
             .date()
             .max(from);
         let data = self.get("events", &self.common(&zone, from, to))?;
-        let list = data["Event"].as_array().cloned().unwrap_or_default();
+        let list = event_list(&data)?;
         let mut out = Vec::new();
         for e in &list {
             let (Some(pguid), Some(guid)) = (e["pGuid"].as_str(), e["guid"].as_str()) else {
