@@ -6,22 +6,22 @@ name: Check
 # A push to main runs `bin/check --changed` against the commit main was at before it: only the groups of checks the
 # push can affect (bin/check-changed.rules), which the run's summary names with those it skipped, and everything when
 # that commit is not to be had or its own run did not pass. Everything (`bin/check --all`) runs for a tag (bin/release
-# takes no other run for a release), a pull request, another branch, a run started by hand, and main every night.
+# takes no other run for a release), a pull request, another branch, a run started by hand, and main every Sunday.
 on:
   push:
   pull_request:
   workflow_dispatch:
   schedule:
-    - cron: '29 3 * * *'
+    - cron: '29 3 * * 0'
 permissions:
   contents: read
   actions: read # whether the run for the commit before a push passed
 # A pull request from a branch of this repository is the commit its push already checks, so its jobs are skipped
 # (the `if` on each job) and only a fork's pull request runs them. Each ref keeps its newest run: the group stays per
-# ref, so the skipped run of a pull request cannot cancel its push's. The nightly run is in a group of its own: a
+# ref, so the skipped run of a pull request cannot cancel its push's. The weekly run is in a group of its own: a
 # push must not cancel it, nor it a push's run.
 concurrency:
-  group: check-${{ github.ref }}${{ github.event_name == 'schedule' && '-nightly' || '' }}
+  group: check-${{ github.ref }}${{ github.event_name == 'schedule' && '-weekly' || '' }}
   cancel-in-progress: true
 jobs:
   # The installers run against a stubbed pacman in a user namespace, which a container does not hand out: there
