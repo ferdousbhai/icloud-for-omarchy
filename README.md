@@ -2,7 +2,7 @@
 
 Native GTK4 desktop apps and one scriptable `icloud` CLI for Apple Notes, Photos, Find My, Reminders, Mail, Calendar, Contacts, and iCloud Drive on [Omarchy](https://omarchy.org) (and Arch Linux). Every app shares one D-Bus Apple web session (`icloud-sessiond`) and ships from one signed pacman repository.
 
-> Want an encrypted, open-source **iCloud alternative for Omarchy** instead of Apple's servers (sync home folders, dotfiles, settings, 30-day Time Machine versions, and machine migration on your own storage or hosted R2)? Use **[Omacloud](https://omacloud.computer/)** ([GitHub](https://github.com/ferdousbhai/omacloud)).
+> Want an encrypted, open-source **iCloud alternative for Omarchy** instead of Apple's servers (sync home folders, dotfiles, settings, 30-day Time Machine versions, machine migration, and chat with your files from Claude, Gemini, or Codex over MCP even when your PC is off)? Use **[Omacloud](https://omacloud.computer/)** ([GitHub](https://github.com/ferdousbhai/omacloud)): 1 GB hosted free or unlimited on your own storage, plus 100 GB + unlimited 24/7 remote MCP with a 14-day free trial.
 
 ![Photos, Notes and Find My, one after another](docs/screenshots/tour.webp)
 
