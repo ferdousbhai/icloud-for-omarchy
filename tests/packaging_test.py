@@ -77,7 +77,8 @@ class Packaging(unittest.TestCase):
         root = self.work / "suite"
         (root / "packaging").mkdir(parents=True)
         (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.8.0"\n')
-        shutil.copy2(ROOT / "packaging/PKGBUILD", root / "packaging/PKGBUILD")
+        for recipe in ("PKGBUILD", "icloud-drive.install"):
+            shutil.copy2(ROOT / "packaging" / recipe, root / "packaging" / recipe)
         subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
         for key, value in (("user.name", "Suite test"), ("user.email", "test@localhost"), ("commit.gpgsign", "false"), ("core.hooksPath", "/dev/null")):
             subprocess.run(["git", "config", key, value], cwd=root, check=True)
@@ -361,6 +362,11 @@ class Packaging(unittest.TestCase):
                     [[ $3 != 41 ]] || failed=${CHECK_EXIT:-0}
                     if ((failed)); then echo "completed failure"; else echo "completed success"; fi
                     ;;
+                "release upload")
+                    tried=$(cat "$LOG.tried" 2>/dev/null || echo 0)
+                    echo $((tried + 1)) >"$LOG.tried"
+                    ((tried >= ${DROPPED:-0})) || { echo "HTTP 408: Upload body timed out" >&2; exit 1; }
+                    ;;
                 "run download")
                     while [[ $1 != --dir ]]; do shift; done
                     python3 "$FIXTURES" "$2"
@@ -489,6 +495,24 @@ for arch in ("x86_64", "aarch64"):
         log = Path(self.env["LOG"]).read_text()
         self.assertNotIn(":refs/tags/v1.2.3", log)
         self.assertIn("gh release create v1.2.3", log)
+
+    def test_release_uploads_again_after_a_dropped_connection(self):
+        root = self.release_fixture()
+        result = subprocess.run([str(root / "bin/release"), "1.2.3"], env=dict(self.env, DROPPED="2"), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log = Path(self.env["LOG"]).read_text()
+        self.assertEqual(log.count("gh release upload v1.2.3"), len(list((root / "dist/release").iterdir())) + 2)
+        self.assertLess(log.rindex("gh release upload"), log.index("gh release edit v1.2.3 --repo ferdousbhai/icloud-for-omarchy --draft=false"))
+        self.assertNotIn(":refs/tags/v1.2.3", log)
+
+    def test_release_takes_its_draft_back_when_the_upload_never_gets_through(self):
+        root = self.release_fixture()
+        result = subprocess.run([str(root / "bin/release"), "1.2.3"], env=dict(self.env, DROPPED="100"), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        log = Path(self.env["LOG"]).read_text()
+        self.assertNotIn("gh release edit", log)
+        self.assertIn("gh release delete v1.2.3", log)
+        self.assertIn("git push -q origin :refs/tags/v1.2.3", log)
 
     def test_release_withdraws_a_tag_whose_build_github_never_answers_about(self):
         root = self.release_fixture()

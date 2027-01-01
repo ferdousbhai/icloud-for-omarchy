@@ -228,6 +228,7 @@ package_icloud-notes() {
 package_icloud-drive() {
   pkgdesc='iCloud Drive on Omarchy: ~/iCloud Drive kept in sync both ways'
   depends=("icloud>=$pkgver")
+  install=icloud-drive.install
   cd "$srcdir/icloud-for-omarchy"
   # The sync is `icloud drive run`, in the icloud package; this one is its service.
   # Off until `icloud drive start`: a first sync downloads the whole Drive,
