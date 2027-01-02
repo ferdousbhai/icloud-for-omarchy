@@ -332,17 +332,21 @@ main() {
 
   # Coding-agent skill registration is opt-in (--with-skill), written for and
   # as the desktop user. A skill of that name icloud did not install is left alone.
-  local as_user=() skill=''
+  local as_user=() skill_note=''
+  user="${SUDO_USER:-${USER:-$(id -un)}}"
+  home="$(getent passwd -- "$user" | cut -d: -f6)" || home=''
+  if (( EUID == 0 )) && [[ -n $home ]]; then
+    uid="$(id -u -- "$user" 2>/dev/null)" || uid=''
+    [[ -z $uid || $uid == 0 ]] || as_user=(runuser -u "$user" --)
+  fi
   if (( with_skill )); then
-    user="${SUDO_USER:-${USER:-$(id -un)}}"
-    home="$(getent passwd -- "$user" | cut -d: -f6)" || home=''
-    if (( EUID == 0 )) && [[ -n $home ]]; then
-      uid="$(id -u -- "$user" 2>/dev/null)" || uid=''
-      [[ -z $uid || $uid == 0 ]] || as_user=(runuser -u "$user" --)
-    fi
     if [[ -n $home ]] && "${as_user[@]}" env HOME="$home" PATH="$PATH:/usr/bin" icloud skill install >/dev/null 2>&1; then
-      skill=1
+      skill_note='Coding agents have the icloud skill (take it out with: icloud skill remove)'
+    else
+      skill_note='The agent skill was not installed. To see why: icloud skill install'
     fi
+  elif [[ -z $home ]] || ! "${as_user[@]}" test -f "$home/.agents/skills/icloud/SKILL.md" 2>/dev/null; then
+    skill_note='Optional coding-agent skill: icloud skill install'
   fi
 
   echo
@@ -360,13 +364,7 @@ main() {
     esac
   done
   echo 'Every app, and iCloud Mail, Calendar and Contacts, from a terminal: icloud --help'
-  if (( ! with_skill )); then
-    echo 'Optional coding-agent skill: icloud skill install'
-  elif [[ -n $skill ]]; then
-    echo 'Coding agents have the icloud skill (take it out with: icloud skill remove)'
-  else
-    echo 'The agent skill was not installed. To see why: icloud skill install'
-  fi
+  [[ -z $skill_note ]] || printf '%s\n' "$skill_note"
   cat <<EOT
 If you have not signed in to iCloud yet, each app offers Apple's sign-in page
 (or, from a terminal: icloud auth sign-in). One sign-in serves every app.

@@ -47,35 +47,72 @@ if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
   fi
   # The install commands on every page run an installer only after checking it, as root and on bytes no one else
   # can touch: root downloads one release's install.sh (or install-everything.sh) into a file of its own, checks
-  # the SHA-256 it must have, which is this tree's file (bin/release refuses pages that name a release whose file
+  # the SHA-256 it must have (v<version>'s file when tagged, else this tree's; bin/release refuses a tag whose file
   # is another), and runs that same file. No page pipes a download into a shell, downloads an installer any other
-  # way, or checks a file in the user's own folder that root then runs. So a change to either script needs the
-  # pages moved to the version that will carry it.
+  # way, or checks a file in the user's own folder that root then runs.
   sha=$(sha256sum install.sh | cut -d' ' -f1)
   everything_sha=$(sha256sum install-everything.sh | cut -d' ' -f1)
+  pkg_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+  has_git=0
+  shallow=0
+  if command -v git >/dev/null 2>&1 && [[ "$(git rev-parse --show-toplevel 2>/dev/null || true)" == "$PWD" ]]; then
+    has_git=1
+    [[ "$(git rev-parse --is-shallow-repository)" != true ]] || shallow=1
+  fi
+  semver_gt() {
+    local IFS=. a=($1) b=($2) i
+    for ((i = 0; i < 3; i++)); do
+      (( 10#${a[i]:-0} > 10#${b[i]:-0} )) && return 0
+      (( 10#${a[i]:-0} < 10#${b[i]:-0} )) && return 1
+    done
+    return 1
+  }
+  expected_sha_for() {
+    local file=$1 version=$2
+    if (( has_git )) && git rev-parse -q --verify "refs/tags/v$version" >/dev/null 2>&1; then
+      git show "v$version:$file" | sha256sum | cut -d' ' -f1
+    elif (( has_git && ! shallow )) || { [[ -n $pkg_version ]] && semver_gt "$version" "$pkg_version"; }; then
+      sha256sum "$file" | cut -d' ' -f1
+    fi
+  }
   release='^  curl -fsSLo "\$f" https://github\.com/ferdousbhai/icloud-for-omarchy/releases/download/v[0-9]+\.[0-9]+\.[0-9]+'
   download="$release/install\\.sh &&\$"
   download_everything="$release/install-everything\\.sh &&\$"
   unchecked_download() { grep -E 'curl.*install[a-z-]*\.sh' "$1" | grep -vE "$download|$download_everything"; }
   # Every download line is the middle of the one command that alone runs it: a root shell's file of its own before
-  # it, and the check of this tree's file, then that file run, after it.
-  every_download_is_checked() { # <page> <download line> <its SHA-256>
-    download=$2 before="sudo bash -c 'f=\$(mktemp) && trap \"rm -f \$f\" EXIT &&" \
-      check="  echo \"$3  \$f\" | sha256sum -c && bash \"\$f\"" awk '
-      wanted { if ((index($0, ENVIRON["check"]) != 1) || $0 !~ /\x27$/ || (length($0) > length(ENVIRON["check"]) + 1 && substr($0, length(ENVIRON["check"]) + 1, 1) != " ")) bad = 1; wanted = 0 }
-      $0 ~ ENVIRON["download"] { wanted = 1; if (last != ENVIRON["before"]) bad = 1 }
-      { last = $0 }
-      END { exit bad || wanted }' "$1"
+  # it, and the check of the expected file, then that file run, after it.
+  every_download_is_checked() { # <page> <file> <download line> <versions...>
+    local page=$1 file=$2 dl=$3 v want
+    shift 3
+    for v; do
+      want=$(expected_sha_for "$file" "$v")
+      if [[ -n $want ]]; then
+        download=$dl before="sudo bash -c 'f=\$(mktemp) && trap \"rm -f \$f\" EXIT &&" \
+          check="  echo \"$want  \$f\" | sha256sum -c && bash \"\$f\"" awk '
+          wanted { if ((index($0, ENVIRON["check"]) != 1) || $0 !~ /\x27$/ || (length($0) > length(ENVIRON["check"]) + 1 && substr($0, length(ENVIRON["check"]) + 1, 1) != " ")) bad = 1; wanted = 0 }
+          $0 ~ ENVIRON["download"] { wanted = 1; if (last != ENVIRON["before"]) bad = 1 }
+          { last = $0 }
+          END { exit bad || wanted }' "$page" || return 1
+      else
+        download=$dl before="sudo bash -c 'f=\$(mktemp) && trap \"rm -f \$f\" EXIT &&" awk '
+          wanted { if ($0 !~ /^  echo "[0-9a-f]{64}  \$f" \| sha256sum -c && bash "\$f"/) bad = 1; wanted = 0 }
+          $0 ~ ENVIRON["download"] { wanted = 1; if (last != ENVIRON["before"]) bad = 1 }
+          { last = $0 }
+          END { exit bad || wanted }' "$page" || return 1
+      fi
+    done
   }
   named_in() { grep -E "$2" "$1" | sed 's|.*/download/v||; s|/install[a-z-]*\.sh &&$||' || true; }
   versions='' everything_versions=''
   for page in README.md ./*/README.md docs/*.md docs/skills/*/SKILL.md; do
+    page_versions=$(named_in "$page" "$download")
+    page_everything=$(named_in "$page" "$download_everything")
     check "$page pipes no download into a shell" not pipes_into_a_shell "$page"
     check "$page downloads no installer but a release's install.sh or install-everything.sh" not unchecked_download "$page"
-    check "$page checks install.sh against this tree's SHA-256 before running it" every_download_is_checked "$page" "$download" "$sha"
-    check "$page checks install-everything.sh against this tree's SHA-256 before running it" every_download_is_checked "$page" "$download_everything" "$everything_sha"
-    versions+=$(named_in "$page" "$download")$'\n'
-    everything_versions+=$(named_in "$page" "$download_everything")$'\n'
+    check "$page checks install.sh against its release SHA-256 before running it" every_download_is_checked "$page" install.sh "$download" $page_versions
+    check "$page checks install-everything.sh against its release SHA-256 before running it" every_download_is_checked "$page" install-everything.sh "$download_everything" $page_everything
+    versions+=$page_versions$'\n'
+    everything_versions+=$page_everything$'\n'
   done
   # Nor does anything a command prints: the Rust sources (a full run; a crate's change alone does not run this).
   check "no Rust source pipes a download into a shell" not grep -rnE --include='*.rs' --exclude-dir=target --exclude-dir=dist --exclude-dir=.git \
@@ -96,22 +133,25 @@ if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
   fi
 
   # install-everything.sh runs other installers as root, so each is one release's install.sh, held to
-  # a SHA-256 written in the script. Its own line is this tree's install.sh, from the release the
-  # pages give.
+  # a SHA-256 written in the script. Its own icloud line matches the release the pages give.
   products() { sed -n '/^# --- products ---$/,/^# --- end products ---$/p' "$1" | sed '1d;$d'; }
   listed=()
   declare -A from pinned
   product() { listed+=("$1"); from[$1]=$5 pinned[$1]=$6; }
   eval "$(products install-everything.sh)"
+  icloud_ver=$(sort -u <<<"$versions" | grep .)
+  expected_icloud_pin=$(expected_sha_for install.sh "$icloud_ver")
   check "install-everything.sh lists the two products" [ "${listed[*]}" = "icloud recall" ]
   for id in "${listed[@]}"; do
     check "install-everything.sh takes $id's installer from one release, never the latest" \
       grep -qxE 'https://github\.com/ferdousbhai/[a-z0-9-]+/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/install\.sh' <<<"${from[$id]}"
     check "install-everything.sh pins a SHA-256 for $id's installer" grep -qxE '[0-9a-f]{64}' <<<"${pinned[$id]}"
   done
-  check "its icloud line is this tree's install.sh" [ "${pinned[icloud]}" = "$sha" ]
+  if [[ -n $expected_icloud_pin ]]; then
+    check "its icloud line matches v$icloud_ver's install.sh" [ "${pinned[icloud]}" = "$expected_icloud_pin" ]
+  fi
   check "its icloud line is the release the pages install from" \
-    [ "${from[icloud]}" = "https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v$(sort -u <<<"$versions" | grep .)/install.sh" ]
+    [ "${from[icloud]}" = "https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/v$icloud_ver/install.sh" ]
   check "install-everything.sh downloads in one place" [ "$(grep -v '^ *#' install-everything.sh | grep -c 'curl')" = 1 ]
   check "install-everything.sh runs a script in one place" [ "$(grep -v '^ *#' install-everything.sh | grep -cE '(^|[[:space:];|&(])(bash|sh|source|eval) ')" = 1 ]
   check "install-everything.sh pipes no download into a shell" not pipes_into_a_shell install-everything.sh
@@ -261,6 +301,12 @@ STUB
     stand_in_copy
     echo n | PATH="$e/cli:$e/bin:$e/tools" "$script" -qec "bash $e/install-everything.sh --yes" /dev/null >"$e/out" 2>&1 || true
     check "at a terminal: --yes asks nothing and leaves the extra out" [ "$(ran) $(grep -c 'Add the stand-in extra' "$e/out")" = "icloud 0" ]
+    stand_in_copy
+    mkdir -p "$e/home/.local/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$e/home/.local/bin/stand-in-recall"
+    chmod +x "$e/home/.local/bin/stand-in-recall"
+    echo y | HOME="$e/home" PATH="$e/cli:$e/bin:$e/tools" "$script" -qec "bash $e/install-everything.sh" /dev/null >"$e/out" 2>&1 || true
+    check "at a terminal: recall in ~/.local/bin skips Add Recall prompt" [ "$(ran) $(grep -c 'Add the stand-in extra' "$e/out")" = "icloud 0" ]
   else
     echo "note install_test: no pseudo-terminal to run install-everything.sh at (script), or running as root" >&2
   fi
@@ -402,6 +448,11 @@ check "on Omarchy an app that was already installed is brought to the repository
 check "--with-skill installs the agent skill once, in the desktop user's home" [ "$(grep -c '^icloud ' "$PACMAN_LOG")/$(grep -cx 'icloud skill install HOME=/root' "$PACMAN_LOG")" = 1/1 ]
 check "the skill is in that home" [ -d /root/.agents/skills/icloud ]
 check "and it says so, with the way to take it out" grep -qx 'Coding agents have the icloud skill (take it out with: icloud skill remove)' "$work/out"
+setup
+mkdir -p /root/.agents/skills/icloud
+printf '# icloud skill\n' >/root/.agents/skills/icloud/SKILL.md
+bash install.sh >"$work/out" 2>&1
+check "with existing skill, opt-in hint is omitted" not grep -qx 'Optional coding-agent skill: icloud skill install' "$work/out"
 setup
 bash install.sh --pin-release icloud-notes >/dev/null 2>&1
 check "--pin-release keeps the repository pinned to this release" grep -qx "Server = https://github.com/ferdousbhai/icloud-for-omarchy/releases/download/$release_tag" /etc/pacman.d/icloud-for-omarchy.conf
@@ -599,14 +650,20 @@ bash "$work/truncated.sh" >/dev/null 2>&1 || true
 check "a truncated installer changes nothing" [ ! -e /etc/pacman.d/icloud-for-omarchy.conf ]
 check "a truncated installer runs no pacman" [ ! -e "$PACMAN_LOG" ]
 
-# install-everything.sh as it is, handing over to this tree's install.sh: the file its own line pins.
+# install-everything.sh as it is, handing over to its pinned install.sh (vX's when tagged, else this tree's).
 setup
+icloud_pin_ver=$(sed -n 's|.*/icloud-for-omarchy/releases/download/v\([0-9.]*\)/install\.sh.*|\1|p' install-everything.sh | head -n 1)
+served_icloud="$root/install.sh"
+if git rev-parse -q --verify "refs/tags/v$icloud_pin_ver" >/dev/null 2>&1; then
+  git show "v$icloud_pin_ver:install.sh" >"$work/served-icloud.sh"
+  served_icloud="$work/served-icloud.sh"
+fi
 status=0
-SERVED_INSTALLER="$root/install.sh" bash install-everything.sh icloud </dev/null >"$work/out" 2>&1 || status=$?
-check "install-everything.sh icloud runs this tree's install.sh" [ "$status $(installed)" = "0 icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-contacts icloud-calendar" ]
+SERVED_INSTALLER="$served_icloud" bash install-everything.sh icloud </dev/null >"$work/out" 2>&1 || status=$?
+check "install-everything.sh icloud runs its pinned install.sh" [ "$status $(installed)" = "0 icloud-notes icloud-photos icloud-findmy icloud-drive icloud-reminders icloud-mail icloud-contacts icloud-calendar" ]
 check "and leaves the sign in as a command, with no terminal" grep -qx '  icloud auth sign-in' "$work/out"
 setup
-{ cat install.sh; echo 'echo changed'; } >"$work/changed.sh"
+{ cat "$served_icloud"; echo 'echo changed'; } >"$work/changed.sh"
 status=0
 SERVED_INSTALLER="$work/changed.sh" bash install-everything.sh icloud </dev/null >"$work/out" 2>&1 || status=$?
 check "another install.sh at that address is not run" [ "$status" = 1 ]

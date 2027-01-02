@@ -70,6 +70,23 @@ as_user() {
 }
 
 # An optional extra: asked at a terminal, left out otherwise.
+cli_present() {
+  local cli=$1 home=''
+  PATH="$PATH:/usr/bin" command -v "$cli" >/dev/null && return 0
+  if [[ -n ${HOME:-} && $EUID != 0 && -x $HOME/.local/bin/$cli ]]; then
+    return 0
+  fi
+  home="$(getent passwd -- "$DESKTOP_USER" 2>/dev/null | cut -d: -f6)" || home=''
+  if [[ -n $home ]]; then
+    if (( EUID == 0 )) && [[ $DESKTOP_USER != root ]]; then
+      runuser -u "$DESKTOP_USER" -- test -x "$home/.local/bin/$cli" 2>/dev/null && return 0
+    else
+      test -x "$home/.local/bin/$cli" 2>/dev/null && return 0
+    fi
+  fi
+  return 1
+}
+
 offered() {
   local id=$1 answer
   if command -v gum >/dev/null; then
@@ -103,7 +120,7 @@ install_one() {
   bash "$script" "${INSTALLER_ARGS[@]}" </dev/null || { rm -f "$script"; return 1; }
   rm -f "$script"
   # Omarchy's package helper skips a package it cannot find without failing.
-  PATH="$PATH:/usr/bin" command -v "${CLI[$id]}" >/dev/null
+  cli_present "${CLI[$id]}"
 }
 
 signed_in() {
@@ -113,7 +130,7 @@ signed_in() {
 # The one iCloud sign in, once iCloud for Omarchy is installed. Done at a
 # terminal; printed as a command otherwise.
 set_up() {
-  PATH="$PATH:/usr/bin" command -v icloud >/dev/null || return 0
+  cli_present icloud || return 0
   if at_terminal && as_user true </dev/null 2>/dev/null; then
     if ! signed_in; then
       echo
@@ -162,7 +179,7 @@ main() {
     for id in "${IDS[@]}"; do
       if [[ -z ${OFFER[$id]} ]]; then
         wanted+=("$id")
-      elif (( ! yes )) && at_terminal && ! PATH="$PATH:/usr/bin" command -v "${CLI[$id]}" >/dev/null && offered "$id"; then
+      elif (( ! yes )) && at_terminal && ! cli_present "${CLI[$id]}" && offered "$id"; then
         wanted+=("$id")
       fi
     done
