@@ -60,7 +60,10 @@ if [[ ${ICLOUD_INSTALL_TEST_INNER:-} != 1 ]]; then
     [[ "$(git rev-parse --is-shallow-repository)" != true ]] || shallow=1
   fi
   semver_gt() {
-    local IFS=. a=($1) b=($2) i
+    local -a a b
+    local IFS=. i
+    read -ra a <<< "$1"
+    read -ra b <<< "$2"
     for ((i = 0; i < 3; i++)); do
       (( 10#${a[i]:-0} > 10#${b[i]:-0} )) && return 0
       (( 10#${a[i]:-0} < 10#${b[i]:-0} )) && return 1
